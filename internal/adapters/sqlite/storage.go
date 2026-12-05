@@ -62,6 +62,40 @@ func (s *Store) Close() error {
 // Ping 健康检查。
 func (s *Store) Ping(ctx context.Context) error { return s.db.PingContext(ctx) }
 
+func (s *Store) NextPaseoEpoch(ctx context.Context) (uint64, error) {
+	var epoch uint64
+	if err := s.db.QueryRowContext(ctx, `UPDATE paseo_epochs SET epoch=epoch+1 RETURNING epoch`).Scan(&epoch); err != nil {
+		return 0, fmt.Errorf("allocate Paseo lifecycle epoch: %w", err)
+	}
+	return epoch, nil
+}
+
+func (s *Store) AbsentPaseoWorkers(ctx context.Context, ids []string) ([]string, error) {
+	input, err := json.Marshal(ids)
+	if err != nil {
+		return nil, fmt.Errorf("encode Paseo Worker IDs: %w", err)
+	}
+	rows, err := s.db.QueryContext(ctx, `SELECT input.value FROM json_each(?) AS input
+		WHERE NOT EXISTS (SELECT 1 FROM containers WHERE id=input.value)
+		ORDER BY input.key`, string(input))
+	if err != nil {
+		return nil, fmt.Errorf("query absent Paseo Workers: %w", err)
+	}
+	defer rows.Close()
+	absent := make([]string, 0)
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, fmt.Errorf("scan absent Paseo Worker: %w", err)
+		}
+		absent = append(absent, id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("read absent Paseo Workers: %w", err)
+	}
+	return absent, nil
+}
+
 type rowScanner interface{ Scan(...any) error }
 type queryer interface {
 	ExecContext(context.Context, string, ...any) (sql.Result, error)
@@ -72,7 +106,7 @@ type queryer interface {
 func scanContainer(row rowScanner) (environment.Container, error) {
 	var c environment.Container
 	var resources, profile, config, refs, idem, hash, failureReason, snapshot sql.NullString
-	if err := row.Scan(&c.ID, &c.Name, &c.Framework, &c.Status, &failureReason, &resources, &profile, &config, &c.DesiredRevision, &refs, &idem, &hash, &c.CreatedAt, &c.UpdatedAt, &snapshot, &c.DisabledRelease, &c.OwnerUserID); err != nil {
+	if err := row.Scan(&c.ID, &c.Name, &c.Framework, &c.Status, &failureReason, &resources, &profile, &config, &c.DesiredRevision, &refs, &idem, &hash, &c.CreatedAt, &c.UpdatedAt, &snapshot, &c.DisabledRelease, &c.OwnerUserID, &c.PaseoRevision); err != nil {
 		return environment.Container{}, err
 	}
 	c.CatalogSnapshotJSON = snapshot.String
@@ -83,7 +117,7 @@ func scanContainer(row rowScanner) (environment.Container, error) {
 }
 
 const containerSelect = `SELECT id, name, framework, status, failure_reason, resources_json, catalog_profile_id,
-    config_json, desired_revision, k8s_refs_json, idempotency_key, create_request_hash, created_at, updated_at, catalog_snapshot_json, disabled_release, COALESCE(owner_user_id,'') FROM containers`
+    config_json, desired_revision, k8s_refs_json, idempotency_key, create_request_hash, created_at, updated_at, catalog_snapshot_json, disabled_release, COALESCE(owner_user_id,''), paseo_revision FROM containers`
 
 func nullableString(value string) any {
 	if value == "" {

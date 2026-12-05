@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: Central Paseo admission (private)
-  version: '2'
+  version: '3'
 security:
   - centralTLS: []
 paths:
@@ -26,7 +26,7 @@ paths:
               additionalProperties: false
               required: [mode, host, password]
               properties:
-                mode: {type: string, const: online}
+                mode: {type: string, const: online-v2}
                 host: {type: string, minLength: 1, maxLength: 253}
                 password: {type: string, minLength: 1, maxLength: 1024}
       responses:
@@ -36,11 +36,13 @@ paths:
     get:
       description: |
         Stream complete Worker status snapshots on the existing Central mTLS listener.
-        The first frame and each change are newline-delimited JSON objects keyed by Worker ID.
-        Each value has state unknown, released, connected, or unreachable. Connected and
-        unreachable include podUid from authenticated WorkerOps hello. A JSON null is a
-        keepalive. No snapshot is emitted if the authoritative read fails. A missing ID
-        requires confirmation from purged-workers before Central removes persisted state.
+        Each newline-delimited JSON object has a version and a workers map keyed by Worker ID.
+        Worker entries carry a durable status revision and a state of unknown, released,
+        connected, or unreachable. Connected and unreachable include the last Pod UID from
+        authenticated WorkerOps hello. Losing WorkerOps alone does not revoke an admitted
+        execution Host. A JSON null is a keepalive. No snapshot is emitted if the
+        authoritative read fails. Central confirms a missing ID with purged-workers before
+        deleting its persisted state.
       responses:
         '200':
           description: Initial and subsequent Worker status snapshots.
@@ -71,14 +73,24 @@ paths:
             application/json:
               schema:
                 type: object
-                required: [workerIds]
+                required: [version, workerIds]
                 properties:
+                  version: {$ref: '#/components/schemas/ObservationVersion'}
                   workerIds:
                     type: array
                     maxItems: 1024
                     items: {type: string, pattern: '^ctr-[a-f0-9]{12}$'}
         default: {$ref: '#/components/responses/Error'}
 components:
+  schemas:
+    ObservationVersion:
+      description: Compare the durable CP startup epoch first, then the observation sequence within that epoch. The order covers admission, Worker snapshots and purge confirmations.
+      type: object
+      additionalProperties: false
+      required: [epoch, sequence]
+      properties:
+        epoch: {type: integer, minimum: 1}
+        sequence: {type: integer, minimum: 1}
   securitySchemes:
     centralTLS:
       type: mutualTLS
@@ -91,8 +103,10 @@ components:
           schema:
             type: object
             additionalProperties: false
-            required: [workerId, serverId, target, workerProviders, permissions]
+            required: [version, revision, workerId, serverId, target, workerProviders, permissions]
             properties:
+              version: {$ref: '#/components/schemas/ObservationVersion'}
+              revision: {type: integer, minimum: 1, description: Durable Worker status revision.}
               workerId: {type: string, pattern: '^ctr-[a-f0-9]{12}$'}
               serverId: {type: string, pattern: '^srv_[A-Za-z0-9_-]{12}$'}
               target:

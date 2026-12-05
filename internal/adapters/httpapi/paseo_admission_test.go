@@ -26,7 +26,7 @@ func TestPaseoAdmissionRejectsLegacyCentral(t *testing.T) {
 	// The listener verifies the certificate chain before handing the request to HTTP.
 	state := &tls.ConnectionState{PeerCertificates: []*x509.Certificate{leaf}, VerifiedChains: [][]*x509.Certificate{{leaf}}}
 	handler := NewPaseoAdmissionHandler(nil)
-	r := httptest.NewRequest(http.MethodPost, "/internal/paseo/v1/remote-admit", strings.NewReader(`{"host":"ctr-0123456789ab.example.test","password":"fixture"}`))
+	r := httptest.NewRequest(http.MethodPost, "/internal/paseo/v1/remote-admit", strings.NewReader(`{"mode":"online","host":"ctr-0123456789ab.example.test","password":"fixture"}`))
 	r.TLS = state
 	w := httptest.NewRecorder()
 	handler.ServeHTTP(w, r)
@@ -47,7 +47,7 @@ func TestPaseoWorkerStateStreamPublishesRelease(t *testing.T) {
 	if err := createHTTPFixtureContainer(store, ctx, worker); err != nil {
 		t.Fatal(err)
 	}
-	admission, err := controlplane.NewPaseoAdmission(server.lifecycle, store, &k8s.Client{}, "example.test", "agents")
+	admission, err := controlplane.NewPaseoAdmission(ctx, server.lifecycle, store, &k8s.Client{}, "example.test", "agents")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -72,16 +72,31 @@ func TestPaseoWorkerStateStreamPublishesRelease(t *testing.T) {
 	}
 	defer response.Body.Close()
 	decoder := json.NewDecoder(response.Body)
-	assertState := func(want string) {
+	assertState := func(want string) controlplane.PaseoWorkerSnapshot {
 		t.Helper()
-		var workers map[string]environment.PaseoWorkerState
-		if err := decoder.Decode(&workers); err != nil || workers[worker.ID].State != want {
-			t.Fatalf("Worker states = %v, want %s: %v", workers, want, err)
+		var snapshot controlplane.PaseoWorkerSnapshot
+		if err := decoder.Decode(&snapshot); err != nil || snapshot.Workers[worker.ID].State != want {
+			t.Fatalf("Worker states = %v, want %s: %v", snapshot, want, err)
 		}
+		return snapshot
 	}
-	assertState("unknown")
+	running := assertState("unknown")
 	if err := server.lifecycle.Release(ctx, worker.ID); err != nil {
 		t.Fatal(err)
 	}
-	assertState("released")
+	released := assertState("released")
+	if running.Version.Epoch == 0 || released.Version.Epoch != running.Version.Epoch ||
+		released.Version.Sequence <= running.Version.Sequence ||
+		released.Workers[worker.ID].Revision <= running.Workers[worker.ID].Revision {
+		t.Fatalf("release did not advance the observation: running=%v released=%v", running, released)
+	}
+	restarted, err := controlplane.NewPaseoAdmission(ctx, server.lifecycle, store, &k8s.Client{}, "example.test", "agents")
+	if err != nil {
+		t.Fatal(err)
+	}
+	afterRestart, err := restarted.WorkerStates(ctx)
+	if err != nil || afterRestart.Version.Epoch <= released.Version.Epoch ||
+		afterRestart.Workers[worker.ID] != released.Workers[worker.ID] {
+		t.Fatalf("restart observations = %v, err=%v, before restart=%v", afterRestart, err, released)
+	}
 }

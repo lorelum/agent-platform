@@ -288,6 +288,52 @@ func TestContainerCRUDAndConflicts(t *testing.T) {
 	}
 }
 
+func TestPaseoLifecycleVersionsSurviveStoreReopen(t *testing.T) {
+	ctx := context.Background()
+	path := filepath.Join(t.TempDir(), "paseo.db")
+	s, err := Open(ctx, path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	epoch, err := s.NextPaseoEpoch(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	worker := &environment.Container{ID: "paseo-worker", Name: "paseo-worker", Framework: "codex", Status: "running"}
+	if err := s.RegisterEnvironment(ctx, worker); err != nil {
+		t.Fatal(err)
+	}
+	before, err := s.GetContainer(ctx, worker.ID)
+	if err != nil || before.Status != "running" {
+		t.Fatalf("before release = %+v: %v", before, err)
+	}
+	if changed, err := s.ConditionalRelease(ctx, worker.ID); err != nil || !changed {
+		t.Fatalf("release changed=%v err=%v", changed, err)
+	}
+	if changed, err := s.ConditionalWake(ctx, worker.ID); err != nil || !changed {
+		t.Fatalf("wake changed=%v err=%v", changed, err)
+	}
+	if err := s.SetContainerStatus(ctx, worker.ID, "running"); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
+	reopened, err := Open(ctx, path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer reopened.Close()
+	after, err := reopened.GetContainer(ctx, worker.ID)
+	if err != nil || after.Status != before.Status || after.PaseoRevision != before.PaseoRevision+3 {
+		t.Fatalf("version after Release/Wake = %+v, before = %+v: %v", after, before, err)
+	}
+	if nextEpoch, err := reopened.NextPaseoEpoch(ctx); err != nil || nextEpoch != epoch+1 {
+		t.Fatalf("epoch after reopen = %d, before = %d: %v", nextEpoch, epoch, err)
+	}
+}
+
 func TestDesiredConfigAndJSONValidation(t *testing.T) {
 	s := openTestStore(t)
 	ctx := context.Background()

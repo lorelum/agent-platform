@@ -63,6 +63,7 @@ type Container struct {
 	CatalogProfileID    string `json:"catalog_profile_id,omitempty"`
 	ConfigJSON          string `json:"config_json,omitempty"`
 	DesiredRevision     int64  `json:"desired_revision"`
+	PaseoRevision       uint64 `json:"-"`
 	K8sRefsJSON         string `json:"k8s_refs_json,omitempty"`
 	IdempotencyKey      string `json:"-"`
 	CreateRequestHash   string `json:"-"`

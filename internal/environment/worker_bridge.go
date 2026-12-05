@@ -64,6 +64,11 @@ func (c *Service) runtimePodUID(id string) func() string {
 	return func() string { return c.runtime.(healthyRuntimePod).HealthyPodUID(id) }
 }
 
+// HealthyPaseoPodUID returns the current authenticated WorkerOps Pod, if any.
+func (c *Service) HealthyPaseoPodUID(id string) string {
+	return c.runtimePodUID(id)()
+}
+
 func (c *Service) syncWorkerBridge(ctx context.Context, spec WorkerSpec, refs ObjectRefs) {
 	if spec.Bridge == nil {
 		return

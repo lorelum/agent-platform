@@ -12,6 +12,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/lorelum/agent-platform/internal/accounts"
@@ -26,6 +27,8 @@ var paseoWorkerID = regexp.MustCompile(`^` + environment.PaseoHostnamePrefix + `
 type paseoAuthority interface {
 	ResourceOwner(context.Context, string, string) (string, error)
 	GetAccount(context.Context, string) (accounts.User, error)
+	NextPaseoEpoch(context.Context) (uint64, error)
+	AbsentPaseoWorkers(context.Context, []string) ([]string, error)
 }
 
 type paseoCredentials interface {
@@ -38,13 +41,20 @@ type PaseoAdmission struct {
 	accounts          paseoAuthority
 	credentials       paseoCredentials
 	suffix, namespace string
+	epoch             uint64
+	observationMu     sync.Mutex
+	sequence          uint64
 }
 
-func NewPaseoAdmission(env *environment.Service, accounts paseoAuthority, credentials paseoCredentials, suffix, namespace string) (*PaseoAdmission, error) {
+func NewPaseoAdmission(ctx context.Context, env *environment.Service, accounts paseoAuthority, credentials paseoCredentials, suffix, namespace string) (*PaseoAdmission, error) {
 	if env == nil || accounts == nil || credentials == nil || suffix == "" || namespace == "" {
 		return nil, fmt.Errorf("invalid Paseo admission dependencies: %w", apperr.ErrInvalid)
 	}
-	return &PaseoAdmission{environment: env, accounts: accounts, credentials: credentials, suffix: suffix, namespace: namespace}, nil
+	epoch, err := accounts.NextPaseoEpoch(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return &PaseoAdmission{environment: env, accounts: accounts, credentials: credentials, suffix: suffix, namespace: namespace, epoch: epoch}, nil
 }
 
 type PaseoAdmissionError struct {
@@ -99,8 +109,33 @@ type PaseoExecutionTarget struct {
 	TLSServerName string `json:"tlsServerName"`
 }
 
+type PaseoObservationVersion struct {
+	Epoch    uint64 `json:"epoch"`
+	Sequence uint64 `json:"sequence"`
+}
+
+type PaseoWorkerSnapshot struct {
+	Version PaseoObservationVersion                 `json:"version"`
+	Workers map[string]environment.PaseoWorkerState `json:"workers"`
+}
+
+type PaseoPurgeObservation struct {
+	Version   PaseoObservationVersion `json:"version"`
+	WorkerIDs []string                `json:"workerIds"`
+}
+
+// Read lightweight lifecycle and Pod observations in sequence order. Network
+// authentication and bridge probes run before entering this section.
+func (s *PaseoAdmission) beginObservation() PaseoObservationVersion {
+	s.observationMu.Lock()
+	s.sequence++
+	return PaseoObservationVersion{Epoch: s.epoch, Sequence: s.sequence}
+}
+
 type PaseoAdmissionResult struct {
 	WorkerID            string                         `json:"workerId"`
+	Version             PaseoObservationVersion        `json:"version"`
+	Revision            uint64                         `json:"revision"`
 	ServerID            string                         `json:"serverId"`
 	Target              PaseoExecutionTarget           `json:"target"`
 	TerminalURL         string                         `json:"terminalUrl,omitempty"`
@@ -149,42 +184,42 @@ type paseoWorkerEvidence struct {
 	custom        []agentconfig.CustomOMPSummary
 }
 
-// PurgedWorkers is used only by Central to reclaim its held messages. A released
-// or deleting Worker still has a row and is not evidence of permanent deletion.
-func (s *PaseoAdmission) PurgedWorkers(ctx context.Context, ids []string) ([]string, error) {
+// PurgedWorkers confirms permanent absence before Central deletes local data.
+func (s *PaseoAdmission) PurgedWorkers(ctx context.Context, ids []string) (PaseoPurgeObservation, error) {
 	if len(ids) == 0 || len(ids) > 1024 {
-		return nil, paseoFailure("invalid_request")
+		return PaseoPurgeObservation{}, paseoFailure("invalid_request")
 	}
-	purged := make([]string, 0)
 	for _, id := range ids {
 		if !paseoWorkerID.MatchString(id) {
-			return nil, paseoFailure("invalid_request")
-		}
-		_, err := s.environment.Get(ctx, id)
-		if errors.Is(err, apperr.ErrNotFound) {
-			purged = append(purged, id)
-		} else if err != nil {
-			return nil, paseoCheckFailure("worker_lookup", err)
+			return PaseoPurgeObservation{}, paseoFailure("invalid_request")
 		}
 	}
-	return purged, nil
+	version := s.beginObservation()
+	defer s.observationMu.Unlock()
+	purged, err := s.accounts.AbsentPaseoWorkers(ctx, ids)
+	if err != nil {
+		return PaseoPurgeObservation{}, paseoCheckFailure("worker_lookup", err)
+	}
+	return PaseoPurgeObservation{Version: version, WorkerIDs: purged}, nil
 }
 
 func (s *PaseoAdmission) WorkerStateChanges() (lifecycle, pods <-chan struct{}) {
 	return s.environment.PaseoStateChanges()
 }
 
-func (s *PaseoAdmission) WorkerStates(ctx context.Context) (map[string]environment.PaseoWorkerState, error) {
+func (s *PaseoAdmission) WorkerStates(ctx context.Context) (PaseoWorkerSnapshot, error) {
+	version := s.beginObservation()
+	defer s.observationMu.Unlock()
 	states, err := s.environment.PaseoWorkerStates(ctx)
 	if err != nil {
-		return nil, err
+		return PaseoWorkerSnapshot{}, err
 	}
 	for id := range states {
 		if !paseoWorkerID.MatchString(id) {
 			delete(states, id)
 		}
 	}
-	return states, nil
+	return PaseoWorkerSnapshot{Version: version, Workers: states}, nil
 }
 
 func paseoWorkerRefs(before *environment.Container) (*environment.K8sRefs, []string, error) {
@@ -210,10 +245,10 @@ func paseoWorkerRefs(before *environment.Container) (*environment.K8sRefs, []str
 func (s *PaseoAdmission) current(ctx context.Context, before *environment.Container, refs *environment.K8sRefs, principal paseoPrincipal, customOMP, skills bool) (paseoWorkerEvidence, error) {
 	var worker paseoWorkerEvidence
 	start := time.Now()
-	var identityElapsed, targetElapsed, workerRecheckElapsed, principalRecheckElapsed time.Duration
+	var identityElapsed, targetElapsed, principalRecheckElapsed time.Duration
 	defer func() {
 		slog.DebugContext(ctx, "Paseo admission target timing", "identity", identityElapsed, "target", targetElapsed,
-			"worker_recheck", workerRecheckElapsed, "principal_recheck", principalRecheckElapsed)
+			"principal_recheck", principalRecheckElapsed)
 	}()
 	serverID, err := s.credentials.ReadPaseoServerID(ctx, before.ID)
 	identityElapsed = time.Since(start)
@@ -250,20 +285,8 @@ func (s *PaseoAdmission) current(ctx context.Context, before *environment.Contai
 			slog.DebugContext(ctx, "Custom OMP catalog not advertised", "worker", before.ID, "err", err)
 		}
 	}
-	// WorkerOps can call Central from inside a CP operation that holds the
-	// lifecycle lock. Recheck the observations without taking that lock.
-	start = time.Now()
-	after, err := s.environment.Get(ctx, before.ID)
-	workerRecheckElapsed = time.Since(start)
-	if errors.Is(err, apperr.ErrNotFound) {
-		return worker, paseoRejection(PaseoTargetChanged, "worker_recheck", "not_found")
-	}
-	if err != nil {
-		return worker, paseoCheckFailure("worker_recheck", err)
-	}
-	if after.Status != before.Status || after.DesiredRevision != before.DesiredRevision || after.K8sRefsJSON != before.K8sRefsJSON {
-		return worker, paseoRejection(PaseoTargetChanged, "worker_recheck", "changed")
-	}
+	// Principal and capability probes can call Central recursively. Finish them
+	// before rechecking the lifecycle and Pod evidence in Admit.
 	start = time.Now()
 	latest, _, err := s.principal(ctx, before.ID)
 	principalRecheckElapsed = time.Since(start)
@@ -321,8 +344,31 @@ func (s *PaseoAdmission) Admit(ctx context.Context, host, password string, capab
 	if len(worker.custom) != 0 {
 		providers = append([]string{agentconfig.CustomOMPProvider}, providers...)
 	}
+	// WorkerOps can call Central while CP holds a lifecycle operation lock.
+	// Compare the durable status revision and current authenticated Pod without
+	// taking that lock, at the same ordering point used by the Worker stream.
+	version := s.beginObservation()
+	defer s.observationMu.Unlock()
+	after, err := s.environment.Get(ctx, id)
+	if errors.Is(err, apperr.ErrNotFound) {
+		return PaseoAdmissionResult{}, paseoRejection(PaseoTargetChanged, "worker_recheck", "not_found")
+	}
+	if err != nil {
+		return PaseoAdmissionResult{}, paseoCheckFailure("worker_recheck", err)
+	}
+	if after.Status != before.Status || after.PaseoRevision != before.PaseoRevision ||
+		after.DesiredRevision != before.DesiredRevision || after.K8sRefsJSON != before.K8sRefsJSON {
+		return PaseoAdmissionResult{}, paseoRejection(PaseoTargetChanged, "worker_recheck", "changed")
+	}
+	if uid := s.environment.HealthyPaseoPodUID(id); uid == "" {
+		return PaseoAdmissionResult{}, paseoRejection(PaseoTargetUnavailable, "worker_recheck", "pod_unavailable")
+	} else if uid != worker.target.PodUID {
+		return PaseoAdmissionResult{}, paseoRejection(PaseoTargetChanged, "worker_recheck", "changed")
+	}
 	return PaseoAdmissionResult{
 		WorkerID:            id,
+		Version:             version,
+		Revision:            after.PaseoRevision,
 		ServerID:            worker.serverID,
 		Target:              worker.target,
 		TerminalURL:         worker.terminalURL,

@@ -312,7 +312,7 @@ func TestBridgeWorkerReleaseWakeAndTargetIsolation(t *testing.T) {
 	if !conflicted {
 		t.Fatal("did not exercise ConfigMap version conflict")
 	}
-	admission := bridgeMust(controlplane.NewPaseoAdmission(env, store, operator, "example.test", "agents"))
+	admission := bridgeMust(controlplane.NewPaseoAdmission(ctx, env, store, operator, "example.test", "agents"))
 	passwordA := bridgeMust(operator.ReadPaseoPassword(ctx, workerA))
 	passwordB := bridgeMust(operator.ReadPaseoPassword(ctx, workerB))
 	hostA, hostB := workerA+".example.test", workerB+".example.test"
@@ -460,9 +460,14 @@ func TestBridgeWorkerReleaseWakeAndTargetIsolation(t *testing.T) {
 	}
 	assertTarget(workerA, "pod-a")
 	assertTarget(workerB, "")
+	releasedB := bridgeMust(admission.WorkerStates(ctx))
+	if state := releasedB.Workers[workerB]; state.State != "released" || state.Revision <= leaseB.Revision ||
+		releasedB.Version.Epoch != leaseB.Version.Epoch || releasedB.Version.Sequence <= leaseB.Version.Sequence {
+		t.Fatalf("release did not fence admission %v: %v", leaseB.Version, releasedB)
+	}
 	_, err = admission.Admit(ctx, hostB, passwordB)
 	requireRejected(err, controlplane.PaseoReleased)
-	if absent := bridgeMust(admission.PurgedWorkers(ctx, []string{workerA, workerB})); len(absent) != 0 {
+	if absent := bridgeMust(admission.PurgedWorkers(ctx, []string{workerA, workerB})).WorkerIDs; len(absent) != 0 {
 		t.Fatalf("released Worker counted as purged: %v", absent)
 	}
 	if _, err := secrets.Get(ctx, old.Name, metav1.GetOptions{}); !apierrors.IsNotFound(err) {
@@ -545,6 +550,10 @@ func TestBridgeWorkerReleaseWakeAndTargetIsolation(t *testing.T) {
 		!slices.Equal(wokenB.WorkerProviders, []string{"codex"}) {
 		t.Fatal("Wake changed logical identity or selected the old Pod")
 	}
+	if wokenB.Version.Epoch != releasedB.Version.Epoch || wokenB.Version.Sequence <= releasedB.Version.Sequence ||
+		wokenB.Revision <= releasedB.Workers[workerB].Revision {
+		t.Fatalf("wake did not advance the released generation: admission=%+v release=%+v", wokenB, releasedB)
+	}
 	passwordSecret := bridgeMust(secrets.Get(ctx, passwordSecretName(workerB), metav1.GetOptions{}))
 	passwordSecret.UID = types.UID(workerB + "-rotated")
 	passwordSecret.Data["password"] = []byte(passwordA)
@@ -572,7 +581,7 @@ func TestBridgeWorkerReleaseWakeAndTargetIsolation(t *testing.T) {
 		t.Fatal("purged Worker retained a target publication")
 	}
 	assertTarget(workerA, "pod-a")
-	if absent := bridgeMust(admission.PurgedWorkers(ctx, []string{workerA, workerB})); !slices.Equal(absent, []string{workerB}) {
+	if absent := bridgeMust(admission.PurgedWorkers(ctx, []string{workerA, workerB})).WorkerIDs; !slices.Equal(absent, []string{workerB}) {
 		t.Fatalf("permanent deletion changed the wrong Workers: %v", absent)
 	}
 	db := bridgeMust(sql.Open("sqlite", dbPath))

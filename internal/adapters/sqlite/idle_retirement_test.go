@@ -44,7 +44,7 @@ func idleLegacyDB(t *testing.T) (string, *sql.DB) {
 // Legacy fixtures predate accepted snapshots and owners. Read the shared
 // columns explicitly while preserving the complete pre-upgrade worker record.
 func legacyContainers(ctx context.Context, db *sql.DB) ([]environment.Container, error) {
-	rows, err := db.QueryContext(ctx, `SELECT id,name,framework,status,failure_reason,resources_json,catalog_profile_id,config_json,desired_revision,k8s_refs_json,idempotency_key,create_request_hash,created_at,updated_at,NULL,0,'' FROM containers ORDER BY id`)
+	rows, err := db.QueryContext(ctx, `SELECT id,name,framework,status,failure_reason,resources_json,catalog_profile_id,config_json,desired_revision,k8s_refs_json,idempotency_key,create_request_hash,created_at,updated_at,NULL,0,'',1 FROM containers ORDER BY id`)
 	if err != nil {
 		return nil, err
 	}

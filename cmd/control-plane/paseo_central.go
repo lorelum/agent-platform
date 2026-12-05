@@ -72,7 +72,9 @@ func startPaseoAdmission(cfg *config.Config, store *sqlite.Store, k8sClient *k8s
 	if err != nil {
 		return nil, err
 	}
-	admission, err := controlplane.NewPaseoAdmission(lifecycle, store, k8sClient, cfg.PaseoDomainSuffix, cfg.K8sNamespace)
+	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+	defer cancel()
+	admission, err := controlplane.NewPaseoAdmission(ctx, lifecycle, store, k8sClient, cfg.PaseoDomainSuffix, cfg.K8sNamespace)
 	if err != nil {
 		return nil, err
 	}

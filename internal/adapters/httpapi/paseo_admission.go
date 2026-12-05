@@ -38,7 +38,7 @@ func NewPaseoAdmissionHandler(admission *controlplane.PaseoAdmission) http.Handl
 			writePaseoAdmissionError(w, errPaseoRequest)
 			return
 		}
-		if request.Mode != "online" {
+		if request.Mode != "online-v2" {
 			writePaseoAdmissionError(w, &controlplane.PaseoAdmissionError{Code: "incompatible_admission_protocol"})
 			return
 		}
@@ -82,9 +82,7 @@ func NewPaseoAdmissionHandler(admission *controlplane.PaseoAdmission) http.Handl
 			return
 		}
 		w.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(w).Encode(struct {
-			WorkerIDs []string `json:"workerIds"`
-		}{purged})
+		_ = json.NewEncoder(w).Encode(purged)
 	})
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")

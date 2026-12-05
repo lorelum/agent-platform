@@ -60,8 +60,9 @@ func (c *Service) Available() bool                    { return c.operator != nil
 func (c *Service) StartProvision(container Container) { go c.provision(container) }
 
 type PaseoWorkerState struct {
-	State  string `json:"state"`
-	PodUID string `json:"podUid,omitempty"`
+	State    string `json:"state"`
+	PodUID   string `json:"podUid,omitempty"`
+	Revision uint64 `json:"revision"`
 }
 
 type paseoRuntimeState interface {
@@ -106,12 +107,13 @@ func (c *Service) PaseoWorkerStates(ctx context.Context) (map[string]PaseoWorker
 		case worker.Status == StatusRunning && runtime != nil:
 			uid, connected := runtime.PaseoPodState(worker.ID)
 			if uid != "" {
-				state = PaseoWorkerState{State: "unreachable", PodUID: uid}
+				state.State, state.PodUID = "unreachable", uid
 				if connected {
 					state.State = "connected"
 				}
 			}
 		}
+		state.Revision = worker.PaseoRevision
 		states[worker.ID] = state
 	}
 	return states, nil

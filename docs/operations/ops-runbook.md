@@ -258,7 +258,7 @@ PY
 
 Release 撤下目标并停止旧 Pod。只有 AP Wake 恢复算力，之后重新核验并发布新 Pod UID。AP 的运行版本状态等到当前 Pod 的目标发布成功才显示完成。每次新连接需要 CP 准入。密码、账号或归属变更可能要到客户端重连时才对已有连接生效。
 
-将 CP 和 Central 作为一对升级或回切，并为新连接预留维护窗口。旧 Central 发出缺少 `mode` 的请求，新 CP 返回 `400 incompatible_admission_protocol`。新 Central 发送 `mode: online`，旧 CP 因未知字段返回 `400 invalid_request`。旧 Central 中已签发的授权遵循原客户端到期逻辑，调用已移除的续期路径返回 `404`。保留旧 CP 所需的 `lease.key` 至回滚窗口结束。升级后用原 Host 和密码新连，确认返回正确的 `serverId` 和当前 Pod，再验证交互可以持续超过 60 秒。
+将 CP 和 Central 作为一对升级或回切，并为新连接预留维护窗口。使用带版本的状态快照、准入和 Purge 响应。新 Central 请求 `mode: online-v2`；不带 `mode` 或仍请求 `online` 的 Central 不能通过新 CP 准入。旧 CP 也不支持 `online-v2`，不能用混部代替配对升级。旧 Central 中已签发的授权遵循原客户端到期逻辑，调用已移除的续期路径返回 `404`。保留旧 CP 所需的 `lease.key` 至回滚窗口结束。升级后用原 Host 和密码新连，确认返回正确的 `serverId` 和当前 Pod，再验证交互可以持续超过 60 秒。
 
 Central 与接入的 Worker 镜像同时切换到 `ap-worker-bridge.v2`。WebSocket 路径仍为 `/v1/process`。v2 Worker 拒绝只有 v1 的连接，v2 Central 在未协商到 v2 时不会发起启动。切换或回切前停止旧写进程，保持原数据卷、Host、`serverId` 和 Agent ID。验收时检查断线后的接收回执、同 Pod 写入权预约与新 Pod 接管。
 
