@@ -849,8 +849,10 @@ textarea:disabled {
 .assembly-notices {
   margin-bottom: 16px;
 }
-.assembly-notice-error > .btn {
-  margin-left: auto;
+.assembly-notices .assembly-notice-close {
+  margin-inline-start: auto;
+  align-self: flex-start;
+  flex-shrink: 0;
 }
 .assembly-notice-error a {
   color: inherit;

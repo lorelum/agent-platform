@@ -30,6 +30,9 @@ export function useAssemblyFeedback() {
 
 export function AssemblyFeedback({ scope, pageClient, children }: { scope: Scope; pageClient: QueryClient; children: ReactNode }) {
   const [entries, setEntries] = useState<Entry[]>([]);
+  const dismiss = useCallback((operationId: string) => {
+    setEntries((items) => items.filter((entry) => entry.operationId !== operationId));
+  }, []);
   const finish = useCallback((ticket: Tracked, outcome: Outcome) => {
     setEntries((items) => items.map((item) => item === ticket ? { ...item, outcome } : item));
     if (scope !== ticket.scope) return;
@@ -82,12 +85,26 @@ export function AssemblyFeedback({ scope, pageClient, children }: { scope: Scope
           {outcome.status === 'unknown' ? <button type="button" className="btn btn-ghost btn-small" onClick={() => {
             setEntries((items) => items.map((entry) => entry.operationId === operationId ? { ...entry, outcome: undefined, startedAt: Date.now() } : entry));
           }}>回读操作状态</button> : null}
-          <button type="button" className="btn btn-ghost btn-small" aria-label={`关闭通知：${title}`} onClick={() => setEntries((items) => items.filter((entry) => entry.operationId !== operationId))}>关闭</button>
+          <NoticeClose operationId={operationId} title={title} autoDismiss={success} dismiss={dismiss} />
         </div>;
       })}
     </div> : null}
     {children}
   </Feedback>;
+}
+
+function NoticeClose({ operationId, title, autoDismiss, dismiss }: {
+  operationId: string; title: string; autoDismiss: boolean; dismiss: (id: string) => void;
+}) {
+  useEffect(() => {
+    if (!autoDismiss) return;
+    const timer = window.setTimeout(() => dismiss(operationId), 3000);
+    return () => window.clearTimeout(timer);
+  }, [autoDismiss, dismiss, operationId]);
+  return <button type="button" className="btn btn-ghost btn-icon-only assembly-notice-close"
+    aria-label={`关闭通知：${title}`} onClick={() => dismiss(operationId)}>
+    <Icon name="x" size={14} />
+  </button>;
 }
 
 function Watch({ ticket, onFinish }: { ticket: Tracked; onFinish: (ticket: Tracked, outcome: Outcome) => void }) {
