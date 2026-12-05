@@ -8,7 +8,7 @@ name: CI (ready for review)
 on:
   pull_request:
     types: [ready_for_review]
-    branches: [main, develop]
+    branches: [main]
 
 # caller 侧必须用独立组名：与 ci.yml 的 ci-<ref> 同组会让 workflow_call 调用瞬间
 # 失败（run failure、零 job、无日志，实测）。"Ready 取消遗留 run"的语义由 called

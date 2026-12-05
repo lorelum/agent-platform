@@ -30,7 +30,7 @@
 
 ## 发布与环境更新
 
-发布提交在 `develop` 或 `main` 上通过 CI，产出不可变的 `sha-<short>` 镜像。使用新的 baseline tag 触发 release-retag。CP 和网关通过 infra-gitops bump PR 与 Flux rollout。`develop` 的发布不更新 `:main` 别名。
+发布提交先合入 `main` 并等待 push CI 产出不可变的 `sha-<short>` 镜像，再为该提交打新的 baseline tag 触发 release-retag。CP 和网关通过 infra-gitops bump PR 与 Flux rollout。
 
 `resident-worker:baseline-vX.Y` 交付 Worker Bridge 和运维 runtime。Paseo 由 Central 提供。使用同一发布 run 的完整候选 artifact。
 

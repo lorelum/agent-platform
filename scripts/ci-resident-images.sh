@@ -1,19 +1,18 @@
 #!/usr/bin/env bash
-# PR composition: rebuild changed inputs; reuse only the verified target SHA by digest.
+# PR composition: rebuild changed inputs; reuse only the verified main base SHA by digest.
 set -euo pipefail
 
-base_ref=$1
-base_sha=$2
-image_repository=$3
+base_sha=$1
+image_repository=$2
 parts=(base codex omp)
 images=(resident-worker codex-assets omp-assets)
 changed=("$RESIDENT_CHANGED" "$CODEX_CHANGED" "$OMP_CHANGED")
 verified=false
 
 if [[ "${changed[*]}" != 'true true true' ]]; then
-  if [[ "$base_ref" == main || "$base_ref" == develop ]] && [[ "$base_sha" =~ ^[0-9a-f]{40}$ ]] &&
+  if [[ "$base_sha" =~ ^[0-9a-f]{40}$ ]] &&
     published_sha=$(timeout 30s gh api \
-      "repos/${GITHUB_REPOSITORY}/actions/workflows/ci.yml/runs?branch=${base_ref}&event=push&head_sha=${base_sha}&status=success&per_page=1" \
+      "repos/${GITHUB_REPOSITORY}/actions/workflows/ci.yml/runs?branch=main&event=push&head_sha=${base_sha}&status=success&per_page=1" \
       --jq '.workflow_runs[0].head_sha // empty') && [[ "$published_sha" == "$base_sha" ]]; then
     verified=true
   else
