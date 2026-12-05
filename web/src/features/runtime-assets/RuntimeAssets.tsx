@@ -1,6 +1,5 @@
 import { useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { Info } from '@phosphor-icons/react';
 import type { Schemas } from '../../api/client';
 import { ApiError, authedFetch, expectNoContent, readJson } from '../../api/client';
 import { getResidentCandidate, registerResidentCandidate } from './api';
@@ -128,7 +127,6 @@ export default function RuntimeAssets() {
         ) : !candidate.error ? (
           <EmptyState icon="layers">
             <strong>尚未登记运行组合</strong>
-            <p>登记已发布版本，供后续常驻环境创建使用。</p>
             <button className="btn btn-primary" onClick={() => setEditingCandidate(true)}>
               <Icon name="plus" /> 登记候选
             </button>
@@ -189,7 +187,6 @@ export default function RuntimeAssets() {
         ) : !images.error ? (
           <EmptyState icon="layers">
             <strong>尚未登记镜像</strong>
-            <p>添加临时执行可用的镜像，在任务中按需使用。</p>
             <button className="btn btn-primary" onClick={() => setEditingImage('new')}>
               <Icon name="plus" /> 登记镜像
             </button>
@@ -198,7 +195,6 @@ export default function RuntimeAssets() {
         {legacyImages.length ? (
           <details className="legacy-images">
             <summary>历史镜像登记 · {legacyImages.length}</summary>
-            <p className="muted">这些记录无当前消费者，仅供历史查询，不支持编辑。常驻环境使用上方完整运行组合；未删除历史数据。</p>
             {legacyImages.map((image) => (
               <div className="row" key={image.framework}>
                 <strong>{image.framework}</strong>
@@ -317,7 +313,7 @@ function CandidateEditor({
             发布候选 JSON
             <textarea className="mono" required rows={16} spellCheck={false} value={manifest} onChange={(event) => setManifest(event.target.value)} />
           </label>
-          <div className="banner banner-hint" role="status"><Info size={16} aria-hidden="true" /><span>可粘贴新版本的 CI 候选文件，或按该文件修改。登记不更新现有环境。</span></div>
+          <small className="muted">现有 Worker 需单独更新。</small>
         <ErrorBanner error={error} />
         <div className="dialog-actions">
           <button
