@@ -117,9 +117,10 @@ func (s *Server) handleContainerInstructions(w http.ResponseWriter, r *http.Requ
 			writeMappedAPIError(w, err)
 			return
 		}
-		result := map[string]any{"confirmation": p.Confirmation, "agent": p.Agent, "clear": p.Clear, "reload": p.Reload}
-		if p.Clear {
-			result["path"], result["warning"] = p.Path, p.Warning
+		result := map[string]any{"confirmation": p.Confirmation, "agent": p.Agent, "clear": p.Clear, "reload": p.Reload, "path": p.Path, "warning": p.Warning}
+		if p.Snapshot != nil {
+			result["configId"] = p.ConfigID
+			result["snapshot"] = map[string]string{"name": p.Snapshot.Name, "content": p.Snapshot.Content}
 		}
 		writeJSON(w, 200, result)
 		return

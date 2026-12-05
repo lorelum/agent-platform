@@ -11,6 +11,7 @@ import (
 type CreateEnvironmentInput struct {
 	Container            environment.Container
 	ResidentAgents       []string
+	CentralEnabled       bool
 	OMPConfig            *agentconfig.AppliedOMPInput
 	InitialSkills        *skills.SkillInitialization
 	InitialInstructions  []instructions.ContainerInstruction

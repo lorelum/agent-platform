@@ -1,4 +1,4 @@
-# ADR 0002: worker 内 Paseo 与运维 runtime 拓扑
+# ADR 0002 — Central Paseo 与 Worker 运维拓扑
 
 - **状态**：Accepted
 
@@ -10,7 +10,7 @@
 
 ## 设计
 
-常驻环境在同一主容器运行 supervisord、Paseo 官方 server supervisor 和公共 TS 运维 runtime。Codex/OMP 由 Paseo 原生 provider 管理，不另设平台专用 Codex WebSocket 实例、4500 端口或 WS observer。
+Central Paseo 负责原版客户端协议、按 Worker 隔离的会话状态及原生 provider。常驻 Worker 在同一主容器运行 supervisord、受限进程桥和公共 TS 运维 runtime。Central 经当前 Pod UID 绑定的 mTLS 目标运行 Worker 内 Codex/OMP。
 
 原生数据留在 worker 持久卷，平台不复制为 CP 会话数据。Paseo 稳定身份以独立 Secret 保存，见 [ADR 0026](./0026-paseo-identity-secret.md)。程序交付与固定组合见 [ADR 0029](./0029-multi-agent-resident-environment.md)。
 
@@ -22,7 +22,7 @@
 
 ## 理由与故障边界
 
-交互与运维共用实际原生路径，避免另一个 app-server 的状态和健康误作用户路径证据。supervisord 管进程，Paseo 管原生子树；CP 不以进程重启承诺活动 turn 或终端续接。
+交互与运维共用同一套原生程序和工作区。运维 runtime 通过该 Worker 的原 Paseo Host 进行定向会话操作。Worker 进程桥负责回收失联的原生进程。会话恢复依据原生历史和已确认回执。
 
 配置应用失败或未知保留 Pod；不得因 IPC 失败自动重建。模型目录刷新与定向 reload 见 [ADR 0030](./0030-targeted-codex-catalog-reload.md)，OMP 快照见 [ADR 0031](./0031-omp-native-config-snapshots.md)。实际启动与停止参数以 `workers/resident/` 的脚本、supervisor 配置为准。
 

@@ -71,6 +71,9 @@ try {
   scopes[provider] = { normal: normal.id, blank: blank.id, excluded: [child.id, archived.id, background.id], model: normal.model, cwd: normal.cwd };
  }
  await writeFile('/tmp/instructions-native-sessions.json', JSON.stringify(scopes)); await phase('reload');
+ // This standalone fixture uses Paseo 0.17.4. Exercise the explicit user
+ // refresh separately from AP's protected refresh request.
+ for (const { normal } of Object.values(scopes)) await client.refreshAgent(normal);
  for (const provider of ['codex', 'omp']) {
   const scope = scopes[provider]; const agent = (await client.fetchAgent({ agentId: scope.normal })).agent; assert.equal(agent.model, scope.model);
   const body = await probe(agent, provider, `instructions336-${provider}-reload`); assert.ok(body.includes('instructions336-history'), `${provider} history lost`);

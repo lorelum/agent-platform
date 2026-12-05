@@ -17,6 +17,8 @@ SQLite 执行存储测试和 Kubernetes 执行集成测试各自复用已迁移�
 
 main 可按 digest 复用直接前驱的不变镜像，但每次发布仍对实际发布的常驻组合执行完整冒烟；成功 CI 记录不能证明可变标签当前指向的 digest 已验收。tag 发布仍完整验收。
 
+常驻 PR 分开判定镜像重建与组合冒烟：只改离线夹具或冒烟脚本仍跑完整组合与身份验收，不将其视为发布镜像内容变化。未变镜像只从 PR 在 `main` 上的完整 base SHA 所对应的成功 push CI 获取 `sha-*` 标签，按 digest 拉取。查不到成功记录或某镜像的 digest 则从当前 checkout 构建。已解析 digest 拉取失败直接报错。
+
 漏洞跟踪保留 Dependabot，不再运行额外的源码或镜像漏洞扫描工作流。
 
 Dependabot 告警不等于线上版本清单，也不覆盖镜像系统包漏洞或替代代码审计。生产 CP/网关由 infra-gitops 指定版本，worker 候选和实例可能仍固定旧版本；维护者需另行核对实际部署 digest。合并依赖更新后还须按发布流程重建、发布和部署镜像，才能修复线上环境。
@@ -177,6 +179,95 @@ running 按固定新目标替换；只有受理时仍为 released 才仅更新�
 
 仅升级 Control Plane 不会为补 `POD_UID` 自动重建存量 Worker。若目标镜像已 Ready 但旧 Pod 未注入此字段，修复上线后通过平台对该 Worker 执行一次显式重启，随后回读运行版本；不要手改 Deployment。
 
+### Central Paseo 准入和 Worker 证书
+
+用正常创建入口创建 `resident-worker`。CP 从实例 ID 派生原域名，并按原方式生成独立密码 Secret `<containerID>-paseo-password`。稳定 `server-id` 写到原有 `<containerID>-paseo-identity` 的独立键。已存在的 Worker 在集群迁移时写入旧 Paseo home 的 `server-id`，保留原身份内容、密码 Secret 和原卷。CP 从现有实例记录和 Secret 读取准入事实。
+
+#### 已有 immutable 身份：同名替换，不生成新身份
+
+仅适用于旧 AP 创建的、只有 `daemon-keypair.json` 的 immutable Secret。先冻结实例的管理写入与 GitOps 自动复原，停止 CP 和 Central；保存同一静止点的 CP 数据库、Central Host 数据、Worker 原生卷及可恢复的 Secret 备份。记录原 Host、客户端实见的 serverId、Agent ID、PVC UID 和可识别的历史消息。密码 Secret 不参与替换。
+
+在停止旧 Worker 前，从其真实 Paseo home **只读**取出公开 ID（已停机则用只读挂载原 PVC 的维护 Pod）。以 Bash 执行，显式指定 `CTX`、`NS`、`ID`、`OLD_POD` 和客户端记录的 `EXPECTED_SERVER_ID`：
+
+```bash
+set -euo pipefail
+set +x
+SID=$(kubectl --context "$CTX" -n "$NS" exec "$OLD_POD" -- cat /root/.paseo/server-id)
+[[ $SID =~ ^srv_[A-Za-z0-9_-]{12}$ && $SID == "$EXPECTED_SERVER_ID" ]]
+export CTX NS ID SID
+```
+
+不匹配、找不到文件、客户端身份不明均停止。停止旧 Worker 并确认旧 Pod 已退出、无人能再创建或修改这个 Secret 后，运行下段；不要使用 `kubectl apply`、`replace --force`，不要将 Secret 导出到普通文件。备份是同 namespace 的临时 immutable Secret，名字已占用则中止，不能覆盖。
+
+```bash
+python3 - <<'PY'
+import base64, json, os, re, subprocess
+ctx, ns, wid, sid = (os.environ[k] for k in ('CTX','NS','ID','SID'))
+if not re.fullmatch(r'srv_[A-Za-z0-9_-]{12}', sid): raise SystemExit('invalid original server ID')
+name = wid + '-paseo-identity'
+backup = name + '-pre-central'
+cli = ['kubectl','--context',ctx,'-n',ns]
+def command(args, obj=None):
+    result = subprocess.run(cli+args, input=json.dumps(obj).encode() if obj else None,
+                            stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    if result.returncode: raise SystemExit('kubectl failed: '+args[0]+'; keep all writers stopped')
+    return result.stdout
+def get(n): return json.loads(command(['get','secret',n,'-o','json']))
+def create(obj): command(['create','-f','-','-o','name'], obj)
+old = get(name); meta = old['metadata']; labels = meta.get('labels', {})
+if (old.get('immutable') is not True or old.get('type') != 'Opaque' or
+    set(old['data']) != {'daemon-keypair.json'} or not old['data']['daemon-keypair.json'] or
+    labels.get('app.kubernetes.io/managed-by') != 'agent-platform' or
+    labels.get('agentplatform.io/container-id') != wid or meta.get('ownerReferences') or meta.get('finalizers')):
+    raise SystemExit('not the expected standalone identity; no write')
+original = {k: old[k] for k in ('apiVersion','kind','type','immutable','data')}
+original['metadata'] = {k: meta[k] for k in ('name','namespace','labels','annotations') if k in meta}
+encoded = base64.b64encode(json.dumps(original).encode()).decode()
+create({'apiVersion':'v1','kind':'Secret','type':'Opaque','immutable':True,
+        'metadata':{'name':backup,'namespace':ns},'data':{'original':encoded}})
+if get(backup)['data']['original'] != encoded or get(name)['metadata']['resourceVersion'] != meta['resourceVersion']:
+    raise SystemExit('backup or source changed; no deletion')
+updated = dict(original, data=dict(original['data'], **{'server-id':base64.b64encode(sid.encode()).decode()}))
+command(['delete','secret',name,'--wait=true'])
+create(updated)
+check = get(name)
+if check.get('immutable') is not True or check['data'] != updated['data'] or check['metadata']['labels'] != labels:
+    raise SystemExit('replacement not confirmed; keep writers stopped')
+print('original keypair and server ID verified; no password or PVC changes')
+PY
+```
+
+若删除后创建失败，保持所有写者停止。确认原名确实 NotFound 后，从备份恢复原对象：`kubectl --context "$CTX" -n "$NS" get secret "$ID-paseo-identity-pre-central" -o jsonpath='{.data.original}' | base64 -d | kubectl --context "$CTX" -n "$NS" create -f - -o name`。已有未知同名对象时停止，不覆盖。恢复原对象后可回原配套版本。正常回切无需删除新增的公开键：旧 CP 校验和挂载的是原 keypair。备份 Secret 在已确认迁移及回滚备份可恢复后显式销毁，不留作普通凭据副本。
+
+放行需要原客户端连接原 Host、回读同一 serverId/旧 Agent 和历史，在新形态新增一次可识别的会话写入，然后停新写者、以匹配的旧版本在隔离恢复副本验证新旧历史均可读。只保留 keypair 不会搬运 Central 的 Host 记录；不能恢复新增历史时不要把切回旧镜像称为无损回滚。
+
+原通配入口将原 Host 转给 Central。Central 使用私有 mTLS 调用 [CP 准入接口](../../contracts/http/paseo-admission.yaml)。CP 验证密码和归属，再核对已发布目标、实际 Ready Pod 和 WorkerOps UID。正常 AP 更新使用现有 `resident-worker` 发布组合。旧实例进入新形态的数据和运行资源交接在集群维护窗口执行。
+
+| Secret | 使用方与材料 |
+| --- | --- |
+| `paseo-cp-admission` | CP 私有监听 `8091`。`tls.crt`/`tls.key` 对应该 Service DNS，`ca.crt` 信任 Central 准入客户端 |
+| `paseo-central-admission` | Central 准入客户端。`tls.crt`/`tls.key` 使用 `clientAuth` 和唯一 URI `spiffe://agent-platform/paseo-admission/central`，`ca.crt` 验证 CP |
+| `paseo-worker-ca` | CP 持有独立 Worker 签发根 `tls.crt` 和签发私钥 `tls.key` |
+| `paseo-worker-probe` | CP 持有独立 mTLS 探测叶子 `tls.crt`、私钥 `tls.key` 和 Worker 信任的客户端根 `ca.crt` |
+| `paseo-central-bridge` | Central 在 `/etc/paseo-central/bridge` 使用 `worker-ca.pem`、`client.pem` 和 `client.key` |
+| `<containerID>-bridge-tls` | CP 按 Pod UID 签发并由 kubelet 投射 `worker.pem`、`worker.key` 和 `client-ca.pem` |
+
+声明 Worker 终端或 Skills 能力的固定组合要求启用 `CONTROL_PLANE_PASEO_EXPOSURE_ENABLED`。关闭时不能创建、唤醒或更新到该组合。
+
+两张 Worker mTLS 客户端叶子都使用 `clientAuth` 和唯一 URI `spiffe://agent-platform/worker-bridge/central`，分别持有私钥。Worker 在私网监听 `4601`，WorkerOps 仍使用 `4600`。CP 通过 Service 探测并重验当前 Pod 后发布目标。CP 读回这个目标并核对 UID 后通过准入 API 发给 Central。
+
+Release 撤下目标并停止旧 Pod。只有 AP Wake 恢复算力，之后重新核验并发布新 Pod UID。AP 的运行版本状态等到当前 Pod 的目标发布成功才显示完成。每次新连接需要 CP 准入。密码、账号或归属变更可能要到客户端重连时才对已有连接生效。
+
+将 CP 和 Central 作为一对升级或回切，并为新连接预留维护窗口。使用带版本的状态快照、准入和 Purge 响应。新 Central 请求 `mode: online-v2`；不带 `mode` 或仍请求 `online` 的 Central 不能通过新 CP 准入。旧 CP 也不支持 `online-v2`，不能用混部代替配对升级。旧 Central 中已签发的授权遵循原客户端到期逻辑，调用已移除的续期路径返回 `404`。保留旧 CP 所需的 `lease.key` 至回滚窗口结束。升级后用原 Host 和密码新连，确认返回正确的 `serverId` 和当前 Pod，再验证交互可以持续超过 60 秒。
+
+Central 与接入的 Worker 镜像同时切换到 `ap-worker-bridge.v2`。WebSocket 路径仍为 `/v1/process`。v2 Worker 拒绝只有 v1 的连接，v2 Central 在未协商到 v2 时不会发起启动。切换或回切前停止旧写进程，保持原数据卷、Host、`serverId` 和 Agent ID。验收时检查断线后的接收回执、同 Pod 写入权预约与新 Pod 接管。
+
+在支持 `native-argv-v1` 的 Worker 上，Paseo 终端以 Worker 原生用户从已登记工作区启动，使用真实 HOME、文件系统和网络。给予该 Host 的终端写入权限等同允许以 Worker 用户运行命令。先更新 Central 再更新 Worker；旧 Central 无法启动新版 Worker 终端。旧 pin 仍使用原来的终端行为。启用 Codex 活动才会在 Worker 原生 Codex 配置中安装对应 Hooks，仍须通过 Codex 自身的信任确认。回切前可在当前版本关闭 Hooks，确认已移除。
+
+Worker 叶子最长有效七天。剩余不足一天时，现有对拍撤下目标并通过 `Recreate` 更换 Pod 和私钥。签发根到期前更新信任材料并重启 CP，再替换受影响的 Worker。协调 Central 的 Worker CA、Worker 的客户端 CA 和客户端叶子的轮换。旧 Pod 的在途执行可能结束，无法确认结果时由 Central 保留 `unknown`。
+
+内存收益必须按完整服务边界验收：固定镜像 digest、Worker 数量、provider 组合、输入和并发，分别在旧 standalone 与新组合测冷启动空闲、同一批会话活跃及结束后的同一稳定窗口。新组合总量计入全部 Worker **及 Central**，旧组合计入各 Worker 内的 daemon；用同一指标和采样方式比较，PSS 与 cgroup 工作集不可混算。没有这组数据不宣称节省比例。
+
 更新键、原 revision 与 target 定位不可变已受理目标，包括历史维护/OMP 更新记录；历史选择字段留在数据库中但不再是新请求输入。重放只返回原目标，不重新解析模板或写实例 Secret。无 target 的旧调用不再受理，已发布迁移不改写。
 
 Agent 集合在创建时确定，更新不能安装/卸载 OMP 或改变 Codex/OMP 选集。已有 OMP 的更新保持确切快照并核验实例 Secret；内容变更使用独立 OMP 应用入口。需要不同 Agent 集合时新建环境，不将新环境或新空卷称为原数据恢复。
@@ -193,7 +284,7 @@ Agent 集合在创建时确定，更新不能安装/卸载 OMP 或改变 Codex/O
 
 固定 OMP 18.12.6 不接受存在但为空的 provider `apiKey`：清空后省略该字段，并移除对应 Secret 值；空 header、未知字段和注释仍保留。模板数据库写入与返回内容读回在同一 SQLite 事务内完成，读回失败先回滚数据库，再恢复旧 Secret；不把已提交后读回失败误作未提交。
 
-保存模板不广播。在 OMP 条目点击「应用」，选择实例、核对绑定快照与应用状态后确认中断。受理固定配置版本，模型文件字节有变化时才写实例 Secret。只读投影的双文件到位后，刷新本 daemon 的 OMP provider/cwd 并逐项原生 reload 顶层会话。环境详情保留文件、目录与逐会话结果。不重启共享 Paseo/Pod，不自动换模或续跑。目录成功不等于推理成功。
+保存模板不广播。在 OMP 条目点击「应用」，选择实例、核对绑定快照与应用状态后确认中断。受理固定配置版本，模型文件字节有变化时才写实例 Secret。只读投影的双文件到位后，通过该 Worker 的 Host 请求 Central 刷新 OMP provider/cwd 并逐项原生 reload 顶层会话。环境详情保留文件、目录与逐会话结果。目录成功与模型推理分别验证。
 
 手动注入 Skill 模板、应用 Codex 模型目录或 OMP 配置时，HTTP 202 仅表示受理；控制台关闭提交弹窗，将本次操作移到页面顶部跟踪。站内切换页面不影响跟踪，可以继续其他操作；同一环境的这三类写入在已知后台操作结束前不可重复提交。失败、部分失败和结果未知显示为可关闭的红色通知，不自动重试。刷新或关闭控制台会清除通知，不会取消服务端操作。Codex/OMP 可回环境详情核对结果；Skill 清单只证明文件存在，reload 结果须查操作状态。
 
@@ -212,7 +303,7 @@ OMP 普通状态仅将数据库及其旁文件、会话、附件和指定普通�
 等待网页授权时，可通过验证码旁的复制按钮复制一次性验证码，再从认证链接打开 GitHub 新标签页完成授权。
 
 环境 Agents 页不再提供 GitHub 卡片或切换/断开入口；概览摘要显示关联配置、账号及凭据保存状态。OMP 无应用快照时保留应用状态，不再额外显示空快照说明。
-新建页的 OMP、Codex 模型目录及 GitHub 授权均在标题同行提供「管理配置」。概览中的原生入口显示并复制 `主机:443`，不包含 `tcp://` 前缀；地址文字与复制按钮垂直居中对齐。
+新建页的 OMP、Codex 模型目录及 GitHub 授权均在标题同行提供「管理配置」。概览与「连接信息」复制相同的 Paseo Desktop `主机:端口`，保留显式端口。按页面提示选择 SSL，HTTPS 默认端口为 443。
 
 **授权结果**
 
@@ -277,9 +368,9 @@ OMP 普通状态仅将数据库及其旁文件、会话、附件和指定普通�
 
 ### Skill 控制台入口
 
-控制台「环境装配 → Skill」分别管理模板和 skill 内容。模板列表为空时，从空态框内「新建模板」进入；skill 列表为空时，从框内「导入 skill」进入。有数据时对应操作保留在页头；搜索无匹配时可在空态框内清空搜索。
+控制台「环境装配 → Skill」分别管理模板和 skill 内容。skill 列表为空时，从框内「导入 skill」进入。有数据时导入操作保留在页头；搜索无匹配时可在空态框内清空搜索。
 
-模板条目点击「注入」，在同一弹窗选择运行环境并点击「注入并重载」；内部仍先获取确认摘要再受理，不再要求第二次确认。本批不同名 Skill 保留，同名整目录覆盖。状态接口只返回当前操作摘要，控制台仅将 ID 与本次受理一致的结果作为本次结果。首次装配及 API 的仅注入能力不变。
+从模板条目点击「注入」，选择运行环境和「仅写入」或「写入并刷新空闲会话」，再预览并确认本批可能替换的同名目录。更改方式需重新预览。不同名目录保留，同名目录整体替换。状态接口返回当前操作摘要，控制台按受理 ID 匹配，并分别展示 `items` 的目录交付、`reloadStatus` 的刷新汇总和原生采用状态。首次装配沿用创建时的预览。
 
 Agents 页的「已有 Skill」经 `/v1/containers/{id}/skills/inventory` 读取 worker 实际共享目录中含 `SKILL.md` 的直接子目录名称，包含手动安装和目录链接，不从平台责任记录推断；环境未运行或读取失败不冒充空列表。
 
@@ -289,11 +380,11 @@ Agents 页的「已有 Skill」经 `/v1/containers/{id}/skills/inventory` 读取
 
 创建高级设置可为每个已安装 agent 选择一份首次配置，未选择不注入。先确认 `/v1/instructions/{id}/preview` 的确定内容，再提交 `instructions: [{configId, confirmation}]`。创建事务校验配置未变化，固定完整内容和初始化身份；后续配置编辑/删除不改变已接受内容。
 
-已有运行环境在 Agents 页选择配置后点击「覆盖并重载」，或点击指定 agent 的「清除并重载」，经 `/v1/containers/{id}/instructions/preview` 确认目标、内容、环境 revision 和原生布局，再 POST 同路径的 `instructions` 接口受理。受理事务校验生成本次确认摘要时捕获的环境 revision，不以随后新读到的 revision 替代；内容或相关前提变化返回冲突、要求重新确认。覆盖完整替换本地修改，不合并。空文本创建空文件，不等于删除；清除只移除指定用户文件，不移除 override、项目指令、其他用户来源、skills 或历史上下文。
+已有运行环境在 Agents 页选择配置和应用方式，再点击「预览覆盖」或指定 Agent 的「预览清除」。`/v1/containers/{id}/instructions/preview` 确认目标、内容、环境 revision、原生布局及刷新选择。提交携带同一确认摘要，受理事务校验生成摘要时捕获的环境 revision。方式、内容或相关前提变化后须重新预览。覆盖会完整替换本地修改。空文本创建空文件，清除只移除指定的用户文件。override、项目指令、其他用户来源、Skills 和历史上下文均保留。
 
 Codex 原生目标 `/root/.codex/AGENTS.md` 留在既有 `codex-home` PVC，非空 `AGENTS.override.md` 优先，平台保留并提示遮蔽。OMP 目标 `/root/.omp/agent/AGENTS.md` 链接到 `omp-state` 的 `/var/lib/omp-state/instructions/AGENTS.md`，只持久化这个必要目录。OMP 非空 native 用户文件优先于其他用户来源；空文件、禁用 native/context-file、profile、项目设置等会改变发现行为。不静默删除或改写其他来源来制造采用；非默认用户目录/profile 的运维进程明确拒绝。锁版依据：[Codex 0.153.4 用户选择器](https://github.com/openai/codex/blob/rust-v0.153.4/codex-rs/codex-home/src/instructions/mod.rs)、[OMP 18.12.6 context files](https://github.com/can1357/oh-my-pi/blob/v18.12.6/docs/context-files.md)。项目指令仍按各自原生发现/优先级参与。
 
-API 支持仅应用和应用并定向 Reload；控制台对已有环境固定使用后者，不再提供可选勾选框。Codex 与 OMP 的用户指令在会话启动时发现，文件更新不能保证已有会话已刷新；新会话会按原生规则读取。Reload 仅对应 agent 的未归档顶层会话，复用公共 Paseo 的分页、排除 internal/background/子会话和逐项范围复查。不重启共享 Paseo/Pod，不自动续跑；零 turn 缺持久历史的 Reload 失败如实保留，不发送消息补造历史。公开操作摘要 `status=completed` 要求文件与请求的 Reload 均已确认；当前指令另返回固定的条目名和注入状态，部分失败不显示成功，已确认清除后省略，不返回正文或逐会话回执。条目名保留在既有状态 JSON 中，成功后仍丢弃正文快照；库中后来改名或删除不回写已注入名称。旧记录已丢弃名称时不猜测，后续显式注入才建立名称记录。内部持久化事实及初始化 receipt 保留，不据文件到位或 Reload ACK 宣称原生采用，也不保证消除旧上下文。
+「仅写入」只操作文件。新会话按 Codex 或 OMP 的原生规则读取。选择「写入并刷新空闲会话」时，Paseo 分页查找目标 Agent 的未归档顶层会话，排除 internal、background 和子会话，并逐项复查。忙碌或待审批任务可以继续处理。零 turn 缺持久历史的刷新失败如实保留。`file` 描述用户文件交付，`reloadStatus` 描述刷新汇总，`completed` 可对应零个匹配会话。原生是否采用仍需核实。文件交付已确认时显示固定条目名，确认清除后省略。库中改名或删除不回写条目名。状态接口只返回摘要和证据，预览才返回配置正文。
 
 首次装配与资源供给重试独立。派发前写入 dispatched，完成后在各自持久目录保存绑定初始化身份/摘要的 `.platform-instructions-initial.json`。CP 重启只核对回执补记；派发但未确认、缺回执或断线为 unknown，不自动重放。TS 注册级单写者跨 IPC 连接保护文件、回执及 Reload，旧 handler 真正结束前拒绝新修改，不排队。环境资源可用与装配状态分别显示。普通重启/恢复、Pod 替换及 release/wake 保留卷内文件和本地修改，不读取平台最新内容重铺。
 
@@ -310,13 +401,14 @@ Skills 与用户指令的正式提交共用实例资源操作锁，受理前最�
 
 等待中取消/超时不会受理或派发这次请求；受理后客户端断线不撤销已接受操作。commit 报错不归类为可安全重试的“未受理”：结果可能未确认，先刷新核验。传输错误、未确认结果和 `unknown` 同样不自动重放。通用 `resource conflict` 可能来自其他业务前提，不能对所有 409 统一重试。
 
+
 ### MCP 来源与显式应用（#351）
 
 控制台「MCP」维护唯一连接来源。stdio 使用 command、逐项 args、env 与可选 cwd（worker 路径）；HTTP 使用 URL 与 headers，只有 Streamable HTTP，不做旧 SSE 转换。所有 env/header 值均视为敏感值：只在来源 Secret `<source-id>-source` 和实例 Secret `<worker-id>-mcp` 持久化，普通 DB/API 只保存/返回掩码。更新时 `********` 保留已有键的值，移除键则删除；没有凭据导出接口。凭据应放 env/header，普通字段沿用已有可识别凭据拒绝政策。npx 随公共 Node 24 提供，uv/uvx 不预装；需要时用户自行在 worker 安装，依赖和缓存不新增跨 Pod 恢复保证。
 
 完整发布经组合冒烟后，在发布清单记录 `mcpVersion: "1"`；候选登记按版本读取并核验清单。该字段表示 Secret 投影、内存原生文件布局与 OMP literal 适配已验证，不是在线探测。新环境创建请求不接受 `mcp` 字段；在环境运行后显式应用。已有 MCP 快照及其 Secret 在恢复时照常使用，不重新读取来源。未声明兼容能力的旧 worker 需先显式更新整组运行组合；MCP 应用本身不升级镜像或重启 Pod。已接受 MCP 的环境不能降到不支持的组合。
 
-控制台 `/mcp` 在同一页面选择资源库或指定 worker；环境详情「插件」页复用相同 MCP 卡片，Agent 下拉框默认单 Agent，可显式选择「全部 Agent」同时操作已安装的 Codex/OMP。选择本次完整来源集合，按需开启 Reload；预览列出添加、更新、停用、保留和移除。先 POST `/v1/containers/{id}/mcp/preview`，再携带原 confirmation POST `/v1/containers/{id}/mcp`。受理重验来源版本、MCP revision、环境 revision/运行状态与原生布局，复用环境操作锁和有界 `BEGIN IMMEDIATE` 写资格。只替换所选 provider 的平台集合；空 sourceIds 清除该集合，停用来源不生成原生连接项。删除来源不修改已接受快照，后续显式空选择或选择剩余来源才移除。名字始终使用稳定来源 ID，其他 MCP、provider、worker 与原生非 MCP 设置保留。
+控制台 `/mcp` 可选择资源库或指定 Worker，环境详情复用同一张 MCP 卡片。目标默认单 Agent，可显式选择全部已安装的 Codex/OMP。选择本次完整来源集合及「仅写入」或「写入并刷新空闲会话」。预览列出添加、更新、停用、保留和移除，修改选择后重新预览。携带 `/v1/containers/{id}/mcp/preview` 返回的 confirmation 提交 `/v1/containers/{id}/mcp`，受理时重验来源版本、MCP revision、环境 revision、运行状态及原生布局。空来源集合清除所选 Agent 的平台 MCP。已接受快照、稳定来源 ID、其他 Agent 和非平台配置继续沿用原有规则。
 
 环境详情「资源」页的 MCP 卡片上方用浅灰卡片展示现有原生配置，点击查看详情；下方卡片用于选择本次要应用的配置来源。
 
@@ -330,7 +422,7 @@ GET `/v1/containers/{id}/mcp/native` 只读回读两个已安装 Agent，可用 
 
 锁定 OMP 19.1.1 的 native discovery 会展开 `${...}`，并把 env/header 普通值继续按环境名或 `!command` 解释、丢弃空值。资产构建中的 `agents/omp/resident/adapt-mcp.mjs` 只为平台 `mcp-` / `public-` 名字且 `platformLiteral=true` 的条目关闭此层展开，并传递 upstream 已有的 `envPolicy=literal` / `headerPolicy=origin-locked`。CLI 使用同包 Bun source entry，与 Paseo SDK 共用适配。源码形状改变时构建拒绝。升级 OMP 时必须重新核对这条原生安全边界。
 
-「只应用」不主动 Reload，但不阻止原生热发现。「应用并 Reload」确认中断后，只处理所选 provider 的未归档顶层会话，沿用 internal/background/子 Agent 排除和逐会话复查；不换模型、不重放 turn、不重启 daemon/Pod、不做空闲排队。零 turn 原生 Reload 失败保留为失败，不补造历史。操作结果区分 delivery、native 逐会话结果、connection、registration、adoption。当前锁定 Paseo API 无会话 MCP readiness，后三项明确为 unknown；原生启动/握手错误不能被解释为 connected，OMP Reload ACK 尤其不代表异步 MCP 完成。部分失败、超时、CP 重启或失联均保留 Pod 和未知事实，不自动重发操作。
+「仅写入」仍允许原生热发现。选择刷新时，只尝试所选 provider 的空闲未归档顶层会话，沿用 internal、background 和子 Agent 排除与逐会话复查。忙碌或待审批任务可以继续处理。零 turn 缺持久历史的刷新失败如实保留。结果分别展示 `delivery`、`native` 的刷新证据、`connection`、`registration` 和 `adoption`。会话数量只按实际返回的证据计算。锁定 Paseo API 将后三项报告为 `unknown`。遇到部分失败、超时、CP 重启或失联时，回读现有状态核实。系统不会自动重发操作。
 
 验证分层：`workers/resident/test/image-smoke.py` 包含真实文件/普通卷隔离回归，不代表 MCP 连接验收。完整验收还须用锁版 Agent + 真实 MCP fixture 检查 stdio argv/env/cwd、HTTP headers、工具发现与实际只读调用，覆盖 npx、用户安装的 uvx、缺程序/依赖失败，以及 env/header 中空值、环境名样式、`${...}`、`!command` 字面值不被执行/改变。分别留存文件解析、原生加载、真实调用证据；不可用 model catalog 刷新代替。再改变/删除来源，验证目标范围及替换 Pod、release/wake 仍采用旧接受内容，并检查 DB、PVC、普通 API 和日志没有敏感值。
 
@@ -459,6 +551,16 @@ worker 不再按空闲或旧策略自动释放，停算力需显式 release；re
 - **回退**：迁移 9 已删除策略值，Down 仅恢复全 NULL 列，不能直接用旧镜像配新 schema。停新 CP、恢复对应升级前 DB、核对升级后元数据差异，且在启动旧 CP 前明确禁用旧 idle 配置；否则备份中的旧策略会恢复自动回收。回填列方案须单独验证旧版本兼容性。
 - **部署后检查**：running worker 不因旧策略变 released/Scale 0；手动 release/现有唤醒、released 副本收敛、IPC 诊断与 catalog 正常。
 
+### Central 归档恢复与 WorkerOps 更新顺序
+
+先部署支持 `refresh_active_agent_request`、同时让旧 `refresh_agent_request` 只刷新未归档 Worker Agent 的 Central。随后更新 resident 镜像映射，核对运行中 Pod 实际使用的新镜像，以及 released Worker 下次 Wake 使用的映射。所有 WorkerOps 都发送受保护请求后，再部署支持原版 Desktop 通过 `refresh_agent_request` 恢复归档的 Central。
+
+回退到旧 WorkerOps 前，先恢复第一阶段 Central。旧 Central 返回 `protected-refresh-unavailable` 时，按操作结果分别检查文件交付和会话刷新。
+
+WorkerOps 优先发送 `refresh_scoped_active_agent_request`，由 Central 在会话刷新时匹配发现阶段的 provider、cwd 和 workspaceId。只有该请求收到匹配 requestId 的 `unknown_schema` 时，WorkerOps 才重新枚举目标、逐个回读会话与投影，再发送旧版受保护的 `refresh_active_agent_request`。超时、断连或无法确认的结果按 `unknown` 处理。没有 workspaceId 或作用域变化的目标跳过，`next-start` 仍由下次启动生效。
+
+排查配置延迟时，CP debug 日志分别记录 Kubernetes 投影请求、WorkerOps 调用、准入及 TLS 前后检查。WorkerOps stderr 分别记录投影等待、Central 连接（含 admission）、会话发现、目录模型确认、受保护刷新和旧版兼容回读的毫秒数。
+
 ### release（停算力；幂等）
 
 ```bash
@@ -526,8 +628,9 @@ DB PVC 丢失/重建后，存量 worker 的集群对象（Deployment/PVC/Service
 
 地址 `ctr-<hex12>.agent.internal.lorelum.com`（= 容器 ID = kubectl 对象名，三合一零转换；
 #193 内网化，经集群内网代理 → CoreDNS rewrite → 私有 Traefik websecureinternal）。
-在该环境详情页打开「连接信息」，按需获取 **该 worker 的独立密码**，用于手机配对；
-关闭弹窗即清除页面密码状态。不要使用旧共享密码。新建容器的 hostnames 自动派生，kube-dns 实时路由。
+在该环境详情页打开「连接信息」，复制地址和 **该 worker 的独立密码**，按页面提示选择 SSL。
+关闭弹窗即清除页面密码状态。新建容器的 hostnames 自动派生，kube-dns 实时路由。
+已释放的环境可从详情「唤醒」，等待生命周期更新。运行版本区域仅在独立观察返回对应原因时显示「等待 Bridge 确认目标 Pod」。
 
 ### 通道错误码速查（ADR 0007 决策 6）
 

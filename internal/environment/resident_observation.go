@@ -29,10 +29,11 @@ type ResidentObservation struct {
 	Pods            []ResidentPod `json:"pods"`
 	RuntimeMatches  bool          `json:"runtimeMatches"`
 	ReadyPods       int           `json:"readyPods"`
+	BridgeTargetUID string        `json:"-"`
 }
 
 type residentObserver interface {
-	ObserveResident(context.Context, string, ObjectRefs, *ResidentCombination) (ResidentObservation, error)
+	ObserveResident(context.Context, string, ObjectRefs, *ResidentCombination, *BridgeWorker) (ResidentObservation, error)
 }
 
 // ObserveResident reads resource facts without invoking readiness waits, token
@@ -52,7 +53,14 @@ func (c *Service) ObserveResident(ctx context.Context, id, runtimePodUID string,
 	}
 	bounded, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
-	observation, err := source.ObserveResident(bounded, id, ObjectRefs{Namespace: c.namespace(), ContainerID: id, Deployment: refs.Deployment}, refs.Combination)
+	var bridge *BridgeWorker
+	if refs.Combination != nil && container.Status != "released" && container.Status != "failed" {
+		bridge, err = c.resolveBridge(id, *refs.Combination)
+		if err != nil {
+			return ResidentObservation{}, err
+		}
+	}
+	observation, err := source.ObserveResident(bounded, id, refsFromStoredOrID(container, c.namespace()), refs.Combination, bridge)
 	if err != nil {
 		return observation, err
 	}
@@ -82,7 +90,11 @@ func (c *Service) ObserveResident(ctx context.Context, id, runtimePodUID string,
 		}
 	}
 	if observation.TemplateMatches && observation.RuntimeMatches {
-		observation.State, observation.Reason = "complete", ""
+		if bridge == nil || observation.BridgeTargetUID == runtimePodUID {
+			observation.State, observation.Reason = "complete", ""
+		} else if observation.State != "failed" {
+			observation.Reason = "bridge_target_pending"
+		}
 	}
 	if refs.Combination == nil {
 		observation.State, observation.Reason = "maintenance_required", "legacy_layout"

@@ -1,0 +1,164 @@
+openapi: 3.1.0
+info:
+  title: Central Paseo admission (private)
+  version: '3'
+security:
+  - centralTLS: []
+paths:
+  /internal/paseo/v1/remote-admit:
+    post:
+      description: Validate the original Worker Host and its password for an online connection. Never wakes a Worker.
+      parameters:
+        - in: header
+          name: AP-Paseo-Worker-Skills
+          schema: {type: string, enum: ['1']}
+          description: Opt in to the Worker Skills file operations capability.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [mode, host, password]
+              properties:
+                mode: {type: string, const: online-v2}
+                host: {type: string, minLength: 1, maxLength: 253}
+                password: {type: string, minLength: 1, maxLength: 1024}
+      responses:
+        '200': {$ref: '#/components/responses/OnlineAdmission'}
+        default: {$ref: '#/components/responses/Error'}
+  /internal/paseo/v1/worker-states:
+    get:
+      description: |
+        Stream complete Worker status snapshots on the existing Central mTLS listener.
+        Each newline-delimited JSON object has a version and a workers map keyed by Worker ID.
+        Worker entries carry a durable status revision and a state of unknown, released,
+        connected, or unreachable. Connected and unreachable include the last Pod UID from
+        authenticated WorkerOps hello. Losing WorkerOps alone does not revoke an admitted
+        execution Host. A JSON null is a keepalive. No snapshot is emitted if the
+        authoritative read fails. Central confirms a missing ID with purged-workers before
+        deleting its persisted state.
+      responses:
+        '200':
+          description: Initial and subsequent Worker status snapshots.
+          content:
+            application/x-ndjson:
+              schema: {type: string}
+        default: {$ref: '#/components/responses/Error'}
+  /internal/paseo/v1/purged-workers:
+    post:
+      description: Confirm queried Worker IDs no longer present in the authoritative CP store. Central uses this to reclaim the retired Host directory and held queue budget. Released and deleting Workers are retained.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [workerIds]
+              properties:
+                workerIds:
+                  type: array
+                  minItems: 1
+                  maxItems: 1024
+                  items: {type: string, pattern: '^ctr-[a-f0-9]{12}$'}
+      responses:
+        '200':
+          description: Permanently absent IDs from the request.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [version, workerIds]
+                properties:
+                  version: {$ref: '#/components/schemas/ObservationVersion'}
+                  workerIds:
+                    type: array
+                    maxItems: 1024
+                    items: {type: string, pattern: '^ctr-[a-f0-9]{12}$'}
+        default: {$ref: '#/components/responses/Error'}
+components:
+  schemas:
+    ObservationVersion:
+      description: Compare the durable CP startup epoch first, then the observation sequence within that epoch. The order covers admission, Worker snapshots and purge confirmations.
+      type: object
+      additionalProperties: false
+      required: [epoch, sequence]
+      properties:
+        epoch: {type: integer, minimum: 1}
+        sequence: {type: integer, minimum: 1}
+  securitySchemes:
+    centralTLS:
+      type: mutualTLS
+      description: TLS 1.3 and URI SAN spiffe://agent-platform/paseo-admission/central. Dedicated CP port 8091. Use CP's Service DNS for TLS validation.
+  responses:
+    OnlineAdmission:
+      description: An authorized Worker and the verified execution Pod. Use the original host for the client connection.
+      content:
+        application/json:
+          schema:
+            type: object
+            additionalProperties: false
+            required: [version, revision, workerId, serverId, target, workerProviders, permissions]
+            properties:
+              version: {$ref: '#/components/schemas/ObservationVersion'}
+              revision: {type: integer, minimum: 1, description: Durable Worker status revision.}
+              workerId: {type: string, pattern: '^ctr-[a-f0-9]{12}$'}
+              serverId: {type: string, pattern: '^srv_[A-Za-z0-9_-]{12}$'}
+              target:
+                type: object
+                required: [url, podUid, tlsServerName]
+                properties:
+                  url: {type: string, format: uri, description: WSS /v1/process on the verified Worker Service at port 4601.}
+                  podUid: {type: string, minLength: 1}
+                  tlsServerName: {type: string, minLength: 1}
+              terminalUrl:
+                type: string
+                format: uri
+                description: |
+                  Authenticated `/v1/terminal` endpoint on port 4602 of the current verified Pod.
+                  Omitted if unavailable. Verify the Pod UID in the Worker TLS identity and send
+                  `X-AP-Worker-ID` and `X-AP-Pod-UID` on requests.
+
+                  Upgrade `paseo-terminal-v1` retains the existing terminal worker protocol.
+                  A Central that supports native terminals sends `X-AP-Terminal-Launch: native-argv-v1`
+                  on `GET` upgrades. A native Worker requires it and replies with the same value on `101`.
+                  Determine the profile format from the actual `101`, not admission or a `HEAD` probe.
+                  Older pinned Workers may advertise `isolated-argv-v1` and keep their existing behavior.
+
+                  For `createTerminal` use the fixed `options.command` `/usr/local/bin/worker-terminal-shell`.
+                  Use `options.args: [cwd]` for the default shell. With the native capability, profiles
+                  use `options.args: [cwd, "--native-argv-v1", ...envEntries, "--", ...argv]`.
+                  Older pins use `--isolated-argv-v1` when they advertise it. Central resolves the
+                  registered Workspace, command and arguments; profile environment uses literal
+                  `NAME=value` entries. Central's environment is not forwarded to the Worker process.
+                  The fixed launcher verifies the initial working directory. The native command runs
+                  as the Worker user with the Worker's real HOME, filesystem and network. No additional
+                  shell interpretation or mounts are introduced.
+
+                  At most 32 env entries and 64 argv strings including the program; the entries,
+                  separator and argv together cost at most 32768 bytes (UTF-8 byte length plus
+                  one per string). NUL, duplicate env names, invalid POSIX identifiers, overrides
+                  of `HOME`, `PATH`, `LANG`, `TERM`, `PASEO_TERMINAL_ID`, `PASEO_ACTIVITY_BINDING`,
+                  `PASEO_HOOK_CLI`, and an empty or dash-prefixed program are rejected. If the tunnel
+                  has neither launch capability, reject custom launches rather than silently ignoring them.
+              workerSkillsVersion: {type: string, enum: ['1'], description: Confirmed Skills file operations on the current verified Pod. Omitted if unavailable.}
+              workerProviders:
+                type: array
+                description: Installed provider IDs from the verified Worker's fixed combination, in lexical order.
+                minItems: 1
+                uniqueItems: true
+                items: {type: string, enum: [codex, omp]}
+              permissions: {type: array, items: {type: string}}
+    Error:
+      description: >-
+        400 invalid_request or incompatible_admission_protocol, 401 invalid_credentials,
+        403 authorization_revoked, 404 unknown_worker, 409 worker_released or target_changed,
+        and 503 target_unavailable or temporarily_unavailable.
+      content:
+        application/json:
+          schema:
+            type: object
+            required: [code]
+            properties:
+              code: {enum: [invalid_request, incompatible_admission_protocol, invalid_credentials, authorization_revoked, unknown_worker, worker_released, target_changed, target_unavailable, temporarily_unavailable]}

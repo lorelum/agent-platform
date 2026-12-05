@@ -5,7 +5,7 @@ import { useQuery } from '@tanstack/react-query';
 import type { Schemas } from '../../api/client';
 import { isRecord, withNetworkGuard } from '../../api/client';
 import { activateProfile } from './catalog/api';
-import { listAllContainers } from '../environments/api';
+import { injectionTargets } from './injection-targets';
 import { providedModels as listUpstreamModels } from './provided-models';
 import { Dialog, ErrorBanner, Icon, Loading, SelectMenu, StatusBadge, statusLabel } from '../../shared/ui';
 import { entriesOf } from './catalog-model';
@@ -45,9 +45,7 @@ export function ActivateDialog(props: {
   const boundAlias = profile.upstreamAlias ?? null;
 
   const containersQuery = useQuery({
-    queryKey: ['containers', 'activation-targets'],
-    queryFn: () => withNetworkGuard(listAllContainers),
-    retry: false,
+    ...injectionTargets,
     enabled: targetContainer === undefined,
   });
   const containers = targetContainer ? [targetContainer] : containersQuery.data ?? [];
@@ -201,7 +199,7 @@ export function ActivateDialog(props: {
               checked={interruptAccepted}
               onChange={(event) => setInterruptAccepted(event.target.checked)}
             />
-            应用会中断目标会话的当前操作，不会自动续跑。
+            确认应用模型目录并请求刷新正在运行的空闲会话。停止的会话保持停止。
           </label>
           <ErrorBanner error={error} />
           <div className="row">
@@ -212,7 +210,7 @@ export function ActivateDialog(props: {
               disabled={busy || processing || !canActivate}
             >
               <Icon name={busy ? 'refresh' : 'download'} size={14} className={busy ? 'spin' : undefined} />
-              {busy ? '提交中…' : processing ? '后台处理中' : '应用并重载'}
+              {busy ? '提交中…' : processing ? '后台处理中' : '应用模型目录'}
             </button>
             {!embedded ? (
               <button type="button" className="btn btn-ghost" onClick={onCancel} disabled={busy}>取消</button>
@@ -245,7 +243,7 @@ export function ActivationEvidence({
         {loading ? (
           <span className="muted">读取中…</span>
         ) : status ? (
-          <StatusBadge value={status.status} />
+          status.status === 'activated' ? <span>处理完成</span> : <StatusBadge value={status.status} />
         ) : (
           <span className="muted">—</span>
         )}

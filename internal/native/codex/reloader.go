@@ -17,7 +17,7 @@ type Caller interface {
 	Call(ctx context.Context, containerID, method string, params any) (json.RawMessage, error)
 }
 
-// CatalogReloader activates a delivered catalog inside the existing Pod.
+// CatalogReloader activates a delivered catalog through the target worker.
 type CatalogReloader struct{ caller Caller }
 
 func NewCatalogReloader(caller Caller) *CatalogReloader { return &CatalogReloader{caller: caller} }

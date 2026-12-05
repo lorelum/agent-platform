@@ -19,13 +19,18 @@ export async function applyOmpConfig(deps: OmpReloadDeps, configSHA256: string, 
   // kubelet swaps the projected directory atomically. Both files must match the accepted snapshot.
   const current = () => createHash('sha256').update(deps.readConfig()).digest('hex') === configSHA256 &&
     createHash('sha256').update(deps.readModels()).digest('hex') === modelsSHA256;
+  const projectionStart = performance.now();
   const deadline = Date.now() + deps.hashWaitMs;
-  for (;;) {
-    try { if (current()) break; } catch { /* projection may be in transit */ }
-    if (Date.now() >= deadline) { result.file.reason = 'projection-timeout'; return result; }
-    await deps.sleep(deps.pollIntervalMs);
+  try {
+    for (;;) {
+      try { if (current()) break; } catch { /* projection may be in transit */ }
+      if (Date.now() >= deadline) { result.file.reason = 'projection-timeout'; return result; }
+      await deps.sleep(deps.pollIntervalMs);
+    }
+    result.file = { status: 'succeeded' };
+  } finally {
+    process.stderr.write(`[paseo] native projection timing provider=omp projection_ms=${Math.round(performance.now() - projectionStart)} status=${result.file.status}\n`);
   }
-  result.file = { status: 'succeeded' };
   const native = await reloadProvider(deps, 'omp', async (client, cwd, call) => {
     const models = await call(() => client.listProviderModels('omp', { cwd }));
     // OMP owns enabledModels, model kinds and role resolution. An empty native list is valid.

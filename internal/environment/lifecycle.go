@@ -72,9 +72,13 @@ type Service struct {
 	logger           *slog.Logger
 	ops              containerOperationLocks
 	projection       ProjectionProvider
+	bridgeResolver   BridgeResolver
+	bridge           workerBridgeOperator
 	postReady        func(context.Context, string)
 	failureMu        sync.Mutex
 	failureAuditSeen map[string]string
+	paseoStateMu     sync.Mutex
+	paseoStateChange chan struct{}
 }
 
 func NewService(store Store, operator WorkerOperator, waiter ReadyWaiter, runtime RuntimeRegistrar, cfg *config.Config, logger *slog.Logger) *Service {
@@ -154,7 +158,7 @@ func (c *Service) provisionLockedWithContext(parent context.Context, container C
 	}
 
 	readyCtx, readyCancel := context.WithTimeout(parent, readyTimeout)
-	err = c.waiter.WaitReady(readyCtx, refs)
+	err = c.waitWorkerReady(readyCtx, spec, refs)
 	readyCancel()
 	if parent.Err() != nil {
 		return
@@ -183,6 +187,7 @@ func (c *Service) provisionLockedWithContext(parent context.Context, container C
 		c.fail(container.ID, "status", err)
 		return
 	}
+	c.syncWorkerBridge(parent, spec, refs)
 	c.clearFailureAudit(container.ID)
 	c.audit("container.create.running", "container:"+container.ID, map[string]any{"status": "running"})
 	c.ready(parent, container.ID)
@@ -219,8 +224,18 @@ func (c *Service) RetryRegister(ctx context.Context, container Container) {
 		c.logger.Error("settle content role", "container", container.ID, "err", err)
 		return
 	}
+	refs := refsFromStoredOrID(container, c.namespace())
+	if spec.Bridge != nil {
+		readyCtx, readyCancel := context.WithTimeout(ctx, readyTimeout)
+		err := c.waitWorkerReady(readyCtx, spec, refs)
+		readyCancel()
+		if err != nil {
+			c.logger.Warn("bridge Worker is not ready for recovery", "container", container.ID, "err", err)
+			return
+		}
+	}
 	regCtx, cancel := context.WithTimeout(ctx, registerTimeout)
-	err = c.runtime.Register(regCtx, container.ID, refsFromStoredOrID(container, c.namespace()))
+	err = c.runtime.Register(regCtx, container.ID, refs)
 	cancel()
 	if err != nil {
 		c.logger.Debug("轻路径注册未成功（下轮重试）", "container", container.ID, "err", err)
@@ -238,6 +253,7 @@ func (c *Service) RetryRegister(ctx context.Context, container Container) {
 		c.audit("container.register.abandoned", "container:"+container.ID, map[string]any{"reason": "state_superseded"})
 		return
 	}
+	c.syncWorkerBridge(ctx, spec, refs)
 	c.clearFailureAudit(container.ID)
 	c.audit("container.register.recovered", "container:"+container.ID, map[string]any{"status": "running", "path": "light"})
 	c.ready(ctx, container.ID)
@@ -255,6 +271,10 @@ func (c *Service) workerSpec(ctx context.Context, container Container) (WorkerSp
 	if err := savedTarget.Combination.Validate(); err != nil {
 		return WorkerSpec{}, err
 	}
+	bridge, err := c.resolveBridge(container.ID, *savedTarget.Combination)
+	if err != nil {
+		return WorkerSpec{}, err
+	}
 	if savedTarget.Combination.LarkVersion != "" && savedTarget.LarkDeliveryVersion != "1" {
 		return WorkerSpec{}, fmt.Errorf("old Lark layout requires explicit maintenance before reconciliation: %w", apperr.ErrConflict)
 	}
@@ -263,7 +283,6 @@ func (c *Service) workerSpec(ctx context.Context, container Container) (WorkerSp
 	for agent, ref := range savedTarget.Combination.Agents {
 		agentImages[agent] = ImageSpec{Repository: ref.Repository, Tag: ref.Tag}
 	}
-	var err error
 	var resources ResourceSpec
 	if container.ResourcesJSON != "" {
 		resources, err = ParseResourceSpec([]byte(container.ResourcesJSON))
@@ -296,15 +315,18 @@ func (c *Service) workerSpec(ctx context.Context, container Container) (WorkerSp
 	return WorkerSpec{
 		ExistingRefs: existingRefs,
 		ContainerID:  container.ID, Name: container.Name, Framework: container.Framework, Namespace: namespace,
-		Image:                ImageSpec{Repository: image.Repository, Tag: image.Tag},
-		AgentImages:          agentImages,
-		WorkerContent:        savedTarget.VolumeClaims["worker-content"] != "",
-		WorkerContentPending: savedTarget.WorkerContentPending,
-		GHVersion:            savedTarget.Combination.GHVersion,
-		MCPVersion:           savedTarget.Combination.MCPVersion,
-		LarkVersion:          savedTarget.Combination.LarkVersion,
-		PluginInstallVersion: savedTarget.Combination.PluginInstallVersion,
-		GitHubSecret:         githubSecret,
+		Image:                 ImageSpec{Repository: image.Repository, Tag: image.Tag},
+		AgentImages:           agentImages,
+		Bridge:                bridge,
+		WorkerContent:         savedTarget.VolumeClaims["worker-content"] != "",
+		WorkerContentPending:  savedTarget.WorkerContentPending,
+		GHVersion:             savedTarget.Combination.GHVersion,
+		MCPVersion:            savedTarget.Combination.MCPVersion,
+		LarkVersion:           savedTarget.Combination.LarkVersion,
+		PluginInstallVersion:  savedTarget.Combination.PluginInstallVersion,
+		WorkerTerminalVersion: savedTarget.Combination.WorkerTerminalVersion,
+		WorkerSkillsVersion:   savedTarget.Combination.WorkerSkillsVersion,
+		GitHubSecret:          githubSecret,
 		Resources: ResourceSpec{
 			Requests: ResourceValues{CPU: resources.Requests.CPU, Memory: resources.Requests.Memory},
 			Limits:   ResourceValues{CPU: resources.Limits.CPU, Memory: resources.Limits.Memory},
@@ -361,7 +383,13 @@ func (c *Service) setStatusGuarded(ctx context.Context, id, from, to string) err
 	if !transitionAllowed(from, to) {
 		return fmt.Errorf("%w: 非法状态迁移 %s → %s（白名单拒绝，未写入）", apperr.ErrConflict, from, to)
 	}
-	return c.store.SetContainerStatus(ctx, id, to)
+	if err := c.store.SetContainerStatus(ctx, id, to); err != nil {
+		return err
+	}
+	if from != to {
+		c.notifyPaseoStateChange()
+	}
+	return nil
 }
 
 // Release 释放（#117 重定义：停算力保对象）：Unregister → ConditionalRelease
@@ -397,6 +425,7 @@ func (c *Service) Release(ctx context.Context, id string) error {
 	if !ok {
 		return fmt.Errorf("%w: %w: 容器状态 %q 不可释放（仅 running/failed）", apperr.ErrConflict, ErrInvalidState, container.Status)
 	}
+	c.notifyPaseoStateChange()
 	c.AuditFor(ctx, "container.transition", "container:"+id, map[string]any{"from": container.Status, "to": "released"})
 	refs := refsFromStoredOrID(container, c.namespace())
 	scaleCtx, scaleCancel := context.WithTimeout(context.Background(), activateOpTimeout)
@@ -504,6 +533,7 @@ func (c *Service) finishPurge(ctx context.Context, id string) error {
 	if err := c.store.DeleteContainer(delCtx, id); err != nil {
 		return err
 	}
+	c.notifyPaseoStateChange()
 	c.AuditFor(ctx, "container.purge.completed", "container:"+id, nil)
 	return nil
 }
@@ -639,11 +669,15 @@ func storageRefsFromK8s(refs ObjectRefs, complete bool) K8sRefs {
 // refsFromStoredOrID uses ID only to locate a legacy Deployment for inspection.
 // Data and identity names are never invented for recovery or destruction.
 func refsFromStoredOrID(container Container, namespace string) ObjectRefs {
-	refs := ObjectRefs{Namespace: namespace, ContainerID: container.ID, Deployment: container.ID}
 	var stored K8sRefs
 	if container.K8sRefsJSON == "" || json.Unmarshal([]byte(container.K8sRefsJSON), &stored) != nil {
-		return refs
+		return ObjectRefs{Namespace: namespace, ContainerID: container.ID, Deployment: container.ID}
 	}
+	return objectRefsFromStored(container.ID, namespace, &stored)
+}
+
+func objectRefsFromStored(id, namespace string, stored *K8sRefs) ObjectRefs {
+	refs := ObjectRefs{Namespace: namespace, ContainerID: id, Deployment: id}
 	if stored.Deployment != "" {
 		refs.Deployment = stored.Deployment
 	}
@@ -653,7 +687,7 @@ func refsFromStoredOrID(container Container, namespace string) ObjectRefs {
 	if stored.ConfigMap != "" {
 		refs.ConfigMap = stored.ConfigMap
 	}
-	refs.PVCs = append([]string(nil), stored.PVCs...)
+	refs.PVCs = stored.PVCs
 	refs.VolumeClaims = stored.VolumeClaims
 	refs.IdentitySecret = stored.IdentitySecret
 	if len(stored.SecretRefs) > 0 && stored.SecretRefs[0] != "" {

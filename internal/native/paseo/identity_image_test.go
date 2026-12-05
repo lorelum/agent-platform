@@ -137,12 +137,10 @@ assert not list(root.glob('.daemon-keypair.json.*'))
 			if err := os.WriteFile(invalidFile, []byte("{}"), 0600); err != nil {
 				t.Fatal(err)
 			}
-			blocked := []byte(`import configparser,pathlib,shlex,subprocess
+			blocked := []byte(identityDaemonCommand + `import pathlib,subprocess
 root=pathlib.Path('/root/.paseo')
 before=set(root.iterdir())
-config=configparser.ConfigParser(interpolation=None)
-config.read('/etc/supervisor/supervisord.conf')
-result=subprocess.run(shlex.split(config.get('program:paseo-daemon','command')),capture_output=True,timeout=10)
+result=subprocess.run(command,capture_output=True,timeout=10)
 assert result.returncode==1
 assert result.stdout==b''
 assert result.stderr==b'Paseo identity input is missing or invalid\n'
@@ -166,7 +164,15 @@ func mustReadIdentityFile(t *testing.T, path string) []byte {
 	return data
 }
 
-const identityDaemonProbe = `import pathlib, subprocess, os, time, urllib.request, signal, configparser, shlex
+const identityDaemonCommand = `import configparser,glob,shlex
+config=configparser.ConfigParser(interpolation=None)
+config.read('/etc/supervisor/supervisord.conf')
+for pattern in config.get('include','files',fallback='').split():
+    config.read(glob.glob(pattern,root_dir='/etc/supervisor'))
+command=shlex.split(config.get('program:paseo-daemon','command'))
+`
+
+const identityDaemonProbe = identityDaemonCommand + `import pathlib, subprocess, os, time, urllib.request, signal
 root=pathlib.Path('/root/.paseo')
 key=root/'daemon-keypair.json'
 identity=key.read_bytes()
@@ -181,9 +187,6 @@ if marker.exists(): assert marker.read_text()=='preserve'
 else: marker.write_text('preserve')
 server=root/'server-id'
 expected_id=server.read_bytes() if server.exists() else None
-config=configparser.ConfigParser(interpolation=None)
-config.read('/etc/supervisor/supervisord.conf')
-command=shlex.split(config.get('program:paseo-daemon','command'))
 p=None
 try:
     for attempt in range(2):

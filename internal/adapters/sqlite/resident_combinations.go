@@ -70,6 +70,9 @@ func pinResidentCandidate(ctx context.Context, tx *sql.Tx, input *controlplane.C
 	if err != nil {
 		return err
 	}
+	if err := target.ValidateBridgeMode(input.CentralEnabled); err != nil {
+		return err
+	}
 	if input.LarkConfigID != "" && target.LarkVersion != connections.LarkVersion {
 		return fmt.Errorf("initial Lark binding requires a verified compatible complete combination: %w", apperr.ErrConflict)
 	}
@@ -115,7 +118,7 @@ func replayResidentUpdate(ctx context.Context, q queryer, id, key string, revisi
 	return c, true, err
 }
 
-// AcceptResidentUpdate checks and fixes the current registered target in one transaction.
+// AcceptResidentUpdate checks the selected candidate and fixes the target in one transaction.
 func (s *Store) AcceptResidentUpdate(ctx context.Context, id, key string, revision int64, target environment.ResidentCombination) (environment.Container, bool, error) {
 	if key == "" {
 		return environment.Container{}, false, fmt.Errorf("Idempotency-Key required: %w", apperr.ErrInvalid)

@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { setTimeout as delay } from 'node:timers/promises';
 import { act, type ReactNode } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { createPortal } from 'react-dom';
@@ -133,6 +134,99 @@ async function refreshSlot() {
   await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)); });
 }
 
+describe('environment Desktop login', () => {
+  it.each([
+    ['https://worker.example:8443', 'worker.example:8443', '开启 SSL'],
+    ['http://worker.example', 'worker.example:80', '关闭 SSL'],
+  ])('copies the authority for %s and reads the password only on open', async (paseoUrl, authority, sslChoice) => {
+    const password = '<assigned-password>';
+    const writeText = vi.fn(async (_value: string) => {});
+    vi.stubGlobal('navigator', new Proxy(navigator, {
+      get: (target, key) => key === 'clipboard' ? { writeText } : Reflect.get(target, key, target),
+    }));
+    client.setQueryData(['environment', 'example'], {
+      id: 'example', name: 'Example', framework: 'codex', status: 'running', version: 1, paseoUrl,
+    });
+    const baseFetch = fetch;
+    const connectionRequests: RequestInit[] = [];
+    vi.stubGlobal('fetch', async (path: RequestInfo | URL, init?: RequestInit) => {
+      if (path === '/v1/containers/example/connection') {
+        connectionRequests.push(init ?? {});
+        return Response.json({ url: paseoUrl, password });
+      }
+      return baseFetch(path, init);
+    });
+
+    await mount(<ContainerDetail id="example" />);
+    expect(host.textContent).toContain(`Paseo Desktop：${sslChoice}`);
+    await act(async () => host.querySelector<HTMLButtonElement>('[aria-label="复制原生连接地址"]')!.click());
+    expect(connectionRequests).toEqual([]);
+
+    await click('连接信息', host);
+    const dialog = document.querySelector('[role="dialog"]')!;
+    expect(dialog.textContent).toContain(`Paseo Desktop：${sslChoice}`);
+    expect(dialog.querySelector<HTMLInputElement>('input[type="password"]')?.value).toBe(password);
+    expect(connectionRequests).toEqual([expect.objectContaining({ credentials: 'same-origin', cache: 'no-store' })]);
+    await act(async () => dialog.querySelector<HTMLButtonElement>('[aria-label="复制连接地址"]')!.click());
+    expect(writeText.mock.calls).toEqual([[authority], [authority]]);
+
+    await click('关闭', dialog);
+    expect(document.querySelector('#connection-password')).toBeNull();
+    await click('连接信息', host);
+    expect(connectionRequests).toHaveLength(2);
+  });
+
+  it('wakes a released environment and shows Bridge pending only after a runtime observation reports it', async () => {
+    let status = 'released';
+    let observed: { state: string; reason?: string } = { state: 'released', reason: 'scale_down_not_observed' };
+    const detail = () => ({ id: 'example', name: 'Example', framework: 'codex', status, version: 1 });
+    client.setQueryData(['environment', 'example'], detail());
+    const baseFetch = fetch;
+    vi.stubGlobal('fetch', async (path: RequestInfo | URL, init?: RequestInit) => {
+      if (path === '/v1/containers/example') return Response.json(detail());
+      if (path === '/v1/containers/example/wake' && init?.method === 'POST') {
+        status = 'creating';
+        observed = { state: 'updating' };
+        return Response.json({ containerId: 'example', status }, { status: 202 });
+      }
+      if (path === '/v1/containers/example/runtime-update-status') {
+        return Response.json({
+          revision: 1, ...observed, pods: [], readyPods: 0, desiredReplicas: 0,
+          templateMatches: false, runtimeMatches: false,
+        });
+      }
+      return baseFetch(path, init);
+    });
+    const waitForText = (scope: Element, text: string) => vi.waitFor(async () => {
+      await act(async () => { await delay(0); });
+      expect(scope.textContent).toContain(text);
+    });
+    const pending = '等待 Bridge 确认目标 Pod';
+
+    await mount(<ContainerDetail id="example" />);
+    const title = host.querySelector('.env-title-row')!;
+    const runtime = host.querySelector('[aria-label="运行版本"]')!;
+    expect(title.textContent).toContain('已释放');
+    await waitForText(runtime, '副本尚未归零');
+    expect(runtime.textContent).not.toContain(pending);
+
+    await click('唤醒', host.querySelector('.env-identity-actions')!);
+    await waitForText(title, '准备中');
+    await waitForText(runtime, '更新中');
+    expect(runtime.textContent).not.toContain('副本尚未归零');
+    expect(runtime.textContent).not.toContain(pending);
+
+    observed = { state: 'updating', reason: 'bridge_target_pending' };
+    await click('刷新运行结果', runtime);
+    await waitForText(runtime, pending);
+
+    observed = { state: 'complete' };
+    await click('刷新运行结果', runtime);
+    await waitForText(runtime, 'Pod / IPC 已确认');
+    expect(runtime.textContent).not.toContain(pending);
+  });
+});
+
 describe('configuration draft safety', () => {
   it('keeps the draft revision through refetch and preserves the draft on 409', async () => {
     await mount(<ContainerDetail id="example" />);
@@ -181,6 +275,56 @@ describe('configuration draft safety', () => {
     expect(button('确认重启', dialog).disabled).toBe(false);
     await click('取消', dialog);
     expect(document.querySelector('[role="dialog"]')).toBeNull();
+  });
+
+  it.each([
+    { action: 'release', before: 'running', after: 'released', label: '释放', next: '唤醒' },
+    { action: 'wake', before: 'released', after: 'creating', label: '唤醒', next: '释放' },
+  ])('shows $action acknowledgement and enables only valid actions before the detail read finishes', async ({ action, before, after, label, next }) => {
+    const original = { id: 'example', name: 'Example', status: before, version: 1 };
+    client.setQueryData(['environment', 'example'], original);
+    const operation = Promise.withResolvers<Response>();
+    const detail = Promise.withResolvers<Response>();
+    const post = vi.fn(() => operation.promise);
+    const existingFetch = fetch;
+    vi.stubGlobal('fetch', vi.fn((path: string, init?: RequestInit) => {
+      if (path === `/v1/containers/example/${action}` && init?.method === 'POST') return post();
+      if (path === '/v1/containers/example') return detail.promise;
+      return existingFetch(path, init);
+    }));
+    await mount(<ContainerDetail id="example" />);
+    const summary = host.querySelector('.env-facts');
+    await click(label, host);
+    if (action === 'release') await click('确认释放', document.querySelector('[role="dialog"]')!);
+    expect(document.querySelector('[role="dialog"]')).toBeNull();
+    expect(host.textContent).toContain(`正在提交${label}请求`);
+    expect(host.textContent).not.toContain(`${label}已受理`);
+    expect(button(`${label}中…`, host).disabled).toBe(true);
+    expect(post).toHaveBeenCalledTimes(1);
+    await act(async () => operation.resolve(Response.json({ containerId: 'example', status: after }, { status: 202 })));
+    await act(async () => { await delay(15); });
+    expect(host.textContent).toContain(`${label}已受理`);
+    expect(host.querySelector('.env-facts')).toBe(summary);
+    expect(button(next, host).disabled).toBe(action === 'wake');
+    if (action === 'wake') expect(host.textContent).toContain('准备中，自动刷新');
+  });
+
+  it('reports a rejected release inline and leaves release available after refreshing the unchanged state', async () => {
+    const original = { id: 'example', name: 'Example', status: 'running', version: 1 };
+    const existingFetch = fetch;
+    vi.stubGlobal('fetch', vi.fn((path: string, init?: RequestInit) => {
+      if (path === '/v1/containers/example/release') {
+        return Promise.resolve(Response.json({ error: { code: 'CONFLICT', message: 'Worker operation in progress' } }, { status: 409 }));
+      }
+      if (path === '/v1/containers/example') return Promise.resolve(Response.json(original));
+      return existingFetch(path, init);
+    }));
+    await mount(<ContainerDetail id="example" />);
+    await click('释放', host);
+    await click('确认释放', document.querySelector('[role="dialog"]')!);
+    expect(host.querySelector('[role="alert"]')?.textContent).toContain('Worker operation in progress');
+    expect(host.textContent).not.toContain('释放已受理');
+    expect(button('释放', host).disabled).toBe(false);
   });
 
   it('confirms tab changes that discard a draft, but permits clean navigation', async () => {

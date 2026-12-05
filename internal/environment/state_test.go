@@ -5,6 +5,13 @@ import (
 	"time"
 )
 
+func TestBridgeCandidateRequiresCentral(t *testing.T) {
+	s := &Service{}
+	if _, err := s.resolveBridge("worker", ResidentCombination{WorkerTerminalVersion: "1"}); err == nil {
+		t.Fatal("accepted bridge-only candidate without Central")
+	}
+}
+
 func TestTransitionWhitelist(t *testing.T) {
 	legal := [][2]string{
 		{"creating", "running"}, {"creating", "failed"},

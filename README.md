@@ -95,9 +95,10 @@ CP 不登记、不启动、不恢复 thread/turn/session。wake 只恢复已有 
 - Go 构建：`go build ./cmd/...`
 - 编排面冒烟：`go run ./cmd/control-plane`（env: CONTROL_PLANE_DB / CONTROL_PLANE_TOKEN）；首次登录前须[显式初始化管理员](docs/operations/ops-runbook.md#本地账号初始化恢复与-bearer-迁移386)，管理 Bearer 不再用于网页登录。
 - TS 运维 runtime：`cd workers/ops-runtime && npm ci && npm test`（test 已先执行一次 TypeScript build，包含类型检查）；stdio 入口用例按 IPC 帧事件等待，冷启动计入单用例 10 秒总超时，子进程提前退出立即失败。
-- 常驻组合冒烟：`python workers/resident/test/image-smoke.py <base-image> <codex-assets-image> <omp-assets-image>`；真实原生请求验证 Codex/OMP 的定向刷新、分页、多 cwd、部分失败及独立新容器恢复。health/IPC 就绪不代表 provider 或推理成功。
+- 常驻组合冒烟：`python workers/resident/test/image-smoke.py <base-image> <codex-assets-image> <omp-assets-image>`。发布镜像直接验证 mTLS Bridge、Codex/OMP 原生启动与 IPC；本地 Paseo 协议夹具另行覆盖定向刷新、分页、多 cwd、部分失败及独立新容器恢复。两者都不验证真实推理。
   OMP 分页场景创建 201 条真实非目标会话，每批最多启动 4 个原生进程，检查后终止填充进程；验证跨页刷新与进程隔离，OMP 脚本总期限为 240 秒。
-- 原生身份镜像验证：设置 `PASEO_IDENTITY_TEST_IMAGE=<base-image>`、`PASEO_IDENTITY_TEST_ASSETS_IMAGE=<codex-assets-image>` 后运行 `go test -v ./internal/native/paseo -run '^TestIdentityImage$' -count=1`；覆盖新身份、旧身份导入、只读挂载与重启/替换后的身份保留。未设置镜像时，普通 Go 测试会跳过此项。
+- 原生身份验证：为上述常驻组合冒烟添加 `--identity`，以离线 Paseo 协议夹具验证新身份、旧身份导入、只读挂载与重启/替换后的身份保留。夹具不属于发布镜像。
+  夹具从锁文件安装 Paseo，依赖层可跨常驻镜像重建复用。更新常驻 Dockerfile 的 Node 基础镜像时须同步更新夹具 Dockerfile，以保持原生 npm 扩展兼容。
 - Go worker IPC 验证：认证 TCP 的握手、连接代数、健康、断线与配置应用使用现有适配器测试；原生效果另由常驻组合冒烟验证。CP 不再启动或监督 Node 子进程。
   worker 的独立 stdio 诊断入口仍由 TS 测试覆盖；它不是 CP 启动依赖。TCP 在监听前加载并注册全部原生操作，hello 成功即通道就绪。
 - 前端契约生成：`cd web && npm ci && npm run gen:api`
@@ -202,9 +203,9 @@ Skill 和自定义工具可用 `path` 加 `files` 声明影响行为的辅助文
 
 模型和会话设置默认读取 daemon 主机上的 `~/.omp/agent/config.yml` 和 `models.yml`，并沿用该目录的 OMP 模型登录。可通过 daemon 进程的 `AP_OMP_NATIVE_DIR` 指定其他原生配置目录。自定义会话历史和模型缓存保存在 `~/.ap-omp`。发布新版时新建版本目录并递增 `revision`，原会话保存原版本及内容摘要。
 
-### 常驻 OMP worker
+### 旧版独立 daemon Worker
 
-`omp-assets` 随完整常驻镜像组合交付 `ap-omp`，目标 worker 默认从 `/opt/agents/omp/custom-agent` 加载，无需手动安装。已有的全局或单插件禁用设置会保留。若 Paseo 已配置其他待启用的插件，worker 不会自动打开全局开关，以免同时启动它们。
+上述插件适用于加载目录插件的独立 Paseo daemon。新版 Central 管理的 Worker Host 仅提供普通 Codex 和 OMP。旧版独立 daemon Worker 从 `/opt/agents/omp/custom-agent` 加载 `ap-omp`。
 
 定义和装配分别放在现有 OMP PVC 的 `/var/lib/omp-state/ap-omp/agents/<id>/<revision>/` 和 `assembly/assembly.yml`。维护者交付受信工具及定义文件，发布新版时保留旧版本目录。自定义历史、blobs 和会话文件登记也保存在 `ap-omp/`，运行缓存与日志留在容器内。模型配置和登录沿用 worker 的原生 OMP 投影与数据库。MCP 登记使用 `from: omp-native`，引用环境已准入的投影服务 ID。stdio 环境值按字面传递，HTTP 凭据只发往配置端点的 origin。
 

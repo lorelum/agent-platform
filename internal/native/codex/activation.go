@@ -53,6 +53,9 @@ func (r CatalogActivation) Status() string {
 		if s.Status == "unknown" {
 			return "unknown"
 		}
+		if s.Status == "skipped" && s.Reason == "next-start" {
+			continue
+		}
 		succeeded = succeeded || s.Status == "succeeded"
 		incomplete = incomplete || s.Status != "succeeded"
 	}

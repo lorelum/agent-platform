@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# PR composition: rebuild changed inputs; reuse only a successful main base by digest.
+# PR composition: rebuild changed inputs; reuse only the verified main base SHA by digest.
 set -euo pipefail
 
 base_sha=$1
@@ -10,12 +10,13 @@ changed=("$RESIDENT_CHANGED" "$CODEX_CHANGED" "$OMP_CHANGED")
 verified=false
 
 if [[ "${changed[*]}" != 'true true true' ]]; then
-  if published_sha=$(timeout 30s gh api \
-    "repos/${GITHUB_REPOSITORY}/actions/workflows/ci.yml/runs?branch=main&event=push&head_sha=${base_sha}&status=success&per_page=1" \
-    --jq '.workflow_runs[0].head_sha // empty') && [[ "$published_sha" == "$base_sha" ]]; then
+  if [[ "$base_sha" =~ ^[0-9a-f]{40}$ ]] &&
+    published_sha=$(timeout 30s gh api \
+      "repos/${GITHUB_REPOSITORY}/actions/workflows/ci.yml/runs?branch=main&event=push&head_sha=${base_sha}&status=success&per_page=1" \
+      --jq '.workflow_runs[0].head_sha // empty') && [[ "$published_sha" == "$base_sha" ]]; then
     verified=true
   else
-    echo '::notice::Base has no verified main publication; build the complete resident composition.'
+    echo '::notice::PR base has no verified publication; build the complete resident composition.'
   fi
 fi
 

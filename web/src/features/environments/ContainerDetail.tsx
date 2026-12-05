@@ -1,9 +1,9 @@
 import { useEffect, useRef, useState } from 'react';
-import { Link, useNavigate, useSearchParams } from 'react-router-dom';
+import { Link, useLocation, useNavigate, useSearchParams } from 'react-router-dom';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { ArrowClockwise, Pause, Power } from '@phosphor-icons/react';
 import type { Schemas } from '../../api/client';
-import { isRecord, withNetworkGuard } from '../../api/client';
+import { ApiError, isRecord, withNetworkGuard } from '../../api/client';
 import { getContainer, getContainerConfig, getContainerLogs, purgeContainer, releaseContainer, restartContainer, updateContainerConfig, wakeContainer } from './api';
 import { listProfiles, getCatalogActivationStatus } from '../assembly/catalog/api';
 import { providedBindings as gatewayUpstreams } from '../assembly/provided-models';
@@ -35,6 +35,7 @@ import { PluginPanel } from '../assembly/PluginPanel';
 import { RuntimeUpdatePanel } from './RuntimeUpdatePanel';
 import { ConnectionInfo } from './ConnectionInfo';
 import { OwnerBadge, useOwnerNames } from './OwnerBadge';
+import { formatNativeLogin } from './native-login';
 
 const TABS = ['overview', 'agents', 'resources', 'diagnostics'] as const;
 type Tab = (typeof TABS)[number];
@@ -50,13 +51,21 @@ export default function ContainerDetail({ id }: { id: string }) {
   const queryClient = useQueryClient();
   const navigate = useNavigate();
   const [searchParams, setSearchParams] = useSearchParams();
+  const { state } = useLocation();
+  const creation = isRecord(state) && isRecord(state.creation) && state.creation.containerId === id
+    ? state.creation
+    : null;
   const ownerNames = useOwnerNames(searchParams.get('scope') === 'management');
   const rawTab = searchParams.get('tab');
   const tab: Tab = TABS.includes(rawTab as Tab) ? (rawTab as Tab) : 'overview';
-  const [accepted, setAccepted] = useState<{ title: string; note: string } | null>(null);
+  const [accepted, setAccepted] = useState<{ title: string; note: string } | null>(() => creation
+    ? { title: '创建已受理', note: '环境尚未确认就绪，请以当前生命周期和运行诊断为准。' }
+    : null);
   const [busy, setBusy] = useState<'wake' | 'release' | 'restart' | 'purge' | null>(null);
+  const busyRef = useRef(false);
   const [confirm, setConfirm] = useState<ConfirmAction | null>(null);
   const [error, setError] = useState<unknown>(null);
+  const [lifecycleResultUnknown, setLifecycleResultUnknown] = useState(false);
 
   const detailQuery = useQuery({
     queryKey: ['environment', id],
@@ -81,18 +90,35 @@ export default function ContainerDetail({ id }: { id: string }) {
     title: string,
     note: (result: { status: string }) => string,
   ) {
-    if (busy !== null) return;
+    if (busyRef.current) return;
+    busyRef.current = true;
+    const transition = action === 'wake' || action === 'release';
     setBusy(action);
     setError(null);
+    setLifecycleResultUnknown(false);
+    setAccepted(null);
+    if (action === 'release') setConfirm(null);
     try {
       const result = await withNetworkGuard(request);
       setAccepted({ title, note: note(result) });
       setConfirm(null);
+      const status = result.status;
+      if (transition && (status === 'creating' || status === 'running' || status === 'released')) {
+        queryClient.setQueryData<Schemas['ContainerDetail']>(['environment', id], (current) =>
+          current && { ...current, status, failureReason: null },
+        );
+      }
       void queryClient.invalidateQueries({ queryKey: ['environment', id] });
       void queryClient.invalidateQueries({ queryKey: ['environments'] });
     } catch (err) {
       setError(err);
+      if (transition && err instanceof ApiError && (err.status === 0 || err.status === 409 || err.status >= 500)) {
+        setLifecycleResultUnknown(err.status !== 409);
+        void queryClient.invalidateQueries({ queryKey: ['environment', id] });
+        void queryClient.invalidateQueries({ queryKey: ['environments'] });
+      }
     } finally {
+      busyRef.current = false;
       setBusy(null);
     }
   }
@@ -105,7 +131,7 @@ export default function ContainerDetail({ id }: { id: string }) {
       (result) =>
         result.status === 'running'
           ? '控制面返回 running。'
-          : `控制面返回 ${result.status}；准备期间页面自动刷新。`,
+          : `当前生命周期：${statusLabel(result.status)}。页面会自动刷新至准备结束。`,
     );
   }
 
@@ -114,7 +140,7 @@ export default function ContainerDetail({ id }: { id: string }) {
       'release',
       () => releaseContainer(id),
       '释放已受理',
-      () => '副本将缩到 0；对象与 PVC 保留。',
+      () => '控制面已记录释放；副本会收敛到 0，对象与 PVC 保留。',
     );
   }
 
@@ -128,7 +154,8 @@ export default function ContainerDetail({ id }: { id: string }) {
   }
 
   async function onPurge() {
-    if (busy !== null) return;
+    if (busyRef.current) return;
+    busyRef.current = true;
     setBusy('purge');
     setError(null);
     try {
@@ -138,11 +165,16 @@ export default function ContainerDetail({ id }: { id: string }) {
       navigate('/environments', { replace: true });
     } catch (err) {
       setError(err);
+    } finally {
+      busyRef.current = false;
       setBusy(null);
     }
   }
 
   const transient = detail?.status === 'creating' || detail?.status === 'deleting';
+  const pendingLifecycle = busy === 'wake' ? '正在提交唤醒请求…' : busy === 'release' ? '正在提交释放请求…' : null;
+  const initialName = detailQuery.isPending && typeof creation?.name === 'string' ? creation.name : id;
+  const status = detail?.status ?? (detailQuery.isPending && typeof creation?.status === 'string' ? creation.status : null);
 
   return (
     <div className={tab === 'resources' ? 'page env-detail env-detail-resources' : 'page env-detail'}>
@@ -157,8 +189,8 @@ export default function ContainerDetail({ id }: { id: string }) {
       <div className="env-identity">
         <div className="env-identity-main">
           <div className="env-title-row">
-            <h2>{detail?.name ?? id}</h2>
-            {detail ? <StatusBadge value={detail.status} /> : null}
+            <h2>{detail?.name ?? initialName}</h2>
+            {status ? <StatusBadge value={status} /> : null}
             {transient ? (
               <span className="env-inline-note">
                 <Icon name="refresh" size={12} className="spin" /> 准备中，自动刷新
@@ -198,6 +230,10 @@ export default function ContainerDetail({ id }: { id: string }) {
       </div>
 
       <ErrorBanner error={confirm === null ? error ?? detailQuery.error : detailQuery.error} />
+      {lifecycleResultUnknown ? <p className="env-inline-note" role="status">操作结果未确认，请核对刷新后的生命周期再决定是否重试。</p> : null}
+      {pendingLifecycle ? (
+        <p className="env-inline-note" role="status"><Icon name="refresh" size={14} className="spin" /> {pendingLifecycle}</p>
+      ) : null}
       {accepted !== null ? (
         <InfoBanner title={accepted.title}>
           <div>{accepted.note}</div>
@@ -305,7 +341,7 @@ function Overview({
   const canRelease =
     detail.status !== 'creating' && detail.status !== 'released' && detail.status !== 'deleting';
   const canPurge = detail.status === 'released';
-  const nativeAddress = detail.paseoUrl ? `${new URL(detail.paseoUrl).hostname}:443` : null;
+  const login = formatNativeLogin(detail.paseoUrl);
   return (
     <>
       <section className="card">
@@ -321,11 +357,14 @@ function Overview({
           </Field>
           <Field label="失败原因">{detail.failureReason ? statusLabel(detail.failureReason) : '—'}</Field>
           <Field label="原生入口">
-            {nativeAddress ? (
-              <span className="env-native-address">
-                <span className="mono">{nativeAddress}</span>
-                <CopyButton value={nativeAddress} label="复制原生连接地址" />
-              </span>
+            {login ? (
+              <div>
+                <span className="env-native-address">
+                  <span className="mono">{login.authority}</span>
+                  <CopyButton value={login.authority} label="复制原生连接地址" />
+                </span>
+                <div><small className="muted">Paseo Desktop：{login.ssl ? '开启 SSL' : '关闭 SSL'}</small></div>
+              </div>
             ) : <span className="muted">未配置入口</span>}
           </Field>
           <Field label="GitHub 配置">{detail.github?.name ?? '未关联'}</Field>
@@ -350,7 +389,7 @@ function Overview({
           <span className="resource-meta">运行管理</span>
           <div className="env-actions">
             <button type="button" className="btn" onClick={onWake} disabled={!canWake || busy !== null}>
-              <Power size={14} weight="regular" className="icon" aria-hidden="true" /> 唤醒
+              <Power size={14} weight="regular" className="icon" aria-hidden="true" /> {busy === 'wake' ? '唤醒中…' : '唤醒'}
             </button>
             <button
               type="button"
@@ -366,7 +405,7 @@ function Overview({
               onClick={() => onAsk('release')}
               disabled={!canRelease || busy !== null}
             >
-              <Pause size={14} weight="regular" className="icon" aria-hidden="true" /> 释放
+              <Pause size={14} weight="regular" className="icon" aria-hidden="true" /> {busy === 'release' ? '释放中…' : '释放'}
             </button>
           </div>
         </div>

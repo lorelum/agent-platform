@@ -62,6 +62,40 @@ func (s *Store) Close() error {
 // Ping 健康检查。
 func (s *Store) Ping(ctx context.Context) error { return s.db.PingContext(ctx) }
 
+func (s *Store) NextPaseoEpoch(ctx context.Context) (uint64, error) {
+	var epoch uint64
+	if err := s.db.QueryRowContext(ctx, `UPDATE paseo_epochs SET epoch=epoch+1 RETURNING epoch`).Scan(&epoch); err != nil {
+		return 0, fmt.Errorf("allocate Paseo lifecycle epoch: %w", err)
+	}
+	return epoch, nil
+}
+
+func (s *Store) AbsentPaseoWorkers(ctx context.Context, ids []string) ([]string, error) {
+	input, err := json.Marshal(ids)
+	if err != nil {
+		return nil, fmt.Errorf("encode Paseo Worker IDs: %w", err)
+	}
+	rows, err := s.db.QueryContext(ctx, `SELECT input.value FROM json_each(?) AS input
+		WHERE NOT EXISTS (SELECT 1 FROM containers WHERE id=input.value)
+		ORDER BY input.key`, string(input))
+	if err != nil {
+		return nil, fmt.Errorf("query absent Paseo Workers: %w", err)
+	}
+	defer rows.Close()
+	absent := make([]string, 0)
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, fmt.Errorf("scan absent Paseo Worker: %w", err)
+		}
+		absent = append(absent, id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("read absent Paseo Workers: %w", err)
+	}
+	return absent, nil
+}
+
 type rowScanner interface{ Scan(...any) error }
 type queryer interface {
 	ExecContext(context.Context, string, ...any) (sql.Result, error)
@@ -72,7 +106,7 @@ type queryer interface {
 func scanContainer(row rowScanner) (environment.Container, error) {
 	var c environment.Container
 	var resources, profile, config, refs, idem, hash, failureReason, snapshot sql.NullString
-	if err := row.Scan(&c.ID, &c.Name, &c.Framework, &c.Status, &failureReason, &resources, &profile, &config, &c.DesiredRevision, &refs, &idem, &hash, &c.CreatedAt, &c.UpdatedAt, &snapshot, &c.DisabledRelease, &c.OwnerUserID); err != nil {
+	if err := row.Scan(&c.ID, &c.Name, &c.Framework, &c.Status, &failureReason, &resources, &profile, &config, &c.DesiredRevision, &refs, &idem, &hash, &c.CreatedAt, &c.UpdatedAt, &snapshot, &c.DisabledRelease, &c.OwnerUserID, &c.PaseoRevision); err != nil {
 		return environment.Container{}, err
 	}
 	c.CatalogSnapshotJSON = snapshot.String
@@ -83,7 +117,7 @@ func scanContainer(row rowScanner) (environment.Container, error) {
 }
 
 const containerSelect = `SELECT id, name, framework, status, failure_reason, resources_json, catalog_profile_id,
-    config_json, desired_revision, k8s_refs_json, idempotency_key, create_request_hash, created_at, updated_at, catalog_snapshot_json, disabled_release, COALESCE(owner_user_id,'') FROM containers`
+    config_json, desired_revision, k8s_refs_json, idempotency_key, create_request_hash, created_at, updated_at, catalog_snapshot_json, disabled_release, COALESCE(owner_user_id,''), paseo_revision FROM containers`
 
 func nullableString(value string) any {
 	if value == "" {
@@ -119,14 +153,8 @@ func (s *Store) CreateContainerIdempotent(ctx context.Context, input *controlpla
 	}
 	defer tx.Rollback()
 	if idempotencyKey != "" {
-		var stored environment.Container
-		var resources, profile, config, refs, key, hash, failureReason, snapshot sql.NullString
 		row := tx.QueryRowContext(ctx, containerSelect+` WHERE idempotency_key = ? AND COALESCE(owner_user_id,'')=?`, idempotencyKey, accounts.OwnerID(ctx))
-		if scanErr := row.Scan(&stored.ID, &stored.Name, &stored.Framework, &stored.Status, &failureReason, &resources, &profile, &config, &stored.DesiredRevision, &refs, &key, &hash, &stored.CreatedAt, &stored.UpdatedAt, &snapshot, &stored.DisabledRelease, &stored.OwnerUserID); scanErr == nil {
-			stored.CatalogSnapshotJSON = snapshot.String
-			stored.FailureReason = failureReason.String
-			stored.ResourcesJSON, stored.CatalogProfileID, stored.ConfigJSON, stored.K8sRefsJSON = resources.String, profile.String, config.String, refs.String
-			stored.IdempotencyKey, stored.CreateRequestHash = key.String, hash.String
+		if stored, scanErr := scanContainer(row); scanErr == nil {
 			if stored.CreateRequestHash != requestHash {
 				return environment.Container{}, false, fmt.Errorf("idempotency key reused with different request: %w", apperr.ErrConflict)
 			}
@@ -218,19 +246,13 @@ func (s *Store) GetContainerByIdempotencyKey(ctx context.Context, key string) (e
 	if key == "" {
 		return environment.Container{}, fmt.Errorf("idempotency key is empty: %w", apperr.ErrInvalid)
 	}
-	var c environment.Container
-	var resources, profile, config, refs, idem, hash, failureReason, snapshot sql.NullString
-	err := s.db.QueryRowContext(ctx, containerSelect+` WHERE idempotency_key = ? AND COALESCE(owner_user_id,'')=?`, key, accounts.OwnerID(ctx)).Scan(&c.ID, &c.Name, &c.Framework, &c.Status, &failureReason, &resources, &profile, &config, &c.DesiredRevision, &refs, &idem, &hash, &c.CreatedAt, &c.UpdatedAt, &snapshot, &c.DisabledRelease, &c.OwnerUserID)
+	c, err := scanContainer(s.db.QueryRowContext(ctx, containerSelect+` WHERE idempotency_key = ? AND COALESCE(owner_user_id,'')=?`, key, accounts.OwnerID(ctx)))
 	if errors.Is(err, sql.ErrNoRows) {
 		return environment.Container{}, fmt.Errorf("get idempotent container: %w", apperr.ErrNotFound)
 	}
 	if err != nil {
 		return environment.Container{}, fmt.Errorf("get idempotent container: %w", err)
 	}
-	c.CatalogSnapshotJSON = snapshot.String
-	c.FailureReason = failureReason.String
-	c.ResourcesJSON, c.CatalogProfileID, c.ConfigJSON, c.K8sRefsJSON = resources.String, profile.String, config.String, refs.String
-	c.IdempotencyKey, c.CreateRequestHash = idem.String, hash.String
 	return c, nil
 }
 

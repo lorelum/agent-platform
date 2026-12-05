@@ -7,6 +7,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { setTimeout as delay } from 'node:timers/promises';
 import type * as UI from '../src/shared/ui';
 import CreateEnvironment from '../src/features/environments/CreateEnvironment';
+import ContainerDetail from '../src/features/environments/ContainerDetail';
 
 vi.mock('../src/shared/ui', async (importOriginal) => ({
   ...await importOriginal<typeof UI>(),
@@ -23,6 +24,7 @@ let root: Root;
 let client: QueryClient;
 let router: RouterProviderProps['router'];
 let submissions: Array<{ key: string | null; body: string }>;
+let uncertainStatus: number | null;
 const config = { id: 'github-000000000001', name: 'Shared', login: 'fixture-account', accountId: 123,
   secretName: 'github-000000000001-oauth', credentialAvailable: true, workers: [] };
 const larkConfig = { id: 'lark-000000000001', name: 'Shared Lark', appId: 'cli_fixture',
@@ -40,11 +42,15 @@ beforeEach(() => {
   client.setQueryData(['provided', 'bindings', 'responses'], { groups: [], activeAlias: 'live' });
   client.setQueryData(['skill-templates'], { items: [] });
   submissions = [];
+  uncertainStatus = null;
   vi.stubGlobal('fetch', vi.fn(async (path: string, init?: RequestInit) => {
     if (path === '/v1/containers' && init?.method === 'POST') {
       const submitted = { key: new Headers(init.headers).get('Idempotency-Key'), body: String(init.body) };
       submissions.push(submitted);
-      if (submissions.length === 1) throw new TypeError('accepted, but response lost');
+      if (submissions.length === 1) {
+        if (uncertainStatus !== null) return new Response(null, { status: uncertainStatus });
+        throw new TypeError('accepted, but response lost');
+      }
       if (submitted.key !== submissions[0].key || submitted.body !== submissions[0].body)
         return Response.json({ error: { code: 'CONFLICT', message: 'idempotency key reused' } }, { status: 409 });
       return Response.json({ containerId: 'ctr-accepted', status: 'creating' }, { status: 202 });
@@ -99,7 +105,8 @@ async function changeDependencies() {
   await flush();
 }
 
-it('replays the accepted snapshot after response loss despite changed dependencies and form edits', async () => {
+it.each([null, 502])('replays the original snapshot after an unknown result (%s) despite changed dependencies and form edits', async (responseStatus) => {
+  uncertainStatus = responseStatus;
   await fillValidRequest();
   expect(submitButton().disabled).toBe(false);
   await act(async () => submitButton().click()); await flush();
@@ -134,4 +141,34 @@ it('omits optional Lark even when its list fails, while still requiring GitHub',
   await act(async () => submitButton().click()); await flush();
   expect(JSON.parse(submissions[0].body)).not.toHaveProperty('larkConfigId');
   expect(JSON.parse(submissions[0].body).githubConfigId).toBe(config.id);
+});
+
+it('shows pending submission, then opens the acknowledged environment without waiting for its details', async () => {
+  const submission = Promise.withResolvers<Response>();
+  const detail = Promise.withResolvers<Response>();
+  const fetcher = vi.fn((path: string, init?: RequestInit) => {
+    if (path === '/v1/containers' && init?.method === 'POST') return submission.promise;
+    if (path === '/v1/containers/ctr-accepted') return detail.promise;
+    if (path === '/v1/instructions') return Promise.resolve(Response.json({ items: [] }));
+    if (path === '/v1/auth/session') return Promise.resolve(Response.json({ id: 'test', admin: false }));
+    throw Error(`Unexpected request: ${init?.method ?? 'GET'} ${path}`);
+  });
+  vi.stubGlobal('fetch', fetcher);
+  router.dispose();
+  router = createMemoryRouter([
+    { path: '/environments/new', element: <CreateEnvironment /> },
+    { path: '/environments/ctr-accepted', element: <ContainerDetail id="ctr-accepted" /> },
+  ], { initialEntries: ['/environments/new'] });
+  await fillValidRequest();
+  await act(async () => { submitButton().click(); submitButton().click(); });
+  expect(router.state.location.pathname).toBe('/environments/new');
+  expect(submitButton().disabled).toBe(true);
+  expect(host.textContent).not.toContain('创建已受理');
+  await act(async () => submission.resolve(Response.json({ containerId: 'ctr-accepted', status: 'creating' }, { status: 202 })));
+  expect(router.state.location.pathname).toBe('/environments/ctr-accepted');
+  expect(host.querySelector('h2')?.textContent).toBe('Original environment');
+  expect(host.textContent).toContain('创建已受理');
+  expect(host.textContent).toContain('正在读取环境');
+  expect(fetcher.mock.calls.filter(([path]) => path.startsWith('/v1/containers')).map(([path]) => path))
+    .toEqual(['/v1/containers', '/v1/containers/ctr-accepted']);
 });

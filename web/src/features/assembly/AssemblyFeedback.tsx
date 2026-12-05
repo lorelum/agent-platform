@@ -5,15 +5,16 @@ import { ApiError, authedFetch, readJson, type AuthenticatedRequest, type Schema
 import { Icon } from '../../shared/ui';
 import { getContainerOmpConfigStatus } from './agentconfig/api';
 import { getCatalogActivationStatus } from './catalog/api';
+import { assemblyReloadSummary } from './AssemblyReload';
 
 const labels = { skills: 'Skill 模板', catalog: 'Codex 模型目录', omp: 'OMP 配置' };
 type AssemblyKind = keyof typeof labels;
 type Ticket = { kind: AssemblyKind; workerId: string; workerName: string; operationId: string };
 type Scope = NonNullable<AuthenticatedRequest['scope']>;
 type Tracked = Ticket & { scope: Scope; startedAt: number };
-type Problem = { status: 'failed' | 'partial' | 'unknown'; reason?: string };
-type Result = { status: 'pending' } | { status: 'succeeded' } | Problem;
-type Entry = Tracked & { problem?: Problem };
+type Outcome = { status: 'succeeded' | 'failed' | 'partial' | 'unknown'; reason?: string; operation?: Schemas['InjectionOperation']; nativeStatus?: Schemas['CatalogActivationStatus'] | Schemas['OMPApplyStatus'] };
+type Result = { status: 'pending' } | Outcome;
+type Entry = Tracked & { outcome?: Outcome };
 
 const Feedback = createContext<{
   scope: Scope;
@@ -29,44 +30,56 @@ export function useAssemblyFeedback() {
 
 export function AssemblyFeedback({ scope, pageClient, children }: { scope: Scope; pageClient: QueryClient; children: ReactNode }) {
   const [entries, setEntries] = useState<Entry[]>([]);
-  const finish = useCallback((ticket: Tracked, problem?: Problem) => {
-    setEntries((items) => items.flatMap((item) => item.operationId === ticket.operationId
-      ? problem ? [{ ...item, problem }] : []
-      : [item]));
+  const finish = useCallback((ticket: Tracked, outcome: Outcome) => {
+    setEntries((items) => items.map((item) => item === ticket ? { ...item, outcome } : item));
     if (scope !== ticket.scope) return;
     const { kind, workerId } = ticket;
     if (kind === 'skills') {
       void pageClient.invalidateQueries({ queryKey: ['worker-skill-inventory', workerId] });
     } else {
       void pageClient.invalidateQueries({ queryKey: [kind === 'catalog' ? 'catalog-activation' : 'omp-apply', workerId], refetchType: 'none' });
+      if (outcome.nativeStatus) {
+        pageClient.setQueryData([kind === 'catalog' ? 'catalog-activation' : 'omp-apply', workerId, ticket.operationId], outcome.nativeStatus);
+      }
       void pageClient.invalidateQueries({ queryKey: ['environment', workerId] });
     }
   }, [pageClient, scope]);
 
   function track(ticket: Ticket) {
     const entry = { ...ticket, scope, startedAt: Date.now() };
-    setEntries((items) => [...items.filter((item) => !(item.problem && item.workerId === ticket.workerId && item.kind === ticket.kind)), entry]);
+    setEntries((items) => [...items.filter((item) => !(item.outcome && item.scope === scope && item.workerId === ticket.workerId && item.kind === ticket.kind)), entry]);
   }
-
-  return <Feedback value={{ scope, track, pending: (id, kind) => entries.some((item) => !item.problem && item.workerId === id && (!kind || item.kind === kind)) }}>
+  return <Feedback value={{ scope, track, pending: (id, kind) => entries.some((item) => !item.outcome && item.scope === scope && item.workerId === id && (!kind || item.kind === kind)) }}>
     {entries.length > 0 ? <div className="assembly-notices stack" aria-label="装配操作通知">
       {entries.map((item) => {
-        const { operationId, workerId, workerName, kind, problem } = item;
+        const { operationId, workerId, workerName, kind, outcome } = item;
         const title = `${workerName} · ${labels[kind]}`;
-        if (!problem) return <div className="banner banner-info" role="status" key={operationId}>
+        if (!outcome) return <div className="banner banner-info" role="status" key={operationId}>
           <Watch ticket={item} onFinish={finish} />
           <Icon name="refresh" />
           <span>{title}：已受理，后台处理中。可以继续操作其他环境。</span>
         </div>;
-        const outcome = { failed: '应用失败', partial: '部分失败', unknown: '结果无法确认' }[problem.status];
+        const { operation } = outcome;
+        const message = { succeeded: '操作完成', failed: '应用失败', partial: '部分结果待核实', unknown: '结果无法确认' }[outcome.status];
+        const success = outcome.status === 'succeeded';
         const search = new URLSearchParams({ tab: kind === 'skills' ? 'resources' : 'agents' });
         if (item.scope === 'management') search.set('scope', 'management');
-        return <div className="banner banner-error assembly-notice-error" role="alert" key={operationId}>
-          <Icon name="alert" />
+        return <div className={success ? 'banner banner-info' : 'banner banner-error assembly-notice-error'} role={success ? 'status' : 'alert'} key={operationId}>
+          <Icon name={success ? 'check' : 'alert'} />
           <div>
-            <div>{title}：{outcome}。{problem.reason ? ` ${problem.reason}` : ''}</div>
-            <Link to={`/environments/${encodeURIComponent(workerId)}?${search}`}>查看环境，核实后再操作</Link>
+            <div>{title}：{message}。{outcome.reason ? ` ${outcome.reason}` : ''}</div>
+            {operation ? <>
+              {operation.items?.length ? <ul>{operation.items.map((file) => <li key={file.directory}>
+                <code>{file.directory}</code> · {file.status === 'succeeded' ? '目录已写入' : file.status === 'failed' ? '目录写入失败' : '目录写入结果未知'}
+              </li>)}</ul> : <div>{outcome.status === 'succeeded' ? '没有待写入的目录。' : '目录写入结果未知。'}</div>}
+              {operation.reload ? <div>{assemblyReloadSummary(operation.reloadStatus)}</div> : null}
+              <div>原生 Skill 采用未确认。</div>
+            </> : null}
+            <Link to={`/environments/${encodeURIComponent(workerId)}?${search}`}>{success ? '查看环境详情' : '查看环境，核实后再操作'}</Link>
           </div>
+          {outcome.status === 'unknown' ? <button type="button" className="btn btn-ghost btn-small" onClick={() => {
+            setEntries((items) => items.map((entry) => entry.operationId === operationId ? { ...entry, outcome: undefined, startedAt: Date.now() } : entry));
+          }}>回读操作状态</button> : null}
           <button type="button" className="btn btn-ghost btn-small" aria-label={`关闭通知：${title}`} onClick={() => setEntries((items) => items.filter((entry) => entry.operationId !== operationId))}>关闭</button>
         </div>;
       })}
@@ -75,9 +88,9 @@ export function AssemblyFeedback({ scope, pageClient, children }: { scope: Scope
   </Feedback>;
 }
 
-function Watch({ ticket, onFinish }: { ticket: Tracked; onFinish: (ticket: Tracked, problem?: Problem) => void }) {
+function Watch({ ticket, onFinish }: { ticket: Tracked; onFinish: (ticket: Tracked, outcome: Outcome) => void }) {
   const result = useQuery({
-    queryKey: ['assembly-feedback', ticket.scope, ticket.workerId, ticket.kind, ticket.operationId],
+    queryKey: ['assembly-feedback', ticket.scope, ticket.workerId, ticket.kind, ticket.operationId, ticket.startedAt],
     queryFn: ({ signal }) => readStatus(ticket, AbortSignal.any([signal, AbortSignal.timeout(10_000)])),
     retry: (count, error) => count === 0 && (!(error instanceof ApiError) || error.status >= 500),
     gcTime: 0,
@@ -88,7 +101,6 @@ function Watch({ ticket, onFinish }: { ticket: Tracked; onFinish: (ticket: Track
   });
   useEffect(() => {
     if (result.isError) onFinish(ticket, { status: 'unknown', reason: result.error instanceof ApiError && result.error.status === 404 ? '未找到本次操作的结果。' : '状态查询失败。' });
-    else if (result.data?.status === 'succeeded') onFinish(ticket);
     else if (result.data && result.data.status !== 'pending') onFinish(ticket, result.data);
   }, [onFinish, result.data, result.error, result.isError, ticket]);
   return null;
@@ -99,20 +111,19 @@ async function readStatus(ticket: Tracked, signal: AbortSignal): Promise<Result>
   const { kind, workerId, operationId, scope } = ticket;
   const init = { scope, signal };
   if (kind === 'skills') {
-    const { operation } = await readJson<{ operation?: Schemas['InjectionOperation'] }>(await authedFetch(`/v1/containers/${encodeURIComponent(workerId)}/skills`, init));
+    const { operation } = await readJson<Schemas['WorkerSkills']>(await authedFetch(`/v1/containers/${encodeURIComponent(workerId)}/skills`, init));
     if (operation?.id !== operationId) return { status: 'unknown', reason: '未找到本次操作的结果。' };
     if (operation.status === 'accepted' || operation.status === 'dispatched') return { status: 'pending' };
-    if (operation.status === 'completed') return { status: 'succeeded' };
-    return { status: operation.status, reason: operation.reason };
+    return { status: operation.status === 'completed' ? 'succeeded' : operation.status, operation };
   }
   const state = kind === 'catalog'
     ? await getCatalogActivationStatus(workerId, operationId, init)
     : await getContainerOmpConfigStatus(workerId, operationId, init);
   if (state.operationId !== operationId || state.status === 'none') return { status: 'unknown', reason: '未找到本次操作的结果。' };
   if (state.status === 'activating' || state.status === 'applying') return { status: 'pending' };
-  if (state.status === 'activated') return { status: 'succeeded' };
+  if (state.status === 'activated') return { status: 'succeeded', nativeStatus: state };
   const { result } = state;
   const stageReason = result && (result.file.reason || result.discovery.reason ||
     result.directories.find((item) => item.reason)?.reason || result.sessions.find((item) => item.reason)?.reason);
-  return { status: state.status, reason: state.failedReason || stageReason };
+  return { status: state.status, reason: state.failedReason || stageReason, nativeStatus: state };
 }

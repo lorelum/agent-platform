@@ -161,14 +161,23 @@ try {
     await rm(missing.cwd, { recursive: true });
     await project('after', syntheticAfter);
     const result = await apply();
+    assert.equal(result.file.status, 'succeeded');
+    assert.equal(result.discovery.status, 'succeeded');
     console.log(`OMP phase: applied ${((Date.now() - smokeStarted) / 1000).toFixed(1)}s`);
     assert.deepEqual(new Set(result.sessions.map((s) => s.agentId)), new Set([a.id, b.id, missing.id]));
-    assert.ok(result.sessions.filter((s) => s.agentId !== missing.id).every((s) => s.status === 'succeeded'), JSON.stringify(result));
+    for (const id of [a.id, b.id]) {
+      const target = result.sessions.find((s) => s.agentId === id);
+      assert.equal(target.status, 'failed');
+      assert.equal(target.reason, 'protected-refresh-unavailable');
+    }
     assert.equal(result.sessions.find((s) => s.agentId === missing.id).status, 'skipped');
     assert.deepEqual(new Set(result.directories.map((d) => d.cwd)), new Set(['/workspace', a.cwd, b.cwd, missing.cwd]));
     assert.notEqual(result.directories.find((d) => d.cwd === missing.cwd).status, 'succeeded');
     assert.ok((await client.fetchAgent({ agentId: archived.id })).agent.archivedAt);
     assert.equal((await client.fetchAgent({ agentId: a.id })).agent.model, 'offline/before');
+    // A user refresh on 0.17.4 can adopt the new config after WorkerOps reported rejection.
+    await client.refreshAgent(a.id);
+    await client.refreshAgent(b.id);
     await client.setAgentModel(a.id, 'offline/after');
     await turn(a.id, 'Recall the marker.');
     const latest = requests.at(-1);
@@ -202,7 +211,7 @@ try {
     const escaped = nativeFiles.filter((name) => /^(agent|history)\.db-(wal|shm)$/.test(name));
     assert.deepEqual(escaped, [], 'retained SQLite sidecars must stay beside their canonical DB, not caches');
     assert.deepEqual((await readdir(`${process.env.HOME}/.omp`)).filter((name) => /^stats\.db-(wal|shm)$/.test(name)), []);
-    console.log('OMP native smoke passed: actual new key/URL/model and retained context; real paginated daemon/multi-cwd/partial failure; archived/child/background/Codex/other-daemon exclusion.');
+    console.log('OMP native smoke passed: protected refresh rejected on 0.17.4, explicit refresh adopted key/URL/model with retained history, paginated discovery and other-host isolation.');
   }
 } finally {
   // Keep OMP session a for the separate-container recovery check; deleting agents can remove native files.

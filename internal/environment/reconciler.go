@@ -220,6 +220,7 @@ func (r *Reconciler) reconcileRunning(ctx context.Context, current Container) {
 	// 不回读可变 profile，也不回退默认配置。
 	spec, err := r.creator.workerSpec(ctx, current)
 	if err != nil {
+		r.creator.clearBridgeOnError(ctx, current)
 		r.logger.Error("render worker spec from desired state failed", "container", current.ID, "err", err)
 		return
 	}
@@ -228,6 +229,7 @@ func (r *Reconciler) reconcileRunning(ctx context.Context, current Container) {
 	result, err := r.creator.operator.Reconcile(opCtx, spec)
 	cancel()
 	if err != nil {
+		r.creator.clearBridgeOnError(ctx, current)
 		switch {
 		case errors.Is(err, ErrObjectNotFound):
 			r.creator.fail(current.ID, "reconcile", err)
@@ -242,6 +244,7 @@ func (r *Reconciler) reconcileRunning(ctx context.Context, current Container) {
 		r.logger.Error("settle content role", "container", current.ID, "err", err)
 		return
 	}
+	r.creator.syncWorkerBridge(ctx, spec, result.Refs)
 	r.creator.ready(ctx, current.ID)
 	if result.Changed {
 		r.creator.audit("container.reconcile.repaired", "container:"+current.ID, map[string]any{"result": "repaired"})

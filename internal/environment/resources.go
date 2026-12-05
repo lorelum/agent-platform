@@ -64,6 +64,7 @@ type WorkerSpec struct {
 
 	Image                ImageSpec
 	AgentImages          map[string]ImageSpec
+	Bridge               *BridgeWorker
 	Resources            ResourceSpec
 	Config               ConfigProjection
 	SecretRefs           []SecretRef
@@ -71,11 +72,13 @@ type WorkerSpec struct {
 	WorkerContentPending bool
 	// GHVersion is the fixed combination's managed gh capability. An empty
 	// Secret name supplies an empty directory, never inherited authorization.
-	GHVersion            string
-	GitHubSecret         string
-	MCPVersion           string
-	LarkVersion          string
-	PluginInstallVersion string
+	GHVersion             string
+	GitHubSecret          string
+	MCPVersion            string
+	LarkVersion           string
+	PluginInstallVersion  string
+	WorkerTerminalVersion string
+	WorkerSkillsVersion   string
 
 	// OMP carries the accepted config.yml and the exact hashes of both
 	// projected files. Required when AgentImages contains "omp"; absent

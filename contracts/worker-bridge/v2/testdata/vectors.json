@@ -1,0 +1,32 @@
+{
+  "subprotocol": "ap-worker-bridge.v2",
+  "path": "/v1/process",
+  "messages": [
+    {"from":"central","text":{"type":"PREPARE_START","podUid":"fixture-pod","launch":"codex-app-server","writerKey":"fixture-agent"}},
+    {"from":"worker","text":{"type":"START_PREPARED"}},
+    {"from":"central","text":{"type":"START","podUid":"fixture-pod","cwd":"/workspace/project","launch":"codex-app-server","codex":{"goals":true}}},
+    {"from":"worker","text":{"type":"STARTED","bytes":32768}},
+    {"from":"central","hex":"017b22f09f"},
+    {"from":"worker","text":{"type":"STDIN_CREDIT","bytes":4}},
+    {"from":"central","hex":"019a80227d0a"},
+    {"from":"central","text":{"type":"STDIN_EOF"}},
+    {"from":"worker","text":{"type":"STDIN_CREDIT","bytes":5}},
+    {"from":"worker","hex":"027b22f09f"},
+    {"from":"worker","hex":"036469616700"},
+    {"from":"worker","text":{"type":"STDERR_EOF"}},
+    {"from":"worker","hex":"029a80227d0a"},
+    {"from":"worker","text":{"type":"STDOUT_EOF"}},
+    {"from":"worker","text":{"type":"FINISHED","reason":"exit","exitCode":0}}
+  ],
+  "streamsHex": {"stdin":"7b22f09f9a80227d0a","stdout":"7b22f09f9a80227d0a","stderr":"6469616700"},
+  "alternatives": {
+    "targetMismatch": [{"from":"worker","text":{"type":"START_FAILED","error":"target_mismatch"}}],
+    "terminateWithPendingStdin": [
+      {"from":"central","text":{"type":"TERMINATE"}},
+      {"from":"worker","text":{"type":"STDOUT_EOF"}},
+      {"from":"worker","text":{"type":"STDERR_EOF"}},
+      {"from":"worker","text":{"type":"FINISHED","reason":"terminated","signal":9}}
+    ],
+    "lossBeforeFinished": {"outcome":"unknown"}
+  }
+}

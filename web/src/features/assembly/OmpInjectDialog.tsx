@@ -3,7 +3,8 @@ import { useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { withNetworkGuard } from '../../api/client';
 import type { OmpConfigProfile } from './agentconfig/api';
-import { getContainer, listAllContainers } from '../environments/api';
+import { getContainer } from '../environments/api';
+import { injectionTargets } from './injection-targets';
 import { Dialog, ErrorBanner, Loading, SelectMenu, StatusBadge, statusLabel } from '../../shared/ui';
 import { OmpApplyPanel } from './OmpApplyPanel';
 import '../environments/environments.css';
@@ -17,11 +18,7 @@ export default function OmpInjectDialog({
 }) {
   const [selected, setSelected] = useState('');
   const [busy, setBusy] = useState(false);
-  const containersQuery = useQuery({
-    queryKey: ['containers', 'omp-injection-targets'],
-    queryFn: () => withNetworkGuard(listAllContainers),
-    retry: false,
-  });
+  const containersQuery = useQuery(injectionTargets);
   const detailQuery = useQuery({
     queryKey: ['environment', selected],
     queryFn: () => withNetworkGuard(() => getContainer(selected)),

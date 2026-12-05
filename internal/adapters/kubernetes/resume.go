@@ -26,12 +26,23 @@ func (c *Client) Resume(ctx context.Context, spec environment.WorkerSpec, refs e
 	if err != nil {
 		return environment.ObjectRefs{}, err
 	}
+	if err := c.validateBridgeSupply(ctx, spec); err != nil {
+		return environment.ObjectRefs{}, err
+	}
 	dep, err := c.validateRetained(ctx, spec, bundle)
 	if err != nil {
 		return environment.ObjectRefs{}, err
 	}
 	if dep != nil {
 		if err := validatePaseoIdentityMount(dep, spec.ContainerID); err != nil {
+			return environment.ObjectRefs{}, err
+		}
+	}
+	if spec.Bridge != nil && (dep == nil || dep.Spec.Replicas != nil && *dep.Spec.Replicas == 0) {
+		if err := c.revokeBridgeWorker(ctx, refs); err != nil {
+			return environment.ObjectRefs{}, err
+		}
+		if err := c.waitBridgeStopped(ctx, refs); err != nil {
 			return environment.ObjectRefs{}, err
 		}
 	}

@@ -2,6 +2,7 @@
 import argparse
 from concurrent.futures import ThreadPoolExecutor
 import json
+import os
 from pathlib import Path
 import subprocess
 from time import monotonic
@@ -38,7 +39,7 @@ def plugin_smoke(base, program_mount, name, volumes, containers, http_test):
             "--entrypoint", "node", base, "/tmp/plugins-native-smoke.mjs", *phase)
 
 
-def smoke(base, codex, omp, plugins_only=False, http_test=None):
+def smoke(base, fixture, codex, omp, plugins_only=False, http_test=None):
     root = Path(__file__).resolve().parents[3]
     name = "resident-smoke-" + uuid.uuid4().hex[:12]
     github = name + "-github"
@@ -66,7 +67,7 @@ def smoke(base, codex, omp, plugins_only=False, http_test=None):
             run("docker", "run", "--rm", "--network", "none", "--read-only",
                 "--mount", program_mount, image, "/opt/agents/" + agent)
         if plugins_only:
-            plugin_smoke(base, program_mount, name, volumes, containers, http_test)
+            plugin_smoke(fixture, program_mount, name, volumes, containers, http_test)
             return
         run("docker", "run", "--rm", "--network", "none",
             "--mount", "type=volume,src=" + projection + ",dst=/projection",
@@ -105,7 +106,7 @@ def smoke(base, codex, omp, plugins_only=False, http_test=None):
                 "--mount", "type=volume,src=" + github + ",dst=/var/run/agent-platform/github,readonly",
                 "--mount", "type=volume,src=" + github + ",dst=/tmp/github-projection-source",
                 "--mount", "type=bind,src=" + str(root / "workers/resident/test") + ",dst=/tmp/github-tests,readonly",
-                "--entrypoint", "python3", base, "/tmp/github-tests/github-smoke.py", "--native")
+                "--entrypoint", "python3", fixture, "/tmp/github-tests/github-smoke.py", "--native")
 
         def worker():
             containers.append(name)
@@ -114,13 +115,13 @@ def smoke(base, codex, omp, plugins_only=False, http_test=None):
                 + ",dst=/tmp/source-model-catalog.json,readonly",
                 "--mount", "type=bind,src=" + str(root / "workers/resident/test/catalog-native-smoke.mjs")
                 + ",dst=/tmp/catalog-native-smoke.mjs,readonly",
-                "--entrypoint", "python3", base,
+                "--entrypoint", "python3", fixture,
                 input=(root / "workers/resident/test/smoke-worker.py").read_bytes())
             # Recovery must consume the state produced by the completed worker smoke.
             restore_name = name + "-restore"
             containers.append(restore_name)
             run("docker", "run", "--name", restore_name, "--network", "none", *mounts,
-                "--entrypoint", "sh", base, "-c",
+                "--entrypoint", "sh", fixture, "-c",
                 "mkdir -p /tmp/init-bin; printf '#!/bin/sh\\nexec node /tmp/omp-native-smoke.mjs --restore\\n' "
                 "> /tmp/init-bin/supervisord; chmod +x /tmp/init-bin/supervisord; "
                 "PATH=/tmp/init-bin:$PATH /usr/local/bin/resident-start")
@@ -137,7 +138,7 @@ def smoke(base, codex, omp, plugins_only=False, http_test=None):
         with ThreadPoolExecutor(max_workers=3) as executor:
             futures = [executor.submit(timed, label, operation)
                        for label, operation in (
-                           ("plugins", lambda: plugin_smoke(base, program_mount, name, volumes, containers, http_test)),
+                           ("plugins", lambda: plugin_smoke(fixture, program_mount, name, volumes, containers, http_test)),
                            ("connectors", connectors), ("worker/recovery", worker))]
             for future in futures:
                 future.result()
@@ -149,6 +150,27 @@ def smoke(base, codex, omp, plugins_only=False, http_test=None):
             run("docker", "volume", "rm", volume)
 
 
+def verify(base, codex, omp, plugins_only, http_test, identity):
+    root = Path(__file__).resolve().parents[3]
+    fixture = 'ap-resident-protocol-fixture:' + uuid.uuid4().hex[:12]
+    try:
+        run('docker', 'build', '--builder', 'default', '--build-arg', f'RESIDENT_IMAGE={base}',
+            '-f', 'workers/resident/test/paseo-fixture/Dockerfile', '-t', fixture, '.', cwd=root)
+        with ThreadPoolExecutor(max_workers=3) as executor:
+            checks = [executor.submit(smoke, base, fixture, codex, omp, plugins_only, http_test)]
+            if not plugins_only:
+                checks.append(executor.submit(run, 'bash', 'workers/resident/test/bridge-image-smoke.sh',
+                                              base, codex, omp, cwd=root))
+            if identity:
+                env = dict(os.environ, PASEO_IDENTITY_TEST_IMAGE=fixture, PASEO_IDENTITY_TEST_ASSETS_IMAGE=codex)
+                checks.append(executor.submit(run, 'go', 'test', '-v', './internal/native/paseo',
+                                              '-run', '^TestIdentityImage$', '-count=1', cwd=root, env=env))
+            for check in checks:
+                check.result()
+    finally:
+        subprocess.run(['docker', 'image', 'rm', fixture], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=30)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("base")
@@ -157,12 +179,15 @@ def main():
     parser.add_argument("--candidate", type=Path, help="Write the complete candidate only after the combined smoke succeeds")
     parser.add_argument("--plugins-only", action="store_true", help="Run only the native Plugin/Hook install and replacement smoke")
     parser.add_argument("--http-test", type=Path, help="Linux httpapi test binary; also exercise the real authenticated HTTP -> IPC chain")
+    parser.add_argument("--identity", action="store_true", help="Also run the isolated Paseo identity protocol fixture")
     args = parser.parse_args()
     if args.plugins_only and args.candidate:
         parser.error("--candidate requires the complete composition smoke")
     candidate = {"base": image_spec(args.base), "agents": {"codex": image_spec(args.codex), "omp": image_spec(args.omp)}, "ghVersion": "2.97.0", "mcpVersion": "1", "larkVersion": "1.0.99"}
-    smoke(args.base, args.codex, args.omp, args.plugins_only, args.http_test)
+    verify(args.base, args.codex, args.omp, args.plugins_only, args.http_test, args.identity)
     candidate["pluginInstallVersion"] = "2"
+    candidate["workerTerminalVersion"] = "1"
+    candidate["workerSkillsVersion"] = "1"
     if args.candidate:
         temporary = args.candidate.with_suffix(args.candidate.suffix + ".tmp")
         temporary.write_text(json.dumps(candidate, indent=2) + "\n", encoding="utf-8")

@@ -2,9 +2,12 @@ package k8s
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/base64"
 	"fmt"
-	"github.com/lorelum/agent-platform/internal/environment"
+	"strings"
 
+	"github.com/lorelum/agent-platform/internal/environment"
 	"github.com/lorelum/agent-platform/internal/native/paseo"
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
@@ -13,6 +16,29 @@ import (
 )
 
 const paseoIdentityVolume = "paseo-identity"
+const paseoServerIDKey = "server-id"
+
+// ReadPaseoServerID reads the stable client identity without returning the relay key.
+func (c *Client) ReadPaseoServerID(ctx context.Context, id string) (string, error) {
+	name := environment.PaseoIdentitySecretName(id)
+	secret, err := c.clientset.CoreV1().Secrets(c.namespace).Get(ctx, name, metav1.GetOptions{})
+	if err != nil {
+		return "", workerCheckFailure("server_identity", err)
+	}
+	if err := verifyOwnership("Paseo identity Secret", name, secret.Labels, map[string]string{LabelManagedBy: ManagedByValue, LabelContainerID: id}); err != nil {
+		return "", err
+	}
+	if secret.Immutable == nil || !*secret.Immutable {
+		return "", fmt.Errorf("Paseo identity Secret is mutable: %w", environment.ErrSpecDrift)
+	}
+	value := string(secret.Data[paseoServerIDKey])
+	raw, ok := strings.CutPrefix(value, "srv_")
+	data, decodeErr := base64.RawURLEncoding.Strict().DecodeString(raw)
+	if !ok || decodeErr != nil || len(data) != 9 || len(raw) != 12 {
+		return "", fmt.Errorf("Paseo server ID missing or malformed: %w", environment.ErrSpecDrift)
+	}
+	return value, nil
+}
 
 func (c *Client) readPaseoIdentity(ctx context.Context, spec environment.WorkerSpec) error {
 	name := environment.PaseoIdentitySecretName(spec.ContainerID)
@@ -76,11 +102,18 @@ func (c *Client) provisionPaseoIdentity(ctx context.Context, spec environment.Wo
 	if err != nil {
 		return err
 	}
+	var rawServerID [9]byte
+	if _, err := rand.Read(rawServerID[:]); err != nil {
+		return fmt.Errorf("generate stable Paseo server ID: %w", err)
+	}
 	immutable := true
 	created, err := c.clientset.CoreV1().Secrets(c.namespace).Create(ctx, &corev1.Secret{
 		ObjectMeta: metav1.ObjectMeta{Name: name, Labels: platformLabels(spec)},
 		Type:       corev1.SecretTypeOpaque, Immutable: &immutable,
-		Data: map[string][]byte{paseo.IdentityFilename: data},
+		Data: map[string][]byte{
+			paseo.IdentityFilename: data,
+			paseoServerIDKey:       []byte("srv_" + base64.RawURLEncoding.EncodeToString(rawServerID[:])),
+		},
 	}, metav1.CreateOptions{})
 	if apierrors.IsAlreadyExists(err) {
 		return c.readPaseoIdentity(ctx, spec)

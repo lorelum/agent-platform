@@ -2,12 +2,19 @@ import { createHash } from 'node:crypto';
 import type { IpcServer } from '../../ipc/index.js';
 import { reloadProvider, type NativeReloadDeps, type Outcome, type ReloadResult } from '../../paseo/reload.js';
 
-export type ReloadCatalogDeps = NativeReloadDeps & {
+type ProjectionDeps = {
   readCatalog: () => Buffer;
   sleep: (ms: number) => Promise<void>;
   hashWaitMs: number;
   pollIntervalMs: number;
 };
+export type ReloadCatalogDeps = NativeReloadDeps & ProjectionDeps;
+
+type CatalogProjection = {
+  file: { status: 'succeeded' } | { status: 'unknown'; reason: 'projection-timeout' } | { status: 'failed'; reason: 'invalid-catalog' };
+  modelIds: string[];
+};
+
 export type CatalogActivation = ReloadResult & { catalogSHA256: string; file: Outcome };
 const hash = (buf: Buffer) => createHash('sha256').update(buf).digest('hex');
 function record(value: unknown): value is Record<string, unknown> {
@@ -23,21 +30,32 @@ function modelIds(value: unknown, key: string): string[] | null {
   return [...new Set(ids)].sort();
 }
 
-export async function applyCatalog(deps: ReloadCatalogDeps, want: string): Promise<CatalogActivation> {
-  const result: CatalogActivation = { catalogSHA256: want, file: { status: 'unknown' }, discovery: { status: 'skipped' }, directories: [], sessions: [] };
+async function verifyProjection(deps: ProjectionDeps, want: string): Promise<CatalogProjection> {
   const hashDeadline = Date.now() + deps.hashWaitMs;
   let content: Buffer | undefined;
   for (;;) {
     try { const bytes = deps.readCatalog(); if (hash(bytes) === want) { content = bytes; break; } }
     catch { /* kubelet atomically replaces the projection */ }
-    if (Date.now() >= hashDeadline) { result.file.reason = 'projection-timeout'; return result; }
+    if (Date.now() >= hashDeadline) {
+      return { file: { status: 'unknown', reason: 'projection-timeout' }, modelIds: [] };
+    }
     await deps.sleep(deps.pollIntervalMs);
   }
-  result.file = { status: 'succeeded' };
   let expected: string[] | null = null;
   try { const catalog: unknown = JSON.parse(content.toString('utf8')); expected = record(catalog) ? modelIds(catalog.models, 'slug') : null; }
   catch { /* invalid delivered content must not affect any process */ }
-  if (!expected) { result.file = { status: 'failed', reason: 'invalid-catalog' }; return result; }
+  if (!expected) {
+    return { file: { status: 'failed', reason: 'invalid-catalog' }, modelIds: [] };
+  }
+  return { file: { status: 'succeeded' }, modelIds: expected };
+}
+
+export async function applyCatalog(deps: ReloadCatalogDeps, want: string): Promise<CatalogActivation> {
+  const projectionStart = performance.now();
+  const { file, modelIds: expected } = await verifyProjection(deps, want);
+  process.stderr.write(`[paseo] native projection timing provider=codex projection_ms=${Math.round(performance.now() - projectionStart)} status=${file.status}\n`);
+  const result: CatalogActivation = { catalogSHA256: want, file, discovery: { status: 'skipped' }, directories: [], sessions: [] };
+  if (file.status !== 'succeeded') return result;
 
   const native = await reloadProvider(deps, 'codex', async (client, cwd, call) => {
     const models = await call(() => client.listProviderModels('codex', { cwd }));
@@ -51,12 +69,16 @@ export async function applyCatalog(deps: ReloadCatalogDeps, want: string): Promi
   return result;
 }
 
+function requireCatalogSHA(want: unknown): string {
+  if (typeof want !== 'string' || !/^[0-9a-f]{64}$/.test(want)) throw new Error('invalid catalogSHA256');
+  return want;
+}
+
 export function registerReloadCatalog(server: IpcServer, deps: ReloadCatalogDeps): void {
   let busy = false;
   server.on('agent/refresh-codex-catalog', async (params) => {
     if (busy) throw new Error('catalog activation already in progress; retry explicitly');
-    const want = params.catalogSHA256;
-    if (typeof want !== 'string' || !/^[0-9a-f]{64}$/.test(want)) throw new Error('invalid catalogSHA256');
+    const want = requireCatalogSHA(params.catalogSHA256);
     busy = true;
     try { return await applyCatalog(deps, want); }
     finally { busy = false; }

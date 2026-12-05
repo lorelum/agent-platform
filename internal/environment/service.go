@@ -58,6 +58,66 @@ func (c *Service) Get(ctx context.Context, id string) (Container, error) {
 func (c *Service) OperatorAvailable() bool            { return c.operator != nil }
 func (c *Service) Available() bool                    { return c.operator != nil && c.waiter != nil }
 func (c *Service) StartProvision(container Container) { go c.provision(container) }
+
+type PaseoWorkerState struct {
+	State    string `json:"state"`
+	PodUID   string `json:"podUid,omitempty"`
+	Revision uint64 `json:"revision"`
+}
+
+type paseoRuntimeState interface {
+	PodChanges() <-chan struct{}
+	PaseoPodState(id string) (uid string, connected bool)
+}
+
+func (c *Service) PaseoStateChanges() (lifecycle, pods <-chan struct{}) {
+	c.paseoStateMu.Lock()
+	if c.paseoStateChange == nil {
+		c.paseoStateChange = make(chan struct{})
+	}
+	lifecycle = c.paseoStateChange
+	c.paseoStateMu.Unlock()
+	if r, ok := c.runtime.(paseoRuntimeState); ok {
+		pods = r.PodChanges()
+	}
+	return lifecycle, pods
+}
+
+func (c *Service) notifyPaseoStateChange() {
+	c.paseoStateMu.Lock()
+	defer c.paseoStateMu.Unlock()
+	if c.paseoStateChange != nil {
+		close(c.paseoStateChange)
+		c.paseoStateChange = make(chan struct{})
+	}
+}
+
+func (c *Service) PaseoWorkerStates(ctx context.Context) (map[string]PaseoWorkerState, error) {
+	workers, err := c.store.ListContainers(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("list Paseo Worker states: %w", err)
+	}
+	runtime, _ := c.runtime.(paseoRuntimeState)
+	states := make(map[string]PaseoWorkerState, len(workers))
+	for _, worker := range workers {
+		state := PaseoWorkerState{State: "unknown"}
+		switch {
+		case worker.Status == StatusReleased:
+			state.State = "released"
+		case worker.Status == StatusRunning && runtime != nil:
+			uid, connected := runtime.PaseoPodState(worker.ID)
+			if uid != "" {
+				state.State, state.PodUID = "unreachable", uid
+				if connected {
+					state.State = "connected"
+				}
+			}
+		}
+		state.Revision = worker.PaseoRevision
+		states[worker.ID] = state
+	}
+	return states, nil
+}
 func (c *Service) ResolveAgents(agents []string, framework string) ([]string, string, error) {
 	return resolveResidentAgents(agents, framework)
 }

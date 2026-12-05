@@ -21,32 +21,59 @@ test('OMP requires both accepted files before any native operation', async () =>
   assert.equal((await applyOmpConfig(f.deps, configSHA, '0'.repeat(64))).file.status, 'unknown');
   assert.equal((await applyOmpConfig(f.deps, '0'.repeat(64), modelsSHA)).file.status, 'unknown');
 });
+test('Paseo connection failure after delayed Secret projection preserves file evidence', async () => {
+  const f = fixture();
+  let projected = false;
+  const projectionAtConnect: boolean[] = [];
+  f.deps.hashWaitMs = 1000;
+  f.deps.readModels = () => projected ? models : Buffer.from('previous revision');
+  f.deps.sleep = async () => { projected = true; };
+  f.deps.connect = async () => {
+    projectionAtConnect.push(projected);
+    throw new Error('WebSocket closed (1013)');
+  };
+  const result = await applyOmpConfig(f.deps, configSHA, modelsSHA);
+  assert.deepEqual(projectionAtConnect, [true]);
+  assert.deepEqual(result.file, { status: 'succeeded' });
+  assert.deepEqual(result.discovery, { status: 'failed', reason: 'paseo-connection-failed' });
+  assert.deepEqual(result.directories, []);
+  assert.deepEqual(result.sessions, []);
+});
 test('recheck excludes scope changes while native failure preserves other OMP results without leaking errors', async () => {
   const f = fixture();
-  for (const id of ['a', 'b', 'c']) f.agents.set(id, { id, provider: 'omp', cwd: '/workspace', labels: {} });
+  for (const id of ['a', 'b', 'c', 'd', 'e', 'stopped']) f.agents.set(id, { id, provider: 'omp', cwd: '/workspace', workspaceId: 'ws-fixture', labels: {} });
   f.client.fetchAgent = async ({ agentId }) => {
     const agent = f.agents.get(agentId);
     if (agentId === 'a' && agent) agent.provider = 'codex';
     return agent ? { agent } : null;
   };
-  f.client.refreshAgent = async (id) => {
-    if (id === 'b') { const error = new Error('sensitive provider response'); error.name = 'DaemonRpcError'; throw error; }
-    f.reloaded.push(id); return { status: 'agent_refreshed', agentId: id, requestId: '', timelineSize: 0 };
+  f.client.refreshActiveAgent = async (id, _signal, expected) => {
+    if (id === 'a' && expected) return 'unsupported';
+    if (id === 'a') assert.fail('legacy refresh must not dispatch after the point read detects a provider change');
+    if (id === 'b') return 'rejected';
+    if (id === 'c') throw new Error('sensitive provider response');
+    if (id === 'e') return 'unsupported';
+    if (id === 'stopped') return 'next-start';
+    f.reloaded.push(id);
+    return 'refreshed';
   };
   const result = await applyOmpConfig(f.deps, configSHA, modelsSHA);
-  assert.deepEqual(result.sessions.map((session) => session.status), ['skipped', 'failed', 'succeeded']);
-  assert.deepEqual(f.reloaded, ['c']);
+  assert.deepEqual(result.sessions.map((session) => session.status), ['skipped', 'failed', 'unknown', 'succeeded', 'failed', 'skipped']);
+  assert.equal(result.sessions.find((session) => session.agentId === 'stopped')?.reason, 'next-start');
+  assert.equal(result.sessions.find((session) => session.agentId === 'e')?.reason, 'protected-refresh-unavailable');
+  assert.deepEqual(f.reloaded, ['d']);
   assert.doesNotMatch(JSON.stringify(result), /sensitive provider response/);
 });
 test('an accepted reload timeout is unknown, not retried, and does not suppress the next target', async () => {
   const f = fixture();
-  for (const id of ['a', 'b']) f.agents.set(id, { id, provider: 'omp', cwd: '/workspace', labels: {} });
+  for (const id of ['a', 'b']) f.agents.set(id, { id, provider: 'omp', cwd: '/workspace', workspaceId: 'ws-fixture', labels: {} });
   f.deps.requestWaitMs = 5;
   let calls = 0;
-  f.client.refreshAgent = async (id) => {
+  f.client.refreshActiveAgent = async (id) => {
     calls++;
     if (id === 'a') return Promise.withResolvers<never>().promise;
-    f.reloaded.push(id); return { status: 'agent_refreshed', agentId: id, requestId: '', timelineSize: 0 };
+    f.reloaded.push(id);
+    return 'refreshed';
   };
   const result = await applyOmpConfig(f.deps, configSHA, modelsSHA);
   assert.deepEqual(result.sessions.map((session) => session.status), ['unknown', 'succeeded']);
@@ -54,7 +81,7 @@ test('an accepted reload timeout is unknown, not retried, and does not suppress 
 });
 test('projection changing after directory confirmation prevents native reload', async () => {
   const f = fixture();
-  f.agents.set('a', { id: 'a', provider: 'omp', cwd: '/workspace', labels: {} });
+  f.agents.set('a', { id: 'a', provider: 'omp', cwd: '/workspace', workspaceId: 'ws-fixture', labels: {} });
   f.client.listProviderModels = async () => { f.deps.readModels = () => Buffer.from('changed'); return { provider: 'omp', models: [], fetchedAt: '', requestId: '' }; };
   const result = await applyOmpConfig(f.deps, configSHA, modelsSHA);
   assert.equal(result.file.status, 'unknown');

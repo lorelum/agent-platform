@@ -63,6 +63,7 @@ type Container struct {
 	CatalogProfileID    string `json:"catalog_profile_id,omitempty"`
 	ConfigJSON          string `json:"config_json,omitempty"`
 	DesiredRevision     int64  `json:"desired_revision"`
+	PaseoRevision       uint64 `json:"-"`
 	K8sRefsJSON         string `json:"k8s_refs_json,omitempty"`
 	IdempotencyKey      string `json:"-"`
 	CreateRequestHash   string `json:"-"`
@@ -183,9 +184,11 @@ type ResidentCombination struct {
 	GHVersion string `json:"ghVersion,omitempty"`
 	// MCPVersion asserts the Secret/memory native layout and literal OMP adapter
 	// passed the complete-combination smoke; old combinations leave it absent.
-	MCPVersion           string `json:"mcpVersion,omitempty"`
-	LarkVersion          string `json:"larkVersion,omitempty"`
-	PluginInstallVersion string `json:"pluginInstallVersion,omitempty"`
+	MCPVersion            string `json:"mcpVersion,omitempty"`
+	LarkVersion           string `json:"larkVersion,omitempty"`
+	PluginInstallVersion  string `json:"pluginInstallVersion,omitempty"`
+	WorkerTerminalVersion string `json:"workerTerminalVersion,omitempty"`
+	WorkerSkillsVersion   string `json:"workerSkillsVersion,omitempty"`
 }
 
 type ResidentImage struct {
@@ -193,11 +196,22 @@ type ResidentImage struct {
 	Tag        string `json:"tag"`
 }
 
+// Reference returns the pinned image tag used for resident and asset delivery.
+func (image ResidentImage) Reference() string { return image.Repository + ":" + image.Tag }
+
 // ResidentFacts records evidence, not a runnable split target. Released template
 // images are deliberately distinguished from observed running images.
 type ResidentFacts struct {
 	Image    string `json:"image"`
 	Evidence string `json:"evidence"`
+}
+
+// ValidateBridgeMode preserves legacy pins without bridge capabilities.
+func (c ResidentCombination) ValidateBridgeMode(enabled bool) error {
+	if !enabled && (c.WorkerTerminalVersion != "" || c.WorkerSkillsVersion != "") {
+		return fmt.Errorf("resident combination requires Central Paseo (CONTROL_PLANE_PASEO_EXPOSURE_ENABLED): %w", apperr.ErrConflict)
+	}
+	return nil
 }
 
 func (c ResidentCombination) Validate() error {
@@ -212,6 +226,12 @@ func (c ResidentCombination) Validate() error {
 	}
 	if c.PluginInstallVersion != "" && c.PluginInstallVersion != "1" && c.PluginInstallVersion != "2" {
 		return fmt.Errorf("unsupported native Plugin install capability: %w", workerimage.ErrInvalid)
+	}
+	if c.WorkerTerminalVersion != "" && c.WorkerTerminalVersion != "1" {
+		return fmt.Errorf("unsupported Worker terminal capability: %w", workerimage.ErrInvalid)
+	}
+	if c.WorkerSkillsVersion != "" && c.WorkerSkillsVersion != "1" {
+		return fmt.Errorf("unsupported Worker Skills capability: %w", workerimage.ErrInvalid)
 	}
 	if err := workerimage.Validate(c.Base.Repository, c.Base.Tag); err != nil {
 		return fmt.Errorf("resident base: %w", err)

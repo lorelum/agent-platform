@@ -4,11 +4,12 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
+	"time"
+
 	"github.com/lorelum/agent-platform/internal/apperr"
 	"github.com/lorelum/agent-platform/internal/environment"
 	"github.com/lorelum/agent-platform/internal/native/codex"
-	"log/slog"
-	"time"
 )
 
 // ActivateCatalogProfile asynchronously applies the desired Codex catalog in this Pod.
@@ -70,17 +71,22 @@ func (c *Application) activateCatalogProfileChain(ctx context.Context, container
 	container.CatalogProfileID = profileID
 	container.CatalogSnapshotJSON = snapshot
 	opCtx, opCancel := context.WithTimeout(ctx, 30*time.Second)
+	projectionStart := time.Now()
 	projection, err := c.environment.ReconcileConfig(opCtx, container)
+	slog.DebugContext(ctx, "Native config projection request timing", "provider", "codex", "elapsed", time.Since(projectionStart), "ok", err == nil)
 	opCancel()
 	if err != nil {
 		return fmt.Errorf("reconcile configmap: %w", err)
 	}
+	sha := HashOMPContent([]byte(projection.ModelCatalogJSON))
 	if c.reloader == nil {
-		return fmt.Errorf("catalog configuration delivered; activation unavailable; Pod preserved")
+		return fmt.Errorf("%w: catalog projection requested; file delivery and activation unconfirmed; Pod preserved", codex.ErrActivationUnknown)
 	}
 	reloadCtx, reloadCancel := context.WithTimeout(ctx, 260*time.Second)
 	defer reloadCancel()
-	result, err := c.reloader.ReloadCatalog(reloadCtx, containerID, HashOMPContent([]byte(projection.ModelCatalogJSON)))
+	reloadStart := time.Now()
+	result, err := c.reloader.ReloadCatalog(reloadCtx, containerID, sha)
+	slog.DebugContext(ctx, "Native config WorkerOps timing", "provider", "codex", "elapsed", time.Since(reloadStart), "ok", err == nil)
 	if err != nil {
 		return fmt.Errorf("%w; Pod preserved: %w", codex.ErrActivationUnknown, err)
 	}

@@ -143,18 +143,22 @@ func (c *Application) applyOMPChain(ctx context.Context, containerID string, acc
 		return
 	}
 	opCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	projectionStart := time.Now()
 	_, err = c.environment.ReconcileConfig(opCtx, container)
+	slog.DebugContext(ctx, "Native config projection request timing", "provider", "omp", "elapsed", time.Since(projectionStart), "ok", err == nil)
 	cancel()
 	if err != nil {
 		c.environment.AuditFor(ctx, "container.omp.failed", "container:"+containerID, map[string]any{"ompConfigId": accepted.ConfigID, "version": accepted.Version, "operationId": operationID, "err": "reconcile omp files: " + err.Error(), "unknown": false})
 		return
 	}
 	if c.ompReloader == nil {
-		c.environment.AuditFor(ctx, "container.omp.failed", "container:"+containerID, map[string]any{"ompConfigId": accepted.ConfigID, "version": accepted.Version, "operationId": operationID, "err": "omp files delivered; activation unavailable; Pod preserved", "unknown": true})
+		c.environment.AuditFor(ctx, "container.omp.failed", "container:"+containerID, map[string]any{"ompConfigId": accepted.ConfigID, "version": accepted.Version, "operationId": operationID, "err": "omp projection requested; file delivery and activation unconfirmed; Pod preserved", "unknown": true})
 		return
 	}
 	reloadCtx, reloadCancel := context.WithTimeout(ctx, 260*time.Second)
+	reloadStart := time.Now()
 	result, err := c.ompReloader.ReloadConfig(reloadCtx, containerID, accepted.ConfigSHA256, accepted.ModelsSHA256)
+	slog.DebugContext(ctx, "Native config WorkerOps timing", "provider", "omp", "elapsed", time.Since(reloadStart), "ok", err == nil)
 	reloadCancel()
 	if err != nil {
 		slog.Error("omp activation failed", "container", containerID, "config", accepted.ConfigID, "err", err)

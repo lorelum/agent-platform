@@ -3,7 +3,7 @@ import { Link, useNavigate } from 'react-router-dom';
 import { useQueryClient, useQuery } from '@tanstack/react-query';
 import type { Schemas } from '../../api/client';
 import { ApiError, authedFetch, readJson, isRecord, withNetworkGuard } from '../../api/client';
-import { createContainer } from './api';
+import { createContainer, getContainer } from './api';
 import { getResidentCandidate } from '../runtime-assets/api';
 import { listGitHubConfigs } from '../assembly/connections/api';
 import { listLarkConfigs } from '../assembly/lark-api';
@@ -32,18 +32,20 @@ export default function CreateEnvironment() {
   const navigate = useNavigate();
   const [name, setName] = useState('');
   const [agents, setAgents] = useState<AgentName[]>(['codex', 'omp']);
+  const [showMore, setShowMore] = useState(false);
   const [ompConfigId, setOmpConfigId] = useState('');
   const githubConfigs = useQuery({ queryKey: ['github-configs'], queryFn: listGitHubConfigs });
   const [larkConfigId, setLarkConfigId] = useState('');
-  const larkConfigs = useQuery({ queryKey: ['lark-configs'], queryFn: listLarkConfigs });
+  const larkConfigs = useQuery({ queryKey: ['lark-configs'], queryFn: listLarkConfigs, enabled: showMore || !!larkConfigId });
   const [profileId, setProfileId] = useState('');
-  const [showMore, setShowMore] = useState(false);
+  const needsOmp = agents.includes('omp');
+  const hasCodex = agents.includes('codex');
   const [resourcesText, setResourcesText] = useState(RESOURCES_TEMPLATE);
   const [configText, setConfigText] = useState('');
   const [skillTemplateId, setSkillTemplateId] = useState('');
   const [skillConfirmed, setSkillConfirmed] = useState('');
   const [instructions, setInstructions] = useState<NonNullable<Schemas['CreateContainerRequest']['instructions']>>([]);
-  const skillTemplates = useQuery({ queryKey: ['skill-templates'], queryFn: listSkillTemplates });
+  const skillTemplates = useQuery({ queryKey: ['skill-templates'], queryFn: listSkillTemplates, enabled: showMore });
   const skillPreview = useQuery({
     queryKey: ['initial-skills-preview', skillTemplateId],
     enabled: !!skillTemplateId,
@@ -64,15 +66,17 @@ export default function CreateEnvironment() {
   });
   const ompQuery = useQuery({
     queryKey: ['omp', 'configs'],
+    enabled: needsOmp,
     queryFn: async () => (await withNetworkGuard(listOmpConfigs)).items,
     retry: false,
   });
   const profilesQuery = useQuery({
     queryKey: ['catalog', 'profiles', 'codex'],
+    enabled: hasCodex,
     queryFn: async () => (await withNetworkGuard(listProfiles)).items,
     retry: false,
   });
-  const upstreamsQuery = useQuery({ queryKey: ['provided', 'bindings', 'responses'], queryFn: () => gatewayUpstreams() });
+  const upstreamsQuery = useQuery({ queryKey: ['provided', 'bindings', 'responses'], queryFn: () => gatewayUpstreams(), enabled: hasCodex });
   const activeAlias = upstreamsQuery.data?.activeAlias;
   const ompConfigs = ompQuery.data ?? [];
   const profiles = (profilesQuery.data ?? []).filter(
@@ -83,8 +87,6 @@ export default function CreateEnvironment() {
   const githubConfigId = githubOptions[0]?.id ?? '';
   const validGitHub = githubOptions.length === 1;
   const larkOptions = (larkConfigs.data?.items ?? []).filter((config) => config.secretSaved);
-  const needsOmp = agents.includes('omp');
-  const hasCodex = agents.includes('codex');
 
   const unsavedChanges = useUnsavedChanges(touched && !busy);
 
@@ -165,10 +167,18 @@ export default function CreateEnvironment() {
       const result = await withNetworkGuard(() => createContainer(request, idempotencyKey));
       setTouched(false);
       void queryClient.invalidateQueries({ queryKey: ['environments'] });
-      navigate(`/environments/${encodeURIComponent(result.containerId)}`, { replace: true });
+      void queryClient.prefetchQuery({
+        queryKey: ['environment', result.containerId],
+        queryFn: () => withNetworkGuard(() => getContainer(result.containerId)),
+        retry: false,
+      });
+      navigate(`/environments/${encodeURIComponent(result.containerId)}`, {
+        replace: true,
+        state: { creation: { ...result, name: request.name } },
+      });
     } catch (err) {
       setError(err);
-      setRetryRequest(err instanceof ApiError && err.status === 0 ? request : null);
+      if (err instanceof ApiError && (err.status === 0 || err.status >= 500)) setRetryRequest(request);
     } finally {
       busyRef.current = false;
       setBusy(false);
@@ -278,7 +288,7 @@ export default function CreateEnvironment() {
                 setTouched(true);
               }}
               disabled={busy || profilesQuery.isPending || profilesQuery.isError || upstreamsQuery.isPending || upstreamsQuery.isError || !activeAlias}
-              placeholder="选择模型目录"
+              placeholder={profilesQuery.isPending || upstreamsQuery.isPending ? '读取中…' : '选择模型目录'}
               options={profiles.map((profile) => ({
                 value: profile.id,
                 label: profile.name,
@@ -298,7 +308,11 @@ export default function CreateEnvironment() {
             <span className="resource-name" title="GitHub 配置名称">{githubOptions[0].name}</span>
             <span className="muted" aria-hidden="true">·</span>
             <span className="badge mono" title="GitHub 账号">@{githubOptions[0].login}</span>
-          </div> : <div className="banner banner-warning" role="status"><Icon name="alert" /><span>请先到外部 CLI 授权 GitHub 账号。</span></div>}
+          </div> : githubConfigs.isPending ? (
+            <span className="muted" role="status">正在读取 GitHub 授权…</span>
+          ) : githubConfigs.isSuccess ? (
+            <div className="banner banner-warning" role="status"><Icon name="alert" /><span>请先到外部 CLI 授权 GitHub 账号。</span></div>
+          ) : null}
           <ErrorBanner error={githubConfigs.error} />
           {candidateQuery.isSuccess && candidateQuery.data.ghVersion !== '2.97.0' ? <p className="env-form-error" role="alert">当前运行组合不支持 GitHub 授权。</p> : null}
         </div>
@@ -320,7 +334,7 @@ export default function CreateEnvironment() {
               <SelectMenu ariaLabel="Lark 应用" value={larkConfigId} onChange={(value) => { setLarkConfigId(value); setTouched(true); }}
                 popupClassName="env-create-picker env-create-picker-optional"
                 disabled={busy}
-                options={[{ value: '', label: '不注入' }, ...larkOptions.map((config) => ({ value: config.id, label: config.name, note: config.appId }))]} />
+                options={[{ value: '', label: '不注入', triggerLabel: larkConfigs.isPending ? '读取中…' : undefined }, ...larkOptions.map((config) => ({ value: config.id, label: config.name, note: config.appId }))]} />
               {larkConfigs.isError ? <div className="row"><ErrorBanner error={larkConfigs.error} /><button type="button" className="btn btn-small" onClick={() => void larkConfigs.refetch()}>重试</button></div> : null}
               {larkConfigId && candidateQuery.isSuccess && candidateQuery.data.larkVersion !== '1.0.99' ? <p className="env-form-error" role="alert">当前运行组合不支持 Lark。</p> : null}
             </div>
@@ -329,7 +343,7 @@ export default function CreateEnvironment() {
               <SelectMenu ariaLabel="Skill 模板" value={skillTemplateId} onChange={(value) => { setSkillTemplateId(value); setSkillConfirmed(''); setTouched(true); }}
                 popupClassName="env-create-picker env-create-picker-optional"
                 disabled={busy || skillTemplates.isPending || skillTemplates.isError}
-                options={[{ value: '', label: '不注入' }, ...(skillTemplates.data?.items ?? []).map((template) => ({ value: template.id, label: template.name }))]} />
+                options={[{ value: '', label: '不注入', triggerLabel: skillTemplates.isPending ? '读取中…' : undefined }, ...(skillTemplates.data?.items ?? []).map((template) => ({ value: template.id, label: template.name }))]} />
             </div>
             <ErrorBanner error={skillTemplates.error ?? skillPreview.error} />
             {skillTemplateId && skillPreview.data ? <div>
@@ -396,6 +410,7 @@ export default function CreateEnvironment() {
             <Icon name={busy ? 'refresh' : 'plus'} size={14} className={busy ? 'spin' : undefined} />
             {busy ? '提交中…' : retryRequest ? '重试同一请求' : '创建环境'}
           </button>
+          {busy ? <span className="muted" role="status">等待控制面受理；受理后将打开环境详情。</span> : null}
         </div>
       </section>
     </div>

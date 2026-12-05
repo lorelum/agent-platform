@@ -6,19 +6,21 @@ import { ApiError, authedFetch, readJson } from '../../api/client';
 import { Dialog, ErrorBanner, Icon, Loading } from '../../shared/ui';
 
 type Check = Schemas['ResidentUpdateCheck'];
-const STATE_LABELS: Record<Exclude<Schemas['ResidentObservation']['state'], 'released'>, string> = {
+const STATE_LABELS: Record<Schemas['ResidentObservation']['state'], string> = {
   accepted: '更新已受理', updating: '更新中',
   complete: 'Pod / IPC 已确认', failed: '更新失败',
   maintenance_required: '旧布局，需维护',
+  released: '目标版本已保存',
 };
 const REASONS: Record<string, string> = {
   scale_down_not_observed: '副本尚未归零',
+  bridge_target_pending: '等待 Bridge 确认目标 Pod',
   image_pull_failed: '镜像拉取失败', crash_loop: '容器反复退出', container_exit: '容器异常退出',
   container_start_failed: '容器启动失败', pod_failed: 'Pod 失败', progress_deadline_exceeded: '部署进度超时',
 };
 
 export function RuntimeUpdatePanel({ detail }: {
-  detail: Pick<Schemas['ContainerDetail'], 'id' | 'agents' | 'resident' | 'version'>;
+  detail: Pick<Schemas['ContainerDetail'], 'id' | 'resident' | 'status' | 'version'>;
 }) {
   const { id } = detail;
   const combination = detail.resident?.combination;
@@ -31,7 +33,7 @@ export function RuntimeUpdatePanel({ detail }: {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<unknown>(null);
   const observation = useQuery({
-    queryKey: ['resident-observation', id, detail.version],
+    queryKey: ['resident-observation', id, detail.version, detail.status],
     queryFn: async () => {
       const result = await readJson<Schemas['ResidentObservation']>(await authedFetch(`/v1/containers/${id}/runtime-update-status`));
       if (result.revision !== detail.version) void client.invalidateQueries({ queryKey: ['environment', id] });
@@ -92,7 +94,7 @@ export function RuntimeUpdatePanel({ detail }: {
     <div className="section-head">
       <div className="row">
         <span className="resource-meta">运行版本</span>
-        {actual && actual.state !== 'released' ? <strong className="env-runtime-state">{STATE_LABELS[actual.state]}{actual.reason && REASONS[actual.reason] ? `：${REASONS[actual.reason]}` : actual.state === 'failed' && actual.reason ? `：${actual.reason}` : ''}</strong> : null}
+        {actual ? <strong className="env-runtime-state">{STATE_LABELS[actual.state]}{actual.reason && REASONS[actual.reason] ? `：${REASONS[actual.reason]}` : actual.state === 'failed' && actual.reason ? `：${actual.reason}` : ''}</strong> : null}
       </div>
       <div className="env-actions">
         {check ? <span role="status" className="badge env-runtime-release" data-state={stale || maintenance ? 'warning' : check.status}>

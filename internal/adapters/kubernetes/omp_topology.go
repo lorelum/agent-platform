@@ -122,6 +122,9 @@ func sameVolumeReference(live, want corev1.Volume) bool {
 	if live.Name != want.Name {
 		return false
 	}
+	if want.Name == bridgeVolume {
+		return sameBridgeVolume(live, want)
+	}
 	switch {
 	case want.PersistentVolumeClaim != nil:
 		return live.PersistentVolumeClaim != nil && live.PersistentVolumeClaim.ClaimName == want.PersistentVolumeClaim.ClaimName

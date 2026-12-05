@@ -230,7 +230,10 @@ func (s *Store) DeleteSkillTemplate(ctx context.Context, id string) error {
 	return nil
 }
 
-func validateSkillSnapshot(ctx context.Context, tx queryer, snapshot skills.SkillSnapshot) error {
+func validateSkillSnapshot(ctx context.Context, tx queryer, id string, snapshot skills.SkillSnapshot) error {
+	if err := requireReference(ctx, tx, id, "skill_templates", snapshot.TemplateID); err != nil {
+		return err
+	}
 	template, err := scanSkillTemplate(tx.QueryRowContext(ctx, `SELECT id,name,revision,members_json FROM skill_templates WHERE id=?`, snapshot.TemplateID))
 	if err != nil {
 		return fmt.Errorf("template changed; confirm again: %w", apperr.ErrConflict)
@@ -239,6 +242,9 @@ func validateSkillSnapshot(ctx context.Context, tx queryer, snapshot skills.Skil
 		return err
 	}
 	for i, m := range snapshot.Members {
+		if err := requireReference(ctx, tx, id, "skills", m.ID); err != nil {
+			return err
+		}
 		current := skills.Skill{ID: m.ID}
 		err := tx.QueryRowContext(ctx, `SELECT revision,digest,directory FROM skills WHERE id=?`, m.ID).Scan(&current.Revision, &current.Digest, &current.Directory)
 		if err != nil {
@@ -293,15 +299,7 @@ func (s *Store) AcceptContainerSkills(ctx context.Context, id string, expected, 
 		if revision != runtimeRevision || status != "running" {
 			return apperr.ErrConflict
 		}
-		if err := requireReference(ctx, tx, id, "skill_templates", snapshot.TemplateID); err != nil {
-			return err
-		}
-		for _, member := range snapshot.Members {
-			if err := requireReference(ctx, tx, id, "skills", member.ID); err != nil {
-				return err
-			}
-		}
-		if err = validateSkillSnapshot(ctx, tx, snapshot); err != nil {
+		if err = validateSkillSnapshot(ctx, tx, id, snapshot); err != nil {
 			return err
 		}
 		state.Revision = expected + 1
@@ -332,10 +330,7 @@ func pinInitialSkills(ctx context.Context, tx *sql.Tx, id string, initial *skill
 	if initial == nil {
 		return nil
 	}
-	if err := requireReference(ctx, tx, id, "skill_templates", initial.Snapshot.TemplateID); err != nil {
-		return err
-	}
-	if err := validateSkillSnapshot(ctx, tx, initial.Snapshot); err != nil {
+	if err := validateSkillSnapshot(ctx, tx, id, initial.Snapshot); err != nil {
 		return err
 	}
 	return saveContainerSkills(ctx, tx, id, skills.ContainerSkills{Revision: 1, Directories: []string{}, Initial: initial})

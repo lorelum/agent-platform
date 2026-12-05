@@ -14,7 +14,7 @@
         "method": {
           "type": "string",
           "enum": ["hello", "ping", "agent/status", "agent/refresh-codex-catalog", "agent/refresh-omp-config", "skills/inspect", "skills/inventory", "skills/apply", "instructions/inspect", "instructions/apply", "mcp/inspect", "mcp/apply", "plugins/list", "plugins/review", "plugins/apply", "lark/status", "lark/login", "lark/authorization", "lark/cancel", "lark/logout"],
-          "description": "Worker diagnostics and provider-specific configuration application only; no session governance or shared daemon restart. Results report independent file, discovery, directory and native reload observations, not inference availability."
+          "description": "Worker diagnostics and provider-specific configuration application only. Activation results report independent file, discovery, directory and native reload observations."
         },
         "params": { "$ref": "#/definitions/params" }
       }
@@ -169,7 +169,7 @@
       "properties": {
         "file": { "enum": ["succeeded", "failed", "unknown"] },
         "reason": { "type": "string" },
-        "reloadStatus": { "enum": ["completed", "partial", "unknown"], "description": "Present when Reload was requested and attempted. Success requires every relevant native outcome to succeed." },
+        "reloadStatus": { "enum": ["completed", "partial", "unknown"], "description": "Aggregate refresh evidence when requested and attempted. Completed can describe zero matching sessions. Native adoption requires independent evidence." },
         "receipt": { "type": ["object", "null"], "required": ["id", "digest"], "properties": { "id": { "type": "string" }, "digest": { "type": "string" } } }
       }
     },
@@ -213,7 +213,7 @@
             }
           }
         },
-        "reloadStatus": { "enum": ["completed", "partial", "unknown"] },
+        "reloadStatus": { "enum": ["completed", "partial", "unknown"], "description": "Aggregate evidence across installed providers. Completed can describe zero matching sessions. Native adoption requires independent evidence." },
         "receipt": { "$ref": "#/definitions/skillsInspection/properties/receipt" }
       }
     },
@@ -226,7 +226,7 @@
       }
     },
     "catalogActivationResult": {
-      "description": "Target Pod/local daemon, provider=codex only. File hash then full paginated discovery (no archived/background/internal/parent-labelled agents), per-cwd refresh and model ID confirmation, scope recheck and bounded native reload. /workspace is refreshed even with no sessions. Partial failures remain result frames; transport loss is unknown. Never restart daemon/Pod, choose models or replay turns.",
+      "description": "Target Worker's Paseo endpoint, provider=codex only. File hash then full paginated discovery (no archived/background/internal/parent-labelled agents), per-cwd refresh and model ID confirmation, scope recheck and bounded native reload. /workspace is refreshed even with no sessions. Partial failures remain result frames; transport loss is unknown. Never restart daemon/Pod, choose models or replay turns.",
       "type": "object",
       "required": ["catalogSHA256", "file", "discovery", "directories", "sessions"],
       "properties": {
@@ -242,6 +242,7 @@
         },
         "sessions": {
           "type": "array",
+          "description": "Only a correlated native refresh acknowledgment succeeds. A correlated agent_refresh_next_start reply yields skipped/next-start for a stopped session that stays stopped.",
           "items": { "allOf": [
             { "$ref": "#/definitions/catalogOutcome" },
             { "type": "object", "required": ["agentId", "cwd"], "properties": { "agentId": { "type": "string" }, "cwd": { "type": "string" } } }
@@ -251,7 +252,7 @@
       "additionalProperties": false
     },
     "ompActivationResult": {
-      "description": "Both projected config.yml and Secret-backed models.yml must match the accepted hashes before refreshing only provider=omp on the Pod-local daemon. Full pagination, deduplication, scope exclusions, multi-cwd refresh and recheck use the same bounded native reload path as Codex. Never change a model, replay a turn or restart shared processes. Empty enabled-model directories and empty target sets are valid. Partial failure and unknown are preserved.",
+      "description": "Both projected config.yml and Secret-backed models.yml must match the accepted hashes before refreshing only provider=omp through the target Worker's Paseo endpoint. Full pagination, deduplication, scope exclusions, multi-cwd refresh and recheck use the same bounded native reload path as Codex. Never change a model, replay a turn or restart shared processes. Empty enabled-model directories and empty target sets are valid. Partial failure and unknown are preserved.",
       "type": "object",
       "required": ["configSHA256", "modelsSHA256", "file", "discovery", "directories", "sessions"],
       "properties": {
@@ -299,13 +300,13 @@
         },
         "digest": { "type": "string", "pattern": "^[0-9a-f]{64}$", "description": "skills: exact decompressed manifest. instructions: exact UTF-8 bytes. mcp/apply: exact accepted instance Secret snapshot; no sensitive input in RPC." },
         "initializationId": { "type": "string", "pattern": "^init-[0-9a-f]{24}$" },
-        "reload": { "type": "boolean", "description": "Explicit public Paseo Reload of eligible top-level sessions: skills targets all installed agents; instructions targets only the specified agent. No catalog model confirmation, shared process restart, turn replay or automatic retry." },
+        "reload": { "type": "boolean", "description": "Explicit protected Paseo refresh of eligible running, idle top-level sessions: skills targets all installed agents; instructions targets only the specified agent. Stopped sessions stay stopped. No catalog model confirmation, shared process restart, turn replay or automatic retry." },
         "protocolVersion": { "type": "integer", "description": "hello 兼容性检查（严格相等）" },
         "token": { "type": "string", "description": "IPC token（仅 tcp 首帧 hello 携带；值不落日志/测试/文档——密钥红线）" },
         "catalogSHA256": {
           "type": "string",
           "pattern": "^[0-9a-f]{64}$",
-          "description": "Expected projected model-catalog.json SHA-256; matching file content is required before provider refresh or native reload."
+          "description": "Expected SHA-256 of the exact projected model-catalog.json bytes. Used to verify projection or as a prerequisite for native activation."
         },
         "configSHA256": {
           "type": "string",

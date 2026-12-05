@@ -3,6 +3,7 @@ import { PasswordVisibilityIcon } from '../../shared/PasswordVisibilityIcon';
 import type { Schemas } from '../../api/client';
 import { authedFetch, readJson } from '../../api/client';
 import { CopyButton, Dialog, ErrorBanner, Icon } from '../../shared/ui';
+import { formatNativeLogin } from './native-login';
 
 export function ConnectionInfo({ id }: { id: string }) {
   const [open, setOpen] = useState(false);
@@ -10,23 +11,31 @@ export function ConnectionInfo({ id }: { id: string }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<unknown>(null);
   const [visible, setVisible] = useState(false);
-  const address = value?.url.replace(/^https?:\/\//, '') ?? '';
+  const login = formatNativeLogin(value?.url);
+
+  function close() {
+    setOpen(false);
+    setValue(null);
+    setVisible(false);
+    setError(null);
+  }
   return <>
     <button type="button" className="btn btn-small connection-trigger" onClick={async () => {
       setOpen(true); setBusy(true); setError(null); setValue(null); setVisible(false);
       try { setValue(await readJson<Schemas['ContainerConnection']>(await authedFetch(`/v1/containers/${encodeURIComponent(id)}/connection`))); }
       catch (error) { setError(error); } finally { setBusy(false); }
     }}><Icon name="external" size={14} /> 连接信息</button>
-    {open ? <Dialog title="Paseo 连接信息" dismissDisabled={busy} onDismiss={() => { setOpen(false); setValue(null); setVisible(false); }}><div className="stack">
+    {open ? <Dialog title="Paseo 连接信息" dismissDisabled={busy} onDismiss={close}><div className="stack">
       <ErrorBanner error={error} />
       {busy ? <p role="status">读取中…</p> : null}
       {value ? <>
         <div className="form-field">
           <span>地址</span>
           <div className="connection-address">
-            <code className="connection-value">{address || '未配置外部入口'}</code>
-            {address ? <CopyButton value={address} label="复制连接地址" /> : null}
+            <code className="connection-value">{login?.authority ?? '未配置外部入口'}</code>
+            {login ? <CopyButton value={login.authority} label="复制连接地址" /> : null}
           </div>
+          {login ? <small className="muted">Paseo Desktop：{login.ssl ? '开启 SSL' : '关闭 SSL'}</small> : null}
         </div>
         <div className="form-field">
           <label htmlFor="connection-password">密码</label>
@@ -43,7 +52,7 @@ export function ConnectionInfo({ id }: { id: string }) {
           </div>
         </div>
       </> : null}
-      <div className="dialog-actions"><button className="btn" disabled={busy} onClick={() => { setOpen(false); setValue(null); setVisible(false); }}>关闭</button></div>
+      <div className="dialog-actions"><button className="btn" disabled={busy} onClick={close}>关闭</button></div>
     </div></Dialog> : null}
   </>;
 }

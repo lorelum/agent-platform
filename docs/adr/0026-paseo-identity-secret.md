@@ -14,13 +14,15 @@ Paseo 的原生身份私钥不能因关闭 relay 而混入普通数据卷，整�
 
 新建实例在持久化工作数据前生成符合锁定 Paseo v2 格式的 X25519 身份，存入 `<container-id>-paseo-identity` Opaque immutable Secret，按现有 managed-by/container-id/framework/worker 标签管理。原生编码/配对校验归 `internal/native/paseo`（无集群依赖），集群操作仍只在 `internal/adapters/kubernetes`。
 
+Central 直连身份 `server-id` 由 CP 持久化在同一个 Secret 的独立键。新建时一次分配，存量迁移时复制旧 Paseo home 的确切 `server-id`。准入仅返回这个公开标识。Pod UID 与执行证书随 Pod 更换。
+
 只读 subPath 文件挂载到 `/root/.paseo/daemon-keypair.json`，静态 PASEO_HOME 固定原生读取位置，拒绝重定向绕过挂载，普通配置/历史留原 PVC。Secret 是唯一持久真源，不复制回盘、不存入 DB/ConfigMap，不自动捕获任意原生凭据。immutable 将校验后材料固定；worker 启动前只读校验实际挂载输入，避免原生解析失败时先尝试生成并写临时文件，再因只读目标替换失败。校验成功后 exec 官方入口，不加守护进程、不搬运文件。身份更换是显式维护，不依赖热更新。
 
 释放算力保留身份，唤醒/协调/显式重启只校验复用；缺失、非法或陌生归属返回错误，不重新生成。真删除沿用两阶段归属核查并清理专属 Secret，与释放时可撤销的 IPC token 分开。身份不进入原有 K8sRefs 的 IPC Secret 槽位，命名稳定派生。直连密码另存 `<worker-id>-paseo-password` 的 `password`，32 随机字节 base64url，只在首次新建生成；release 保留，缺失/错误引用拒绝恢复，purge 同样先核查归属再删除。详情只提供按需、鉴权、`no-store` 的连接信息，不将密码放入列表、普通状态、DB、审计或日志。
 
 既有实例显式迁入原身份再切挂载。没有新挂载时，普通 reconcile/wake/restart 不自动补齐或滚动；ConfigMap-only 更新仍保持非破坏性。挂载遮住旧副本不等于清理，清理须一致性核验、明确维护窗口并保留失败状态，不能自动轮换或反向备份到普通 PVC。见[迁移手册](../acceptance/paseo-identity.md)。
 
-不改 Paseo 源码/安装包、不等待上游，不新增凭据系统或 relay/Hub/SSH 接入，不改变 PVC 身份或发布链。保留身份不等于承诺所有连接形态已验证可用。
+Central 会话按稳定实例 ID 隔离。PVC 和身份交接须保持只有一个原生数据写者。普通发布继续使用现有镜像与 GitOps bump 链路。
 
 ## 替代方案与取舍
 

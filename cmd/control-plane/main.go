@@ -94,6 +94,7 @@ func main() {
 		level = slog.LevelInfo
 	}
 	logger := slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: level}))
+	slog.SetDefault(logger)
 	if !cfg.K8sConfigured {
 		logger.Warn("Kubernetes logs 配置未设置；container logs 路由将返回 503")
 	}
@@ -176,8 +177,12 @@ func main() {
 		ompReloader = omp.NewConfigReloader(ipcManager)
 	}
 	configApp := agentconfig.NewApplication(store, ompService, lifecycle, catalogReloader, ompReloader)
-	codexService := agentconfig.NewCodexService(store)
 	creator := controlplane.NewCreator(store, lifecycle, configApp, cfg.MaxContainers)
+	if err := configureCentralPaseo(ctx, cfg, k8sClient, lifecycle); err != nil {
+		logger.Error("Central Paseo setup failed", "err", err)
+		os.Exit(1)
+	}
+	codexService := agentconfig.NewCodexService(store)
 	creator.SetOMPConfigService(ompService)
 	creator.SetGitHubConfigService(githubService)
 	creator.SetPaseoProjection(cfg.PaseoExposureEnabled, cfg.PaseoDomainSuffix)
@@ -288,32 +293,13 @@ func main() {
 		Handler: httpsrv.WithConsole(srv.Handler(), os.DirFS("console")),
 	}
 
-	// paseo vhost 分发监听（#127 起）：按 Host 分发到 worker Service :6767。
-	// 入口链路 = 集群私有内网 Traefik → worker-router Service → 此端口（ADR 0015）。
-	// 独立端口独立 mux（与 API 鉴权面 fail-closed 分离）；监听地址已由 config
-	// 层禁通配——此端口仅集群内可达。
 	if cfg.PaseoExposureEnabled {
-		vhostHandler, err := httpsrv.NewPaseoVhostHandler(httpsrv.PaseoVhost{
-			DomainSuffix: cfg.PaseoDomainSuffix,
-			Namespace:    cfg.K8sNamespace,
-		})
+		admission, err := startPaseoAdmission(cfg, store, k8sClient, lifecycle, logger)
 		if err != nil {
-			logger.Error("paseo vhost handler", "err", err)
+			logger.Error("Paseo admission startup", "err", err)
 			os.Exit(1)
 		}
-		vhostLn, err := net.Listen("tcp", cfg.PaseoVhostListen)
-		if err != nil {
-			logger.Error("bind paseo vhost listener", "addr", cfg.PaseoVhostListen, "err", err)
-			os.Exit(1)
-		}
-		defer vhostLn.Close()
-		vhostSrv := &http.Server{Handler: vhostHandler}
-		go func() {
-			if err := vhostSrv.Serve(vhostLn); err != nil && err != http.ErrServerClosed {
-				logger.Error("paseo vhost server", "err", err)
-			}
-		}()
-		logger.Info("paseo vhost listening", "addr", cfg.PaseoVhostListen, "domain", cfg.PaseoDomainSuffix)
+		defer admission.Close()
 	}
 
 	listener, err := net.Listen("tcp", cfg.ListenAddr)

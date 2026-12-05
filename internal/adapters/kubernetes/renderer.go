@@ -14,6 +14,7 @@ import (
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
+	"k8s.io/apimachinery/pkg/util/intstr"
 	"sigs.k8s.io/yaml"
 )
 
@@ -204,6 +205,11 @@ func validateSpec(spec *environment.WorkerSpec) error {
 	if _, ok := workerContainerName(spec.Framework); !ok {
 		return fmt.Errorf("%w: framework %q（仅支持 resident codex/omp）", ErrUnsupportedFramework, spec.Framework)
 	}
+	// This renderer supplies only the legacy terminal topology. Reject a newer
+	// accepted capability before reconcile can replace its Pod with this one.
+	if spec.WorkerTerminalVersion != "" && spec.WorkerTerminalVersion != "1" {
+		return fmt.Errorf("%w: unsupported Worker terminal version %q", environment.ErrInvalidSpec, spec.WorkerTerminalVersion)
+	}
 	if err := environment.ValidateWorkerImages(*spec); err != nil {
 		return err
 	}
@@ -221,6 +227,10 @@ func validateSpec(spec *environment.WorkerSpec) error {
 	for _, ref := range spec.SecretRefs {
 		if ref.EnvVar == "PASEO_HOME" {
 			return fmt.Errorf("%w: PASEO_HOME is bound to the identity mount", environment.ErrInvalidSpec)
+		}
+		switch ref.EnvVar {
+		case "PASEO_WORKER_URL", "PASEO_WORKER_HOST", "PASEO_WORKER_TLS_SERVER_NAME":
+			return fmt.Errorf("%w: %s is derived by the control plane", environment.ErrInvalidSpec, ref.EnvVar)
 		}
 		if !envVarNameRe.MatchString(ref.EnvVar) {
 			return fmt.Errorf("%w: secret ref env var %q 不合法", environment.ErrInvalidSpec, ref.EnvVar)
@@ -292,7 +302,7 @@ func renderDeployment(spec environment.WorkerSpec) (appsv1.Deployment, error) {
 		PaseoIdentityPath:     paseo.IdentityPath,
 		PaseoIdentityFilename: paseo.IdentityFilename,
 		ID:                    spec.ContainerID,
-		Image:                 spec.Image.Repository + ":" + spec.Image.Tag,
+		Image:                 environment.ResidentImage(spec.Image).Reference(),
 		CodexImage:            imageReference(spec.AgentImages["codex"]),
 		OMPImage:              imageReference(spec.AgentImages[omp.Framework]),
 		CPURequest:            spec.Resources.Requests.CPU,
@@ -346,6 +356,12 @@ func renderDeployment(spec environment.WorkerSpec) (appsv1.Deployment, error) {
 		}
 		dep.Spec.Template.Annotations["agentplatform.io/plugin-install-version"] = spec.PluginInstallVersion
 	}
+	if spec.WorkerSkillsVersion == "1" {
+		if dep.Spec.Template.Annotations == nil {
+			dep.Spec.Template.Annotations = map[string]string{}
+		}
+		dep.Spec.Template.Annotations["agentplatform.io/worker-skills-version"] = "1"
+	}
 	if err := projectLark(&dep, spec); err != nil {
 		return dep, err
 	}
@@ -367,6 +383,17 @@ func renderDeployment(spec environment.WorkerSpec) (appsv1.Deployment, error) {
 	}
 	dep.Annotations[AnnotationDisplayName] = spec.Name
 	setWorkerPodUID(&dep.Spec.Template.Spec.Containers[0])
+	if spec.Bridge != nil {
+		if err := renderBridgePod(&dep, spec); err != nil {
+			return dep, err
+		}
+	}
+	if spec.Bridge != nil && spec.WorkerTerminalVersion == "1" {
+		podLabels["agentplatform.io/worker-terminal"] = "v1"
+		worker := &dep.Spec.Template.Spec.Containers[0]
+		worker.Env = append(worker.Env, corev1.EnvVar{Name: "WORKER_TERMINAL_LISTEN", Value: "$(AP_BRIDGE_POD_IP):4602"})
+		worker.Ports = append(worker.Ports, corev1.ContainerPort{Name: "terminal", ContainerPort: terminalPort})
+	}
 	return dep, nil
 }
 
@@ -398,6 +425,13 @@ func renderService(spec environment.WorkerSpec) (corev1.Service, error) {
 		return corev1.Service{}, fmt.Errorf("k8s: 解码 service 渲染结果: %w", err)
 	}
 	svc.Labels = platformLabels(spec)
+	if spec.Bridge != nil {
+		svc.Spec.Ports[0] = corev1.ServicePort{Name: "bridge", Port: bridgePort, TargetPort: intstr.FromInt32(bridgePort)}
+	}
+	if spec.Bridge != nil && spec.WorkerTerminalVersion == "1" {
+		svc.Spec.Ports = append(svc.Spec.Ports,
+			corev1.ServicePort{Name: "terminal", Port: terminalPort, TargetPort: intstr.FromInt32(terminalPort)})
+	}
 	return svc, nil
 }
 

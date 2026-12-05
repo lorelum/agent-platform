@@ -14,7 +14,7 @@ import {
   SelectMenu,
   StatusBadge,
 } from '../../shared/ui';
-import { listAllContainers } from '../environments/api';
+import { injectionTargets } from './injection-targets';
 import { listNativePlugins } from './plugins-api';
 import { InstructionDialog, MCPAgentChoices, MCPSourceDialog, mcpAgents, PluginDetailDialog, type MCPAgent } from './ResourceDialogs';
 import { FolderOpen, GithubLogo, Info } from '@phosphor-icons/react';
@@ -496,20 +496,24 @@ function ApplyPublic({
   onBusy: (busy: boolean) => void;
 }) {
   const [params] = useSearchParams();
-  const environments = useQuery({
-    queryKey: ['containers', 'public-resource-targets'],
-    queryFn: listAllContainers,
-  });
+  const environments = useQuery(injectionTargets);
   const [selected, setSelected] = useState('');
   const [checked, setChecked] = useState<MCPAgent[]>([]);
   const [reload, setReload] = useState(false);
   const [binding, setBinding] = useState<Binding>({});
   const [receipt, setReceipt] = useState<{ value: Schemas['PublicApplyResult']; startedAt: number } | null>(null);
-  const [native, setNative] = useState<Schemas['NativePluginInventory'] | null>(null);
   const [error, setError] = useState<unknown>(null);
   const [busy, setBusy] = useState(false);
   const writing = useRef(false);
   const client = useQueryClient();
+  const plugin = version.plugin;
+  const pluginInventoryKey = ['native-plugins', selected, plugin?.agent];
+  const native = useQuery({
+    queryKey: pluginInventoryKey,
+    queryFn: () => listNativePlugins(selected, plugin!.agent),
+    enabled: !!plugin && !!receipt,
+    refetchOnWindowFocus: false,
+  });
   const fixedAgent = version.plugin?.agent ?? version.instruction?.agent;
   const targets = (environments.data ?? []).filter(
     (item) => item.status === 'running' && (!fixedAgent || item.agents?.includes(fixedAgent)),
@@ -533,21 +537,21 @@ function ApplyPublic({
       const value = await applyPublicVersion(selected, version.id, { ...request, confirmation });
       setReceipt({ value, startedAt: Date.now() });
       setBinding({});
-      if (version.plugin) {
-        try {
-          setNative(await listNativePlugins(selected, version.plugin.agent));
-        } catch (readbackError) {
-          setError(readbackError);
-        }
+      if (plugin) void client.invalidateQueries({ queryKey: pluginInventoryKey, exact: true });
+      else if (version.mcp) {
+        void client.invalidateQueries({ queryKey: ['worker-mcp', selected], refetchType: 'none' });
+        void client.invalidateQueries({ queryKey: ['worker-mcp-native', selected], refetchType: 'none' });
+      } else if (version.instruction) {
+        void client.invalidateQueries({ queryKey: ['worker-instructions', selected], refetchType: 'none' });
       }
     } catch (err) {
       setError(err);
       if (submitting && !(err instanceof ApiError && err.status >= 400 && err.status < 500 && err.status !== 408)) {
+        if (plugin) void client.invalidateQueries({ queryKey: pluginInventoryKey, exact: true });
         setReceipt({ value: { status: 'unknown', reason: '提交结果未确认，请先查看环境状态' }, startedAt: Date.now() });
         setBinding({});
       }
     } finally {
-      if (submitting) void client.invalidateQueries({ predicate: (query) => ['worker-instructions', 'worker-mcp', 'worker-mcp-native', 'native-plugins'].includes(String(query.queryKey[0])) });
       writing.current = false;
       setBusy(false);
       onBusy(false);
@@ -579,27 +583,21 @@ function ApplyPublic({
           <span>Reload 兼容会话</span>
         </label>
       ) : null}
-      <ErrorBanner error={error ?? environments.error} />
+      <ErrorBanner error={error ?? native.error ?? environments.error} />
       {result ? (
         <>
           <PublicResult result={result} />
           {version.plugin ? (
             <div className="resource-result-detail">
-              <Field label="实际安装版本">{native?.plugins.find((item) => item.id === version.plugin?.plugins[0]?.id)?.version ?? '未确认'}</Field>
-              <button type="button" className="btn btn-ghost btn-icon-only" aria-label="刷新原生安装状态" onClick={async () => {
-                try {
-                  setNative(await listNativePlugins(selected, version.plugin!.agent));
-                  setError(null);
-                } catch (err) {
-                  setError(err);
-                }
-              }}><Icon name="refresh" size={15} /></button>
+              <Field label="实际安装版本">{native.isFetching ? '正在回读…' : native.isSuccess ? native.data.plugins.find((item) => item.id === plugin?.plugins[0]?.id)?.version ?? '未确认' : '未确认'}</Field>
+              <button type="button" className="btn btn-ghost btn-icon-only" aria-label="刷新原生安装状态" disabled={native.isFetching} onClick={() => void native.refetch()}><Icon name="refresh" size={15} className={native.isFetching ? 'spin' : undefined} /></button>
             </div>
           ) : null}
+          {result.status === 'unknown' && receipt?.value.id && ['accepted', 'dispatched'].includes(receipt.value.status) ? <button type="button" className="btn btn-small" onClick={() => setReceipt({ ...receipt, startedAt: Date.now() })}>回读本次操作</button> : null}
           <div className="dialog-actions"><Link className="btn" to={`/environments/${selected}?tab=resources&resource=${version.kind}${params.get('scope') === 'management' ? '&scope=management' : ''}`}>查看环境</Link></div>
         </>
       ) : (
-        <div className="dialog-actions"><button type="button" className="btn btn-primary" disabled={!canApply} onClick={() => void apply()}><Icon name="upload" size={14} />{version.instruction ? '确认注入' : '确认应用'}</button></div>
+        <div className="dialog-actions"><button type="button" className="btn btn-primary" disabled={busy || !canApply} onClick={() => void apply()}><Icon name="upload" size={14} />{busy ? '提交中…' : version.instruction ? '确认注入' : '确认应用'}</button></div>
       )}
     </fieldset>
   );

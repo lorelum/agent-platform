@@ -13,7 +13,9 @@ import (
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/client-go/kubernetes/fake"
+	k8stesting "k8s.io/client-go/testing"
 )
 
 func TestResidentObservationBindsTargetPodAndIPCAndReportsReleasedDrift(t *testing.T) {
@@ -47,9 +49,6 @@ func TestResidentObservationBindsTargetPodAndIPCAndReportsReleasedDrift(t *testi
 		t.Fatal(err)
 	}
 	set := &appsv1.ReplicaSet{ObjectMeta: metav1.ObjectMeta{Name: "resident-rs", Namespace: "agents", UID: "rs", Labels: labels, OwnerReferences: []metav1.OwnerReference{{Kind: "Deployment", UID: "dep", Controller: &controller}}}}
-	if _, err := clientset.AppsV1().ReplicaSets("agents").Create(ctx, set, metav1.CreateOptions{}); err != nil {
-		t.Fatal(err)
-	}
 	refs, err := json.Marshal(environment.K8sRefs{Deployment: "resident", Complete: true, Combination: &target})
 	if err != nil {
 		t.Fatal(err)
@@ -59,6 +58,28 @@ func TestResidentObservationBindsTargetPodAndIPCAndReportsReleasedDrift(t *testi
 	}
 	env := environment.NewService(store, operator, nil, nil, &config.Config{K8sNamespace: "agents"}, nil)
 	pod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: "resident-pod", Namespace: "agents", UID: "new-pod", Labels: labels, OwnerReferences: []metav1.OwnerReference{{Kind: "ReplicaSet", UID: "rs", Controller: &controller}}}, Spec: spec, Status: corev1.PodStatus{Phase: corev1.PodRunning, Conditions: []corev1.PodCondition{{Type: corev1.PodReady, Status: corev1.ConditionTrue}}, ContainerStatuses: []corev1.ContainerStatus{{Name: "codex", ImageID: "sha256:base", State: corev1.ContainerState{Running: &corev1.ContainerStateRunning{}}}}, InitContainerStatuses: []corev1.ContainerStatus{{Name: "codex-assets", ImageID: "sha256:asset", State: corev1.ContainerState{Terminated: &corev1.ContainerStateTerminated{ExitCode: 0}}}}}}
+	t.Run("new-pod-during-observation", func(t *testing.T) {
+		// The controller creates the ReplicaSet, then its Pod, between API reads.
+		injected := false
+		clientset.PrependReactor("list", "pods", func(k8stesting.Action) (bool, runtime.Object, error) {
+			if injected {
+				return false, nil, nil
+			}
+			injected = true
+			if err := clientset.Tracker().Create(appsv1.SchemeGroupVersion.WithResource("replicasets"), set, "agents"); err != nil {
+				return true, nil, err
+			}
+			if err := clientset.Tracker().Create(corev1.SchemeGroupVersion.WithResource("pods"), pod, "agents"); err != nil {
+				return true, nil, err
+			}
+			return false, nil, nil
+		})
+		defer clientset.CoreV1().Pods("agents").Delete(ctx, pod.Name, metav1.DeleteOptions{})
+		result, err := env.ObserveResident(ctx, "resident", "new-pod", true)
+		if err != nil || result.State != "complete" || len(result.Pods) != 1 || result.Pods[0].UID != "new-pod" {
+			t.Fatalf("new controller-owned Pod was not observed: %+v, %v", result, err)
+		}
+	})
 	for _, tc := range []struct {
 		name, image, ipc, status, state string
 		foreign                         bool

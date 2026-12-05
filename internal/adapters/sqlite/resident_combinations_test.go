@@ -38,13 +38,23 @@ func TestResidentCreatePinsWholeCandidateAndReplay(t *testing.T) {
 		t.Fatalf("missing candidate: %v", err)
 	}
 	original := releaseCandidate("baseline-v3.0")
+	original.WorkerSkillsVersion = "1"
 	if err := s.SetResidentCandidate(ctx, original); err != nil {
+		t.Fatal(err)
+	}
+	// Simulate reading a candidate registered by baseline-v2.58.
+	if _, err := s.db.ExecContext(ctx, `UPDATE resident_candidate SET combination_json=json_set(combination_json,'$.customOmpVersion','1') WHERE singleton=1`); err != nil {
 		t.Fatal(err)
 	}
 	if _, _, err := s.CreateContainerIdempotent(ctx, &controlplane.CreateEnvironmentInput{Container: *request}, "empty-agents", "hash", 0); !errors.Is(err, apperr.ErrInvalid) {
 		t.Fatalf("empty agents selected a default: %v", err)
 	}
-	first, replay, err := s.CreateContainerIdempotent(ctx, &controlplane.CreateEnvironmentInput{Container: *request, ResidentAgents: []string{"codex"}}, "original", "hash", 0)
+	input := &controlplane.CreateEnvironmentInput{Container: *request, ResidentAgents: []string{"codex"}}
+	if _, _, err := s.CreateContainerIdempotent(ctx, input, "original", "hash", 0); !errors.Is(err, apperr.ErrConflict) {
+		t.Fatalf("accepted bridge candidate without Central: %v", err)
+	}
+	input.CentralEnabled = true
+	first, replay, err := s.CreateContainerIdempotent(ctx, input, "original", "hash", 0)
 	if err != nil || replay {
 		t.Fatalf("create: %v %v", replay, err)
 	}
@@ -150,6 +160,9 @@ func TestResidentUpdateTargetSurvivesRestartAndNewCandidate(t *testing.T) {
 	accepted, replay, err := s.AcceptResidentUpdate(ctx, c.ID, "update", 0, target)
 	if err != nil || replay {
 		t.Fatalf("update: %+v %v %v", accepted, replay, err)
+	}
+	if _, err := s.db.ExecContext(ctx, `UPDATE resident_updates SET target_json=json_set(target_json,'$.combination.customOmpVersion','1') WHERE container_id=? AND idempotency_key=?`, c.ID, "update"); err != nil {
+		t.Fatal(err)
 	}
 	if err := s.Close(); err != nil {
 		t.Fatal(err)
