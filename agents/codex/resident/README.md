@@ -4,12 +4,12 @@
 
 | 所有者 | 输入 | 镜像 / 职责 |
 | --- | --- | --- |
-| 公共层 | `workers/resident/Dockerfile`、`resident-start`、`supervisord.conf`、`worker-package*.json` | `resident-worker`：系统工具、Paseo、supervisor、公共 TS 运维 runtime |
+| 公共层 | `workers/resident/Dockerfile`、`resident-start`、supervisor 配置 | `resident-worker`：Worker Bridge、终端、系统工具与 TS 运维 runtime |
 | Codex | 本目录 `Dockerfile`、`export-agent-assets`、`worker-package*.json` | `codex-assets`：固定 Codex 0.169.0 程序与专属依赖 |
 | OMP | `agents/omp/resident/Dockerfile`、`export-agent-assets`、`package*.json` | `omp-assets`：OMP 19.1.1、固定 Bun 1.4.4 与专属依赖 |
 | 公共 TS 包 | `workers/ops-runtime/` | IPC 认证/诊断、公共 Paseo 定向 reload、Codex catalog 与 OMP 配置应用；不拥有会话治理 |
 
-三个 Dockerfile 的构建上下文均为**仓库根**。公共层锁定 Paseo CLI 0.17.4，公共 TS 运维 runtime 锁定同版 Paseo client。各 agent 的依赖与锁位于各自资产目录。更新时在对应包目录运行 `npm install --package-lock-only` 重新生成锁文件。镜像通过 `npm ci` 安装，不在启动时联网安装或下载。
+三个 Dockerfile 均从仓库根构建。公共 TS 运维 runtime 使用锁定的 Paseo client 连接 Central。各 agent 的依赖与锁位于各自资产目录。
 
 ## 构建与真实组合冒烟
 
@@ -24,15 +24,14 @@ python3 workers/resident/test/image-smoke.py agent-platform/resident-worker:ci a
 
 `/opt/agent-assets/codex` 是完整 npm prefix，含 `node_modules` 及其相对 `.bin` 链接。资产入口 `/usr/local/bin/export-agent-assets TARGET_DIRECTORY` 只导出该目录内容，不拼接 rootfs。普通 Kubernetes init 将 emptyDir 挂到 `/opt/agents/codex` 并传入该路径；全部 init 成功后主容器挂同一程序目录。公共 PATH 包含 `/opt/agents/codex/node_modules/.bin`，外部 `codex` 命令、`/root/.codex` 配置/历史和 `/opt/agent-runtime` 路径不变。不在启动时联网装包。
 
-组合冒烟实际运行两个资产 init，把程序导出到临时 Docker volume，再由公共基座启动原生 Paseo/Codex/OMP 和运维 runtime。覆盖认证、真实模型请求、双 provider 定向刷新与上下文保留、分页、多 cwd、部分失败、归档/child/background/其他 provider/其他 daemon 排除及共享进程稳定性；再换独立容器，从同一普通状态卷继续真实 OMP CLI 会话、数据库、附件与 memory。只读程序卷模拟 init 失败，失败后不创建主容器。脚本始终清理自己的临时容器和卷。
+组合冒烟运行两个资产 init，把程序导出到临时 Docker volume，并在生产基座验证 Worker Bridge。单独的本地 Paseo 测试镜像负责原生 provider、定向刷新、历史和独立插件的集成验证。
 
 初始 OMP 会话按依赖分组并发启动（最多三个），日志记录阶段耗时；201 个真实分页会话、原生 ready 与 240s 总期限、全部行为断言保持不变。
 
-`workers/resident/test/smoke-worker.py` 同时执行 `/usr/local/bin/resident-start`，覆盖新目录、已有配置、有效/悬空用户链接和旧平台 Codex 链接；只迁移指向 `/etc/codex-config/config.toml` 的旧平台链接。Paseo 配置不覆盖已有文件/链接，身份文件不修改。真实启动仍由 supervisor 先校验 Secret-backed 身份，再启动 Paseo；不会生成替代身份。
+`workers/resident/test/resident-init-smoke.py` 在生产基座验证 `resident-start` 的 Codex 配置初始化与旧平台链接迁移。独立 daemon 身份由兼容性夹具验证。
 
-Paseo 冷启动会后台下载、解压本地语音模型。`lbzip2` 默认按宿主机 CPU 数启动解压 worker，不遵循容器 CPU quota；并行解压可挤占首次 OMP RPC 启动，使其超过原生 20s ready 期限，并被 Paseo 缓存为失败。公共镜像设置 `LBZIP2=-n1`，将每个后台解压进程限制为一个 worker；语音功能、ready 期限和显式 provider 刷新语义不变，不增加自动重试。组合冒烟用真实多块 `.tar.bz2` 解压验证并发上限（含协调线程最多四个）与输出完整性。
 
-OMP 资产导出到 `/opt/agents/omp`，PATH 提供其 `bin/omp` 与 `bin/bun`。原生 `config.yml` / `models.yml` 链接到单个只读 `/etc/omp-config` 投影，普通状态仅链接到 `/var/lib/omp-state`，不整体持久化 `.omp`。只有已交付 OMP 且原配置未显式设置 `agents.providers.omp` 时，启动才补充 `enabled:true`。显式禁用不被覆盖，需修改的用户配置链接失败关闭。
+OMP 资产导出到 `/opt/agents/omp`，PATH 提供 `bin/omp` 与 `bin/bun`。原生 `config.yml` / `models.yml` 链接到只读 `/etc/omp-config` 投影，持久状态按目录链接到 `/var/lib/omp-state`。
 
 MCP 可用性由固定组合的 `mcpVersion: "1"` 声明，不为旧组合隐式添加挂载。接受输入只存在实例 Secret，公共 `mcp-config` 启动器校验投影摘要后生成 memory emptyDir 原生文件。Codex 普通卷只留不含平台 MCP 的基础设置。OMP 19.1.1 的平台 literal 适配随专属资产交付，CLI 与 SDK 使用同一 shipped source 实现。恢复及验证边界见[运维手册](../../../docs/operations/ops-runbook.md#mcp-来源与显式应用351)。组合文件回归不代表真实 MCP 工具调用验收。
 

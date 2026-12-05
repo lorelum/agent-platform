@@ -138,6 +138,7 @@ jobs:
               - '!workers/resident/test/**'
               - workers/ops-runtime/**
             # These checkout inputs change the smoke, not the published image.
+            # Paseo identity and catalog inputs are used by the offline protocol fixture only.
             resident-smoke:
               - workers/resident/test/**
               - scripts/ci-resident-images.sh

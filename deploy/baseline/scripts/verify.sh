@@ -72,19 +72,18 @@ else
   bad "RBAC verbs 异常: ${verbs:-未读取到}"
 fi
 
-# paseo 接线：worker-router Service 必须有 endpoint——缺失 = IngressRoute 无后端，
-# 手机 ws 直接 1006（迁移窗口实测缺口，症状离原因两级远）
-wr_ep="$("${KUBECTL}" -n "${NS}" get endpoints worker-router \
+# 通配 IngressRoute 的后端由 infra-gitops 配置为 paseo-central。
+central_ep="$("${KUBECTL}" -n "${NS}" get endpoints paseo-central \
   -o jsonpath='{.subsets[0].addresses[0].ip}' 2>/dev/null || true)"
-if [ -n "${wr_ep}" ]; then
-  ok "worker-router endpoints 非空（IngressRoute → CP vhost 接线在位）"
+if [ -n "${central_ep}" ]; then
+  ok "paseo-central 有就绪 endpoint"
 else
-  bad "worker-router 无 endpoints（手机将 1006——该对象已归 infra-gitops Flux 管理，检查其 kustomization 状态）"
+  bad "paseo-central 无就绪 endpoint，检查 Central Pod 和 Service"
 fi
 
 echo "== ④ 人工项（无法脚本化）=="
 echo "  - 手机 Paseo app 配对（fresh namespace 首次）：ctr-<hex12>.agent.internal.lorelum.com + 密码"
-echo "  - 发一条消息并收到回复（链路: 私有 Traefik websecureinternal → control-plane vhost → paseo daemon → worker → 网关 → 模型）"
+echo "  - 发一条消息并收到回复（私有 Traefik → Paseo Central → Worker Bridge → 原生 Agent → 模型网关）"
 
 if [ "${fail}" -eq 0 ]; then
   echo "== 冒烟结果: 全绿 =="

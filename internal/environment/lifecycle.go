@@ -647,11 +647,7 @@ func resolveResidentAgents(requested []string, framework string) ([]string, stri
 	return agents, primary, nil
 }
 
-// PaseoHostnamePrefix 对外 hostname 前缀：ctr-<hex12>——与容器 ID、k8s 对象名
-// 三合一（DNS label 不得以数字开头，裸 hex12 有 10/16 概率非法，须字母前缀
-// 锚点）。<suffix> 由 config 注入（迁移后 = 集群私有域 *.agent.internal.…，
-// ADR 0015）。vhost 分发正则与本派生共用此前缀（adapters/httpapi 引用，
-// 防两处漂移）。
+// PaseoHostnamePrefix identifies managed Worker hosts during Central admission.
 const PaseoHostnamePrefix = "ctr-"
 
 var auditSequence atomic.Uint64

@@ -75,10 +75,9 @@ spec:
         - name: PASEO_HOME
           value: {{ .PaseoHome }}
         ports:
-        - containerPort: 6767   # paseo daemon（隧道反代目标，#32）
+        - containerPort: 6767   # legacy daemon for non-bridge pins
         - containerPort: 4600   # agent-runtime IPC（控制面 TCP 接入，ADR 0005）
-        # Readiness follows Paseo; liveness checks the independent IPC process.
-        # Catalog restarts must not trip container liveness.
+        # Bridge rendering replaces this daemon readiness probe.
         readinessProbe:
           httpGet:
             path: /api/health

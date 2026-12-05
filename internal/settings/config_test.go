@@ -167,9 +167,7 @@ func TestLoadPaseoExposureValid(t *testing.T) {
 	}
 }
 
-// TestLoadPaseoExposureValidMultiLabelSuffix 多标签域后缀正例（#193 迁移形态
-// agent.internal.lorelum.com）——锁定 domainSuffixRe 对多标签后缀的放行，
-// 防 vhost 域名派生与 live 值被未来收紧悄悄拒掉。
+// The deployed Central admission domain uses a multi-label suffix.
 func TestLoadPaseoExposureValidMultiLabelSuffix(t *testing.T) {
 	setPaseoExposureEnv(t)
 	t.Setenv("CONTROL_PLANE_PASEO_DOMAIN_SUFFIX", "agent.internal.lorelum.com")

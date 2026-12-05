@@ -1,14 +1,12 @@
-"""Final-image smoke: real offline Codex/OMP turns, targeted reload and native persistence."""
+"""Offline Paseo protocol fixture: real Codex/OMP turns, targeted reload and persistence."""
 import hashlib
 import json
 import os
-from pathlib import Path
 import secrets
 import signal
 import socket
 import subprocess
 import sys
-import tarfile
 import tempfile
 import time
 import urllib.request
@@ -24,125 +22,12 @@ def program_pid(name):
     return pid
 
 
-def verify_background_extraction():
-    # lbzip2 has three coordinator threads in addition to its decompression workers.
-    # Background speech extraction must not fan out to every CPU on the host.
-    with tempfile.TemporaryDirectory(prefix="resident-extraction-") as directory:
-        root = Path(directory)
-        payload = bytes(range(256)) * 65536
-        source = root / "payload"
-        source.write_bytes(payload)
-        archive = root / "model.tar.bz2"
-        with tarfile.open(archive, "w:bz2") as fixture:
-            fixture.add(source, arcname="payload")
-        output = root / "output"
-        output.mkdir()
-        peak_threads = 0
-        with subprocess.Popen(["tar", "xf", str(archive), "-C", str(output)],
-                              stdout=subprocess.DEVNULL, stderr=subprocess.PIPE) as extraction:
-            while extraction.poll() is None:
-                try:
-                    children = Path(f"/proc/{extraction.pid}/task/{extraction.pid}/children").read_text().split()
-                    for pid in children:
-                        if Path(f"/proc/{pid}/comm").read_text().strip() == "lbzip2":
-                            status = Path(f"/proc/{pid}/status").read_text()
-                            threads = next(int(line.split()[1]) for line in status.splitlines() if line.startswith("Threads:"))
-                            peak_threads = max(peak_threads, threads)
-                except (FileNotFoundError, ProcessLookupError):
-                    pass
-                time.sleep(0.002)
-            assert extraction.returncode == 0, extraction.stderr.read().decode()
-        assert hashlib.sha256((output / "payload").read_bytes()).digest() == hashlib.sha256(payload).digest()
-        assert 0 < peak_threads <= 4, f"background lbzip2 exceeded one worker: {peak_threads} total threads"
-        print(f"Real tar.bz2 extraction preserved payload with bounded workers ({peak_threads} total threads)")
-
-
 def deadline(_signum, _frame):
     raise TimeoutError("worker smoke exceeded 480 seconds")
 
 
 signal.signal(signal.SIGALRM, deadline)
 signal.alarm(480)
-assert run("node", "-p", "process.versions.node.split('.')[0]").strip() == "24"
-with open("/etc/os-release") as source:
-    assert 'VERSION_ID="13"' in source.read()
-verify_background_extraction()
-run("codex", "--version")
-assert run("omp", "--version").strip() == "omp/19.1.1"
-assert os.path.islink("/etc/omp-config/config.yml")
-assert os.path.islink("/etc/omp-config/models.yml")
-try:
-    with open("/etc/omp-config/models.yml", "a") as target:
-        target.write("must-not-write")
-except OSError:
-    pass
-else:
-    raise AssertionError("OMP credential projection is writable")
-# Run the actual initialization entrypoint, substituting only the final process owner.
-# This checks file mutations without launching a daemon for every fixture.
-with tempfile.TemporaryDirectory(prefix="resident-init-") as fixtures:
-    os.makedirs("/etc/codex-config", exist_ok=True)
-    with open("/etc/codex-config/config.toml", "w") as target:
-        target.write("default")
-    paseo_template = json.dumps({"version": 1, "daemon": {"hostnames": ["localhost", "127.0.0.1"]}})
-    user_content = json.dumps({"version": 1, "userSetting": "preserve", "agents": {"providers": {"omp": {"enabled": False}}}})
-    with open("/etc/codex-config/paseo-config.json", "w") as target:
-        target.write(paseo_template)
-    os.mkdir(fixtures + "/bin")
-    with open(fixtures + "/bin/supervisord", "w") as target:
-        target.write("#!/bin/sh\nexit 0\n")
-    os.chmod(fixtures + "/bin/supervisord", 0o755)
-    for case in ("new", "existing", "user-link", "dangling-link", "legacy-link"):
-        fixture = fixtures + "/" + case
-        os.makedirs(fixture + "/.codex")
-        os.makedirs(fixture + "/.paseo")
-        config = fixture + "/.codex/config.toml"
-        paseo = fixture + "/.paseo/config.json"
-        identity = fixture + "/.paseo/daemon-keypair.json"
-        with open(identity, "w") as target:
-            target.write("identity-must-not-change")
-        if case == "existing":
-            for path in (config, paseo):
-                with open(path, "w") as target:
-                    target.write(user_content)
-        elif case in ("user-link", "dangling-link"):
-            destination = fixture + "/user-config"
-            if case == "user-link":
-                with open(destination, "w") as target:
-                    target.write(user_content)
-            os.symlink(destination, config)
-            os.symlink(destination, paseo)
-        elif case == "legacy-link":
-            os.symlink("/etc/codex-config/config.toml", config)
-        for attempt in range(2):
-            initialized = subprocess.run(
-                ["/usr/local/bin/resident-start"], timeout=10,
-                env=dict(os.environ, HOME=fixture, PATH=fixtures + "/bin:" + os.environ["PATH"]),
-                stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-            )
-            assert initialized.returncode == (1 if case == "dangling-link" else 0), initialized.stderr.decode()
-            assert open(identity).read() == "identity-must-not-change"
-            if case in ("user-link", "dangling-link"):
-                assert os.readlink(config) == destination and os.readlink(paseo) == destination
-                assert os.path.exists(destination) == (case == "user-link")
-            else:
-                assert not os.path.islink(config)
-                assert open(config).read() == (user_content if case == "existing" else "default")
-                with open(paseo) as source:
-                    raw = source.read()
-                if attempt == 0:
-                    first_config = raw
-                else:
-                    assert raw == first_config, "Paseo config changed on repeat initialization"
-                expected = json.loads(user_content if case == "existing" else paseo_template)
-                if case != "existing":
-                    expected["agents"] = {"providers": {"omp": {"enabled": True}}}
-                expected["pluginsEnabled"] = True
-                expected["plugins"] = {"ap-omp": {
-                    "source": "directory", "path": "/opt/agents/omp/custom-agent", "enabled": True,
-                }}
-                assert json.loads(raw) == expected
-    print("Initialization: new/existing/user links/dangling links/legacy link/identity preservation passed")
 with tempfile.TemporaryDirectory(prefix="worker-smoke-") as home:
     token = secrets.token_hex(32)
     token_file = home + "/ipc-token"
@@ -202,13 +87,6 @@ await Promise.all(Array.from({ length: 201 }, () => storage.upsert({
                            ("paseo-daemon", "agent-runtime")), "expected worker processes are not all RUNNING"
                 with urllib.request.urlopen("http://127.0.0.1:6767/api/health", timeout=2) as response:
                     assert response.status == 200
-                assert "codex-app-server" not in states
-                with socket.create_connection(("127.0.0.1", 4600), timeout=2) as connection:
-                    connection.sendall((json.dumps({"id": 0, "method": "hello", "params": {
-                        "protocolVersion": 4, "token": "invalid-smoke-token"}}) + "\n").encode())
-                    denied = json.loads(connection.makefile("rb").readline())
-                    assert "error" in denied, "unauthenticated IPC accepted"
-                assert socket.socket().connect_ex(("127.0.0.1", 4500)) != 0, "retired direct port is listening"
                 with socket.create_connection(("127.0.0.1", 4600), timeout=2) as connection:
                     stream = connection.makefile("rwb")
                     for ident, method, params in [(1, "hello", {"protocolVersion": 4, "token": token}),
@@ -311,11 +189,10 @@ await Promise.all(Array.from({ length: 201 }, () => storage.upsert({
         assert program_pid("agent-runtime") == ipc_pid, "IPC PID changed across explicit retry"
         with open(marker) as source:
             assert source.read() == "preserve"
-        assert socket.socket().connect_ex(("127.0.0.1", 4500)) != 0
         time.sleep(3)
         status = run("supervisorctl", "-c", "/etc/supervisor/supervisord.conf", "status")
         assert all("RUNNING" in line for line in status.splitlines())
-        print("Node 24 / Debian 13 / CLI / supervisor / invalid-catalog refusal / "
+        print("Offline protocol fixture: invalid-catalog refusal / "
               "targeted catalog activation + native turn/reload / stable daemon and IPC smoke passed")
     except Exception:
         # Bound output and redact ephemeral credentials before exposing child logs.

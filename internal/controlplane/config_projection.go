@@ -4,10 +4,10 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"github.com/lorelum/agent-platform/internal/apperr"
-	"github.com/lorelum/agent-platform/internal/assembly/connections"
 	"regexp"
 
+	"github.com/lorelum/agent-platform/internal/apperr"
+	"github.com/lorelum/agent-platform/internal/assembly/connections"
 	"github.com/lorelum/agent-platform/internal/environment"
 	"github.com/lorelum/agent-platform/internal/native/codex"
 	"github.com/lorelum/agent-platform/internal/native/paseo"
@@ -32,9 +32,8 @@ func (c *Creator) preparedConfig(ctx context.Context, container environment.Cont
 			return environment.ConfigProjection{}, err
 		}
 	}
-	paseoConfig := paseo.DefaultConfig()
 	var defaults map[string]json.RawMessage
-	if err := json.Unmarshal([]byte(paseoConfig), &defaults); err != nil {
+	if err := json.Unmarshal([]byte(paseo.DefaultConfig()), &defaults); err != nil {
 		return environment.ConfigProjection{}, fmt.Errorf("parse default Paseo config: %w", err)
 	}
 	// These are first-start defaults, not edits to the user's persisted Paseo config.
@@ -43,7 +42,7 @@ func (c *Creator) preparedConfig(ctx context.Context, container environment.Cont
 	if err != nil {
 		return environment.ConfigProjection{}, fmt.Errorf("prepare Paseo providers: %w", err)
 	}
-	paseoConfig = string(encoded)
+	paseoConfig := string(encoded)
 	if c.paseoExposureEnabled {
 		if id := projectionContainerID.FindStringSubmatch(container.ID); id != nil {
 			paseoConfig, err = paseo.WithHostnames(paseoConfig, []string{"localhost", environment.PaseoHostnamePrefix + id[1] + "." + c.paseoDomainSuffix})
