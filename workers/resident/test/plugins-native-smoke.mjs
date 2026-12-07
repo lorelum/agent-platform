@@ -322,6 +322,7 @@ try {
   }
   await customAgentSmoke();
   if (!restoring) {
+    if (process.env.AP_SMOKE_READY) await writeFile(process.env.AP_SMOKE_READY, '');
     const rejected = await rpc('plugins/apply', { agent: 'omp', action: 'install', target: 'probe@omp353', confirmed: true });
     assert.equal(rejected.status, 'failed'); assert.equal(rejected.reason, 'invalid-native-plugin-selector');
     await write('/workspace/mcp.cjs', `const readline=require('node:readline'),fs=require('node:fs'),shared=process.argv[2]==='shared';readline.createInterface({input:process.stdin}).on('line',l=>{const m=JSON.parse(l);if(m.id===undefined)return;let result=m.method==='initialize'?{protocolVersion:'2024-11-05',capabilities:{tools:{}},serverInfo:{name:'plugin-probe',version:'1'}}:m.method==='tools/list'?{tools:[{name:shared?'shared_probe':'plugin_probe',description:'Read-only native fixture',inputSchema:{type:'object',properties:{}}}]}:m.method==='tools/call'?{content:[{type:'text',text:shared?'SHARED_MCP_CALLED':'PLUGIN_MCP_CALLED'}]}:{};if(m.method==='tools/call')fs.appendFileSync('/workspace/mcp-calls',m.params.name+'\\n');console.log(JSON.stringify({jsonrpc:'2.0',id:m.id,result}));});`);
@@ -478,6 +479,9 @@ export default api => {
     assert.equal(await readFile('/var/lib/worker-content/skills/existing/references/helper.txt', 'utf8'), 'SHARED_HELPER_PRESERVED');
   }
   for (const a of ['codex', 'omp']) {
+    // Restore has just exercised the persisted enabled state in a real turn.
+    // Leave it untouched for the stale-trust and uninstall checks below.
+    if (restoring) break;
     const id = `probe@${a}353`;
     await apply(a, 'plugin-disable', id);
     assert.equal((await rpc('plugins/list', { agent: a })).plugins.find(p => p.id === id).enabled, false);
@@ -485,7 +489,7 @@ export default api => {
     assert.equal(disabled.executions, 0, `${a} disabled plugin executed`);
     assert.doesNotMatch(JSON.stringify(disabled.outputs), /PLUGIN_SKILL_ADOPTED|PLUGIN_MCP_CALLED/, `${a} disabled plugin Skill/MCP adopted`);
     assert.match(JSON.stringify(disabled.outputs), /SHARED_HELPER_PRESERVED/, `${a} disabled plugin removed shared Skill access`);
-    if (a === 'omp' && !restoring) {
+    if (a === 'omp') {
       const root = '/workspace/omp-market', path = root + '/plugins/probe/package.json';
       await write(path, { ...JSON.parse(await readFile(path, 'utf8')), version: '1.1.0' });
       execFileSync('/usr/bin/git', ['-C', root, 'add', '.']);
@@ -496,7 +500,7 @@ export default api => {
       const afterUpdate = await turn(a);
       assert.equal(afterUpdate.executions, 0, 'update re-enabled disabled OMP plugin');
       assert.doesNotMatch(JSON.stringify(afterUpdate.outputs), /PLUGIN_SKILL_ADOPTED|PLUGIN_MCP_CALLED/, 'update re-adopted disabled OMP Skill/MCP');
-    } else if (a === 'codex' && !restoring) {
+    } else {
       await apply(a, 'install', 'peer@codex353', { marketplace: 'https://github.com/ap353-fixture/codex-market', marketplaceName: 'codex353' });
       const other = '/workspace/codex-other-market';
       await write(other + '/.agents/plugins/marketplace.json', { name: 'other379', plugins: [{ name: 'other', source: { source: 'local', path: './plugins/other' }, policy: { installation: 'AVAILABLE', authentication: 'ON_INSTALL' }, category: 'Productivity' }] });
@@ -531,7 +535,7 @@ export default api => {
     }
     await apply(a, 'plugin-enable', id);
     assert.equal((await rpc('plugins/list', { agent: a })).plugins.find(p => p.id === id).enabled, true);
-    if (a === 'codex' && !restoring) {
+    if (a === 'codex') {
       const hook = (await rpc('plugins/list', { agent: a })).hooks.find(h => h.pluginId === id);
       assert.notEqual(hook.trustStatus, 'trusted', 'market update trusted changed content');
       const review = await rpc('plugins/review', { agent: a, key: hook.key, currentHash: hook.currentHash });

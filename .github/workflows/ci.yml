@@ -405,7 +405,9 @@ jobs:
           BASE_IMAGE: ${{ steps.resident.outputs.base }}
           CODEX_IMAGE: ${{ steps.resident.outputs.codex }}
           OMP_IMAGE: ${{ steps.resident.outputs.omp }}
-        run: python3 workers/resident/test/image-smoke.py "$BASE_IMAGE" "$CODEX_IMAGE" "$OMP_IMAGE" --identity
+        run: |
+          python3 workers/resident/test/release-proof-test.py
+          python3 workers/resident/test/image-smoke.py "$BASE_IMAGE" "$CODEX_IMAGE" "$OMP_IMAGE" --identity
 
       - name: Build llm-gateway-v2 image
         if: needs.verify.outputs.llm-gateway-v2 == 'true'
@@ -642,14 +644,21 @@ jobs:
 
       - name: Smoke published resident composition
         timeout-minutes: 15
+        env:
+          COMMIT_SHA: ${{ github.sha }}
         run: |
-          docker pull "ghcr.io/${IMAGE_REPOSITORY}/resident-worker:sha-${SHORT_SHA}"
-          docker pull "ghcr.io/${IMAGE_REPOSITORY}/codex-assets:sha-${SHORT_SHA}"
-          docker pull "ghcr.io/${IMAGE_REPOSITORY}/omp-assets:sha-${SHORT_SHA}"
           python3 workers/resident/test/image-smoke.py \
             "ghcr.io/${IMAGE_REPOSITORY}/resident-worker:sha-${SHORT_SHA}" \
             "ghcr.io/${IMAGE_REPOSITORY}/codex-assets:sha-${SHORT_SHA}" \
-            "ghcr.io/${IMAGE_REPOSITORY}/omp-assets:sha-${SHORT_SHA}"
+            "ghcr.io/${IMAGE_REPOSITORY}/omp-assets:sha-${SHORT_SHA}" \
+            --record-proof resident-proof.json
+
+      - name: Save verified resident composition
+        uses: actions/upload-artifact@v4
+        with:
+          name: resident-proof-${{ github.run_attempt }}
+          path: resident-proof.json
+          if-no-files-found: error
 
   # tag（baseline-*）：不重建发布镜像，把该 commit 的 sha-<short> 复制为
   # release tag。源 tag 缺失时失败，不静默重建。
@@ -663,6 +672,7 @@ jobs:
 
     permissions:
       contents: read
+      actions: read
       packages: write
 
     steps:
@@ -675,9 +685,8 @@ jobs:
       - name: Resolve image names
         run: |
           echo "IMAGE_REPOSITORY=${GITHUB_REPOSITORY,,}" >> "$GITHUB_ENV"
-          # 附注 tag 的 GITHUB_SHA 是 tag 对象而非 commit；head_commit.id 恒为被推的 commit
-          COMMIT_SHA="${{ github.event.head_commit.id }}"
-          : "${COMMIT_SHA:=${GITHUB_SHA}}"
+          COMMIT_SHA=$(git rev-parse 'HEAD^{commit}')
+          echo "COMMIT_SHA=${COMMIT_SHA}" >> "$GITHUB_ENV"
           echo "SHORT_SHA=${COMMIT_SHA::7}" >> "$GITHUB_ENV"
           echo "RELEASE_TAG=${GITHUB_REF_NAME}" >> "$GITHUB_ENV"
 
@@ -707,15 +716,35 @@ jobs:
       # A partial retag failure stops before smoke/artifact; old registered candidate remains.
       - name: Verify published release and prepare complete candidate
         timeout-minutes: 15
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
-          docker pull "ghcr.io/${IMAGE_REPOSITORY}/resident-worker:${RELEASE_TAG}"
-          docker pull "ghcr.io/${IMAGE_REPOSITORY}/codex-assets:${RELEASE_TAG}"
-          docker pull "ghcr.io/${IMAGE_REPOSITORY}/omp-assets:${RELEASE_TAG}"
+          set -euo pipefail
+          run=$(gh api "repos/${GITHUB_REPOSITORY}/actions/workflows/ci.yml/runs?branch=main&event=push&status=success&head_sha=${COMMIT_SHA}&per_page=1" \
+            --jq '.workflow_runs[0] | select(. != null) | "\(.id) \(.run_attempt)"')
+          proof=()
+          if [[ -n "$run" ]]; then
+            read -r run_id attempt <<< "$run"
+            name="resident-proof-${attempt}"
+            available=$(gh api "repos/${GITHUB_REPOSITORY}/actions/runs/${run_id}/artifacts?name=${name}" \
+              --jq '[.artifacts[] | select(.expired == false)] | length')
+            if [[ "$available" == 1 ]]; then
+              dir=$(mktemp -d)
+              gh run download "$run_id" --name "$name" --dir "$dir"
+              proof=(--reuse-proof "$dir/resident-proof.json")
+            fi
+          fi
+          if (( ${#proof[@]} == 0 )); then
+            echo 'No retained main proof; running the complete published release smoke.'
+            for image in resident-worker codex-assets omp-assets; do
+              docker pull "ghcr.io/${IMAGE_REPOSITORY}/${image}:${RELEASE_TAG}"
+            done
+          fi
           python3 workers/resident/test/image-smoke.py \
             "ghcr.io/${IMAGE_REPOSITORY}/resident-worker:${RELEASE_TAG}" \
             "ghcr.io/${IMAGE_REPOSITORY}/codex-assets:${RELEASE_TAG}" \
             "ghcr.io/${IMAGE_REPOSITORY}/omp-assets:${RELEASE_TAG}" \
-            --candidate resident-candidate.json
+            --candidate resident-candidate.json "${proof[@]}"
           docker image inspect \
             "ghcr.io/${IMAGE_REPOSITORY}/resident-worker:${RELEASE_TAG}" \
             "ghcr.io/${IMAGE_REPOSITORY}/codex-assets:${RELEASE_TAG}" \
