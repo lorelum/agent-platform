@@ -1,0 +1,116 @@
+//go:build linux
+
+package runhost
+
+import (
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"testing"
+	"time"
+
+	wire "github.com/lorelum/agent-platform/contracts/agent-run/v1"
+)
+
+func TestReportIndexRecoversPublicationAfterPodReplacement(t *testing.T) {
+	cid, rid := "00000000-0000-0000-0000-000000000001", "00000000-0000-0000-0000-000000000002"
+	h := &Host{ctx: t.Context(), uid: "original", root: filepath.Join(t.TempDir(), "agent-runs")}
+	rec := record{Observation: wire.Observation{RunID: rid, PodUID: h.uid}, ConversationID: cid, VolumeUID: "bound"}
+	dir := filepath.Join(h.root, rid)
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := save(dir, rec); err != nil {
+		t.Fatal(err)
+	}
+	result, err := h.prepareResult(cid, rid)
+	if err != nil {
+		t.Fatal(err)
+	}
+	contents := []byte("# Original\n")
+	sum := sha256.Sum256(contents)
+	manifest := wire.ArtifactManifest{CallID: "allowed", Artifact: wire.Artifact{ID: stableArtifactID(cid, rid, "allowed"),
+		Name: "Report.md", Size: int64(len(contents)), SHA256: hex.EncodeToString(sum[:])}}
+	call := toolCall{ArtifactManifest: manifest, Decision: "allow", Reason: "preauthorized"}
+	if err := h.saveCall(&activeRun{record: rec}, &call); err != nil {
+		t.Fatal(err)
+	}
+	published := filepath.Join(result, manifest.ID)
+	if err := os.Mkdir(published, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(filepath.Join(result, ".pending-killed"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	raw, _ := json.Marshal(manifest)
+	if err := os.WriteFile(filepath.Join(published, "complete.json"), raw, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(published, "report.md"), contents, 0600); err != nil {
+		t.Fatal(err)
+	}
+	// The new Host receives no completion frame and may not adopt the old Run.
+	replacement := &Host{uid: "replacement", root: h.root}
+	route := wire.Path + rid + "/artifacts"
+	get := func(host *Host, path string) *httptest.ResponseRecorder {
+		t.Helper()
+		r := httptest.NewRequest(http.MethodGet, path+"?conversationId="+cid+"&volumeUid=bound", nil)
+		r.Header.Set(wire.PodHeader, host.uid)
+		w := httptest.NewRecorder()
+		host.ServeHTTP(w, r)
+		return w
+	}
+	index := get(replacement, route)
+	var artifacts []wire.Artifact
+	if index.Code != http.StatusOK || json.Unmarshal(index.Body.Bytes(), &artifacts) != nil || len(artifacts) != 1 || artifacts[0] != manifest.Artifact {
+		t.Fatalf("recovered index: %d %s", index.Code, index.Body)
+	}
+	if w := get(replacement, route+"/"+manifest.ID); w.Code != http.StatusOK || w.Body.String() != string(contents) {
+		t.Fatalf("recovered body: %d %s", w.Code, w.Body)
+	}
+	empty := &Host{uid: "empty", root: filepath.Join(t.TempDir(), "agent-runs")}
+	if w := get(empty, route); w.Code != http.StatusGone {
+		t.Fatalf("empty volume recovery: %d %s", w.Code, w.Body)
+	}
+	body := filepath.Join(published, "report.md")
+	if err := os.Rename(body, body+".original"); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(body+".original", body); err != nil {
+		t.Fatal(err)
+	}
+	if w := get(replacement, route+"/"+manifest.ID); w.Code != http.StatusGone {
+		t.Fatalf("symbolic-link report download: %d", w.Code)
+	}
+}
+
+func TestReportApprovalAfterDeadlineAuthorizesZeroPublications(t *testing.T) {
+	cid, rid := "00000000-0000-0000-0000-000000000001", "00000000-0000-0000-0000-000000000002"
+	h := &Host{ctx: t.Context(), root: t.TempDir()}
+	if err := os.Mkdir(filepath.Join(h.root, rid), 0700); err != nil {
+		t.Fatal(err)
+	}
+	call := &toolCall{ArtifactManifest: wire.ArtifactManifest{CallID: "expired", Artifact: wire.Artifact{ID: stableArtifactID(cid, rid, "expired")}}, ExpiresAt: time.Unix(1, 0)}
+	run := &activeRun{record: record{Observation: wire.Observation{RunID: rid}, ConversationID: cid},
+		calls: map[string]*toolCall{call.CallID: call}, decisions: make(chan wire.Control, 1), reserved: 1}
+	h.active = map[string]*activeRun{rid: run}
+	req := wire.Control{Action: "permission", CallID: call.CallID, Decision: "allow", ConversationID: cid}
+	if _, status := h.control(rid, req); status != http.StatusConflict {
+		t.Fatalf("late approval: %d", status)
+	}
+	select {
+	case decision := <-run.decisions:
+		if decision.Decision != "deny" || decision.Reason != "expired" {
+			t.Fatalf("runner received late authorization: %+v", decision)
+		}
+	default:
+		t.Fatal("runner did not receive the expiry decision")
+	}
+	if _, status := h.control(rid, req); status != http.StatusConflict || run.EventCursor != 1 {
+		t.Fatalf("late retry reapplied decision: %d, cursor %d", status, run.EventCursor)
+	}
+}

@@ -30,13 +30,25 @@ func (s *Store) acceptConversationRun(ctx context.Context, scope agentrun.Scope,
 		return agentrun.Receipt{}, false, fmt.Errorf("begin conversation acceptance: %w", err)
 	}
 	defer tx.Rollback()
+	r, fresh, err := acceptConversationRunTx(ctx, tx, scope, cid, input, source, enabled)
+	if err != nil || !fresh {
+		return r, fresh, err
+	}
+	if err := tx.Commit(); err != nil {
+		return agentrun.Receipt{}, false, fmt.Errorf("commit conversation Run: %w", err)
+	}
+	return r, true, nil
+}
+
+func acceptConversationRunTx(ctx context.Context, tx *sql.Tx, scope agentrun.Scope, cid string, input agentrun.ConversationInput, source string, enabled bool) (agentrun.Receipt, bool, error) {
+	var err error
 	r := agentrun.Receipt{ConversationID: cid, RunID: uuid.NewString()}
 	if cid == "" {
 		r.ConversationID = uuid.NewString()
 		var created string
 		err = tx.QueryRowContext(ctx, `INSERT INTO agent_conversations (id,owner_user_id,worker_id,definition_id,workspace_id,discovery_revision)
 		SELECT ?,?,?,?,?,(SELECT COALESCE(MAX(discovery_revision),0)+1 FROM agent_conversations)
-		WHERE EXISTS (SELECT 1 FROM containers WHERE id=? AND owner_user_id=?)
+		WHERE EXISTS (SELECT 1 FROM containers WHERE id=? AND owner_user_id=? AND status NOT IN ('released','deleting'))
 		AND EXISTS (SELECT 1 FROM agent_run_definitions WHERE owner_user_id=? AND definition_id=?)
 		AND NOT EXISTS (SELECT 1 FROM agent_runs WHERE source=? AND owner_user_id=? AND request_key=? AND (?='api' OR worker_id=?))
 		RETURNING id`, r.ConversationID, scope.Owner, scope.WorkerID, input.DefinitionID, input.WorkspaceID,
@@ -46,21 +58,26 @@ func (s *Store) acceptConversationRun(ctx context.Context, scope agentrun.Scope,
 			return replay, false, err
 		}
 		if err == nil {
-			_, err = tx.ExecContext(ctx, `INSERT INTO agent_runs (id,conversation_id,owner_user_id,request_key,worker_id,definition_id,input,source,pod_uid)
-			VALUES (?,?,?,?,?,?,?,?,?)`, r.RunID, r.ConversationID, scope.Owner, input.MessageID, scope.WorkerID, input.DefinitionID, input.Input, source, scope.PodUID)
+			mode := wire.Unattended
+			if source == "manual" {
+				mode = wire.Interactive
+			}
+			_, err = tx.ExecContext(ctx, `INSERT INTO agent_runs (id,conversation_id,owner_user_id,request_key,worker_id,definition_id,input,source,pod_uid,mode)
+			VALUES (?,?,?,?,?,?,?,?,?,?)`, r.RunID, r.ConversationID, scope.Owner, input.MessageID, scope.WorkerID, input.DefinitionID, input.Input, source, scope.PodUID, mode)
 		}
 	} else {
 		// Only a pre-bind failure or a proven pre-claim rejection leaves
 		// SDK history untouched. Keep any other attempt in the chain.
 		var created string
-		err = tx.QueryRowContext(ctx, `INSERT INTO agent_runs (id,conversation_id,owner_user_id,request_key,worker_id,definition_id,input,source,previous_run_id,pod_uid)
-		SELECT ?,c.id,c.owner_user_id,?,c.worker_id,c.definition_id,?,'continuation',r.id,?
+		err = tx.QueryRowContext(ctx, `INSERT INTO agent_runs (id,conversation_id,owner_user_id,request_key,worker_id,definition_id,input,source,previous_run_id,pod_uid,mode)
+		SELECT ?,c.id,c.owner_user_id,?,c.worker_id,c.definition_id,?,'continuation',r.id,?,'interactive'
 		FROM agent_conversations c JOIN agent_runs r ON r.rowid=(
 		  SELECT rowid FROM agent_runs WHERE conversation_id=c.id
 		  AND NOT (status='failed' AND ((revision IS NULL AND dispatch_at IS NULL) OR failure=?))
 		  ORDER BY rowid DESC LIMIT 1
 		)
 		WHERE c.id=? AND c.owner_user_id=? AND c.worker_id=? AND ?
+		AND EXISTS (SELECT 1 FROM containers WHERE id=c.worker_id AND owner_user_id=c.owner_user_id AND status NOT IN ('released','deleting'))
 		AND r.status IN ('succeeded','cancelled','failed') AND r.revision IS NOT NULL
 		AND NOT EXISTS (SELECT 1 FROM agent_runs WHERE conversation_id=c.id AND source='continuation' AND request_key=?)
 		RETURNING id`, r.RunID, input.MessageID, input.Input, scope.PodUID, agentrun.FailureStartUnclaimed, cid, scope.Owner, scope.WorkerID, enabled, input.MessageID).Scan(&created)
@@ -89,9 +106,6 @@ func (s *Store) acceptConversationRun(ctx context.Context, scope agentrun.Scope,
 		wire.Event{RunID: r.RunID, Type: "user", ID: itemID, Text: &input.Input},
 		runEvent(r.RunID, agentrun.Accepted, 0)); err != nil {
 		return agentrun.Receipt{}, false, err
-	}
-	if err := tx.Commit(); err != nil {
-		return agentrun.Receipt{}, false, fmt.Errorf("commit conversation Run: %w", err)
 	}
 	return r, true, nil
 }

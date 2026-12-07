@@ -245,10 +245,19 @@ func main() {
 	}, logger, gateway, creator, lifecycle, skillsApp, skills.New(store), instructionsApp, codexService, configApp)
 	srv.SetAccounts(accountService)
 	var runWorkers agentrun.Workers
-	if cfg.PaseoExposureEnabled && k8sClient != nil {
-		runWorkers = runworker.New(store, k8sClient)
+	var workerClient *runworker.Workers
+	if k8sClient != nil {
+		workerClient = runworker.New(store, k8sClient)
+		if cfg.PaseoExposureEnabled {
+			runWorkers = workerClient
+		}
 	}
 	agentRuns := agentrun.New(store, runWorkers, logger)
+	if k8sClient != nil {
+		agentRuns.ConfigureWebhookSecrets(k8sClient)
+		agentRuns.ConfigureReleaseWorkers(workerClient)
+		lifecycle.SetRunReleaseCoordinator(agentRuns)
+	}
 	srv.SetAgentRuns(agentRuns)
 	srv.SetOMPConfigService(ompService)
 	srv.SetGitHubConfigService(githubService)
@@ -326,6 +335,11 @@ func main() {
 		defer close(runsDone)
 		agentRuns.Serve(ctx)
 	}()
+	schedulesDone := make(chan struct{})
+	go func() {
+		defer close(schedulesDone)
+		agentRuns.ServeSchedules(ctx)
+	}()
 	shutdownDone := make(chan struct{})
 	go func() {
 		defer close(shutdownDone)
@@ -344,6 +358,7 @@ func main() {
 	stop()
 	<-shutdownDone
 	<-runsDone
+	<-schedulesDone
 }
 
 // runLifecycleBackground is shared by production and its lifecycle regression test.

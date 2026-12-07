@@ -28,7 +28,7 @@ function call(method, route, { role = 'run', pod = uid, body, disconnect = false
       const chunks = [];
       for await (const chunk of res) chunks.push(chunk);
       const text = Buffer.concat(chunks).toString();
-      resolve({ status: res.statusCode, body: res.headers['content-type'] === 'application/json' ? JSON.parse(text) : text });
+      resolve({ status: res.statusCode, headers: res.headers, body: res.headers['content-type'] === 'application/json' ? JSON.parse(text) : text });
     } catch (err) {
       reject(err);
     }
@@ -64,6 +64,25 @@ const model = createServer(async (req, res) => {
   for await (const chunk of req) text += chunk;
   const body = JSON.parse(text);
   const messages = JSON.stringify(body.messages);
+  const lastUser = body.messages.findLast(message => message.role === 'user');
+  const reportLabel = /ap-save-report-([a-z]+)/.exec(JSON.stringify(lastUser))?.[1];
+  if (reportLabel) {
+    assert.deepEqual(body.tools.map(tool => tool.function.name), ['save_report']);
+    const callId = `call_${reportLabel}`;
+    const toolResponse = body.messages.find(message => message.role === 'tool' && message.tool_call_id === callId);
+    const deltas = toolResponse
+      ? [[{ role: 'assistant', content: `Model saw: ${toolResponse.content}` }, 'stop']]
+      : [[{ role: 'assistant', tool_calls: [{ index: 0, id: callId, type: 'function', function: {
+          name: 'save_report', arguments: JSON.stringify({ name: '报告.md', markdown: `# ${reportLabel}\n你好\n` }),
+        } }] }, null], [{}, 'tool_calls']];
+    res.writeHead(200, { 'content-type': 'text/event-stream' });
+    for (const [delta, reason] of deltas) {
+      res.write(`data: ${JSON.stringify({ id: 'fixture-report', object: 'chat.completion.chunk', created: 1,
+        model: body.model, choices: [{ index: 0, delta, finish_reason: reason }] })}\n\n`);
+    }
+    res.end('data: [DONE]\n\n');
+    return;
+  }
   if (messages.includes(firstInteractive) || messages.includes(waitForCancel)) {
     interactiveRequests.push(messages);
     res.writeHead(200, { 'content-type': 'text/event-stream' });
@@ -201,6 +220,73 @@ try {
   assert.equal((await control(third, cancel)).status, 204);
   assert.equal((await control(third, { ...steer, messageId: randomUUID() })).status, 409);
   console.log('Agent Run fixture verified TLS roles, disconnected requests, literal steering at the model, replay item identity, SDK history resume and confirmed interruption');
+
+  assert.equal((await call('HEAD', path(first.runId))).headers['x-ap-save-report'], '1');
+  const reportRun = (label, policy, mode, cid = randomUUID(), previousRunId) => ({
+    ...first, runId: randomUUID(), conversationId: cid, previousRunId, input: `ap-save-report-${label}`,
+    tools: ['save_report'], toolPolicies: { save_report: policy }, mode, volumeUid: 'fixture-volume',
+  });
+  const runReports = async (m, expectedBytes) => {
+    const done = await terminal(m);
+    assert.equal(done.status, 'succeeded', JSON.stringify(done));
+    const query = new URLSearchParams({ conversationId: m.conversationId, volumeUid: m.volumeUid });
+    const route = `${path(m.runId)}/artifacts`;
+    const recovered = await call('GET', `${route}?${query}`);
+    assert.equal(recovered.status, 200);
+    if (expectedBytes === null) {
+      assert.deepEqual(recovered.body, []);
+      assert.equal(done.artifacts, undefined);
+      return done;
+    }
+    const [a] = recovered.body;
+    assert.deepEqual(recovered.body, done.artifacts);
+    assert.equal(a.name, '报告.md');
+    assert.equal(a.size, Buffer.byteLength(expectedBytes));
+    assert.equal(a.sha256, createHash('sha256').update(expectedBytes).digest('hex'));
+    const file = await call('GET', `${route}/${a.artifactId}?${query}`);
+    assert.equal(file.status, 200);
+    assert.equal(file.body, expectedBytes);
+    return done;
+  };
+  const allow = reportRun('allow', 'allow', 'unattended');
+  await call('POST', path(allow.runId), { body: allow, disconnect: true });
+  const attached = await runReports(allow, '# allow\n你好\n');
+  const ask = reportRun('ask', 'ask', 'interactive', allow.conversationId, allow.runId);
+  assert.equal((await call('POST', path(ask.runId), { body: ask })).status, 202);
+  const pending = await until(async () => (await observe(ask)).events?.find(event => event.status === 'pending'));
+  assert.equal(pending.id, 'call_ask');
+  assert.equal(pending.input.name, '报告.md');
+  const approve = { action: 'permission', messageId: randomUUID(), callId: pending.id, decision: 'allow' };
+  assert.equal((await control(ask, approve)).status, 204);
+  assert.equal((await control(ask, approve)).status, 204);
+  assert.equal((await control(ask, { ...approve, decision: 'deny' })).status, 409);
+  const approved = await runReports(ask, '# ask\n你好\n');
+  assert.ok(approved.events.some(event => event.id === pending.id && event.output?.decision === 'allow'));
+  assert.notEqual(approved.artifacts[0].artifactId, attached.artifacts[0].artifactId);
+  for (const [label, policy, reason] of [['deny', 'deny', 'policy_denied'], ['unattended', 'ask', 'unattended_approval_required']]) {
+    const blocked = reportRun(label, policy, 'unattended');
+    assert.equal((await call('POST', path(blocked.runId), { body: blocked })).status, 202);
+    const denied = await runReports(blocked, null);
+    assert.ok(denied.report.includes(reason), denied.report);
+  }
+  console.log('save_report fixture verified the SDK tool set, same-name original bytes, recoverable Worker index and one authoritative approval');
+
+  const draining = reportRun('drain', 'ask', 'interactive');
+  assert.equal((await call('POST', path(draining.runId), { body: draining })).status, 202);
+  const drainingCall = await until(async () => (await observe(draining)).events?.find(event => event.status === 'pending'));
+  assert.equal((await call('POST', path('_drain'))).status, 204);
+  assert.equal((await call('POST', path('_drain'))).status, 204);
+  assert.equal((await control(draining, { ...approve, callId: drainingCall.id })).status, 409);
+  const drained = await terminal(draining);
+  assert.equal(drained.status, 'cancelled', JSON.stringify(drained));
+  assert.equal(drained.artifacts, undefined);
+  assert.ok(drained.events.some(event => event.id === drainingCall.id && event.output?.reason === 'release'));
+  const late = reportRun('late', 'allow', 'unattended');
+  const refused = await call('POST', path(late.runId), { body: late });
+  assert.equal(refused.status, 429);
+  assert.equal(refused.headers['x-ap-run-unclaimed'], '1');
+  assert.equal((await call('GET', path(late.runId))).status, 404);
+  console.log('Run drain fixture verified one Pod fence, pending revocation, zero attached files and no late claim');
 } finally {
   finish();
   finishInteractive();

@@ -6,6 +6,7 @@ import { ModelRegistry } from '@oh-my-pi/pi-coding-agent/config/model-registry';
 import { Settings } from '@oh-my-pi/pi-coding-agent/config/settings';
 import { createAgentSession, discoverAuthStorage } from '@oh-my-pi/pi-coding-agent/sdk';
 import { SessionManager } from '@oh-my-pi/pi-coding-agent/session/session-manager';
+import { reportTool, type ReportTool } from './save-report';
 
 // The real bridge owns stdin and the process. Stdout is reserved for frames.
 console.log = console.info = console.debug = console.error.bind(console);
@@ -77,9 +78,21 @@ try {
   const first = await lines.next();
   const manifest: unknown = first.done ? undefined : JSON.parse(first.value);
   if (!object(manifest) || typeof manifest.model !== 'string' || typeof manifest.systemInstructions !== 'string' ||
-      typeof manifest.runId !== 'string' || !Array.isArray(manifest.tools) || manifest.tools.length !== 0 ||
+      typeof manifest.runId !== 'string' || !Array.isArray(manifest.tools) ||
       !process.env.HOME || !process.argv[2]) {
     throw new Error('invalid runner bootstrap');
+  }
+  const selected = manifest.tools;
+  let reports: ReportTool | undefined;
+  if (selected.length !== 0) {
+    if (selected.length !== 1 || selected[0] !== 'save_report' || typeof manifest.conversationId !== 'string' ||
+        !object(manifest.toolPolicies) || Object.keys(manifest.toolPolicies).length !== 1 ||
+        (manifest.toolPolicies.save_report !== 'allow' && manifest.toolPolicies.save_report !== 'deny' &&
+          manifest.toolPolicies.save_report !== 'ask') ||
+        (manifest.mode !== 'interactive' && manifest.mode !== 'unattended')) throw new Error('unknown runner tool selection');
+    reports = reportTool(manifest.conversationId, manifest.runId, send);
+  } else if (manifest.toolPolicies !== undefined) {
+    throw new Error('unexpected zero-tool policy');
   }
   const separator = manifest.model.indexOf('/');
   const provider = manifest.model.slice(0, separator);
@@ -109,12 +122,17 @@ try {
       sessionManager: manager, systemPrompt: manifest.systemInstructions, disableModelFallback: true,
       skills: [], rules: [], contextFiles: [], noContextFiles: true, promptTemplates: [], slashCommands: [],
       preloadedCustomToolPaths: [], disableExtensionDiscovery: true, enableMCP: false, enableLsp: false,
-      restrictToolNames: true, customTools: [], toolNames: [],
+      restrictToolNames: true, allowRestrictedCustomTools: reports !== undefined,
+      // The isolated SDK has no second operator channel. The bridge owns the
+      // authorization of the only configured tool at its execution boundary.
+      autoApprove: reports !== undefined,
+      customTools: reports ? [reports.tool] : [], toolNames: reports ? [reports.tool.name] : [],
     });
     let terminal: { type: 'succeeded'; report: string } | { type: 'cancelled' };
     try {
       failure = 'sdk_tools_present';
-      if (session.getEnabledToolNames().length !== 0) throw new Error('SDK exposed tools');
+      const enabled = session.getEnabledToolNames();
+      if (enabled.length !== selected.length || enabled.some(name => !selected.includes(name))) throw new Error('SDK tool set differs from manifest');
       await send({ type: 'ready' });
       const next = await lines.next();
       const input: unknown = next.done ? undefined : JSON.parse(next.value);
@@ -149,7 +167,13 @@ try {
           const next = await lines.next();
           if (next.done || finished) return;
           const request: unknown = JSON.parse(next.value);
-          if (!object(request) || typeof request.messageId !== 'string') continue;
+          if (!object(request)) continue;
+          if (request.action === 'report_decision' && typeof request.callId === 'string' &&
+              typeof request.decision === 'string' && typeof request.reason === 'string') {
+            reports?.decide(request.callId, { decision: request.decision, reason: request.reason });
+            continue;
+          }
+          if (typeof request.messageId !== 'string') continue;
           let accepted = false;
           if (!interrupted && session.agent.state.isStreaming) {
             if (request.action === 'steer' && typeof request.input === 'string' && request.input.length > 0) {
@@ -163,7 +187,6 @@ try {
               session.agent.abort();
               accepted = true;
             }
-            // The zero-tool SDK session has no pending permissions.
           }
           await send({ type: accepted ? 'control_accepted' : 'control_conflict', messageId: request.messageId });
         }

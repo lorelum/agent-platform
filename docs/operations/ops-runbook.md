@@ -260,7 +260,16 @@ Central 和 CP 原生探测叶子都使用 `clientAuth` 和 URI `spiffe://agent-
 
 自定义 Run 使用同一私网 Service。CP 在内存用已有 `paseo-worker-ca` 签发最长一小时的 `run-control-plane` 叶子，复用现有 Secret RBAC 和 CP 到 Worker `4601` 的网络通路。Worker 信任 `worker.pem` 链中已核验的公开根。切换组合时先部署支持该链的 CP，再用正常组合升级更换 OMP Worker Pod，确认新 Pod 已签发包含公开根的链。单叶 Pod 仍可接原生连接。回切到只接受单叶的 CP 前，结束在途 Run，并按维护窗口用回切版本重签 Worker 叶子及核验原生连通。候选环境验收见 [#475 复跑步骤](../acceptance/agent-run-475.md)。
 
-Release 撤下目标并停止旧 Pod。只有 AP Wake 恢复算力，之后重新核验并发布新 Pod UID。AP 的运行版本状态等到当前 Pod 的目标发布成功才显示完成。每次新连接需要 CP 准入。密码、账号或归属变更可能要到客户端重连时才对已有连接生效。
+Release 撤下目标，持久化原 Pod 的排空意图，再请求 Worker 撤销待审批调用并停止活动 Run。若拿不到回执，缩容后必须查证旧 Pod 已退出。已绑定且缺少结果的 Run 记为 `unknown/release`，可证明未派发的记为 `cancelled`。Wake 等待排空收敛，恢复算力后核验并发布新 Pod UID。每次新连接需要 CP 准入。密码、账号或归属变更可能要到客户端重连时才对已有连接生效。
+
+#### 无人值守 Run 与 Markdown 原件
+
+1. 部署兼容旧记录的 CP 和常驻 Worker。更新该 Worker 的 OMP 资产，确认私网能力 HEAD 返回 `X-AP-Save-Report: 1`，再发布 `tools: ["save_report"]` 和 `toolPolicies: {save_report: "allow"}` 的定义。旧定义仍可用 `tools: []`。公开 Run 和自动触发固定为无人值守，`ask` 当场拒绝。人工首发和显式续轮的 `ask` 由 Desktop 卡片审批，截止时间为 Worker 发出的 60 秒绝对时间。
+2. 规则和计划按账号通过 HTTP API 创建和启停。规则回复 `secretRef`。在 Worker 命名空间创建同名 Secret，将至少 32 字节的 HMAC 密钥写入 `hmac-key`，标签为 `app.kubernetes.io/managed-by=agent-platform`、`agentplatform.io/event-rule=<ruleId>`、`agentplatform.io/owner=<账号 ID>`。轮换只更新 Secret。投递用 `X-AP-Timestamp`、`X-AP-Event-ID`、`X-AP-Signature`，签名原文为 `v1\n<ruleId>\n<unixSeconds>\n<eventId>\n` 紧接原始正文。重传使用同一业务事件 ID 和正文，可刷新签名时间。[HTTP 契约](../../contracts/http/control-plane.yaml)
+3. 调度器随拥有 Run 派发权的 CP 启动，即现有 Kubernetes 和 Paseo exposure 装配可用时。以五字段 cron 和 IANA 时区计算下一 UTC 时刻。停机恢复将当前分钟之前的未处理时刻合并为 `missed_while_offline`，在线慢扫描仍处理各到期时刻。暂停期间不补单。Worker 已释放或账号已禁用时，合法触发写入 `not_dispatched` 及原因。
+4. 控制台「运行与交付」可用 Run ID 或触发记录进入详情。文本与原件索引仍保存在 CP。原件随原 OMP PVC 保留，Worker 暂离线下载返回 `503`，PVC 更换或文件缺失、损坏返回 `410`。如果 Pod 在落盘与上报之间替换，原卷挂回后可从详情主动刷新原件索引，原 Run 终态保留。需要报表的触发在终态没有登记附件时显示「未交付」。
+
+降级前停用规则和计划，结束在途 Run，再从升级前 SQLite 备份恢复。数据库回退会丢失备份后的受理、报告索引和触发记录。保留需追溯的 OMP PVC，以便核对升级前后证据。
 
 将 CP 和 Central 作为一对升级或回切，并为新连接预留维护窗口。使用带版本的状态快照、准入和 Purge 响应。新 Central 请求 `mode: online-v2`；不带 `mode` 或仍请求 `online` 的 Central 不能通过新 CP 准入。旧 CP 也不支持 `online-v2`，不能用混部代替配对升级。旧 Central 中已签发的授权遵循原客户端到期逻辑，调用已移除的续期路径返回 `404`。保留旧 CP 所需的 `lease.key` 至回滚窗口结束。升级后用原 Host 和密码新连，确认返回正确的 `serverId` 和当前 Pod，再验证交互可以持续超过 60 秒。
 

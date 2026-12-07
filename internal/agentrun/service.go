@@ -37,11 +37,14 @@ type Service struct {
 	workers Workers
 	logger  *slog.Logger
 	wake    chan struct{}
+	scheduleWake chan struct{}
+	secrets WebhookSecrets
+	releases releaseWorkers
 	changes conversationChanges
 }
 
 func New(store Store, workers Workers, logger *slog.Logger) *Service {
-	return &Service{store: store, workers: workers, logger: logger, wake: make(chan struct{}, 1),
+	return &Service{store: store, workers: workers, logger: logger, wake: make(chan struct{}, 1), scheduleWake: make(chan struct{}, 1),
 		changes: conversationChanges{next: make(chan struct{})}}
 }
 
@@ -77,7 +80,12 @@ func (s *Service) Get(ctx context.Context, owner, id string) (Run, error) {
 	if !wire.ValidID(id) {
 		return Run{}, apperr.ErrNotFound
 	}
-	return s.store.GetAgentRun(ctx, owner, id)
+	r, err := s.store.GetAgentRun(ctx, owner, id)
+	if err != nil {
+		return r, err
+	}
+	r.Trigger, err = s.store.RunTrigger(ctx, owner, id)
+	return r, err
 }
 
 // Serve owns dispatch and observation independently of public HTTP requests.
@@ -139,6 +147,10 @@ func (s *Service) step(parent context.Context, job Job) error {
 	}
 	var obs wire.Observation
 	if job.Status == Accepted {
+		reportTarget, supportsReports := target.(artifactTarget)
+		if supportsReports {
+			job.VolumeUID = reportTarget.ReportVolumeUID()
+		}
 		version, bound, bindErr := s.store.BindAgentRun(ctx, job, target.PodUID())
 		if bindErr != nil {
 			return bindErr
@@ -151,10 +163,17 @@ func (s *Service) step(parent context.Context, job Job) error {
 		}
 		job.Status, job.PodUID, job.Revision, job.ContentID = Dispatching, target.PodUID(), version.Revision, version.ContentID
 		job.DispatchAt = time.Now()
-		obs, err = target.Start(ctx, wire.Manifest{ConversationID: job.ConversationID, RunID: job.RunID,
+		manifest := wire.Manifest{ConversationID: job.ConversationID, RunID: job.RunID,
 			DefinitionID: version.DefinitionID, Revision: version.Revision, ContentID: version.ContentID,
 			Model: version.Model, SystemInstructions: version.SystemInstructions, Tools: version.Tools, Input: job.Input,
-			PreviousRunID: job.PreviousRunID})
+			PreviousRunID: job.PreviousRunID}
+		if len(version.Tools) != 0 {
+			if job.VolumeUID == "" {
+				return s.store.RecordAgentRun(parent, job, Failed, "", "worker_save_report_unavailable")
+			}
+			manifest.ToolPolicies, manifest.Mode, manifest.VolumeUID = version.ToolPolicies, job.Mode, job.VolumeUID
+		}
+		obs, err = target.Start(ctx, manifest)
 		if errors.Is(err, ErrStartUnclaimed) {
 			return s.store.RecordAgentRun(parent, job, Failed, "", FailureStartUnclaimed)
 		}
@@ -179,11 +198,18 @@ func (s *Service) step(parent context.Context, job Job) error {
 			return nil
 		}
 	}
+	return s.recordObservation(parent, job, obs)
+}
+
+func (s *Service) recordObservation(parent context.Context, job Job, obs wire.Observation) error {
 	if obs.RunID != job.RunID || obs.PodUID != job.PodUID || obs.Revision != job.Revision || obs.ContentID != job.ContentID {
 		if time.Since(job.DispatchAt) > wire.RunTimeout+time.Minute {
 			return s.store.RecordAgentRun(parent, job, Unknown, "", "worker_observation_identity_mismatch")
 		}
 		return fmt.Errorf("worker observation differs from bound Run identity")
+	}
+	if len(obs.Artifacts) != 0 && (job.VolumeUID == "" || !validArtifacts(obs.Artifacts)) {
+		return fmt.Errorf("invalid Worker artifact list: %w", ErrArtifactUnavailable)
 	}
 	cursor := job.WorkerCursor
 	for _, e := range obs.Events {
@@ -197,7 +223,7 @@ func (s *Service) step(parent context.Context, job Job) error {
 		return fmt.Errorf("invalid Worker transcript cursor")
 	}
 	if obs.MoreEvents {
-		return s.store.RecordRunObservation(parent, job, job.Status, "", "", obs.Events)
+		return s.store.RecordRunObservation(parent, job, job.Status, "", "", obs.Events, obs.Artifacts...)
 	}
 	switch obs.Status {
 	case wire.Starting, wire.Running:
@@ -208,14 +234,14 @@ func (s *Service) step(parent context.Context, job Job) error {
 		if obs.Status == wire.Running {
 			status = Running
 		}
-		return s.store.RecordRunObservation(parent, job, status, "", "", obs.Events)
+		return s.store.RecordRunObservation(parent, job, status, "", "", obs.Events, obs.Artifacts...)
 	case wire.Succeeded:
-		return s.store.RecordRunObservation(parent, job, Succeeded, obs.Report, "", obs.Events)
+		return s.store.RecordRunObservation(parent, job, Succeeded, obs.Report, "", obs.Events, obs.Artifacts...)
 	case wire.Failed, wire.Unknown, wire.Cancelled:
 		if obs.Failure == FailureStartUnclaimed {
 			obs.Failure = "runner_failed"
 		}
-		return s.store.RecordRunObservation(parent, job, obs.Status, "", obs.Failure, obs.Events)
+		return s.store.RecordRunObservation(parent, job, obs.Status, "", obs.Failure, obs.Events, obs.Artifacts...)
 	default:
 		if time.Since(job.DispatchAt) > wire.RunTimeout+time.Minute {
 			return s.store.RecordAgentRun(parent, job, Unknown, "", "worker_observation_invalid")

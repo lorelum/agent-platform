@@ -3,6 +3,7 @@ package sqlite
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"time"
@@ -14,10 +15,12 @@ import (
 
 func (s *Store) PublishRunDefinition(ctx context.Context, owner, id string, d agentrun.Definition) (agentrun.Version, error) {
 	v := agentrun.Version{DefinitionID: id, Definition: d, ContentID: d.ContentID()}
+	tools, _ := json.Marshal(d.Tools)
+	policies, _ := json.Marshal(d.ToolPolicies)
 	err := s.db.QueryRowContext(ctx, `INSERT INTO agent_run_definitions
-  (owner_user_id, definition_id, revision, model, system_instructions, content_id)
-  SELECT ?, ?, COALESCE(MAX(revision), 0)+1, ?, ?, ? FROM agent_run_definitions
-  WHERE owner_user_id=? AND definition_id=? RETURNING revision`, owner, id, d.Model, d.SystemInstructions, v.ContentID, owner, id).Scan(&v.Revision)
+  (owner_user_id, definition_id, revision, model, system_instructions, content_id,tools,tool_policies)
+  SELECT ?, ?, COALESCE(MAX(revision), 0)+1, ?, ?, ?, ?, ? FROM agent_run_definitions
+  WHERE owner_user_id=? AND definition_id=? RETURNING revision`, owner, id, d.Model, d.SystemInstructions, v.ContentID, string(tools), string(policies), owner, id).Scan(&v.Revision)
 	if err != nil {
 		return agentrun.Version{}, fmt.Errorf("publish Run definition: %w", err)
 	}
@@ -40,21 +43,35 @@ const agentRunFrom = ` FROM agent_runs r LEFT JOIN agent_run_definitions d
 
 func (s *Store) GetAgentRun(ctx context.Context, owner, id string) (agentrun.Run, error) {
 	var r agentrun.Run
-	err := s.db.QueryRowContext(ctx, agentRunSelect+`,r.report,r.failure`+agentRunFrom+` WHERE r.owner_user_id=? AND r.id=?`, owner, id).
-		Scan(&r.RunID, &r.ConversationID, &r.DefinitionID, &r.WorkerID, &r.Status, &r.Revision, &r.ContentID, &r.Report, &r.Failure)
+	err := s.db.QueryRowContext(ctx, agentRunSelect+`,r.report,r.failure,r.mode,r.source,r.volume_uid`+agentRunFrom+` WHERE r.owner_user_id=? AND r.id=?`, owner, id).
+		Scan(&r.RunID, &r.ConversationID, &r.DefinitionID, &r.WorkerID, &r.Status, &r.Revision, &r.ContentID, &r.Report, &r.Failure, &r.Mode, &r.Source, &r.VolumeUID)
 	if errors.Is(err, sql.ErrNoRows) {
 		return agentrun.Run{}, apperr.ErrNotFound
 	}
 	if err != nil {
 		return agentrun.Run{}, mapStorageError("get Agent Run", err)
 	}
-	return r, nil
+	r.Artifacts = []wire.Artifact{}
+	rows, err := s.db.QueryContext(ctx, `SELECT artifact_id,name,size,sha256 FROM agent_run_artifacts WHERE run_id=? ORDER BY artifact_id`, id)
+	if err != nil {
+		return r, fmt.Errorf("read Run artifact index: %w", err)
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var a wire.Artifact
+		if err := rows.Scan(&a.ID, &a.Name, &a.Size, &a.SHA256); err != nil {
+			return r, fmt.Errorf("scan Run artifact: %w", err)
+		}
+		r.Artifacts = append(r.Artifacts, a)
+	}
+	return r, rows.Err()
 }
 
 func (s *Store) PendingAgentRuns(ctx context.Context) ([]agentrun.Job, error) {
 	rows, err := s.db.QueryContext(ctx, agentRunSelect+`,r.owner_user_id,r.input,r.pod_uid,r.accepted_at,COALESCE(r.dispatch_at,0),
-  r.previous_run_id,r.worker_cursor`+agentRunFrom+`
-  WHERE r.status IN ('accepted','dispatching','running') ORDER BY r.accepted_at,r.id`)
+  r.previous_run_id,r.worker_cursor,r.mode,r.volume_uid`+agentRunFrom+`
+  WHERE r.status IN ('accepted','dispatching','running')
+  AND NOT EXISTS (SELECT 1 FROM agent_run_releases x WHERE x.worker_id=r.worker_id) ORDER BY r.accepted_at,r.id`)
 	if err != nil {
 		return nil, fmt.Errorf("list pending Agent Runs: %w", err)
 	}
@@ -64,7 +81,7 @@ func (s *Store) PendingAgentRuns(ctx context.Context) ([]agentrun.Job, error) {
 		var j agentrun.Job
 		var accepted, dispatch int64
 		if err := rows.Scan(&j.RunID, &j.ConversationID, &j.DefinitionID, &j.WorkerID, &j.Status, &j.Revision, &j.ContentID,
-			&j.Owner, &j.Input, &j.PodUID, &accepted, &dispatch, &j.PreviousRunID, &j.WorkerCursor); err != nil {
+			&j.Owner, &j.Input, &j.PodUID, &accepted, &dispatch, &j.PreviousRunID, &j.WorkerCursor, &j.Mode, &j.VolumeUID); err != nil {
 			return nil, fmt.Errorf("scan pending Agent Run: %w", err)
 		}
 		j.AcceptedAt, j.DispatchAt = time.Unix(accepted, 0), time.Unix(dispatch, 0)
@@ -93,13 +110,24 @@ func (s *Store) BindAgentRun(ctx context.Context, j agentrun.Job, podUID string)
 	if err != nil {
 		return agentrun.Version{}, false, fmt.Errorf("bind Agent Run revision: %w", err)
 	}
-	err = tx.QueryRowContext(ctx, `SELECT model,system_instructions,content_id FROM agent_run_definitions
+	var tools, policies []byte
+	err = tx.QueryRowContext(ctx, `SELECT model,system_instructions,content_id,tools,tool_policies FROM agent_run_definitions
   WHERE owner_user_id=? AND definition_id=? AND revision=?`, j.Owner, j.DefinitionID, v.Revision).
-		Scan(&v.Model, &v.SystemInstructions, &v.ContentID)
+		Scan(&v.Model, &v.SystemInstructions, &v.ContentID, &tools, &policies)
 	if err != nil {
 		return agentrun.Version{}, false, fmt.Errorf("load bound Run definition: %w", err)
 	}
-	v.Tools = []string{}
+	if err := json.Unmarshal(tools, &v.Tools); err != nil {
+		return v, false, fmt.Errorf("decode bound tool names: %w", err)
+	}
+	if err := json.Unmarshal(policies, &v.ToolPolicies); err != nil {
+		return v, false, fmt.Errorf("decode bound tool policies: %w", err)
+	}
+	if len(v.Tools) != 0 && j.VolumeUID != "" {
+		if _, err := tx.ExecContext(ctx, `UPDATE agent_runs SET volume_uid=? WHERE id=?`, j.VolumeUID, j.RunID); err != nil {
+			return v, false, fmt.Errorf("bind original report volume: %w", err)
+		}
+	}
 	if err := appendConversationEvents(ctx, tx, j.ConversationID, runEvent(j.RunID, agentrun.Dispatching, v.Revision)); err != nil {
 		return agentrun.Version{}, false, err
 	}
@@ -113,8 +141,8 @@ func (s *Store) RecordAgentRun(ctx context.Context, j agentrun.Job, status, repo
 	return s.RecordRunObservation(ctx, j, status, report, failure, nil)
 }
 
-func (s *Store) RecordRunObservation(ctx context.Context, j agentrun.Job, status, report, failure string, events []wire.Event) error {
-	if status == j.Status && len(events) == 0 {
+func (s *Store) RecordRunObservation(ctx context.Context, j agentrun.Job, status, report, failure string, events []wire.Event, artifacts ...wire.Artifact) error {
+	if status == j.Status && len(events) == 0 && len(artifacts) == 0 {
 		return nil
 	}
 	tx, err := s.db.BeginTx(ctx, nil)
@@ -124,12 +152,16 @@ func (s *Store) RecordRunObservation(ctx context.Context, j agentrun.Job, status
 	defer tx.Rollback()
 	cursor := j.WorkerCursor + int64(len(events))
 	res, err := tx.ExecContext(ctx, `UPDATE agent_runs SET status=?,report=?,failure=?,worker_cursor=?
-		WHERE id=? AND status=? AND worker_cursor=?`, status, report, failure, cursor, j.RunID, j.Status, j.WorkerCursor)
+		WHERE id=? AND status=? AND worker_cursor=? AND (? OR NOT EXISTS
+		  (SELECT 1 FROM agent_run_releases WHERE worker_id=agent_runs.worker_id))`, status, report, failure, cursor, j.RunID, j.Status, j.WorkerCursor, j.Draining)
 	if err != nil {
 		return fmt.Errorf("record Agent Run observation: %w", err)
 	}
 	n, err := res.RowsAffected()
 	if err != nil || n == 0 {
+		return err
+	}
+	if err := indexRunArtifacts(ctx, tx, j.RunID, artifacts); err != nil {
 		return err
 	}
 	// Older Workers report only the final text. It is the only historical
@@ -144,4 +176,39 @@ func (s *Store) RecordRunObservation(ctx context.Context, j agentrun.Job, status
 		return err
 	}
 	return tx.Commit()
+}
+
+func (s *Store) RecordRunArtifacts(ctx context.Context, owner, id, volumeUID string, artifacts []wire.Artifact) error {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("begin artifact recovery: %w", err)
+	}
+	defer tx.Rollback()
+	var runID string
+	err = tx.QueryRowContext(ctx, `SELECT id FROM agent_runs WHERE id=? AND owner_user_id=? AND volume_uid=? AND volume_uid<>''`, id, owner, volumeUID).Scan(&runID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return apperr.ErrNotFound
+	}
+	if err != nil {
+		return fmt.Errorf("authorize artifact recovery: %w", err)
+	}
+	if err := indexRunArtifacts(ctx, tx, runID, artifacts); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+func indexRunArtifacts(ctx context.Context, tx *sql.Tx, id string, artifacts []wire.Artifact) error {
+	for _, a := range artifacts {
+		result, err := tx.ExecContext(ctx, `INSERT INTO agent_run_artifacts (run_id,artifact_id,name,size,sha256)
+			VALUES (?,?,?,?,?) ON CONFLICT(run_id,artifact_id) DO UPDATE SET name=excluded.name
+			WHERE name=excluded.name AND size=excluded.size AND sha256=excluded.sha256`, id, a.ID, a.Name, a.Size, a.SHA256)
+		if err != nil {
+			return fmt.Errorf("index Run artifact: %w", err)
+		}
+		if n, err := result.RowsAffected(); err != nil || n != 1 {
+			return fmt.Errorf("Run artifact identity differs: %w", errors.Join(err, apperr.ErrConflict))
+		}
+	}
+	return nil
 }

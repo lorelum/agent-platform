@@ -42,8 +42,9 @@ func (c *Service) ReleaseForDisable(ctx context.Context, id string) (DisableRele
 	if err != nil {
 		return result, err
 	}
+	originalPod := c.releasePod(context.WithoutCancel(ctx), worker)
 	writeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), writeTimeout)
-	changed, err := c.store.ConditionalDisableRelease(writeCtx, id)
+	changed, err := c.store.ConditionalDisableRelease(writeCtx, id, originalPod)
 	cancel()
 	if err != nil {
 		return result, err
@@ -53,13 +54,14 @@ func (c *Service) ReleaseForDisable(ctx context.Context, id string) (DisableRele
 	}
 	c.notifyPaseoStateChange()
 	result.Accepted = true
-	opCtx, cancel = context.WithTimeout(context.WithoutCancel(ctx), activateOpTimeout)
-	err = c.operator.Scale(opCtx, refsFromStoredOrID(worker, c.namespace()), 0)
-	cancel()
-	if err != nil {
+	scaled, err := c.stopReleased(context.WithoutCancel(ctx), worker)
+	if err != nil && !scaled {
 		result.Scale = "failed"
 		return result, fmt.Errorf("release accepted; scale 0 failed: %w", err)
 	}
 	result.Scale = "requested"
+	if err != nil {
+		c.logger.Warn("disabled Worker release awaiting Pod exit", "container", id, "err", err)
+	}
 	return result, nil
 }

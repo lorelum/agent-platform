@@ -4,6 +4,9 @@ package v1
 import (
 	"encoding/json"
 	"regexp"
+	"strings"
+	"unicode"
+	"unicode/utf8"
 	"time"
 )
 
@@ -19,6 +22,12 @@ const (
 	MaxEventBytes   = 800 << 10 // fits a fully escaped report plus metadata
 	EventPageBytes  = 1 << 20
 	EventPageCount  = 64
+	MaxArtifactSize  = 1 << 20
+	MaxArtifacts     = 8
+	ReportTool       = "save_report"
+	ReportCapability = "X-AP-Save-Report"
+	Interactive      = "interactive"
+	Unattended       = "unattended"
 )
 
 var identifier = regexp.MustCompile(`^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$`)
@@ -36,6 +45,62 @@ type Manifest struct {
 	SystemInstructions string   `json:"systemInstructions"`
 	Input              string   `json:"input"`
 	Tools              []string `json:"tools"`
+	ToolPolicies       map[string]string `json:"toolPolicies,omitempty"`
+	Mode               string            `json:"mode,omitempty"`
+	VolumeUID          string            `json:"volumeUid,omitempty"`
+}
+
+func ValidTools(tools []string, policies map[string]string) bool {
+	if tools == nil || len(tools) != len(policies) {
+		return false
+	}
+	if len(tools) == 0 {
+		return true
+	}
+	if len(tools) != 1 || tools[0] != ReportTool {
+		return false
+	}
+	switch policies[ReportTool] {
+	case "allow", "ask", "deny":
+		return true
+	default:
+		return false
+	}
+}
+
+type Artifact struct {
+	ID     string `json:"artifactId"`
+	Name   string `json:"name"`
+	Size   int64  `json:"size"`
+	SHA256 string `json:"sha256"`
+}
+
+
+var digest = regexp.MustCompile(`^[a-f0-9]{64}$`)
+var callID = regexp.MustCompile(`^[!-~]{1,128}$`)
+
+func ValidCallID(id string) bool { return callID.MatchString(id) }
+
+func (a Artifact) Valid() bool {
+	return digest.MatchString(a.ID) && digest.MatchString(a.SHA256) && ValidArtifactName(a.Name) &&
+		a.Size >= 0 && a.Size <= MaxArtifactSize
+}
+
+func ValidArtifactName(name string) bool {
+	return len(name) <= 255 && len(name) > len(".md") && utf8.ValidString(name) &&
+		strings.HasSuffix(name, ".md") && strings.TrimSpace(name) == name && strings.TrimSpace(strings.TrimSuffix(name, ".md")) != "" &&
+		!strings.ContainsAny(name, `/\:`) && strings.IndexFunc(name, func(r rune) bool {
+			return unicode.IsControl(r) || unicode.Is(unicode.Cf, r)
+		}) == -1
+}
+type ArtifactManifest struct {
+	Artifact
+	CallID string `json:"callId"`
+}
+
+type ArtifactQuery struct {
+	ConversationID string `json:"conversationId"`
+	VolumeUID      string `json:"volumeUid"`
 }
 
 const (
@@ -58,6 +123,7 @@ type Observation struct {
 	EventCursor int64   `json:"eventCursor,omitempty"`
 	MoreEvents  bool    `json:"moreEvents,omitempty"`
 	Events      []Event `json:"events,omitempty"`
+	Artifacts   []Artifact `json:"artifacts,omitempty"`
 }
 
 type Event struct {
@@ -80,6 +146,7 @@ type Control struct {
 	Input          string `json:"input,omitempty"`
 	CallID         string `json:"callId,omitempty"`
 	Decision       string `json:"decision,omitempty"`
+	Reason         string `json:"reason,omitempty"`
 }
 
 // Frame carries runner observations and acknowledgements over local NDJSON.
@@ -89,4 +156,5 @@ type Frame struct {
 	Failure   string `json:"failure,omitempty"`
 	Event     *Event `json:"event,omitempty"`
 	MessageID string `json:"messageId,omitempty"`
+	Artifact  *ArtifactManifest `json:"artifact,omitempty"`
 }

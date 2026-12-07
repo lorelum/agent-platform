@@ -30,7 +30,7 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** @description Accept a one-shot Run for an account-owned definition and Worker. Each account has its own request-key space. The management Bearer uses the administrator's own resources. A replay with the same key, Worker, definition and input returns the original receipt. The latest published revision is bound when dispatch starts. */
+        /** @description Accept a one-shot Run for an account-owned definition and Worker. Each account has its own request-key space. The management Bearer uses the administrator's own resources. A replay with the same key, Worker, definition and input returns the original receipt. The latest published revision is bound when dispatch starts. Public submissions always run unattended. */
         post: operations["submitAgentRun"];
         delete?: never;
         options?: never;
@@ -45,8 +45,128 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** @description Return the account's current Run status, bound version, and terminal report or reason. */
+        /** @description Return the account's Run status, bound revision, text, source, and registered reports. */
         get: operations["getAgentRun"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/agent-runs/{runId}/artifacts/{artifactId}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["downloadAgentRunArtifact"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/agent-event-rules": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["listAgentEventRules"];
+        put?: never;
+        post: operations["createAgentEventRule"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/agent-event-rules/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        get: operations["getAgentEventRule"];
+        /** @description Replace configuration, including enabled. Existing delivery receipts are retained. */
+        put: operations["updateAgentEventRule"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/agent-webhooks/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** @description Authenticate with hexadecimal HMAC-SHA256 over UTF-8 v1, rule ID, canonical Unix seconds, and event ID, each terminated by LF, followed by the exact raw request bytes. A valid timestamp is within five minutes. Retries retain event ID and exact body; a new signature may be used. */
+        post: operations["deliverAgentWebhook"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/agent-schedules": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["listAgentSchedules"];
+        put?: never;
+        post: operations["createAgentSchedule"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/agent-schedules/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        get: operations["getAgentSchedule"];
+        /** @description Replace configuration. Disabling stops new intake, without cancelling accepted Runs. */
+        put: operations["updateAgentSchedule"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/agent-triggers": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** @description Newest first. Supply exactly one of ruleId and scheduleId. */
+        get: operations["listAgentTriggers"];
         put?: never;
         post?: never;
         delete?: never;
@@ -1770,7 +1890,12 @@ export interface components {
             model: string;
             /** @description At most 32768 UTF-8 bytes. */
             systemInstructions: string;
-            tools: string[];
+            tools: "save_report"[];
+            /** @description Required for each selected tool. Entries for unselected tools are invalid. */
+            toolPolicies?: {
+                /** @enum {string} */
+                save_report?: "allow" | "ask" | "deny";
+            };
         };
         AgentRunDefinitionVersion: components["schemas"]["AgentRunDefinition"] & {
             definitionId: string;
@@ -1803,6 +1928,86 @@ export interface components {
             report?: string;
             /** @description Diagnostic code for failed or unknown runs. */
             failure?: string;
+            /** @enum {string} */
+            source: "api" | "manual" | "continuation" | "trigger";
+            /** @enum {string} */
+            mode: "interactive" | "unattended";
+            artifacts: components["schemas"]["AgentRunArtifact"][];
+            trigger?: components["schemas"]["AgentTrigger"];
+        };
+        AgentRunArtifact: {
+            artifactId: string;
+            /** @description Display filename only. Not a filesystem path. */
+            name: string;
+            size: number;
+            sha256: string;
+        };
+        AgentTriggerTarget: {
+            workerId: string;
+            definitionId: string;
+            enabled: boolean;
+            /** @description Expect a downloadable original on each accepted Run. */
+            requiresReport: boolean;
+        };
+        AgentEventRuleInput: components["schemas"]["AgentTriggerTarget"] & {
+            source: string;
+            eventType: string;
+            /** @description Literal text and scalar JSON field lookups such as {{payload.summary}}. */
+            inputTemplate: string;
+        };
+        AgentEventRule: components["schemas"]["AgentEventRuleInput"] & {
+            /** Format: uuid */
+            id: string;
+            /** @description Name of the separately managed Kubernetes Secret. */
+            secretRef: string;
+        };
+        AgentScheduleInput: components["schemas"]["AgentTriggerTarget"] & {
+            /** @description At most 65536 UTF-8 bytes. */
+            input: string;
+            /** @description Five fields interpreted in timezone. */
+            cron: string;
+            /** @description IANA time zone. */
+            timezone: string;
+        };
+        AgentSchedule: components["schemas"]["AgentScheduleInput"] & {
+            /** Format: uuid */
+            id: string;
+            /**
+             * Format: date-time
+             * @description Next UTC instant while enabled.
+             */
+            nextDue?: string;
+        };
+        AgentTrigger: {
+            /** Format: uuid */
+            id: string;
+            /** Format: uuid */
+            ruleId?: string;
+            /** Format: uuid */
+            scheduleId?: string;
+            source: string;
+            eventId?: string;
+            workerId: string;
+            definitionId: string;
+            requiresReport: boolean;
+            /** Format: date-time */
+            recordedAt: string;
+            /** Format: date-time */
+            scheduledAt?: string;
+            /**
+             * Format: date-time
+             * @description Exclusive end of the offline interval.
+             */
+            missedUntil?: string;
+            timezone?: string;
+            inputSha256?: string;
+            /** @enum {string} */
+            status: "accepted" | "not_dispatched";
+            reason?: string;
+            /** Format: uuid */
+            conversationId?: string;
+            /** Format: uuid */
+            runId?: string;
         };
         ProvidedBindings: {
             activeAlias: string | null;
@@ -3175,6 +3380,24 @@ export interface components {
         };
     };
     responses: {
+        /** @description Original report file is missing, damaged, or the bound volume was replaced. */
+        ReportUnavailable: {
+            headers: {
+                [name: string]: unknown;
+            };
+            content: {
+                "application/json": components["schemas"]["ErrorResponse"];
+            };
+        };
+        /** @description The Worker is temporarily unavailable. Retry after it becomes available. */
+        ReportWorkerOffline: {
+            headers: {
+                [name: string]: unknown;
+            };
+            content: {
+                "application/json": components["schemas"]["ErrorResponse"];
+            };
+        };
         /** @description 明确拒绝或已持久化但无法安全发布；错误码为 GATEWAY_CONFIG_WRITE_REJECTED 或 GATEWAY_CONFIG_PUBLISH_FAILED。 */
         GatewayConfigWriteRejected: {
             headers: {
@@ -3337,7 +3560,7 @@ export interface operations {
         };
         requestBody: {
             content: {
-                /** @description The request accepts only the three definition fields. */
+                /** @description Register only save_report with an explicit allow, ask, or deny policy. Omit policies for tools []. */
                 "application/json": components["schemas"]["AgentRunDefinition"];
             };
         };
@@ -3400,7 +3623,10 @@ export interface operations {
     };
     getAgentRun: {
         parameters: {
-            query?: never;
+            query?: {
+                /** @description Recover missing index entries from the same Worker's original PVC. Does not change the Run outcome. */
+                refreshArtifacts?: boolean;
+            };
             header?: never;
             path: {
                 runId: string;
@@ -3427,7 +3653,314 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
+            410: components["responses"]["ReportUnavailable"];
+            503: components["responses"]["ReportWorkerOffline"];
             default: components["responses"]["Internal"];
+        };
+    };
+    downloadAgentRunArtifact: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                runId: string;
+                artifactId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Original Markdown bytes from the bound Worker's retained volume. */
+            200: {
+                headers: {
+                    /** @description attachment with encoded display filename */
+                    "Content-Disposition"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "text/markdown": string;
+                };
+            };
+            404: components["responses"]["NotFound"];
+            410: components["responses"]["ReportUnavailable"];
+            503: components["responses"]["ReportWorkerOffline"];
+            default: components["responses"]["Internal"];
+        };
+    };
+    listAgentEventRules: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Owned rules. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AgentEventRule"][];
+                };
+            };
+        };
+    };
+    createAgentEventRule: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["AgentEventRuleInput"];
+            };
+        };
+        responses: {
+            /** @description Rule and derived Secret reference. Set the key through cluster Secret operations. */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AgentEventRule"];
+                };
+            };
+            404: components["responses"]["NotFound"];
+        };
+    };
+    getAgentEventRule: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Owned rule. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AgentEventRule"];
+                };
+            };
+            404: components["responses"]["NotFound"];
+        };
+    };
+    updateAgentEventRule: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["AgentEventRuleInput"];
+            };
+        };
+        responses: {
+            /** @description Saved rule. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AgentEventRule"];
+                };
+            };
+            404: components["responses"]["NotFound"];
+        };
+    };
+    deliverAgentWebhook: {
+        parameters: {
+            query?: never;
+            header: {
+                "X-AP-Timestamp": string;
+                "X-AP-Event-ID": string;
+                "X-AP-Signature": string;
+            };
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                /** @description Maximum 256 KiB. Other scalar fields can be selected by the rule template. */
+                "application/json": {
+                    type: string;
+                };
+            };
+        };
+        responses: {
+            /** @description Durable original/new receipt, or a queryable reason why the delivery did not start a Run. */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AgentTrigger"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            /** @description The event ID was already used with different bytes. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Body exceeds 256 KiB. */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description The webhook Secret service is temporarily unavailable. */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    listAgentSchedules: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Owned plans. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AgentSchedule"][];
+                };
+            };
+        };
+    };
+    createAgentSchedule: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["AgentScheduleInput"];
+            };
+        };
+        responses: {
+            /** @description Saved schedule. */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AgentSchedule"];
+                };
+            };
+            404: components["responses"]["NotFound"];
+        };
+    };
+    getAgentSchedule: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Owned schedule. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AgentSchedule"];
+                };
+            };
+            404: components["responses"]["NotFound"];
+        };
+    };
+    updateAgentSchedule: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["AgentScheduleInput"];
+            };
+        };
+        responses: {
+            /** @description Saved schedule. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AgentSchedule"];
+                };
+            };
+            404: components["responses"]["NotFound"];
+        };
+    };
+    listAgentTriggers: {
+        parameters: {
+            query?: {
+                ruleId?: string;
+                scheduleId?: string;
+                cursor?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description An owner's page of receipts or reasons why intake did not start a Run. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        triggers: components["schemas"]["AgentTrigger"][];
+                        /** Format: int64 */
+                        nextCursor?: number;
+                    };
+                };
+            };
+            404: components["responses"]["NotFound"];
         };
     };
     listPublicResources: {

@@ -40,12 +40,13 @@ type Definition struct {
 	Model              string   `json:"model"`
 	SystemInstructions string   `json:"systemInstructions"`
 	Tools              []string `json:"tools"`
+	ToolPolicies       map[string]string `json:"toolPolicies,omitempty"`
 }
 
 func (d Definition) Validate(id string) error {
 	if !definitionID.MatchString(id) || len(d.Model) > 256 || !modelID.MatchString(d.Model) ||
-		strings.TrimSpace(d.SystemInstructions) == "" || len(d.SystemInstructions) > MaxInstructions || d.Tools == nil || len(d.Tools) != 0 {
-		return fmt.Errorf("definition requires a valid ID, provider/model, systemInstructions, and tools: []: %w", apperr.ErrInvalid)
+		strings.TrimSpace(d.SystemInstructions) == "" || len(d.SystemInstructions) > MaxInstructions || !wire.ValidTools(d.Tools, d.ToolPolicies) {
+		return fmt.Errorf("definition requires a valid ID, provider/model, systemInstructions, and explicit registered tools with policies: %w", apperr.ErrInvalid)
 	}
 	return nil
 }
@@ -92,6 +93,11 @@ type Run struct {
 	ContentID    string `json:"contentId,omitempty"`
 	Report       string `json:"report,omitempty"`
 	Failure      string `json:"failure,omitempty"`
+	Mode         string          `json:"mode"`
+	Source       string          `json:"source"`
+	Artifacts    []wire.Artifact `json:"artifacts"`
+	Trigger      *Trigger        `json:"trigger,omitempty"`
+	VolumeUID    string          `json:"-"`
 }
 
 type Job struct {
@@ -100,9 +106,11 @@ type Job struct {
 	PreviousRunID          string
 	WorkerCursor           int64
 	AcceptedAt, DispatchAt time.Time
+	Draining               bool
 }
 
 type Store interface {
+	triggerStore
 	PublishRunDefinition(context.Context, string, string, Definition) (Version, error)
 	AcceptAgentRun(context.Context, string, Submission) (Receipt, bool, error)
 	ReplayAgentRun(context.Context, string, Submission) (Receipt, error)
@@ -110,7 +118,11 @@ type Store interface {
 	PendingAgentRuns(context.Context) ([]Job, error)
 	BindAgentRun(context.Context, Job, string) (Version, bool, error)
 	RecordAgentRun(context.Context, Job, string, string, string) error
-	RecordRunObservation(context.Context, Job, string, string, string, []wire.Event) error
+	RecordRunObservation(context.Context, Job, string, string, string, []wire.Event, ...wire.Artifact) error
+	RecordRunArtifacts(context.Context, string, string, string, []wire.Artifact) error
+	RunRelease(context.Context, string) (string, bool, error)
+	DrainingRuns(context.Context, string) ([]Job, error)
+	FinishRunRelease(context.Context, string) error
 	AcceptConversationRun(context.Context, Scope, string, ConversationInput, bool) (Receipt, bool, error)
 	RunDefinitions(context.Context, Scope) ([]DefinitionSummary, error)
 	RunConversations(context.Context, Scope) ([]Conversation, error)
