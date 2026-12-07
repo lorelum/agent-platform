@@ -6,7 +6,7 @@ import { ModelRegistry } from '@oh-my-pi/pi-coding-agent/config/model-registry';
 import { Settings } from '@oh-my-pi/pi-coding-agent/config/settings';
 import { createAgentSession, discoverAuthStorage } from '@oh-my-pi/pi-coding-agent/sdk';
 import { SessionManager } from '@oh-my-pi/pi-coding-agent/session/session-manager';
-import { reportTool, type ReportTool } from './save-report';
+import { reportTool, type ReportTool } from './tools/save-report';
 
 // The real bridge owns stdin and the process. Stdout is reserved for frames.
 console.log = console.info = console.debug = console.error.bind(console);
