@@ -14,6 +14,8 @@
   公共基座 + 固定的 Codex/OMP 资产
   ├─ Worker bridge ← 私网 mTLS ← Paseo Central ← 原生客户端
   │  Central 持有 Host/会话；AP 准入并核验 Pod UID，Worker 运行原生进程。
+  ├─ Worker Run host ← 私网 mTLS 4601 ← CP runworker
+  │  CP 绑定定义和 Pod 并保存汇报，Worker 监管 OMP SDK 进程并保存历史。
   ├─ TS ops-runtime ← CP 认证 TCP IPC :4600：受限文件/加载操作
   └─ 原生模型请求 → 网关常驻入口 :8080 → 对应协议出口
 
@@ -24,7 +26,7 @@
 
 CP 是 Go 二进制与嵌入的静态控制台，本地和生产均不启动 Node/TS 子进程。配置 Kubernetes 时装配 worker TCP IPC；未配置时只提供本地 HTTP/DB，worker 操作不可用。各 Agent 共用环境不是安全隔离；独立资产镜像不意味着实例可以逐组件自动升级。
 
-Paseo/原生客户端拥有 thread/turn/session；CP 不建立会话真源，不启动或恢复 turn。infra-gitops 拥有平台静态期望态；本仓交付程序、镜像、bootstrap 和参照，CP 只管理动态资源。
+Paseo/原生客户端拥有原生 thread/turn/session。CP 对 AP 自定义 OMP Run 保存受理、绑定和汇报，SDK 会话和历史留在 Worker。infra-gitops 拥有平台静态期望态，本仓交付程序、镜像、bootstrap 和参照，CP 只管理动态资源。
 
 ## 目录、规则与模型归属
 
@@ -38,10 +40,11 @@ Paseo/原生客户端拥有 thread/turn/session；CP 不建立会话真源，不
 | `internal/assembly/mcp` | 统一 stdio/HTTP 来源、Secret 敏感输入、精确接受快照/名字范围、显式应用、阶段结果及脱敏原生配置回读 | MCP 代理、自动安装、OAuth、手工采纳或会话真源 |
 | `internal/controlplane` | 创建时校验 Responses 生效上游、Codex profile、必选 GitHub 与可选 Lark，并原子固定首次输入；显式整组更新与必要配置准备；资源就绪后首次装配 | 已创建环境的 GitHub 补绑定、切换/断开，Lark 显式注入政策，全局 Manager、第二个 reconciler 或装配状态机 |
 | `internal/execution` | 执行事实、终止/产物、资源契约；`environment` 管任务镜像准入，`service` 管运行交付，`protocol`/`pod` 保持签名与 Pod 程序边界 | 常驻 wake 或会话治理 |
+| `internal/agentrun` | 私有定义版本、来源请求幂等、一次性 Run 派发、证据与汇报 | 原生交互、任务环境调度 |
 | `internal/gateway` | 独立网关、配置快照、协议出口和临时请求授权 | Agent 配置、CP 执行阶段或第二份 CP 网关期望态 |
 | `internal/native/{codex,omp,pi,paseo}` | 原生格式、参数、路径、发现、身份及加载语义 | HTTP、SQLite、client-go、完整环境登记对象 |
-| `internal/adapters` | `httpapi`、`sqlite`、`kubernetes`、`workerops`、`github`、`gatewayclient`、`registry` 的技术实现；OCI registry 只检查元数据，准入政策仍归 execution | 来源、账号、快照和内容选择政策 |
-| `cmd/worker-bridge` / `internal/workerbridge` | Linux Worker 进程入口与实现；镜像和 supervisor 配置在 `workers/resident` | CP 不依赖服务端实现 |
+| `internal/adapters` | `httpapi`、`sqlite`、`kubernetes`、`workerops`、`runworker`、`github`、`gatewayclient`、`registry` 的技术实现。OCI registry 只检查元数据，准入政策仍归 execution | 来源、账号、快照和内容选择政策 |
+| `cmd/worker-bridge` / `internal/workerbridge` | Linux Worker 进程入口、原生 bridge 和独立 Run 监管。镜像和 supervisor 配置在 `workers/resident` | CP 不依赖服务端实现 |
 | `internal/workerprotocol` | CP 探测和 Worker 服务端共享的路由，属于两个镜像的编译输入 | 不实现探测或处理请求 |
 | `internal/image` / `internal/settings` | 共享镜像值语义与目标不可用错误 / 启动配置 | 镜像服务或用户装配引擎 |
 
@@ -88,6 +91,7 @@ Skills、指令和 MCP 分别取得自己的最小准入事实；指令与 MCP �
 | GitHub | 创建时固定的共享连接引用及该连接当前 OAuth 凭据；同账号重新授权只更新共享 Secret，无需重建 Pod | 不切换/断开已有关联，不为历史未关联环境补关联；不恢复旧凭据快照；purge 不删共享连接/Secret |
 | Lark | 最后接受的应用选择及当前共享 Secret，从真源重建固定 worker 交付；原 worker-content 内各配置完整 config/data；默认 bot，user 由 CLI 自行刷新 | 不回退到创建时选择、不跨 worker 复制授权、不覆盖原生刷新结果；Secret 写入不证明投影或原生采用，缓存 token 调用成功不证明新 appSecret 已采用；移除不等于 logout/撤权，引用仍存在时由 DB 外键拒绝删除配置/Secret |
 | 临时执行 | 固定环境/runtime digest、执行/终止/产物事实 | 停止、收集、交付不可混为一个状态 |
+| AP 自定义 Run | 已绑定 revision、内容 ID、Pod UID 和 Run ID，原实例持久观察 | 不向替代 Pod 重放，不从 SDK 历史猜测执行结果 |
 
 release/wake、Pod 替换、恢复与显式再次应用/程序维护不同。配置失败或未知保留 Pod；不以重建掩盖错误或暗中升级。orphan adopt 不猜测无法证明的来源、快照或身份。purge 仅清环境所属资源及引用。
 
@@ -97,9 +101,11 @@ release/wake、Pod 替换、恢复与显式再次应用/程序维护不同。配
 
 - `workers/resident`：公共基座、初始化、supervisor、gh/Git helper、固定 lark-cli 与组合冒烟；Lark 专用认证目录及敏感备份边界见 ADR 0025。
 - `agents/{codex,omp}/resident`：专属程序、依赖锁与资产导出；`agents/pi/execution`：Pi 执行镜像/wrapper。保持原镜像上下文、真实 npm/进程边界，不按组合创建新矩阵。
+- `agents/omp/resident/runner`：常驻 Worker 一次性零工具 SDK 入口，与原生 OMP CLI 共用镜像锁定的 SDK。原 `agents/omp/custom-agent` 仍由独立 daemon 插件使用。
 - `workers/ops-runtime`：公共受限执行端。测试清单由 `package.json` 唯一登记，文件级串行执行以避免多份 SDK 争抢启动资源；用例内的并发/断连验证不变。`ipc`、`paseo`、`agents`、`skills`、`instructions`、`mcp`、`plugins`、`lark` 保留实际分工；不决定来源选择，不增加任意 shell/路径入口。Lark 只执行固定原生命令，授权等待不长期占用公共 native writer，取消先等子进程关闭再回读；不传 token/device_code。MCP IPC 只传接受摘要、目标与 Reload 选择，敏感输入来自 Secret 投影；只读原生回读不证明连接。Plugin 生命周期沿固定原生能力，与 Hook 信任/开关分离；Codex 显式更新指定原生市场，OMP 更新指定插件，均不重写启用选择或授予内容信任。GitHub Secret 投影无需新增 IPC。
 - `web/src/features/{environments,assembly,executions,gateway,runtime-assets}`：功能拥有页面、请求与状态政策；`api` 仅保留基础客户端和生成类型，`shared` 保留实际复用展示/编辑/认证设施。路由没有因目录迁移改名。
 - [CP HTTP](../../contracts/http/control-plane.yaml)、[Gateway HTTP](../../contracts/http/gateway.yaml)、[Worker IPC](../../contracts/ipc/worker-ops.schema.json) 是各自唯一源；前端类型由 `npm run gen:api` 生成。执行签名协议仍归 `execution/protocol`。
+- [Agent Run v1](../../contracts/agent-run/v1/protocol.md) 是 CP 到 Worker Run host 的独立私网合同。
 
 ## 验证导航
 

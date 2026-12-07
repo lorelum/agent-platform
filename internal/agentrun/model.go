@@ -1,0 +1,108 @@
+// Package agentrun owns published definitions, accepted runs, and their reports.
+package agentrun
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"fmt"
+	"regexp"
+	"strings"
+	"time"
+
+	"github.com/lorelum/agent-platform/internal/apperr"
+)
+
+const (
+	Accepted    = "accepted"
+	Dispatching = "dispatching"
+	Running     = "running"
+	Succeeded   = "succeeded"
+	Failed      = "failed"
+	Unknown     = "unknown"
+)
+
+const (
+	MaxInput        = 64 << 10
+	MaxInstructions = 32 << 10
+)
+
+var definitionID = regexp.MustCompile(`^[a-z][a-z0-9-]{0,62}$`)
+var workerID = regexp.MustCompile(`^ctr-[a-f0-9]{12}$`)
+var modelID = regexp.MustCompile(`^[a-zA-Z0-9._-]+/[a-zA-Z0-9._:/-]+$`)
+var requestKey = regexp.MustCompile(`^[!-~]{1,128}$`)
+
+// Definition contains only explicitly selected SDK inputs.
+type Definition struct {
+	Model              string   `json:"model"`
+	SystemInstructions string   `json:"systemInstructions"`
+	Tools              []string `json:"tools"`
+}
+
+func (d Definition) Validate(id string) error {
+	if !definitionID.MatchString(id) || len(d.Model) > 256 || !modelID.MatchString(d.Model) ||
+		strings.TrimSpace(d.SystemInstructions) == "" || len(d.SystemInstructions) > MaxInstructions || d.Tools == nil || len(d.Tools) != 0 {
+		return fmt.Errorf("definition requires a valid ID, provider/model, systemInstructions, and tools: []: %w", apperr.ErrInvalid)
+	}
+	return nil
+}
+
+func (d Definition) ContentID() string {
+	body, _ := json.Marshal(d) // contains only strings and a string slice
+	hash := sha256.Sum256(body)
+	return "sha256:" + hex.EncodeToString(hash[:])
+}
+
+type Version struct {
+	DefinitionID string `json:"definitionId"`
+	Revision     int64  `json:"revision"`
+	ContentID    string `json:"contentId"`
+	Definition
+}
+
+type Submission struct {
+	DefinitionID string `json:"definitionId"`
+	WorkerID     string `json:"workerId"`
+	Input        string `json:"input"`
+	RequestKey   string `json:"requestKey"`
+}
+
+func (s Submission) Validate() error {
+	if !definitionID.MatchString(s.DefinitionID) || !workerID.MatchString(s.WorkerID) || !requestKey.MatchString(s.RequestKey) ||
+		strings.TrimSpace(s.Input) == "" || len(s.Input) > MaxInput {
+		return fmt.Errorf("valid definitionId, workerId, requestKey and input are required: %w", apperr.ErrInvalid)
+	}
+	return nil
+}
+
+type Receipt struct {
+	ConversationID string `json:"conversationId"`
+	RunID          string `json:"runId"`
+}
+
+type Run struct {
+	Receipt
+	DefinitionID string `json:"definitionId"`
+	WorkerID     string `json:"workerId"`
+	Status       string `json:"status"`
+	Revision     int64  `json:"revision,omitempty"`
+	ContentID    string `json:"contentId,omitempty"`
+	Report       string `json:"report,omitempty"`
+	Failure      string `json:"failure,omitempty"`
+}
+
+type Job struct {
+	Run
+	Owner, Input, PodUID   string
+	AcceptedAt, DispatchAt time.Time
+}
+
+type Store interface {
+	PublishRunDefinition(context.Context, string, string, Definition) (Version, error)
+	AcceptAgentRun(context.Context, string, Submission) (Receipt, error)
+	GetAgentRun(context.Context, string, string) (Run, error)
+	PendingAgentRuns(context.Context) ([]Job, error)
+	BindAgentRun(context.Context, Job, string) (Version, bool, error)
+	RecordAgentRun(context.Context, Job, string, string, string) error
+}

@@ -66,7 +66,7 @@ console.log('authenticated IPC, verified file write and failed native connection
 
 const denied = process.env.BRIDGE_TEST_DENIED === '1';
 const ws = new WebSocket('wss://127.0.0.1:4601/v1/process', 'ap-worker-bridge.v2', {
-  cert: read('central.pem'), key: read('central.key'), ca: read('ca.pem'),
+  cert: read('central.pem'), key: read('central.key'), ca: read('worker-ca.pem'),
 });
 await once(ws, 'open');
 const inbox = on(ws, 'message', { close: ['close'] });
@@ -164,7 +164,7 @@ if (!denied) {
   const skillsRequest = (method, payload) => new Promise((resolve, reject) => {
     const body = payload && JSON.stringify({ podUid: 'fixture-pod', ...payload });
     const probe = request('https://127.0.0.1:4601/v1/skills?podUid=fixture-pod', {
-      method, ca: read('ca.pem'), cert: read('central.pem'), key: read('central.key'),
+      method, ca: read('worker-ca.pem'), cert: read('central.pem'), key: read('central.key'),
       ...(body ? { headers: { 'content-type': 'application/json' } } : {}),
     }, async response => {
       try {
@@ -203,7 +203,7 @@ if (!denied) {
 if (!denied) {
   const terminalStatus = await new Promise((resolve, reject) => {
     const probe = request('https://127.0.0.1:4602/v1/terminal', {
-      method: 'HEAD', ca: read('ca.pem'), cert: read('central.pem'), key: read('central.key'),
+      method: 'HEAD', ca: read('worker-ca.pem'), cert: read('central.pem'), key: read('central.key'),
       headers: { 'x-ap-worker-id': 'ctr-000000000001', 'x-ap-pod-uid': 'fixture-pod' },
     }, response => {
       response.resume();
@@ -214,7 +214,7 @@ if (!denied) {
   });
   assert.deepEqual(terminalStatus, [204, 'native-argv-v1'], 'the candidate advertises the verified Pod-bound native terminal launch capability');
   const omp = new WebSocket('wss://127.0.0.1:4601/v1/process', 'ap-worker-bridge.v2', {
-    cert: read('central.pem'), key: read('central.key'), ca: read('ca.pem'),
+    cert: read('central.pem'), key: read('central.key'), ca: read('worker-ca.pem'),
   });
   await once(omp, 'open');
   const events = on(omp, 'message', { close: ['close'] });

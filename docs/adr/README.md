@@ -44,4 +44,4 @@ ADR 记录当前架构、必要理由与安全/恢复边界；与实现同步修
 | 0030 | [Codex catalog 采用定向目录刷新与原生 reload](./0030-targeted-codex-catalog-reload.md) | Accepted |
 | 0031 | [OMP 原生双 YAML 采用 Secret-backed 模板与实例快照](./0031-omp-native-config-snapshots.md) | Accepted |
 | 0032 | [Skills 显式注入与持久化](./0032-skills-explicit-injection.md) | Accepted |
-| 0033 | [四领域、装配所有权与薄控制面协调](./0033-domain-ownership-and-controlplane.md) | Accepted |
+| 0033 | [领域边界、装配所有权与薄控制面协调](./0033-domain-ownership-and-controlplane.md) | Accepted |

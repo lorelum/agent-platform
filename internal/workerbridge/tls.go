@@ -8,6 +8,8 @@ import (
 	"slices"
 	"strings"
 	"time"
+
+	wire "github.com/lorelum/agent-platform/contracts/agent-run/v1"
 )
 
 const identityPrefix = "spiffe://agent-platform/worker-bridge/"
@@ -53,4 +55,46 @@ func workerTLS(podUID, certPath, keyPath, caPath string) (*tls.Config, error) {
 			return roleCertificate(cs.PeerCertificates[0], identityPrefix+"central", x509.ExtKeyUsageClientAuth)
 		},
 	}, nil
+}
+
+// Run uses the Worker signing root delivered as the second public PEM block.
+// Keep the original config on the terminal listener.
+func runClientTLS(central *tls.Config) (*tls.Config, bool, error) {
+	chain := central.Certificates[0]
+	if len(chain.Certificate) == 1 {
+		return central, false, nil
+	}
+	if len(chain.Certificate) != 2 {
+		return nil, false, fmt.Errorf("unexpected Worker certificate chain")
+	}
+	root, err := x509.ParseCertificate(chain.Certificate[1])
+	if err != nil {
+		return nil, false, fmt.Errorf("parse Agent Run root: %w", err)
+	}
+	if !root.IsCA || root.CheckSignatureFrom(root) != nil || chain.Leaf.CheckSignatureFrom(root) != nil {
+		return nil, false, fmt.Errorf("Agent Run root must be the Worker leaf issuer")
+	}
+	runRoots := x509.NewCertPool()
+	runRoots.AddCert(root)
+	both := central.Clone()
+	both.ClientCAs = central.ClientCAs.Clone()
+	both.ClientCAs.AddCert(root)
+	both.VerifyConnection = func(cs tls.ConnectionState) error {
+		cert := cs.PeerCertificates[0]
+		roots := central.ClientCAs
+		if roleCertificate(cert, wire.RunIdentity, x509.ExtKeyUsageClientAuth) == nil {
+			roots = runRoots
+		} else if err := central.VerifyConnection(cs); err != nil {
+			return err
+		}
+		intermediates := x509.NewCertPool()
+		for _, ca := range cs.PeerCertificates[1:] {
+			intermediates.AddCert(ca)
+		}
+		if _, err := cert.Verify(x509.VerifyOptions{Roots: roots, Intermediates: intermediates, KeyUsages: []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth}}); err != nil {
+			return fmt.Errorf("verify Worker bridge client role issuer: %w", err)
+		}
+		return nil
+	}
+	return both, true, nil
 }

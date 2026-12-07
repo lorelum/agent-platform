@@ -250,11 +250,13 @@ PY
 | `paseo-worker-ca` | CP 持有独立 Worker 签发根 `tls.crt` 和签发私钥 `tls.key` |
 | `paseo-worker-probe` | CP 持有独立 mTLS 探测叶子 `tls.crt`、私钥 `tls.key` 和 Worker 信任的客户端根 `ca.crt` |
 | `paseo-central-bridge` | Central 在 `/etc/paseo-central/bridge` 使用 `worker-ca.pem`、`client.pem` 和 `client.key` |
-| `<containerID>-bridge-tls` | CP 按 Pod UID 签发并由 kubelet 投射 `worker.pem`、`worker.key` 和 `client-ca.pem` |
+| `<containerID>-bridge-tls` | CP 按 Pod UID 签发并由 kubelet 投射 `worker.pem`、`worker.key` 和 `client-ca.pem`。新签发的 `worker.pem` 追加 Worker CA 公钥证书 |
 
 声明 Worker 终端或 Skills 能力的固定组合要求启用 `CONTROL_PLANE_PASEO_EXPOSURE_ENABLED`。关闭时不能创建、唤醒或更新到该组合。
 
-两张 Worker mTLS 客户端叶子都使用 `clientAuth` 和唯一 URI `spiffe://agent-platform/worker-bridge/central`，分别持有私钥。Worker 在私网监听 `4601`，WorkerOps 仍使用 `4600`。CP 通过 Service 探测并重验当前 Pod 后发布目标。CP 读回这个目标并核对 UID 后通过准入 API 发给 Central。
+Central 和 CP 原生探测叶子都使用 `clientAuth` 和 URI `spiffe://agent-platform/worker-bridge/central`，分别持有私钥。Worker 在私网监听 `4601`，WorkerOps 仍使用 `4600`。CP 通过 Service 探测并重验当前 Pod 后发布目标。CP 读回这个目标并核对 UID 后通过准入 API 发给 Central。
+
+自定义 Run 使用同一私网 Service。CP 在内存用已有 `paseo-worker-ca` 签发最长一小时的 `run-control-plane` 叶子，复用现有 Secret RBAC 和 CP 到 Worker `4601` 的网络通路。Worker 信任 `worker.pem` 链中已核验的公开根。切换组合时先部署支持该链的 CP，再用正常组合升级更换 OMP Worker Pod，确认新 Pod 已签发包含公开根的链。单叶 Pod 仍可接原生连接。回切到只接受单叶的 CP 前，结束在途 Run，并按维护窗口用回切版本重签 Worker 叶子及核验原生连通。候选环境验收见 [#475 复跑步骤](../acceptance/agent-run-475.md)。
 
 Release 撤下目标并停止旧 Pod。只有 AP Wake 恢复算力，之后重新核验并发布新 Pod UID。AP 的运行版本状态等到当前 Pod 的目标发布成功才显示完成。每次新连接需要 CP 准入。密码、账号或归属变更可能要到客户端重连时才对已有连接生效。
 

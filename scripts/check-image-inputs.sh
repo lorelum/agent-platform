@@ -58,7 +58,9 @@ for filename, roots in inputs.items():
         sources = [w for w in words[1:] if not w.startswith("--")][:-1]
         for source in sources:
             if filename == "workers/resident/Dockerfile" and stage == "bridge-builder":
-                if source in ("go.mod", "go.sum") or source.startswith(("cmd/worker-bridge/", "internal/workerbridge/", "internal/workerprotocol/")):
+                if source in ("go.mod", "go.sum", "contracts/agent-run/v1/*.go") or source.startswith(
+                    ("cmd/worker-bridge/", "internal/workerbridge/", "internal/workerprotocol/")
+                ):
                     continue
             if filename == "workers/resident/Dockerfile" and source.startswith("workers/resident/test/"):
                 raise SystemExit(f"{filename}: cannot include offline test fixtures in the resident artifact")
