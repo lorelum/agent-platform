@@ -101,6 +101,7 @@ type Job struct {
 type Store interface {
 	PublishRunDefinition(context.Context, string, string, Definition) (Version, error)
 	AcceptAgentRun(context.Context, string, Submission) (Receipt, error)
+	ReplayAgentRun(context.Context, string, Submission) (Receipt, error)
 	GetAgentRun(context.Context, string, string) (Run, error)
 	PendingAgentRuns(context.Context) ([]Job, error)
 	BindAgentRun(context.Context, Job, string) (Version, bool, error)

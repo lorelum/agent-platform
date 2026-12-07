@@ -51,7 +51,11 @@ func (s *Service) Submit(ctx context.Context, owner string, input Submission) (R
 		return Receipt{}, err
 	}
 	if s.workers == nil {
-		return Receipt{}, ErrUnavailable
+		receipt, err := s.store.ReplayAgentRun(ctx, owner, input)
+		if errors.Is(err, apperr.ErrNotFound) {
+			return Receipt{}, ErrUnavailable
+		}
+		return receipt, err
 	}
 	receipt, err := s.store.AcceptAgentRun(ctx, owner, input)
 	if err == nil {

@@ -66,6 +66,25 @@ func TestAgentRunRoutesUseAccountOwner(t *testing.T) {
 			}
 		}
 	}
+
+	s.SetAgentRuns(agentrun.New(store, nil, slog.New(slog.DiscardHandler)))
+	rec = accountRequestTest(s, http.MethodPost, collection, aliceCookie, submission)
+	var replay agentrun.Receipt
+	if rec.Code != http.StatusAccepted || json.Unmarshal(rec.Body.Bytes(), &replay) != nil || replay != receipt {
+		t.Fatalf("replay without dispatcher = %d %s, want original receipt %+v", rec.Code, rec.Body, receipt)
+	}
+	submission.Input += " changed"
+	if rec := accountRequestTest(s, http.MethodPost, collection, aliceCookie, submission); rec.Code != http.StatusConflict {
+		t.Fatalf("conflicting replay without dispatcher = %d %s", rec.Code, rec.Body)
+	}
+	submission.RequestKey = "new-event"
+	if rec := accountRequestTest(s, http.MethodPost, collection, aliceCookie, submission); rec.Code != http.StatusServiceUnavailable {
+		t.Fatalf("new request without dispatcher = %d %s", rec.Code, rec.Body)
+	}
+	jobs, err := store.PendingAgentRuns(ctx)
+	if err != nil || len(jobs) != 1 || jobs[0].RunID != receipt.RunID {
+		t.Fatalf("pending Runs after replay = %+v, %v", jobs, err)
+	}
 }
 
 type unavailableRunTarget struct{}

@@ -48,7 +48,8 @@ await assert.rejects(call('HEAD', '/v1/skills', { role: 'wrong-central' }));
 await assert.rejects(call('HEAD', '/v1/terminal', { port: 4602 }));
 
 const instructions = 'Summarize only the supplied work record.';
-const inputs = ['completed-alpha', 'completed-bravo'];
+const inputs = ['completed-alpha @/etc/omp-config/note.txt', 'completed-bravo'];
+const canary = (await readFile('/etc/omp-config/note.txt', 'utf8')).trim();
 const arrived = new Map();
 const { promise: release, resolve: finish } = Promise.withResolvers();
 const model = createServer(async (req, res) => {
@@ -112,6 +113,7 @@ try {
     assert.equal(body.tools?.length ?? 0, 0);
     const other = inputs.find(value => value !== manifest.input);
     assert.ok(JSON.stringify(body.messages).includes(instructions));
+    assert.ok(!JSON.stringify(body.messages).includes(canary), 'business input expanded a file into the model request');
     assert.ok(!JSON.stringify(body.messages).includes(other));
     const dir = `/var/lib/omp-state/agent-runs/${manifest.runId}`;
     assert.deepEqual(await readdir(`${dir}/work`), []);
@@ -119,6 +121,7 @@ try {
     assert.equal(history.length, 1);
     const bytes = await readFile(`${dir}/history/${history[0]}`, 'utf8');
     assert.ok(bytes.includes(manifest.input));
+    assert.ok(!bytes.includes(canary), 'business input expanded a file into SDK history');
     assert.ok(!bytes.includes(other));
   }
   console.log('Agent Run fixture verified authenticated roles, lost ACK, concurrent zero-tool prompts and separate SDK histories');

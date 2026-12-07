@@ -80,7 +80,9 @@ try {
       const input: unknown = next.done ? undefined : JSON.parse(next.value);
       failure = 'model_request_failed';
       if (typeof input !== 'string' || input.length === 0) throw new Error('invalid input frame');
-      await session.prompt(input, { expandPromptTemplates: false });
+      // Business input is a literal user message, not an interactive OMP prompt
+      // (AgentSession.prompt expands file mentions even with templates disabled).
+      await session.agent.prompt(input);
       await session.waitForRunEnd();
       const message = session.getLastAssistantMessage();
       failure = 'history_write_failed';

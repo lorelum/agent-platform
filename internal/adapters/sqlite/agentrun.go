@@ -39,8 +39,13 @@ func (s *Store) AcceptAgentRun(ctx context.Context, owner string, req agentrun.S
 	if !errors.Is(err, sql.ErrNoRows) {
 		return receipt, fmt.Errorf("accept Agent Run: %w", err)
 	}
+	return s.ReplayAgentRun(ctx, owner, req)
+}
+
+func (s *Store) ReplayAgentRun(ctx context.Context, owner string, req agentrun.Submission) (agentrun.Receipt, error) {
+	var receipt agentrun.Receipt
 	var previous agentrun.Submission
-	err = s.db.QueryRowContext(ctx, `SELECT conversation_id,id,worker_id,definition_id,input FROM agent_runs WHERE owner_user_id=? AND request_key=?`, owner, req.RequestKey).
+	err := s.db.QueryRowContext(ctx, `SELECT conversation_id,id,worker_id,definition_id,input FROM agent_runs WHERE owner_user_id=? AND request_key=?`, owner, req.RequestKey).
 		Scan(&receipt.ConversationID, &receipt.RunID, &previous.WorkerID, &previous.DefinitionID, &previous.Input)
 	if errors.Is(err, sql.ErrNoRows) {
 		return agentrun.Receipt{}, apperr.ErrNotFound
