@@ -246,9 +246,12 @@ func (h *Host) execute(dir string, m wire.Manifest, rec record) (status, report,
 	scan := bufio.NewScanner(stdout)
 	scan.Buffer(make([]byte, 4096), wire.MaxReport*6+4096)
 	encoder := json.NewEncoder(stdin)
-	input := m.Input
-	m.Input = ""
-	if err := encoder.Encode(m); err != nil {
+	bootstrap := struct {
+		Model              string   `json:"model"`
+		SystemInstructions string   `json:"systemInstructions"`
+		Tools              []string `json:"tools"`
+	}{Model: m.Model, SystemInstructions: m.SystemInstructions, Tools: m.Tools}
+	if err := encoder.Encode(bootstrap); err != nil {
 		return wire.Failed, "", "runner_bootstrap_failed"
 	}
 	first, err := readFrame(scan)
@@ -269,7 +272,7 @@ func (h *Host) execute(dir string, m wire.Manifest, rec record) (status, report,
 		return wire.Failed, "", "ready_observation_not_saved"
 	}
 	log.Printf("agent-run runId=%s status=ready", m.RunID)
-	if err := encoder.Encode(input); err != nil {
+	if err := encoder.Encode(m.Input); err != nil {
 		return wire.Unknown, "", "prompt_delivery_unknown"
 	}
 	_ = stdin.Close()

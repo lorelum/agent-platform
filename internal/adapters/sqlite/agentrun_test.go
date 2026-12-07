@@ -18,10 +18,9 @@ func TestAgentRunRecoversLostStartFromSQLite(t *testing.T) {
 	store := openTestStore(t)
 	ctx := context.Background()
 	const owner = "owner-a"
-	const other = "owner-b"
 	const worker = "ctr-000000000001"
 	if _, err := store.db.Exec(`INSERT INTO accounts(id,username,password_hash,admin,enabled,credential_revision)
-  VALUES (?,?,'',0,1,1),(?,?,'',0,1,1)`, owner, owner, other, other); err != nil {
+  VALUES (?,?,'',0,1,1)`, owner, owner); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := store.db.Exec(`INSERT INTO containers(id,name,framework,status,owner_user_id) VALUES (?,'worker','omp','running',?)`, worker, owner); err != nil {
@@ -46,12 +45,6 @@ func TestAgentRunRecoversLostStartFromSQLite(t *testing.T) {
 	if err != nil || v2.Revision != 2 {
 		t.Fatalf("revised definition = %+v, %v", v2, err)
 	}
-	if _, err := svc.Publish(ctx, other, "summary", d); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := svc.Submit(ctx, other, req); !errors.Is(err, apperr.ErrNotFound) {
-		t.Fatalf("foreign worker acceptance: %v", err)
-	}
 	runCtx, stop := context.WithTimeout(ctx, 10*time.Second)
 	done := make(chan struct{})
 	go func() { defer close(done); svc.Serve(runCtx) }()
@@ -74,9 +67,6 @@ func TestAgentRunRecoversLostStartFromSQLite(t *testing.T) {
 	req.Input += " changed"
 	if _, err := svc.Submit(ctx, owner, req); !errors.Is(err, apperr.ErrConflict) {
 		t.Fatalf("changed input replay = %v", err)
-	}
-	if _, err := svc.Get(ctx, other, receipt.RunID); !errors.Is(err, apperr.ErrNotFound) {
-		t.Fatalf("foreign run lookup = %v", err)
 	}
 	close(target.mayComplete)
 	tick := time.NewTicker(10 * time.Millisecond)

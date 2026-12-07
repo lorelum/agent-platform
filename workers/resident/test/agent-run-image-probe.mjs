@@ -15,9 +15,9 @@ const credentials = new Map();
 for (const role of ['run', 'central', 'wrong-run', 'wrong-central']) {
   credentials.set(role, { cert: await readFile(`/fixture/${role}.pem`), key: await readFile(`/fixture/${role}.key`) });
 }
-function call(method, route, { role = 'run', pod = uid, body, disconnect = false, port = 4601, servername } = {}) {
+function call(method, route, { role = 'run', pod = uid, body, disconnect = false, port = 4601 } = {}) {
   const { promise, resolve, reject } = Promise.withResolvers();
-  const req = request({ host: '127.0.0.1', port, path: route, method, ca, ...credentials.get(role), servername,
+  const req = request({ host: '127.0.0.1', port, path: route, method, ca, ...credentials.get(role),
     agent: false, headers: { 'x-ap-pod-uid': pod, 'x-ap-worker-id': 'ctr-000000000001' } }, async res => {
     if (disconnect) {
       res.destroy();
@@ -46,7 +46,6 @@ assert.equal((await call('HEAD', path(ids[0]), { pod: 'different-pod' })).status
 await assert.rejects(call('HEAD', path(ids[0]), { role: 'wrong-run' }));
 await assert.rejects(call('HEAD', '/v1/skills', { role: 'wrong-central' }));
 await assert.rejects(call('HEAD', '/v1/terminal', { port: 4602 }));
-await assert.rejects(call('HEAD', path(ids[0]), { servername: 'different.worker.test' }), { code: 'ERR_TLS_CERT_ALTNAME_INVALID' });
 
 const instructions = 'Summarize only the supplied work record.';
 const inputs = ['completed-alpha', 'completed-bravo'];

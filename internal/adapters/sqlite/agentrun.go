@@ -54,13 +54,13 @@ func (s *Store) AcceptAgentRun(ctx context.Context, owner string, req agentrun.S
 	return receipt, nil
 }
 
-const agentRunSelect = `SELECT r.id,r.conversation_id,r.definition_id,r.worker_id,r.status,COALESCE(r.revision,0),COALESCE(d.content_id,''),r.report,r.failure`
+const agentRunSelect = `SELECT r.id,r.conversation_id,r.definition_id,r.worker_id,r.status,COALESCE(r.revision,0),COALESCE(d.content_id,'')`
 const agentRunFrom = ` FROM agent_runs r LEFT JOIN agent_run_definitions d
  ON (d.owner_user_id,d.definition_id,d.revision)=(r.owner_user_id,r.definition_id,r.revision)`
 
 func (s *Store) GetAgentRun(ctx context.Context, owner, id string) (agentrun.Run, error) {
 	var r agentrun.Run
-	err := s.db.QueryRowContext(ctx, agentRunSelect+agentRunFrom+` WHERE r.owner_user_id=? AND r.id=?`, owner, id).
+	err := s.db.QueryRowContext(ctx, agentRunSelect+`,r.report,r.failure`+agentRunFrom+` WHERE r.owner_user_id=? AND r.id=?`, owner, id).
 		Scan(&r.RunID, &r.ConversationID, &r.DefinitionID, &r.WorkerID, &r.Status, &r.Revision, &r.ContentID, &r.Report, &r.Failure)
 	if errors.Is(err, sql.ErrNoRows) {
 		return agentrun.Run{}, apperr.ErrNotFound
@@ -82,7 +82,7 @@ func (s *Store) PendingAgentRuns(ctx context.Context) ([]agentrun.Job, error) {
 	for rows.Next() {
 		var j agentrun.Job
 		var accepted, dispatch int64
-		if err := rows.Scan(&j.RunID, &j.ConversationID, &j.DefinitionID, &j.WorkerID, &j.Status, &j.Revision, &j.ContentID, &j.Report, &j.Failure,
+		if err := rows.Scan(&j.RunID, &j.ConversationID, &j.DefinitionID, &j.WorkerID, &j.Status, &j.Revision, &j.ContentID,
 			&j.Owner, &j.Input, &j.PodUID, &accepted, &dispatch); err != nil {
 			return nil, fmt.Errorf("scan pending Agent Run: %w", err)
 		}

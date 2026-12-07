@@ -16,20 +16,20 @@ import (
 	"github.com/lorelum/agent-platform/internal/environment"
 )
 
-type Workers struct {
-	store interface {
-		GetContainer(context.Context, string) (environment.Container, error)
-	}
-	cluster interface {
-		AgentRunEndpoint(context.Context, string, environment.K8sRefs, string) (string, string, http.RoundTripper, error)
-	}
+type workerStore interface {
+	GetContainer(context.Context, string) (environment.Container, error)
 }
 
-func New(store interface {
-	GetContainer(context.Context, string) (environment.Container, error)
-}, cluster interface {
+type workerCluster interface {
 	AgentRunEndpoint(context.Context, string, environment.K8sRefs, string) (string, string, http.RoundTripper, error)
-}) *Workers {
+}
+
+type Workers struct {
+	store   workerStore
+	cluster workerCluster
+}
+
+func New(store workerStore, cluster workerCluster) *Workers {
 	return &Workers{store: store, cluster: cluster}
 }
 
@@ -60,6 +60,7 @@ func (w *Workers) Target(ctx context.Context, job agentrun.Job) (agentrun.Target
 	}
 	t := &target{uid: uid, url: url + wire.Path, conn: conn}
 	if job.PodUID == "" {
+		// Check the authenticated Run route before CP binds a revision and dispatches.
 		if _, err := t.request(ctx, http.MethodHead, job.RunID, nil); err != nil {
 			return nil, err
 		}
