@@ -307,8 +307,19 @@ async function customAgentSmoke() {
   console.log('PASS same-volume identity, v1 history, degraded Skill, v2 isolation and runner/MCP cleanup');
 }
 try {
-  for (let i = 0; i < 100; i++) { try { await rpc('ping', {}); client = await connectLocalPaseo(); break; } catch { await delay(300); } }
-  assert.ok(client, diagnostics);
+  const startupDeadline = performance.now() + 60_000;
+  for (;;) {
+    try {
+      await rpc('ping', {});
+      client = await connectLocalPaseo();
+      break;
+    } catch (cause) {
+      if (owner.exitCode !== null || owner.signalCode || performance.now() >= startupDeadline) {
+        throw new Error(`Plugin fixture did not become ready. ${diagnostics}`, { cause });
+      }
+      await delay(300);
+    }
+  }
   await customAgentSmoke();
   if (!restoring) {
     const rejected = await rpc('plugins/apply', { agent: 'omp', action: 'install', target: 'probe@omp353', confirmed: true });
