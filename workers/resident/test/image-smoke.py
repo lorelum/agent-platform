@@ -177,7 +177,8 @@ def smoke(base, fixture, codex, omp, plugins_only, http_test, identity):
 
         # Protect both catalog cold starts. Between them, overlap the first
         # plugin container's remaining assertions with the independent checks.
-        with TemporaryDirectory() as ready_dir, ThreadPoolExecutor(max_workers=4) as executor:
+        # Each native fixture starts additional processes on the four-core runner.
+        with TemporaryDirectory() as ready_dir, ThreadPoolExecutor(max_workers=2) as executor:
             install, restore = plugin_phases(fixture, program_mount, name, volumes, containers, http_test, ready_dir)
             installed = executor.submit(timed, "plugin install", lambda: run(*install))
             marker = Path(ready_dir, "catalog")
