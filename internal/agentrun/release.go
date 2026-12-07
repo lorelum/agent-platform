@@ -13,6 +13,9 @@ import (
 
 var ErrUnclaimed = errors.New("worker Run was not claimed")
 
+// FailureReleaseUnclaimed records a missing claim on the drained original Pod.
+const FailureReleaseUnclaimed = "release_before_claim"
+
 type releaseWorkers interface {
 	Workers
 	ReleasePod(context.Context, environment.Container) (string, error)
@@ -102,7 +105,7 @@ func (s *Service) drainPod(ctx context.Context, worker environment.Container, ui
 		for {
 			obs, err := drain.ObserveEvents(ctx, job.RunID, job.WorkerCursor)
 			if errors.Is(err, ErrUnclaimed) {
-				if err := s.store.RecordAgentRun(ctx, job, Cancelled, "", "release"); err != nil {
+				if err := s.store.RecordAgentRun(ctx, job, Cancelled, "", FailureReleaseUnclaimed); err != nil {
 					return err
 				}
 				break

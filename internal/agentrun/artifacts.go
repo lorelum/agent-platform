@@ -40,6 +40,9 @@ func (s *Service) reportTarget(ctx context.Context, owner string, run Run) (arti
 	}
 	target, err := s.workers.Target(ctx, Job{Run: run, Owner: owner})
 	if err != nil {
+		if errors.Is(err, ErrArtifactUnavailable) {
+			return nil, err
+		}
 		return nil, fmt.Errorf("report Worker is unavailable: %w", ErrUnavailable)
 	}
 	reports, ok := target.(artifactTarget)

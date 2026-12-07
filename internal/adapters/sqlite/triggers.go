@@ -61,12 +61,22 @@ func (s *Store) SaveEventRule(ctx context.Context, owner, id string, r agentrun.
 			uuid.NewString(), owner, r.WorkerID, r.DefinitionID, r.Enabled, r.RequiresReport, r.Source, r.EventType, r.InputTemplate,
 			r.WorkerID, owner, owner, r.DefinitionID)
 	} else {
-		row = s.db.QueryRowContext(ctx, `UPDATE agent_event_rules SET worker_id=?,definition_id=?,enabled=?,requires_report=?,source=?,event_type=?,input_template=?
-		WHERE id=? AND owner_user_id=? AND ((worker_id=? AND definition_id=?) OR (`+triggerTargetExists+`)) RETURNING `+ruleColumns,
-			r.WorkerID, r.DefinitionID, r.Enabled, r.RequiresReport, r.Source, r.EventType, r.InputTemplate, id, owner,
+		row = s.db.QueryRowContext(ctx, `UPDATE agent_event_rules SET worker_id=?,definition_id=?,enabled=?,requires_report=?,event_type=?,input_template=?
+		WHERE id=? AND owner_user_id=? AND source=? AND ((worker_id=? AND definition_id=?) OR (`+triggerTargetExists+`)) RETURNING `+ruleColumns,
+			r.WorkerID, r.DefinitionID, r.Enabled, r.RequiresReport, r.EventType, r.InputTemplate, id, owner, r.Source,
 			r.WorkerID, r.DefinitionID, r.WorkerID, owner, owner, r.DefinitionID)
 	}
 	_, result, err := scanRule(row)
+	if id != "" && errors.Is(err, apperr.ErrNotFound) {
+		var source string
+		readErr := s.db.QueryRowContext(ctx, `SELECT source FROM agent_event_rules WHERE id=? AND owner_user_id=?`, id, owner).Scan(&source)
+		switch {
+		case readErr == nil && source != r.Source:
+			return result, fmt.Errorf("event rule source is immutable; create a new rule for a different source: %w", apperr.ErrConflict)
+		case readErr != nil && !errors.Is(readErr, sql.ErrNoRows):
+			return result, fmt.Errorf("read event rule source: %w", readErr)
+		}
+	}
 	return result, err
 }
 

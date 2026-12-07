@@ -97,7 +97,7 @@ export interface paths {
             cookie?: never;
         };
         get: operations["getAgentEventRule"];
-        /** @description Replace configuration, including enabled. Existing delivery receipts are retained. */
+        /** @description Replace configuration, including enabled. The source is immutable. Create a new rule for a different source. Existing delivery receipts are retained. */
         put: operations["updateAgentEventRule"];
         post?: never;
         delete?: never;
@@ -3380,7 +3380,7 @@ export interface components {
         };
     };
     responses: {
-        /** @description Original report file is missing, damaged, or the bound volume was replaced. */
+        /** @description The original Worker was deleted, the bound volume was replaced, or the file is missing or damaged. */
         ReportUnavailable: {
             headers: {
                 [name: string]: unknown;
@@ -3780,6 +3780,15 @@ export interface operations {
                 };
             };
             404: components["responses"]["NotFound"];
+            /** @description The request tries to change the rule's source. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
         };
     };
     deliverAgentWebhook: {

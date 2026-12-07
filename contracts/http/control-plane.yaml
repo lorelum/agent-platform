@@ -169,7 +169,9 @@ paths:
     put:
       tags: [agent-runs]
       operationId: updateAgentEventRule
-      description: Replace configuration, including enabled. Existing delivery receipts are retained.
+      description: >
+        Replace configuration, including enabled. The source is immutable.
+        Create a new rule for a different source. Existing delivery receipts are retained.
       requestBody:
         required: true
         content:
@@ -182,6 +184,11 @@ paths:
             application/json:
               schema: { $ref: '#/components/schemas/AgentEventRule' }
         '404': { $ref: '#/components/responses/NotFound' }
+        '409':
+          description: The request tries to change the rule's source.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorResponse' }
   /v1/agent-webhooks/{id}:
     post:
       tags: [agent-runs]
@@ -3515,7 +3522,7 @@ components:
         enum: [responses, chat, messages]
   responses:
     ReportUnavailable:
-      description: Original report file is missing, damaged, or the bound volume was replaced.
+      description: The original Worker was deleted, the bound volume was replaced, or the file is missing or damaged.
       content:
         application/json:
           schema: { $ref: '#/components/schemas/ErrorResponse' }

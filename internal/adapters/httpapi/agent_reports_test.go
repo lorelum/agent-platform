@@ -17,6 +17,7 @@ import (
 	"time"
 
 	wire "github.com/lorelum/agent-platform/contracts/agent-run/v1"
+	"github.com/lorelum/agent-platform/internal/adapters/runworker"
 	"github.com/lorelum/agent-platform/internal/agentrun"
 	"github.com/lorelum/agent-platform/internal/environment"
 )
@@ -77,6 +78,14 @@ func TestAgentWebhookReceiptsSurviveRuleEditsAndRejectForgedOrChangedDeliveries(
 	second := deliver("second", body, true, http.StatusAccepted)
 	if first.RunID == second.RunID || first.ConversationID == second.ConversationID || first.Status != "accepted" || !first.RequiresReport {
 		t.Fatalf("independent observations: %+v %+v", first, second)
+	}
+	renamed := rule
+	renamed.Source = "different-source"
+	if res := accountRequestTest(s, http.MethodPut, rules+"/"+rule.ID, cookie, renamed); res.Code != http.StatusConflict {
+		t.Errorf("change webhook source: %d %s", res.Code, res.Body)
+	}
+	if replay := deliver("first", body, true, http.StatusAccepted); replay.RunID != first.RunID || replay.ConversationID != first.ConversationID {
+		t.Fatalf("source edit changed event identity: %+v", replay)
 	}
 	rule.InputTemplate = "New template {{payload.absent}}"
 	rule.Enabled = false
@@ -181,6 +190,21 @@ func TestAgentArtifactDownloadIsRunScopedAndKeepsTextWhenWorkerIsOffline(t *test
 	fixture.offline, fixture.replaced = false, true
 	if res := serveSession(s, http.MethodGet, path, cookie, ""); res.Code != http.StatusGone || fixture.reads != 1 {
 		t.Fatalf("replacement PVC reached file read: %d, reads=%d", res.Code, fixture.reads)
+	}
+	if err := store.DeleteContainer(ctx, worker); err != nil {
+		t.Fatal(err)
+	}
+	// The production adapter detects a purged Worker from SQLite before
+	// consulting the cluster or attempting a file read.
+	s.SetAgentRuns(agentrun.New(store, runworker.New(store, nil), slog.New(slog.DiscardHandler)))
+	if res := serveSession(s, http.MethodGet, path, cookie, ""); res.Code != http.StatusGone {
+		t.Fatalf("purged Worker download: %d %s", res.Code, res.Body)
+	}
+	if res := serveSession(s, http.MethodGet, path, other, ""); res.Code != http.StatusNotFound {
+		t.Fatalf("foreign purged Worker download: %d %s", res.Code, res.Body)
+	}
+	if res := serveSession(s, http.MethodGet, runPath, cookie, ""); res.Code != http.StatusOK || !strings.Contains(res.Body.String(), "original text") {
+		t.Fatalf("purged Worker Run: %d %s", res.Code, res.Body)
 	}
 }
 

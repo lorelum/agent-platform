@@ -22,6 +22,9 @@ var (
 // FailureStartUnclaimed is persisted only for a definitive start refusal.
 const FailureStartUnclaimed = "worker_start_rejected_before_claim"
 
+// FailureSaveReportUnavailable is recorded by CP before sending Start.
+const FailureSaveReportUnavailable = "worker_save_report_unavailable"
+
 type Target interface {
 	PodUID() string
 	Start(context.Context, wire.Manifest) (wire.Observation, error)
@@ -169,7 +172,7 @@ func (s *Service) step(parent context.Context, job Job) error {
 			PreviousRunID: job.PreviousRunID}
 		if len(version.Tools) != 0 {
 			if job.VolumeUID == "" {
-				return s.store.RecordAgentRun(parent, job, Failed, "", "worker_save_report_unavailable")
+				return s.store.RecordAgentRun(parent, job, Failed, "", FailureSaveReportUnavailable)
 			}
 			manifest.ToolPolicies, manifest.Mode, manifest.VolumeUID = version.ToolPolicies, job.Mode, job.VolumeUID
 		}
@@ -238,7 +241,8 @@ func (s *Service) recordObservation(parent context.Context, job Job, obs wire.Ob
 	case wire.Succeeded:
 		return s.store.RecordRunObservation(parent, job, Succeeded, obs.Report, "", obs.Events, obs.Artifacts...)
 	case wire.Failed, wire.Unknown, wire.Cancelled:
-		if obs.Failure == FailureStartUnclaimed {
+		switch obs.Failure {
+		case FailureStartUnclaimed, FailureSaveReportUnavailable, FailureReleaseUnclaimed:
 			obs.Failure = "runner_failed"
 		}
 		return s.store.RecordRunObservation(parent, job, obs.Status, "", obs.Failure, obs.Events, obs.Artifacts...)

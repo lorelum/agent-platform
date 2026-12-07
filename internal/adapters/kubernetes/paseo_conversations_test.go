@@ -17,6 +17,7 @@ import (
 	"testing"
 	"time"
 
+	wire "github.com/lorelum/agent-platform/contracts/agent-run/v1"
 	"github.com/lorelum/agent-platform/internal/accounts"
 	"github.com/lorelum/agent-platform/internal/adapters/runworker"
 	storage "github.com/lorelum/agent-platform/internal/adapters/sqlite"
@@ -41,6 +42,8 @@ func TestPaseoAgentConversationTwoIdleTabsClientGoRequests(t *testing.T) {
 		Base:   environment.ResidentImage{Repository: "fixture/worker", Tag: "base"},
 		Agents: map[string]environment.ResidentImage{"omp": {Repository: "fixture/omp", Tag: "omp"}},
 	}}
+	const claimName, claimUID = "fixture-omp-state", "original-pvc"
+	refs.VolumeClaims = map[string]string{"omp-state": claimName}
 	labels := bridgeWorkerLabels(environment.ObjectRefs{ContainerID: id, Deployment: id})
 	ownerRef := func(kind string, uid types.UID) []metav1.OwnerReference {
 		controller := true
@@ -64,7 +67,31 @@ func TestPaseoAgentConversationTwoIdleTabsClientGoRequests(t *testing.T) {
 	certData := bridgeMust(trust.issue(uid, dns, time.Now()))
 	pair := bridgeMust(tls.X509KeyPair(certData[bridgeCertKey], certData[bridgePrivateKey]))
 	var bridgeProbes atomic.Int64
-	bridge := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+	var dispatching atomic.Bool
+	var pvcReads, starts atomic.Int64
+	firstVolumeRead := make(chan struct{})
+	allowVolumeRead := make(chan struct{})
+	started := make(chan wire.Manifest, 2)
+	bridge := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if dispatching.Load() {
+			switch r.Method {
+			case http.MethodHead:
+				w.Header().Set(wire.ReportCapability, "1")
+			case http.MethodPost:
+				var manifest wire.Manifest
+				if err := json.NewDecoder(r.Body).Decode(&manifest); err != nil {
+					t.Error(err)
+					w.WriteHeader(http.StatusBadRequest)
+					return
+				}
+				starts.Add(1)
+				started <- manifest
+				w.WriteHeader(http.StatusAccepted)
+				_ = json.NewEncoder(w).Encode(wire.Observation{RunID: manifest.RunID, PodUID: uid,
+					Revision: manifest.Revision, ContentID: manifest.ContentID, Status: wire.Succeeded, Report: "recovered"})
+				return
+			}
+		}
 		bridgeProbes.Add(1)
 		w.Header().Set("X-AP-Agent-Conversations", "1")
 		w.WriteHeader(http.StatusNoContent)
@@ -92,6 +119,19 @@ func TestPaseoAgentConversationTwoIdleTabsClientGoRequests(t *testing.T) {
 			object = &appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{Name: id, UID: "dep-uid", Labels: labels}, Spec: appsv1.DeploymentSpec{Template: corev1.PodTemplateSpec{Spec: spec}}}
 		case strings.Contains(path, "/services/"):
 			object = &corev1.Service{ObjectMeta: metav1.ObjectMeta{Name: id, Labels: labels}, Spec: corev1.ServiceSpec{Type: corev1.ServiceTypeClusterIP, Selector: map[string]string{LabelWorker: id}, Ports: []corev1.ServicePort{{Name: "bridge", Port: bridgePort, TargetPort: intstr.FromInt(bridgePort)}}}}
+		case strings.HasSuffix(path, "/persistentvolumeclaims/"+claimName):
+			if pvcReads.Add(1) == 1 {
+				w.WriteHeader(http.StatusGatewayTimeout)
+				_ = json.NewEncoder(w).Encode(metav1.Status{Status: metav1.StatusFailure, Reason: metav1.StatusReasonTimeout, Code: http.StatusGatewayTimeout})
+				close(firstVolumeRead)
+				return
+			}
+			select {
+			case <-allowVolumeRead:
+			case <-r.Context().Done():
+				return
+			}
+			object = &corev1.PersistentVolumeClaim{ObjectMeta: metav1.ObjectMeta{Name: claimName, UID: claimUID, Labels: labels}}
 		case strings.HasSuffix(path, "/"+bridgeSecretName(id)):
 			object = &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: bridgeSecretName(id), Labels: labels, Annotations: map[string]string{bridgePodUIDKey: uid}}, Data: certData}
 		case strings.HasSuffix(path, "/"+passwordSecretName(id)):
@@ -177,6 +217,53 @@ func TestPaseoAgentConversationTwoIdleTabsClientGoRequests(t *testing.T) {
 	if optimized >= baseline || optimizedBridge != 0 || baselineBridge != int64(polls*len(tabs)) {
 		t.Fatal("idle reads still probe the Worker or did not reduce Kubernetes requests")
 	}
+	t.Run("report dispatch recovers from PVC lookup timeout", func(t *testing.T) {
+		dispatching.Store(true)
+		defer dispatching.Store(false)
+		bridgeMust(runs.Publish(ctx, owner.ID, "report", agentrun.Definition{
+			Model: "offline/demo", SystemInstructions: "write a report", Tools: []string{wire.ReportTool},
+			ToolPolicies: map[string]string{wire.ReportTool: "allow"},
+		}))
+		submission := agentrun.Submission{WorkerID: id, DefinitionID: "report", RequestKey: "volume-retry", Input: "work"}
+		receipt := bridgeMust(runs.Submit(ctx, owner.ID, submission))
+		dispatchCtx, stop := context.WithTimeout(t.Context(), 10*time.Second)
+		done := make(chan struct{})
+		go func() { defer close(done); runs.Serve(dispatchCtx) }()
+		defer func() { stop(); <-done }()
+		select {
+		case <-firstVolumeRead:
+		case <-dispatchCtx.Done():
+			t.Fatal("dispatcher did not attempt the PVC lookup")
+		}
+		close(allowVolumeRead)
+		tick := time.NewTicker(10 * time.Millisecond)
+		defer tick.Stop()
+		for {
+			r := bridgeMust(runs.Get(ctx, owner.ID, receipt.RunID))
+			if r.Status == agentrun.Failed {
+				t.Fatalf("PVC timeout became terminal: %+v", r)
+			}
+			if r.Status == agentrun.Succeeded {
+				if starts.Load() != 1 || pvcReads.Load() < 2 || r.Report != "recovered" {
+					t.Fatalf("recovered Run %+v after %d PVC reads and %d starts", r, pvcReads.Load(), starts.Load())
+				}
+				m := <-started
+				if m.RunID != receipt.RunID || m.ConversationID != receipt.ConversationID || m.VolumeUID != claimUID || m.Mode != wire.Unattended ||
+					m.Revision != r.Revision || m.ToolPolicies[wire.ReportTool] != "allow" {
+					t.Fatalf("recovered wrong manifest: %+v", m)
+				}
+				if replay := bridgeMust(runs.Submit(ctx, owner.ID, submission)); replay != receipt {
+					t.Fatalf("request-key replay changed the Run: %+v", replay)
+				}
+				break
+			}
+			select {
+			case <-dispatchCtx.Done():
+				t.Fatalf("Run did not recover from timeout: %+v", r)
+			case <-tick.C:
+			}
+		}
+	})
 	withdrawn.Store(true)
 	check(controlplane.PaseoTargetChanged)
 	withdrawn.Store(false)

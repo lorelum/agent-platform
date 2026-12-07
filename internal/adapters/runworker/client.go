@@ -62,8 +62,13 @@ func (w *Workers) Target(ctx context.Context, job agentrun.Job) (agentrun.Target
 func (w *Workers) target(ctx context.Context, job agentrun.Job) (*target, error) {
 	worker, err := w.store.GetContainer(ctx, job.WorkerID)
 	if err != nil {
-		if job.PodUID != "" && errors.Is(err, apperr.ErrNotFound) {
-			return nil, agentrun.ErrPodReplaced
+		if errors.Is(err, apperr.ErrNotFound) {
+			if job.PodUID != "" {
+				return nil, agentrun.ErrPodReplaced
+			}
+			if job.VolumeUID != "" {
+				return nil, fmt.Errorf("original Worker was deleted: %w", agentrun.ErrArtifactUnavailable)
+			}
 		}
 		return nil, err
 	}
@@ -97,7 +102,7 @@ func (w *Workers) target(ctx context.Context, job agentrun.Job) (*target, error)
 		}
 		if resp.Header.Get(wire.ReportCapability) == "1" {
 			t.volumeUID, err = w.cluster.AgentRunVolumeUID(ctx, worker.ID, refs)
-			if err != nil && job.VolumeUID != "" {
+			if err != nil {
 				return nil, err
 			}
 		}

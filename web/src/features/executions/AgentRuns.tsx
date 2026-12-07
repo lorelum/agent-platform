@@ -137,7 +137,7 @@ function RunDetail({ id }: { id: string }) {
     } catch (cause) {
       if (current.signal.aborted) return;
       if (cause instanceof ApiError && cause.status === 503) setError(new Error('Worker 暂离线。文本和索引仍可查看；请在 Worker 恢复后重试。'));
-      else if (cause instanceof ApiError && cause.status === 410) setError(new Error('原件不可用：文件缺失、内容不符或原卷已更换。'));
+      else if (cause instanceof ApiError && cause.status === 410) setError(new Error('原件不可用。Worker 可能已删除、原卷已更换，或文件缺失、损坏。'));
       else setError(cause);
     } finally {
       if (operation.current === current) operation.current = null;

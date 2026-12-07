@@ -265,9 +265,9 @@ Release 撤下目标，持久化原 Pod 的排空意图，再请求 Worker 撤�
 #### 无人值守 Run 与 Markdown 原件
 
 1. 部署兼容旧记录的 CP 和常驻 Worker。更新该 Worker 的 OMP 资产，确认私网能力 HEAD 返回 `X-AP-Save-Report: 1`，再发布 `tools: ["save_report"]` 和 `toolPolicies: {save_report: "allow"}` 的定义。旧定义仍可用 `tools: []`。公开 Run 和自动触发固定为无人值守，`ask` 当场拒绝。人工首发和显式续轮的 `ask` 由 Desktop 卡片审批，截止时间为 Worker 发出的 60 秒绝对时间。
-2. 规则和计划按账号通过 HTTP API 创建和启停。规则回复 `secretRef`。在 Worker 命名空间创建同名 Secret，将至少 32 字节的 HMAC 密钥写入 `hmac-key`，标签为 `app.kubernetes.io/managed-by=agent-platform`、`agentplatform.io/event-rule=<ruleId>`、`agentplatform.io/owner=<账号 ID>`。轮换只更新 Secret。投递用 `X-AP-Timestamp`、`X-AP-Event-ID`、`X-AP-Signature`，签名原文为 `v1\n<ruleId>\n<unixSeconds>\n<eventId>\n` 紧接原始正文。重传使用同一业务事件 ID 和正文，可刷新签名时间。[HTTP 契约](../../contracts/http/control-plane.yaml)
+2. 规则和计划按账号通过 HTTP API 创建和启停。事件规则创建后 `source` 不可修改，换来源需创建新规则。规则回复 `secretRef`。在 Worker 命名空间创建同名 Secret，将至少 32 字节的 HMAC 密钥写入 `hmac-key`，标签为 `app.kubernetes.io/managed-by=agent-platform`、`agentplatform.io/event-rule=<ruleId>`、`agentplatform.io/owner=<账号 ID>`。轮换只更新 Secret。投递用 `X-AP-Timestamp`、`X-AP-Event-ID`、`X-AP-Signature`，签名原文为 `v1\n<ruleId>\n<unixSeconds>\n<eventId>\n` 紧接原始正文。重传使用同一业务事件 ID 和正文，可刷新签名时间。[HTTP 契约](../../contracts/http/control-plane.yaml)
 3. 调度器随拥有 Run 派发权的 CP 启动，即现有 Kubernetes 和 Paseo exposure 装配可用时。以五字段 cron 和 IANA 时区计算下一 UTC 时刻。停机恢复将当前分钟之前的未处理时刻合并为 `missed_while_offline`，在线慢扫描仍处理各到期时刻。暂停期间不补单。Worker 已释放或账号已禁用时，合法触发写入 `not_dispatched` 及原因。
-4. 控制台「运行与交付」可用 Run ID 或触发记录进入详情。文本与原件索引仍保存在 CP。原件随原 OMP PVC 保留，Worker 暂离线下载返回 `503`，PVC 更换或文件缺失、损坏返回 `410`。如果 Pod 在落盘与上报之间替换，原卷挂回后可从详情主动刷新原件索引，原 Run 终态保留。需要报表的触发在终态没有登记附件时显示「未交付」。
+4. 控制台「运行与交付」可用 Run ID 或触发记录进入详情。文本与原件索引仍保存在 CP。原件随原 OMP PVC 保留，Worker 暂离线下载返回 `503`，Worker 已删除、原卷更换或文件缺失、损坏返回 `410`。如果 Pod 在落盘与上报之间替换，原卷挂回后可从详情主动刷新原件索引，原 Run 终态保留。需要报表的触发在终态没有登记附件时显示「未交付」。
 
 降级前停用规则和计划，结束在途 Run，再从升级前 SQLite 备份恢复。数据库回退会丢失备份后的受理、报告索引和触发记录。保留需追溯的 OMP PVC，以便核对升级前后证据。
 
