@@ -263,7 +263,12 @@ jobs:
             echo '>> Go race: all preparation checks passed'
             # runner 可见 22 核，但自托管 slot 只有 4 核 / 6 GiB。
             # 限制包并发及每个测试进程的并行度，避免 race 测试相互挤占调度预算。
-            time GOMAXPROCS=2 go test -race -p 2 ./...
+            time GOMAXPROCS=2 go test -race -p 2 -v ./... > "$RUNNER_TEMP/race.log" || {
+              cat "$RUNNER_TEMP/race.log"
+              exit 1
+            }
+            grep '^ok' "$RUNNER_TEMP/race.log"
+            awk '/^ *--- PASS:/ { duration=$NF; gsub(/[()s]/,"",duration); if (duration+0 >= 1) print duration "s", $3 }' "$RUNNER_TEMP/race.log" | sort -nr
           )
 
           pids=()
@@ -726,12 +731,21 @@ jobs:
           if [[ -n "$run" ]]; then
             read -r run_id attempt <<< "$run"
             name="resident-proof-${attempt}"
-            available=$(gh api "repos/${GITHUB_REPOSITORY}/actions/runs/${run_id}/artifacts?name=${name}" \
-              --jq '[.artifacts[] | select(.expired == false)] | length')
+            retained_count() {
+              gh api "repos/${GITHUB_REPOSITORY}/actions/runs/${run_id}/artifacts?name=${name}" \
+                --jq '[.artifacts[] | select(.expired == false)] | length'
+            }
+            available=$(retained_count)
             if [[ "$available" == 1 ]]; then
               dir=$(mktemp -d)
-              gh run download "$run_id" --name "$name" --dir "$dir"
-              proof=(--reuse-proof "$dir/resident-proof.json")
+              if gh run download "$run_id" --name "$name" --dir "$dir"; then
+                proof=(--reuse-proof "$dir/resident-proof.json")
+              else
+                available=$(retained_count)
+                [[ "$available" == 0 ]] || exit 1
+              fi
+            elif [[ "$available" != 0 ]]; then
+              exit 1
             fi
           fi
           if (( ${#proof[@]} == 0 )); then
