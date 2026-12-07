@@ -17,7 +17,7 @@ AgentPlatform 是运行在 Kubernetes 上的自托管编码 Agent 平台。你�
 ```bash
 umask 077
 export CONTROL_PLANE_DB="$(mktemp -d)/control-plane.db"
-read -rsp '管理员密码: ' admin_password; echo
+IFS= read -rsp '管理员密码: ' admin_password; echo
 printf '%s\n' "$admin_password" | go run ./cmd/control-plane accounts-init --db "$CONTROL_PLANE_DB" --username admin
 unset admin_password
 CONTROL_PLANE_LISTEN=127.0.0.1:8090 go run ./cmd/control-plane
