@@ -19,5 +19,6 @@ AP 定向验证 `TestAgentConversationPlacementReplayAndFixedSnapshot` 和 `Test
 ## #484 合并前回归
 
 - SQLite 夹具先保存 R1 的终态，再让同一 C 的 R2 在绑定前失败。快照仍显示 R2，原回执可查询。派发器只发出一次启动请求，目标是新建的 R3，且 `previousRunId` 指向 R1。此处验证 AP 的历史选择和派发。实际 OMP SDK 的续聊证据见上表。
+- 隔离 Docker 夹具使用当前 AP 派发器、Worker bridge 和锁定的 OMP SDK。对话 `e4730a7e…` 的 R1 保存测试事实，R2 注入目标 Pod 替换错误并在绑定前失败。R3 `81f5ac4f…` 的模型请求包含 R1 的输入，汇报返回同一事实。Worker 只收到 R1 和 R3 的两次启动请求，本地模型端点记录的 9 个请求均未包含 R2 输入。
 - 两个空闲标签各轮询 10 次。Go 测试通过实际 client-go 向本地 HTTP 夹具发请求，完整探测路径计数为 100 次 Kubernetes 请求和 20 次 Worker `HEAD`，改动后为 60 次和 0 次。两个首屏快照另计 6 次 Kubernetes 请求。每个历史请求检查凭据、已发布目标和当前 Pod。夹具覆盖目标撤回、Pod 替换和账号禁用。
 - 配套 fork 以当前连接已经收到的 Run 状态选择首次操作目标。已知空闲时可创建新轮，已知活动时固定该轮，缺少已交付状态时拒绝。上表记录的是此前的 Desktop 配对结果。
