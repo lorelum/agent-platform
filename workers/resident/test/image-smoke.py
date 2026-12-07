@@ -1,10 +1,12 @@
 """Fixed Codex+OMP composition smoke. Offline provider requests, no registry writes or real credentials."""
 import argparse
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ThreadPoolExecutor, wait
 import json
 import os
 from pathlib import Path
+import re
 import subprocess
+from tempfile import TemporaryDirectory
 from time import monotonic
 import uuid
 
@@ -18,7 +20,16 @@ def image_spec(reference):
     return {"repository": repository, "tag": tag}
 
 
-def plugin_smoke(base, program_mount, name, volumes, containers, http_test):
+def pull_published(reference):
+    output = run("docker", "pull", reference, stdout=subprocess.PIPE, text=True)
+    print(output.stdout, flush=True)
+    digest = re.search(r"^Digest: (sha256:[0-9a-f]{64})$", output.stdout, re.MULTILINE)
+    if not digest:
+        raise ValueError(f"Missing digest after pulling {reference}")
+    return image_spec(reference)["repository"] + "@" + digest[1]
+
+
+def plugin_phases(base, program_mount, name, volumes, containers, http_test, ready_dir=None):
     mounts = ["--mount", program_mount + ",readonly", "--tmpfs", "/run/platform-mcp",
               "--mount", "type=bind,src=" + str(Path(__file__).resolve().parent / "plugins-native-smoke.mjs")
               + ",dst=/tmp/plugins-native-smoke.mjs,readonly"]
@@ -35,16 +46,23 @@ def plugin_smoke(base, program_mount, name, volumes, containers, http_test):
     for phase in ([], ["--restore"]):
         container = name + ("-plugins-restore" if phase else "-plugins")
         containers.append(container)
-        run("docker", "run", "--name", container, "--rm", "--init", "--network", "none", *mounts,
-            "--entrypoint", "node", base, "/tmp/plugins-native-smoke.mjs", *phase)
+        signal = ("--mount", f"type=bind,src={ready_dir},dst=/tmp/smoke-ready",
+                  "--env", "AP_SMOKE_READY=/tmp/smoke-ready/catalog") if ready_dir and not phase else ()
+        yield ("docker", "run", "--name", container, "--rm", "--init", "--network", "none",
+               *mounts, *signal, "--entrypoint", "node", base, "/tmp/plugins-native-smoke.mjs", *phase)
 
 
-def smoke(base, fixture, codex, omp, plugins_only=False, http_test=None):
+def smoke(base, fixture, codex, omp, plugins_only, http_test, identity):
     root = Path(__file__).resolve().parents[3]
     name = "resident-smoke-" + uuid.uuid4().hex[:12]
     programs, state, projection = (name + suffix for suffix in ("-programs", "-state", "-projection"))
     volumes = []
     containers = []
+
+    def verify_identity():
+        env = dict(os.environ, PASEO_IDENTITY_TEST_IMAGE=fixture, PASEO_IDENTITY_TEST_ASSETS_IMAGE=codex)
+        run("go", "test", "-v", "./internal/native/paseo", "-run", "^TestIdentityImage$", "-count=1", cwd=root, env=env)
+
     try:
         if not plugins_only:
             run("docker", "run", "--rm", "--network", "none",
@@ -66,7 +84,10 @@ def smoke(base, fixture, codex, omp, plugins_only=False, http_test=None):
             run("docker", "run", "--rm", "--network", "none", "--read-only",
                 "--mount", program_mount, image, "/opt/agents/" + agent)
         if plugins_only:
-            plugin_smoke(fixture, program_mount, name, volumes, containers, http_test)
+            for command in plugin_phases(fixture, program_mount, name, volumes, containers, http_test):
+                run(*command)
+            if identity:
+                verify_identity()
             return
         run("docker", "run", "--rm", "--network", "none",
             "--mount", "type=volume,src=" + projection + ",dst=/projection",
@@ -132,6 +153,8 @@ def smoke(base, fixture, codex, omp, plugins_only=False, http_test=None):
                 + ",dst=/tmp/catalog-native-smoke.mjs,readonly",
                 "--entrypoint", "python3", fixture,
                 input=(root / "workers/resident/test/smoke-worker.py").read_bytes())
+
+        def restore_worker():
             # Recovery must consume the state produced by the completed worker smoke.
             restore_name = name + "-restore"
             containers.append(restore_name)
@@ -148,15 +171,31 @@ def smoke(base, fixture, codex, omp, plugins_only=False, http_test=None):
             finally:
                 print(f"Resident smoke {label}: {monotonic() - started:.1f}s", flush=True)
 
-        # Leave the plugin's cold SDK catalog load out of the other native startup lanes.
-        with ThreadPoolExecutor(max_workers=3) as executor:
-            futures = [executor.submit(timed, label, operation)
-                       for label, operation in (
-                           ("connectors", connectors), ("published layout", published_layout),
-                           ("offline provider protocol/recovery", worker))]
-            for future in futures:
-                future.result()
-        timed("plugins", lambda: plugin_smoke(fixture, program_mount, name, volumes, containers, http_test))
+        def protocol():
+            worker()
+            restore_worker()
+
+        # Protect both catalog cold starts. Between them, overlap the first
+        # plugin container's remaining assertions with the independent checks.
+        with TemporaryDirectory() as ready_dir, ThreadPoolExecutor(max_workers=4) as executor:
+            install, restore = plugin_phases(fixture, program_mount, name, volumes, containers, http_test, ready_dir)
+            installed = executor.submit(timed, "plugin install", lambda: run(*install))
+            marker = Path(ready_dir, "catalog")
+            while not marker.exists():
+                if wait([installed], timeout=0.25).done:
+                    installed.result()
+                    if not marker.exists():
+                        raise RuntimeError("Plugin fixture finished without verifying the model catalog")
+            print("Plugin catalog verified; starting independent resident checks", flush=True)
+            checks = [installed, executor.submit(timed, "offline provider protocol/recovery", protocol),
+                      executor.submit(run, "bash", "workers/resident/test/bridge-image-smoke.sh", base, codex, omp, cwd=root)]
+            if identity:
+                checks.append(executor.submit(verify_identity))
+            checks.extend(executor.submit(timed, label, op) for label, op in
+                          (("connectors", connectors), ("published layout", published_layout)))
+            for check in checks:
+                check.result()
+            timed("plugin restore", lambda: run(*restore))
         print("Published resident layout + offline native Codex/OMP requests, reload and recovery passed", flush=True)
     finally:
         for container in containers:
@@ -171,17 +210,7 @@ def verify(base, codex, omp, plugins_only, http_test, identity):
     try:
         run('docker', 'build', '--builder', 'default', '--build-arg', f'RESIDENT_IMAGE={base}',
             '-f', 'workers/resident/test/paseo-fixture/Dockerfile', '-t', fixture, '.', cwd=root)
-        with ThreadPoolExecutor(max_workers=3) as executor:
-            checks = [executor.submit(smoke, base, fixture, codex, omp, plugins_only, http_test)]
-            if not plugins_only:
-                checks.append(executor.submit(run, 'bash', 'workers/resident/test/bridge-image-smoke.sh',
-                                              base, codex, omp, cwd=root))
-            if identity:
-                env = dict(os.environ, PASEO_IDENTITY_TEST_IMAGE=fixture, PASEO_IDENTITY_TEST_ASSETS_IMAGE=codex)
-                checks.append(executor.submit(run, 'go', 'test', '-v', './internal/native/paseo',
-                                              '-run', '^TestIdentityImage$', '-count=1', cwd=root, env=env))
-            for check in checks:
-                check.result()
+        smoke(base, fixture, codex, omp, plugins_only, http_test, identity)
     finally:
         subprocess.run(['docker', 'image', 'rm', fixture], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=30)
 
@@ -192,17 +221,36 @@ def main():
     parser.add_argument("codex")
     parser.add_argument("omp")
     parser.add_argument("--candidate", type=Path, help="Write the complete candidate only after the combined smoke succeeds")
+    proof = parser.add_mutually_exclusive_group()
+    proof.add_argument("--record-proof", type=Path)
+    proof.add_argument("--reuse-proof", type=Path)
     parser.add_argument("--plugins-only", action="store_true", help="Run only the native Plugin/Hook install and replacement smoke")
     parser.add_argument("--http-test", type=Path, help="Linux httpapi test binary; also exercise the real authenticated HTTP -> IPC chain")
     parser.add_argument("--identity", action="store_true", help="Also run the isolated Paseo identity protocol fixture")
     args = parser.parse_args()
     if args.plugins_only and args.candidate:
         parser.error("--candidate requires the complete composition smoke")
+    images = (args.base, args.codex, args.omp)
+    if args.record_proof or args.reuse_proof:
+        if args.plugins_only or args.identity or args.http_test:
+            parser.error("Published proofs apply only to the standard complete smoke")
+        images = tuple(pull_published(image) for image in images)
     candidate = {"base": image_spec(args.base), "agents": {"codex": image_spec(args.codex), "omp": image_spec(args.omp)}, "ghVersion": "2.97.0", "mcpVersion": "1", "larkVersion": "1.0.99"}
-    verify(args.base, args.codex, args.omp, args.plugins_only, args.http_test, args.identity)
+    if not args.reuse_proof:
+        verify(*images, args.plugins_only, args.http_test, args.identity)
     candidate["pluginInstallVersion"] = "2"
     candidate["workerTerminalVersion"] = "1"
     candidate["workerSkillsVersion"] = "1"
+    if args.record_proof or args.reuse_proof:
+        # Compare every capability and repository; release tag names differ by design.
+        spec = dict(candidate, base=images[0], agents={"codex": images[1], "omp": images[2]})
+        record = {"commit": os.environ["COMMIT_SHA"], "platform": run(
+            "docker", "version", "--format", "{{.Server.Os}}/{{.Server.Arch}}",
+            capture_output=True, text=True).stdout.strip(), "composition": spec}
+        if args.record_proof:
+            args.record_proof.write_text(json.dumps(record), encoding="utf-8")
+        elif json.loads(args.reuse_proof.read_text(encoding="utf-8")) != record:
+            raise ValueError("Published release does not match the verified main composition")
     if args.candidate:
         temporary = args.candidate.with_suffix(args.candidate.suffix + ".tmp")
         temporary.write_text(json.dumps(candidate, indent=2) + "\n", encoding="utf-8")

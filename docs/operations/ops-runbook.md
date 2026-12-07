@@ -146,6 +146,8 @@ GitHub/Lark 配置与 MCP 来源删除先撤销可装配的 DB 来源，再清�
 
 管理员从成功的 tag 发布 CI 下载 `resident-candidate.json`，原样导入，不拼接不同发布或手填能力。登记时校验组合结构和同批 tag，不在线查询 GitHub；发布来源由导入者核对。
 
+main 在完整常驻冒烟通过后保存 commit、运行平台、三张镜像 digest 和能力版本。发布 CI 仍拉取实际 release tag；同一 commit 的成功 main push 记录与发布组合完全一致才复用结果。记录缺失或过期时重新执行完整冒烟，记录损坏或组合不匹配时停止交付。
+
 ```bash
 curl -fsS -X PUT -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" \
   --data-binary @"$MAINT_DIR/resident-candidate.json" "$BASE/v1/resident-candidate"
