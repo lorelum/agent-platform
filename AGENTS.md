@@ -21,9 +21,12 @@
 | --- | --- |
 | 控制台 HTTP API | 改 [CP OpenAPI](contracts/http/control-plane.yaml) 和处理器，在 `web/` 运行 `npm ci && npm run gen:api`，提交生成的 `src/api/types.ts` 并核对调用方。网关使用[独立契约](contracts/http/gateway.yaml)。 |
 | Go ↔ TS 运维 IPC | 对照 [WorkerOps schema](contracts/ipc/worker-ops.schema.json) 修改两端，在 `workers/ops-runtime/` 运行 `npm ci && npm test`。测试清单由包的 `test` 脚本维护。 |
+| Paseo Central ↔ Worker bridge | 核对 [bridge 协议与兼容样例](contracts/worker-bridge/v2/) 和[工作区读取协议](contracts/worker-bridge/workspace-read/v1/protocol.md)。协议变化须同时说明 Central 与 Worker 的版本配对、授权角色和目标 Pod 身份。 |
 | Agent Run 与 Paseo 续聊 | 分别对照 [CP ↔ Worker 协议](contracts/agent-run/v1/protocol.md) 和 [Central ↔ AP 会话契约](contracts/agent-run/v1/paseo.md)。覆盖 Pod 身份、回执丢失、重复请求和同一会话的历史恢复等受影响行为。 |
 | 常驻镜像或原生启动链 | 用实际三镜像执行 `python3 workers/resident/test/image-smoke.py BASE CODEX OMP --identity`，参数依次为基座、Codex 和 OMP 资产镜像。 |
 | Go 领域、Web 或 Pi wrapper | Go 先测改动包，全量入口为 `go build ./cmd/...`、`go vet ./...`、`go test -race ./...`。Web 在 `web/` 运行 `npm ci && npm test && npm run build`。Pi 在 `agents/pi/execution/` 运行 `npm ci --ignore-scripts && npm test`。 |
+
+已发布的 SQLite 迁移按原样保留，schema 变化追加[迁移文件](internal/adapters/sqlite/migrations/)。从受影响的旧 schema 准备有代表性的数据，用生产迁移路径打开副本，断言升级后仍能读到正确的资源、归属或历史。涉及卷和 Secret 时，分别说明恢复边界。[控制面存储升级与恢复](docs/operations/storage-upgrades.md)
 
 ## CI 与交付
 
