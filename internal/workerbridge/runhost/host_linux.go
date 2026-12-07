@@ -120,6 +120,9 @@ func (h *Host) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		rec, status = h.start(m)
+		if status == http.StatusTooManyRequests {
+			w.Header().Set(wire.UnclaimedHeader, "1")
+		}
 	default:
 		w.Header().Set("Allow", "HEAD, GET, POST")
 		w.WriteHeader(http.StatusMethodNotAllowed)
@@ -198,15 +201,26 @@ func (h *Host) start(m wire.Manifest) (record, int) {
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return record{}, http.StatusInternalServerError
 	}
-	if h.ctx.Err() != nil || len(h.active) >= capacity {
-		return record{}, http.StatusTooManyRequests
-	}
-	for _, run := range h.active {
-		if run.ConversationID == m.ConversationID {
-			return record{}, http.StatusTooManyRequests
+	busy := h.ctx.Err() != nil || len(h.active) >= capacity
+	if !busy {
+		for _, run := range h.active {
+			if run.ConversationID == m.ConversationID {
+				busy = true
+				break
+			}
 		}
 	}
 	dir := filepath.Join(h.root, m.RunID)
+	if busy {
+		// A recorded claim is not required for the directory to fence a Run.
+		// Only its confirmed absence permits a pre-claim rejection.
+		if _, err := os.Lstat(dir); err == nil {
+			return record{}, http.StatusConflict
+		} else if !errors.Is(err, os.ErrNotExist) {
+			return record{}, http.StatusInternalServerError
+		}
+		return record{}, http.StatusTooManyRequests
+	}
 	// A directory is a claim even if the supervisor stopped before recording it.
 	if err := os.Mkdir(dir, 0700); err != nil {
 		if errors.Is(err, os.ErrExist) {

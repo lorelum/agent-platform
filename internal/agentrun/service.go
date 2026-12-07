@@ -13,10 +13,14 @@ import (
 )
 
 var (
-	ErrUnavailable   = errors.New("Agent Run dispatch unavailable")
-	ErrPodReplaced   = errors.New("Agent Run Worker Pod was replaced")
-	ErrStartRejected = errors.New("Worker rejected Agent Run start")
+	ErrUnavailable    = errors.New("Agent Run dispatch unavailable")
+	ErrPodReplaced    = errors.New("Agent Run Worker Pod was replaced")
+	ErrStartRejected  = errors.New("Worker rejected Agent Run start")
+	ErrStartUnclaimed = errors.New("Worker rejected Agent Run before claim")
 )
+
+// FailureStartUnclaimed is persisted only for a definitive start refusal.
+const FailureStartUnclaimed = "worker_start_rejected_before_claim"
 
 type Target interface {
 	PodUID() string
@@ -151,6 +155,9 @@ func (s *Service) step(parent context.Context, job Job) error {
 			DefinitionID: version.DefinitionID, Revision: version.Revision, ContentID: version.ContentID,
 			Model: version.Model, SystemInstructions: version.SystemInstructions, Tools: version.Tools, Input: job.Input,
 			PreviousRunID: job.PreviousRunID})
+		if errors.Is(err, ErrStartUnclaimed) {
+			return s.store.RecordAgentRun(parent, job, Failed, "", FailureStartUnclaimed)
+		}
 		if errors.Is(err, ErrStartRejected) {
 			return s.store.RecordAgentRun(parent, job, Failed, "", "worker_rejected_start")
 		}
@@ -205,6 +212,9 @@ func (s *Service) step(parent context.Context, job Job) error {
 	case wire.Succeeded:
 		return s.store.RecordRunObservation(parent, job, Succeeded, obs.Report, "", obs.Events)
 	case wire.Failed, wire.Unknown, wire.Cancelled:
+		if obs.Failure == FailureStartUnclaimed {
+			obs.Failure = "runner_failed"
+		}
 		return s.store.RecordRunObservation(parent, job, obs.Status, "", obs.Failure, obs.Events)
 	default:
 		if time.Since(job.DispatchAt) > wire.RunTimeout+time.Minute {

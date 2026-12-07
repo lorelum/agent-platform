@@ -50,20 +50,20 @@ func (s *Store) acceptConversationRun(ctx context.Context, scope agentrun.Scope,
 			VALUES (?,?,?,?,?,?,?,?,?)`, r.RunID, r.ConversationID, scope.Owner, input.MessageID, scope.WorkerID, input.DefinitionID, input.Input, source, scope.PodUID)
 		}
 	} else {
-		// A pre-bind failure cannot have touched SDK history. Keep any other
-		// attempt in the chain and let the Worker prove its durable history.
+		// Only a pre-bind failure or a proven pre-claim rejection leaves
+		// SDK history untouched. Keep any other attempt in the chain.
 		var created string
 		err = tx.QueryRowContext(ctx, `INSERT INTO agent_runs (id,conversation_id,owner_user_id,request_key,worker_id,definition_id,input,source,previous_run_id,pod_uid)
 		SELECT ?,c.id,c.owner_user_id,?,c.worker_id,c.definition_id,?,'continuation',r.id,?
 		FROM agent_conversations c JOIN agent_runs r ON r.rowid=(
 		  SELECT rowid FROM agent_runs WHERE conversation_id=c.id
-		  AND NOT (status='failed' AND revision IS NULL AND dispatch_at IS NULL)
+		  AND NOT (status='failed' AND ((revision IS NULL AND dispatch_at IS NULL) OR failure=?))
 		  ORDER BY rowid DESC LIMIT 1
 		)
 		WHERE c.id=? AND c.owner_user_id=? AND c.worker_id=? AND ?
 		AND r.status IN ('succeeded','cancelled','failed') AND r.revision IS NOT NULL
 		AND NOT EXISTS (SELECT 1 FROM agent_runs WHERE conversation_id=c.id AND source='continuation' AND request_key=?)
-		RETURNING id`, r.RunID, input.MessageID, input.Input, scope.PodUID, cid, scope.Owner, scope.WorkerID, enabled, input.MessageID).Scan(&created)
+		RETURNING id`, r.RunID, input.MessageID, input.Input, scope.PodUID, agentrun.FailureStartUnclaimed, cid, scope.Owner, scope.WorkerID, enabled, input.MessageID).Scan(&created)
 		if errors.Is(err, sql.ErrNoRows) {
 			replay, err := replayConversationRun(ctx, tx, scope, cid, input, "continuation")
 			if !errors.Is(err, apperr.ErrNotFound) {

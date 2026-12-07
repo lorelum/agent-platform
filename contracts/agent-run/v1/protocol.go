@@ -8,16 +8,17 @@ import (
 )
 
 const (
-	Path           = "/v1/agent-runs/"
-	PodHeader      = "X-AP-Pod-UID"
-	IdentityPrefix = "spiffe://agent-platform/worker-bridge/"
-	RunIdentity    = IdentityPrefix + "run-control-plane"
-	MaxManifest    = 640 << 10 // includes JSON escaping of input and instructions
-	MaxReport      = 128 << 10
-	RunTimeout     = 10 * time.Minute
-	MaxEventBytes  = 800 << 10 // fits a fully escaped report plus metadata
-	EventPageBytes = 1 << 20
-	EventPageCount = 64
+	Path            = "/v1/agent-runs/"
+	PodHeader       = "X-AP-Pod-UID"
+	UnclaimedHeader = "X-AP-Run-Unclaimed"
+	IdentityPrefix  = "spiffe://agent-platform/worker-bridge/"
+	RunIdentity     = IdentityPrefix + "run-control-plane"
+	MaxManifest     = 640 << 10 // includes JSON escaping of input and instructions
+	MaxReport       = 128 << 10
+	RunTimeout      = 10 * time.Minute
+	MaxEventBytes   = 800 << 10 // fits a fully escaped report plus metadata
+	EventPageBytes  = 1 << 20
+	EventPageCount  = 64
 )
 
 var identifier = regexp.MustCompile(`^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$`)

@@ -153,6 +153,27 @@ func TestAgentConversationPlacementReplayAndFixedSnapshot(t *testing.T) {
 	if err != nil || len(latest.Runs) != 1 || latest.Runs[0].RunID != second.RunID {
 		t.Fatalf("latest attempt = %+v, %v", latest.Runs, err)
 	}
+	capacityInput := agentrun.ConversationInput{MessageID: "at-capacity", Input: "try while the Worker is full"}
+	capacityAttempt, err := svc.StartConversation(ctx, a, first.ConversationID, capacityInput)
+	if err != nil {
+		t.Fatal(err)
+	}
+	jobs, err = store.PendingAgentRuns(ctx)
+	if err != nil || len(jobs) != 1 || jobs[0].RunID != capacityAttempt.RunID {
+		t.Fatalf("pending capacity attempt = %+v, %v", jobs, err)
+	}
+	version, bound, err := store.BindAgentRun(ctx, jobs[0], a.PodUID)
+	if err != nil || !bound {
+		t.Fatalf("capacity attempt binding = %v, %v", bound, err)
+	}
+	rejected := jobs[0]
+	rejected.Status, rejected.Revision = agentrun.Dispatching, version.Revision
+	if err := store.RecordAgentRun(ctx, rejected, agentrun.Failed, "", agentrun.FailureStartUnclaimed); err != nil {
+		t.Fatal(err)
+	}
+	if replay, err := svc.StartConversation(ctx, a, first.ConversationID, capacityInput); err != nil || replay != capacityAttempt {
+		t.Fatalf("capacity attempt replay = %+v, %v", replay, err)
+	}
 	dispatch := &lostRunStart{started: make(chan wire.Manifest, 1), mayComplete: make(chan struct{})}
 	svc = agentrun.New(store, dispatch, slog.New(slog.DiscardHandler))
 	third, err := svc.StartConversation(ctx, a, first.ConversationID, agentrun.ConversationInput{MessageID: "third", Input: "resume the original history"})
@@ -180,7 +201,7 @@ func TestAgentConversationPlacementReplayAndFixedSnapshot(t *testing.T) {
 	if err != nil || len(jobs) != 1 || jobs[0].RunID != third.RunID {
 		t.Fatalf("pending after R3 dispatch = %+v, %v", jobs, err)
 	}
-	if err := store.RecordAgentRun(ctx, jobs[0], agentrun.Failed, "", "possible_history_write"); err != nil {
+	if err := store.RecordAgentRun(ctx, jobs[0], agentrun.Failed, "", "worker_rejected_start"); err != nil {
 		t.Fatal(err)
 	}
 	fourth, err := svc.StartConversation(ctx, a, first.ConversationID, agentrun.ConversationInput{MessageID: "fourth", Input: "try the current history"})

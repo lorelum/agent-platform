@@ -139,6 +139,9 @@ func (t *target) request(ctx context.Context, method, id string, body io.Reader)
 	if method == http.MethodHead && resp.StatusCode == http.StatusNoContent {
 		return obs, nil
 	}
+	if method == http.MethodPost && resp.StatusCode == http.StatusTooManyRequests && resp.Header.Get(wire.UnclaimedHeader) == "1" {
+		return obs, agentrun.ErrStartUnclaimed
+	}
 	if method == http.MethodPost && (resp.StatusCode == http.StatusUnprocessableEntity || resp.StatusCode == http.StatusTooManyRequests) {
 		return obs, agentrun.ErrStartRejected
 	}
