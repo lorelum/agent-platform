@@ -470,6 +470,8 @@ python workers/resident/test/image-smoke.py <base-image> <codex-assets-image> <o
 
 脚本创建并清理独立角色卷，以锁版原生程序、Paseo 和离线协议模型夹具验证原生来源登记与安装、已有安装拒绝覆盖、真实新会话 Hook/Skill/MCP 采用、插件停用后不采用及重新启用、OMP 禁用状态更新、Codex 所选市场两个插件更新且保留启用选择/另一市场不变/新内容不自动信任、保存失败、断连互斥、审阅/撤销/过期 hash、独立新容器恢复及卸载后 Hook/Skill/MCP 不再采用。模型夹具遵循原生发现：Codex 按 Skill roots 表展开短路径，OMP 通过 `read` 读取已公布的 `skill://plugin-skill`；不从安装清单强制读取缓存文件。采用证据断言真实工具返回内容，共享与插件 MCP 工具分别命名，避免将共享工具调用误判为插件采用。`--http-test` 额外验证实际鉴权 HTTP→已保存条目安装→TCP IPC→原生落盘、删除最后一个库条目后安装保留，以及 Hook 审阅/信任；公共 GitHub 元数据读取另验。上述新增路径未执行前不得宣称原生采用已通过；它不证明真实 LLM 推理、Kubernetes PVC 替换或私有仓库认证。
 
+`ap-omp` 冒烟通过 Bun 读取原生 OMP 模型目录并发起离线模型调用。目录冷启动超过 25 秒会报 `OMP model catalog lookup timed out`，该阶段失败会停止组合冒烟。
+
 Codex 普通配置持久化保留可供原生命令增量编辑的 TOML 表；新增市场或插件不得覆盖已有项，更新不得重置停用选择。
 
 ### 实例内公共资源库（#402）
