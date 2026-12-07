@@ -1,12 +1,11 @@
 """Fixed Codex+OMP composition smoke. Offline provider requests, no registry writes or real credentials."""
 import argparse
-from concurrent.futures import ThreadPoolExecutor, wait
+from concurrent.futures import ThreadPoolExecutor
 import json
 import os
 from pathlib import Path
 import re
 import subprocess
-from tempfile import TemporaryDirectory
 from time import monotonic
 import uuid
 
@@ -29,7 +28,7 @@ def pull_published(reference):
     return image_spec(reference)["repository"] + "@" + digest[1]
 
 
-def plugin_phases(base, program_mount, name, volumes, containers, http_test, ready_dir=None):
+def plugin_phases(base, program_mount, name, volumes, containers, http_test):
     mounts = ["--mount", program_mount + ",readonly", "--tmpfs", "/run/platform-mcp",
               "--mount", "type=bind,src=" + str(Path(__file__).resolve().parent / "plugins-native-smoke.mjs")
               + ",dst=/tmp/plugins-native-smoke.mjs,readonly"]
@@ -46,10 +45,8 @@ def plugin_phases(base, program_mount, name, volumes, containers, http_test, rea
     for phase in ([], ["--restore"]):
         container = name + ("-plugins-restore" if phase else "-plugins")
         containers.append(container)
-        signal = ("--mount", f"type=bind,src={ready_dir},dst=/tmp/smoke-ready",
-                  "--env", "AP_SMOKE_READY=/tmp/smoke-ready/catalog") if ready_dir and not phase else ()
         yield ("docker", "run", "--name", container, "--rm", "--init", "--network", "none",
-               *mounts, *signal, "--entrypoint", "node", base, "/tmp/plugins-native-smoke.mjs", *phase)
+               *mounts, "--entrypoint", "node", base, "/tmp/plugins-native-smoke.mjs", *phase)
 
 
 def smoke(base, fixture, codex, omp, plugins_only, http_test, identity):
@@ -175,28 +172,19 @@ def smoke(base, fixture, codex, omp, plugins_only, http_test, identity):
             worker()
             restore_worker()
 
-        # Protect both catalog cold starts. Between them, overlap the first
-        # plugin container's remaining assertions with the independent checks.
-        # Each native fixture starts additional processes on the four-core runner.
-        with TemporaryDirectory() as ready_dir, ThreadPoolExecutor(max_workers=2) as executor:
-            install, restore = plugin_phases(fixture, program_mount, name, volumes, containers, http_test, ready_dir)
-            installed = executor.submit(timed, "plugin install", lambda: run(*install))
-            marker = Path(ready_dir, "catalog")
-            while not marker.exists():
-                if wait([installed], timeout=0.25).done:
-                    installed.result()
-                    if not marker.exists():
-                        raise RuntimeError("Plugin fixture finished without verifying the model catalog")
-            print("Plugin catalog verified; starting independent resident checks", flush=True)
-            checks = [installed, executor.submit(timed, "offline provider protocol/recovery", protocol),
-                      executor.submit(run, "bash", "workers/resident/test/bridge-image-smoke.sh", base, codex, omp, cwd=root)]
-            if identity:
-                checks.append(executor.submit(verify_identity))
-            checks.extend(executor.submit(timed, label, op) for label, op in
-                          (("connectors", connectors), ("published layout", published_layout)))
-            for check in checks:
-                check.result()
-            timed("plugin restore", lambda: run(*restore))
+        # The plugin and protocol fixtures each start several native processes.
+        # Give each cold start the runner's CPU budget before launching the next.
+        install, restore = plugin_phases(fixture, program_mount, name, volumes, containers, http_test)
+        timed("plugin install", lambda: run(*install))
+        timed("plugin restore", lambda: run(*restore))
+        timed("offline provider protocol/recovery", protocol)
+        timed("worker bridge", lambda: run("bash", "workers/resident/test/bridge-image-smoke.sh", base, codex, omp, cwd=root))
+        if identity:
+            verify_identity()
+        with ThreadPoolExecutor(max_workers=2) as executor:
+            connector_check = executor.submit(timed, "connectors", connectors)
+            timed("published layout", published_layout)
+            connector_check.result()
         print("Published resident layout + offline native Codex/OMP requests, reload and recovery passed", flush=True)
     finally:
         for container in containers:

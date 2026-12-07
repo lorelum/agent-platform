@@ -405,7 +405,7 @@ jobs:
 
       - name: Smoke resident delivery
         if: needs.verify.outputs.resident-smoke == 'true'
-        timeout-minutes: 15
+        timeout-minutes: 30
         env:
           BASE_IMAGE: ${{ steps.resident.outputs.base }}
           CODEX_IMAGE: ${{ steps.resident.outputs.codex }}
