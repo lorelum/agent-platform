@@ -14,6 +14,7 @@ import (
 	"github.com/lorelum/agent-platform/internal/adapters/httpapi"
 	"github.com/lorelum/agent-platform/internal/adapters/kubernetes"
 	"github.com/lorelum/agent-platform/internal/adapters/sqlite"
+	"github.com/lorelum/agent-platform/internal/agentrun"
 	"github.com/lorelum/agent-platform/internal/controlplane"
 	"github.com/lorelum/agent-platform/internal/environment"
 	"github.com/lorelum/agent-platform/internal/settings"
@@ -67,7 +68,7 @@ func paseoAdmissionTLS(root string) (*tls.Config, error) {
 	}, nil
 }
 
-func startPaseoAdmission(cfg *config.Config, store *sqlite.Store, k8sClient *k8s.Client, lifecycle *environment.Service, logger *slog.Logger) (*http.Server, error) {
+func startPaseoAdmission(cfg *config.Config, store *sqlite.Store, k8sClient *k8s.Client, lifecycle *environment.Service, runs *agentrun.Service, logger *slog.Logger) (*http.Server, error) {
 	tlsConfig, err := paseoAdmissionTLS(paseoAdmissionDir)
 	if err != nil {
 		return nil, err
@@ -78,6 +79,7 @@ func startPaseoAdmission(cfg *config.Config, store *sqlite.Store, k8sClient *k8s
 	if err != nil {
 		return nil, err
 	}
+	admission.SetAgentConversations(runs)
 	ln, err := net.Listen("tcp", paseoAdmissionAddr)
 	if err != nil {
 		return nil, fmt.Errorf("bind private Paseo admission listener: %w", err)

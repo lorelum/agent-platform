@@ -1,0 +1,344 @@
+package sqlite
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"fmt"
+
+	"github.com/google/uuid"
+	wire "github.com/lorelum/agent-platform/contracts/agent-run/v1"
+	"github.com/lorelum/agent-platform/internal/agentrun"
+	"github.com/lorelum/agent-platform/internal/apperr"
+)
+
+func (s *Store) AcceptConversationRun(ctx context.Context, scope agentrun.Scope, cid string, input agentrun.ConversationInput, enabled bool) (agentrun.Receipt, bool, error) {
+	if cid == "" && !enabled {
+		r, err := replayConversationRun(ctx, s.db, scope, cid, input, "manual")
+		if errors.Is(err, apperr.ErrNotFound) {
+			err = agentrun.ErrUnavailable
+		}
+		return r, false, err
+	}
+	return s.acceptConversationRun(ctx, scope, cid, input, "manual", enabled)
+}
+
+func (s *Store) acceptConversationRun(ctx context.Context, scope agentrun.Scope, cid string, input agentrun.ConversationInput, source string, enabled bool) (agentrun.Receipt, bool, error) {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return agentrun.Receipt{}, false, fmt.Errorf("begin conversation acceptance: %w", err)
+	}
+	defer tx.Rollback()
+	r := agentrun.Receipt{ConversationID: cid, RunID: uuid.NewString()}
+	if cid == "" {
+		r.ConversationID = uuid.NewString()
+		var created string
+		err = tx.QueryRowContext(ctx, `INSERT INTO agent_conversations (id,owner_user_id,worker_id,definition_id,workspace_id,discovery_revision)
+		SELECT ?,?,?,?,?,(SELECT COALESCE(MAX(discovery_revision),0)+1 FROM agent_conversations)
+		WHERE EXISTS (SELECT 1 FROM containers WHERE id=? AND owner_user_id=?)
+		AND EXISTS (SELECT 1 FROM agent_run_definitions WHERE owner_user_id=? AND definition_id=?)
+		AND NOT EXISTS (SELECT 1 FROM agent_runs WHERE source=? AND owner_user_id=? AND request_key=? AND (?='api' OR worker_id=?))
+		RETURNING id`, r.ConversationID, scope.Owner, scope.WorkerID, input.DefinitionID, input.WorkspaceID,
+			scope.WorkerID, scope.Owner, scope.Owner, input.DefinitionID, source, scope.Owner, input.MessageID, source, scope.WorkerID).Scan(&created)
+		if errors.Is(err, sql.ErrNoRows) {
+			replay, err := replayConversationRun(ctx, tx, scope, cid, input, source)
+			return replay, false, err
+		}
+		if err == nil {
+			_, err = tx.ExecContext(ctx, `INSERT INTO agent_runs (id,conversation_id,owner_user_id,request_key,worker_id,definition_id,input,source,pod_uid)
+			VALUES (?,?,?,?,?,?,?,?,?)`, r.RunID, r.ConversationID, scope.Owner, input.MessageID, scope.WorkerID, input.DefinitionID, input.Input, source, scope.PodUID)
+		}
+	} else {
+		// A single write selects the preceding Run and enforces one active writer.
+		// The Worker separately proves that the preceding durable SDK history exists.
+		var created string
+		err = tx.QueryRowContext(ctx, `INSERT INTO agent_runs (id,conversation_id,owner_user_id,request_key,worker_id,definition_id,input,source,previous_run_id,pod_uid)
+		SELECT ?,c.id,c.owner_user_id,?,c.worker_id,c.definition_id,?,'continuation',r.id,?
+		FROM agent_conversations c JOIN agent_runs r ON r.rowid=(SELECT MAX(rowid) FROM agent_runs WHERE conversation_id=c.id)
+		WHERE c.id=? AND c.owner_user_id=? AND c.worker_id=? AND ?
+		AND r.status IN ('succeeded','cancelled','failed') AND r.revision IS NOT NULL
+		AND NOT EXISTS (SELECT 1 FROM agent_runs WHERE conversation_id=c.id AND source='continuation' AND request_key=?)
+		RETURNING id`, r.RunID, input.MessageID, input.Input, scope.PodUID, cid, scope.Owner, scope.WorkerID, enabled, input.MessageID).Scan(&created)
+		if errors.Is(err, sql.ErrNoRows) {
+			replay, err := replayConversationRun(ctx, tx, scope, cid, input, "continuation")
+			if !errors.Is(err, apperr.ErrNotFound) {
+				return replay, false, err
+			}
+			if _, err := conversation(ctx, tx, scope, cid); err != nil {
+				return agentrun.Receipt{}, false, err
+			}
+			if !enabled {
+				return agentrun.Receipt{}, false, agentrun.ErrUnavailable
+			}
+			return agentrun.Receipt{}, false, fmt.Errorf("no resumable terminal Run: %w", apperr.ErrConflict)
+		}
+	}
+	if err != nil {
+		return agentrun.Receipt{}, false, fmt.Errorf("accept conversation Run: %w", err)
+	}
+	itemID := r.RunID
+	if source != "api" {
+		itemID = input.MessageID
+	}
+	if err := appendConversationEvents(ctx, tx, r.ConversationID,
+		wire.Event{RunID: r.RunID, Type: "user", ID: itemID, Text: &input.Input},
+		runEvent(r.RunID, agentrun.Accepted, 0)); err != nil {
+		return agentrun.Receipt{}, false, err
+	}
+	if err := tx.Commit(); err != nil {
+		return agentrun.Receipt{}, false, fmt.Errorf("commit conversation Run: %w", err)
+	}
+	return r, true, nil
+}
+
+type conversationReader interface {
+	QueryRowContext(context.Context, string, ...any) *sql.Row
+}
+
+func replayConversationRun(ctx context.Context, db conversationReader, scope agentrun.Scope, cid string, input agentrun.ConversationInput, source string) (agentrun.Receipt, error) {
+	var r agentrun.Receipt
+	var worker, definition, workspace, text string
+	err := db.QueryRowContext(ctx, `SELECT r.conversation_id,r.id,r.worker_id,r.definition_id,c.workspace_id,r.input
+	FROM agent_runs r JOIN agent_conversations c ON c.id=r.conversation_id
+	WHERE r.source=? AND r.owner_user_id=? AND r.request_key=? AND (?='api' OR r.worker_id=?)
+	AND (?='' OR r.conversation_id=?)`, source, scope.Owner, input.MessageID, source, scope.WorkerID, cid, cid).
+		Scan(&r.ConversationID, &r.RunID, &worker, &definition, &workspace, &text)
+	if errors.Is(err, sql.ErrNoRows) {
+		return agentrun.Receipt{}, apperr.ErrNotFound
+	}
+	if err != nil {
+		return agentrun.Receipt{}, fmt.Errorf("find accepted conversation Run: %w", err)
+	}
+	if worker != scope.WorkerID || text != input.Input || (cid == "" && (definition != input.DefinitionID || workspace != input.WorkspaceID)) {
+		return agentrun.Receipt{}, fmt.Errorf("message identity already used with different input: %w", apperr.ErrConflict)
+	}
+	return r, nil
+}
+
+func runEvent(id, status string, revision int64) wire.Event {
+	return wire.Event{RunID: id, Type: "run", ID: id, Status: status, Revision: revision}
+}
+
+func appendConversationEvents(ctx context.Context, tx *sql.Tx, cid string, events ...wire.Event) error {
+	if len(events) == 0 {
+		return nil
+	}
+	seq, err := eventHighWater(ctx, tx, cid)
+	if err != nil {
+		return err
+	}
+	for _, e := range events {
+		seq++
+		e.Seq = seq
+		data, err := json.Marshal(e)
+		if err != nil {
+			return fmt.Errorf("encode conversation event: %w", err)
+		}
+		if len(data) > wire.MaxEventBytes {
+			return fmt.Errorf("conversation event exceeds encoded byte limit: %w", apperr.ErrInvalid)
+		}
+		if _, err = tx.ExecContext(ctx, `INSERT INTO agent_conversation_events (conversation_id,seq,event) VALUES (?,?,?)`, cid, seq, string(data)); err != nil {
+			return fmt.Errorf("append conversation event: %w", err)
+		}
+	}
+	return nil
+}
+
+func eventHighWater(ctx context.Context, tx *sql.Tx, cid string) (int64, error) {
+	var n int64
+	if err := tx.QueryRowContext(ctx, `SELECT COALESCE(MAX(seq),0) FROM agent_conversation_events WHERE conversation_id=?`, cid).Scan(&n); err != nil {
+		return 0, fmt.Errorf("load conversation event high-water: %w", err)
+	}
+	return n, nil
+}
+
+func conversation(ctx context.Context, db conversationReader, scope agentrun.Scope, cid string) (agentrun.Conversation, error) {
+	var c agentrun.Conversation
+	err := db.QueryRowContext(ctx, `SELECT id,definition_id,workspace_id FROM agent_conversations
+	WHERE id=? AND owner_user_id=? AND worker_id=?`, cid, scope.Owner, scope.WorkerID).
+		Scan(&c.ConversationID, &c.DefinitionID, &c.WorkspaceID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return c, apperr.ErrNotFound
+	}
+	if err != nil {
+		return c, fmt.Errorf("read scoped Agent Run conversation: %w", err)
+	}
+	return c, nil
+}
+
+func (s *Store) RunDefinitions(ctx context.Context, scope agentrun.Scope) ([]agentrun.DefinitionSummary, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT definition_id,model FROM agent_run_definitions d
+	WHERE owner_user_id=? AND revision=(SELECT MAX(revision) FROM agent_run_definitions
+	WHERE owner_user_id=d.owner_user_id AND definition_id=d.definition_id) ORDER BY definition_id`, scope.Owner)
+	if err != nil {
+		return nil, fmt.Errorf("list Run definitions: %w", err)
+	}
+	defer rows.Close()
+	out := []agentrun.DefinitionSummary{}
+	for rows.Next() {
+		var d agentrun.DefinitionSummary
+		if err := rows.Scan(&d.DefinitionID, &d.Model); err != nil {
+			return nil, fmt.Errorf("read Run definition: %w", err)
+		}
+		out = append(out, d)
+	}
+	return out, rows.Err()
+}
+
+func (s *Store) RunConversations(ctx context.Context, scope agentrun.Scope) ([]agentrun.Conversation, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT id,definition_id,workspace_id FROM agent_conversations WHERE owner_user_id=? AND worker_id=? ORDER BY discovery_revision`, scope.Owner, scope.WorkerID)
+	if err != nil {
+		return nil, fmt.Errorf("list Agent Run conversations: %w", err)
+	}
+	defer rows.Close()
+	out := []agentrun.Conversation{}
+	for rows.Next() {
+		var c agentrun.Conversation
+		if err := rows.Scan(&c.ConversationID, &c.DefinitionID, &c.WorkspaceID); err != nil {
+			return nil, fmt.Errorf("read Agent Run conversation: %w", err)
+		}
+		out = append(out, c)
+	}
+	return out, rows.Err()
+}
+
+func (s *Store) ConversationRevisions(ctx context.Context) (map[string]int64, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT c.worker_id,MAX(c.discovery_revision) FROM agent_conversations c
+	JOIN containers w ON w.id=c.worker_id AND w.owner_user_id=c.owner_user_id GROUP BY c.worker_id`)
+	if err != nil {
+		return nil, fmt.Errorf("read conversation discovery revisions: %w", err)
+	}
+	defer rows.Close()
+	out := make(map[string]int64)
+	for rows.Next() {
+		var id string
+		var revision int64
+		if err := rows.Scan(&id, &revision); err != nil {
+			return nil, fmt.Errorf("read Worker discovery revision: %w", err)
+		}
+		out[id] = revision
+	}
+	return out, rows.Err()
+}
+
+func (s *Store) ConversationSnapshot(ctx context.Context, scope agentrun.Scope, cid string) (agentrun.Snapshot, error) {
+	var snap agentrun.Snapshot
+	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		return snap, fmt.Errorf("begin conversation snapshot: %w", err)
+	}
+	defer tx.Rollback()
+	c, err := conversation(ctx, tx, scope, cid)
+	if err != nil {
+		return snap, err
+	}
+	snap.ConversationID, snap.DefinitionID = c.ConversationID, c.DefinitionID
+	var r agentrun.RunSummary
+	err = tx.QueryRowContext(ctx, `SELECT id,status,COALESCE(revision,0) FROM agent_runs WHERE conversation_id=? ORDER BY rowid DESC LIMIT 1`, cid).
+		Scan(&r.RunID, &r.Status, &r.Revision)
+	if err != nil {
+		return snap, fmt.Errorf("read latest conversation Run: %w", err)
+	}
+	snap.Runs = []agentrun.RunSummary{r}
+	if agentrun.Active(r.Status) {
+		snap.ActiveRunID = r.RunID
+	}
+	snap.SnapshotCursor, err = eventHighWater(ctx, tx, cid)
+	if err != nil {
+		return snap, err
+	}
+	snap.EventPage, err = conversationPage(ctx, tx, cid, 0, snap.SnapshotCursor)
+	return snap, err
+}
+
+func (s *Store) ConversationEvents(ctx context.Context, scope agentrun.Scope, cid string, after int64, through *int64) (agentrun.EventPage, error) {
+	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		return agentrun.EventPage{}, fmt.Errorf("begin conversation replay: %w", err)
+	}
+	defer tx.Rollback()
+	if _, err := conversation(ctx, tx, scope, cid); err != nil {
+		return agentrun.EventPage{}, err
+	}
+	high, err := eventHighWater(ctx, tx, cid)
+	if err != nil {
+		return agentrun.EventPage{}, err
+	}
+	end := high
+	if through != nil {
+		end = *through
+	}
+	if after < 0 || end < after || end > high {
+		return agentrun.EventPage{}, apperr.ErrConflict
+	}
+	return conversationPage(ctx, tx, cid, after, end)
+}
+
+func conversationPage(ctx context.Context, tx *sql.Tx, cid string, after, through int64) (agentrun.EventPage, error) {
+	p := agentrun.EventPage{Cursor: after, Events: []json.RawMessage{}}
+	rows, err := tx.QueryContext(ctx, `SELECT seq,event FROM agent_conversation_events
+	WHERE conversation_id=? AND seq>? AND seq<=? ORDER BY seq LIMIT ?`, cid, after, through, wire.EventPageCount)
+	if err != nil {
+		return p, fmt.Errorf("query conversation page: %w", err)
+	}
+	defer rows.Close()
+	var size int
+	for rows.Next() {
+		var seq int64
+		var content []byte
+		if err := rows.Scan(&seq, &content); err != nil {
+			return p, fmt.Errorf("read conversation page: %w", err)
+		}
+		if seq != p.Cursor+1 {
+			return p, apperr.ErrConflict
+		}
+		if len(p.Events) > 0 && size+len(content)+1 > wire.EventPageBytes {
+			return p, nil
+		}
+		size += len(content) + 1
+		p.Cursor = seq
+		p.Events = append(p.Events, content)
+	}
+	if err := rows.Err(); err != nil {
+		return p, err
+	}
+	if len(p.Events) < wire.EventPageCount && p.Cursor < through {
+		return p, apperr.ErrConflict
+	}
+	return p, nil
+}
+
+func (s *Store) ConversationControl(ctx context.Context, scope agentrun.Scope, rid string, c wire.Control) (agentrun.Job, bool, error) {
+	var j agentrun.Job
+	var fingerprint string
+	err := s.db.QueryRowContext(ctx, agentRunSelect+`,r.pod_uid,COALESCE(k.fingerprint,'')`+agentRunFrom+`
+	LEFT JOIN agent_run_controls k ON k.run_id=r.id AND k.message_id=?
+	WHERE r.id=? AND r.conversation_id=? AND r.owner_user_id=? AND r.worker_id=?`, c.MessageID, rid, c.ConversationID, scope.Owner, scope.WorkerID).
+		Scan(&j.RunID, &j.ConversationID, &j.DefinitionID, &j.WorkerID, &j.Status, &j.Revision, &j.ContentID, &j.PodUID, &fingerprint)
+	if errors.Is(err, sql.ErrNoRows) {
+		return j, false, apperr.ErrNotFound
+	}
+	if err != nil {
+		return j, false, fmt.Errorf("look up scoped Run control: %w", err)
+	}
+	j.Owner = scope.Owner
+	if fingerprint != "" && fingerprint != agentrun.ControlFingerprint(c) {
+		return j, false, apperr.ErrConflict
+	}
+	// Terminal Runs may still have a durable Worker receipt for a lost response.
+	return j, fingerprint != "", nil
+}
+
+func (s *Store) RecordConversationControl(ctx context.Context, j agentrun.Job, c wire.Control) error {
+	res, err := s.db.ExecContext(ctx, `INSERT INTO agent_run_controls (run_id,message_id,fingerprint) VALUES (?,?,?)
+	ON CONFLICT (run_id,message_id) DO UPDATE SET fingerprint=excluded.fingerprint
+	WHERE agent_run_controls.fingerprint=excluded.fingerprint`, j.RunID, c.MessageID, agentrun.ControlFingerprint(c))
+	if err != nil {
+		return fmt.Errorf("save Run control receipt: %w", err)
+	}
+	if n, err := res.RowsAffected(); err != nil || n != 1 {
+		return apperr.ErrConflict
+	}
+	return nil
+}

@@ -5,6 +5,7 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"encoding/json"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -13,6 +14,7 @@ import (
 	"time"
 
 	k8s "github.com/lorelum/agent-platform/internal/adapters/kubernetes"
+	"github.com/lorelum/agent-platform/internal/agentrun"
 	"github.com/lorelum/agent-platform/internal/controlplane"
 	"github.com/lorelum/agent-platform/internal/environment"
 )
@@ -43,7 +45,8 @@ func TestPaseoWorkerStateStreamPublishesRelease(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	server, store := newCreatorTestServer(t, &httpFakeOperator{}, &httpFakeRegistrar{})
-	worker := &environment.Container{ID: "ctr-0123456789ab", Name: "stream-worker", Framework: "codex", Status: "running"}
+	owner := createSessionFixtureUser(t, server, ctx, "conversation-stream-owner")
+	worker := &environment.Container{ID: "ctr-0123456789ab", Name: "stream-worker", Framework: "codex", Status: "running", OwnerUserID: owner.ID}
 	if err := createHTTPFixtureContainer(store, ctx, worker); err != nil {
 		t.Fatal(err)
 	}
@@ -51,6 +54,8 @@ func TestPaseoWorkerStateStreamPublishesRelease(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	runs := agentrun.New(store, unavailableRunTarget{}, slog.New(slog.DiscardHandler))
+	admission.SetAgentConversations(runs)
 	uri, err := url.Parse(paseoCentralIdentity)
 	if err != nil {
 		t.Fatal(err)
@@ -81,12 +86,28 @@ func TestPaseoWorkerStateStreamPublishesRelease(t *testing.T) {
 		return snapshot
 	}
 	running := assertState("unknown")
+	if _, err := runs.Publish(ctx, owner.ID, "summary", agentrun.Definition{
+		Model: "offline/smoke", SystemInstructions: "Summarize", Tools: []string{},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := runs.Submit(ctx, owner.ID, agentrun.Submission{
+		WorkerID: worker.ID, DefinitionID: "summary", Input: "work record", RequestKey: "background",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	discovery := assertState("unknown")
+	initial, changed := running.Workers[worker.ID], discovery.Workers[worker.ID]
+	if discovery.Version.Sequence <= running.Version.Sequence || changed.AgentConversationsRevision == 0 ||
+		initial.AgentConversationsRevision != 0 || changed.Revision != initial.Revision || changed.PodUID != initial.PodUID {
+		t.Fatalf("conversation discovery retired the Worker or omitted its new revision: %+v -> %+v", running, discovery)
+	}
 	if err := server.lifecycle.Release(ctx, worker.ID); err != nil {
 		t.Fatal(err)
 	}
 	released := assertState("released")
 	if running.Version.Epoch == 0 || released.Version.Epoch != running.Version.Epoch ||
-		released.Version.Sequence <= running.Version.Sequence ||
+		released.Version.Sequence <= discovery.Version.Sequence ||
 		released.Workers[worker.ID].Revision <= running.Workers[worker.ID].Revision {
 		t.Fatalf("release did not advance the observation: running=%v released=%v", running, released)
 	}
@@ -94,9 +115,86 @@ func TestPaseoWorkerStateStreamPublishesRelease(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	restarted.SetAgentConversations(runs)
 	afterRestart, err := restarted.WorkerStates(ctx)
 	if err != nil || afterRestart.Version.Epoch <= released.Version.Epoch ||
 		afterRestart.Workers[worker.ID] != released.Workers[worker.ID] {
 		t.Fatalf("restart observations = %v, err=%v, before restart=%v", afterRestart, err, released)
 	}
+}
+
+func TestPaseoAgentConversationRoutesScopeToCurrentWorker(t *testing.T) {
+	ctx := context.Background()
+	server, store := newCreatorTestServer(t, &httpFakeOperator{}, &httpFakeRegistrar{})
+	owner := createSessionFixtureUser(t, server, ctx, "conversation-route-owner")
+	const a = "ctr-000000000001"
+	const b = "ctr-000000000002"
+	const refs = `{"complete":true,"service":"worker","combination":{"agents":{"omp":{"repository":"fixture"}}}}`
+	for _, id := range []string{a, b} {
+		if err := store.RegisterEnvironment(ctx, &environment.Container{
+			ID: id, Name: id, Framework: "omp", Status: "running", OwnerUserID: owner.ID, K8sRefsJSON: refs,
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	admission, err := controlplane.NewPaseoAdmission(ctx, server.lifecycle, store, &k8s.Client{}, "example.test", "agents")
+	if err != nil {
+		t.Fatal(err)
+	}
+	runs := agentrun.New(store, fixtureConversationPods{a: "pod-a", b: "pod-b"}, slog.New(slog.DiscardHandler))
+	admission.SetAgentConversations(runs)
+	if _, err := runs.Publish(ctx, owner.ID, "summary", agentrun.Definition{
+		Model: "offline/smoke", SystemInstructions: "Summarize", Tools: []string{},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	uri, err := url.Parse(paseoCentralIdentity)
+	if err != nil {
+		t.Fatal(err)
+	}
+	leaf := &x509.Certificate{URIs: []*url.URL{uri}}
+	handler := NewPaseoAdmissionHandler(admission)
+	call := func(method, id, pod, suffix, body string, want int) *httptest.ResponseRecorder {
+		t.Helper()
+		r := httptest.NewRequest(method, "/internal/paseo/v1/workers/"+id+"/agent-conversations"+suffix, strings.NewReader(body))
+		if pod != "" {
+			r.Header.Set("X-AP-Pod-UID", pod)
+			r.TLS = &tls.ConnectionState{PeerCertificates: []*x509.Certificate{leaf}, VerifiedChains: [][]*x509.Certificate{{leaf}}}
+		}
+		w := httptest.NewRecorder()
+		handler.ServeHTTP(w, r)
+		if w.Code != want {
+			t.Fatalf("%s %s = %d (%s), want %d", method, suffix, w.Code, w.Body, want)
+		}
+		return w
+	}
+	call(http.MethodGet, a, "", "/definitions", "", http.StatusForbidden)
+	call(http.MethodGet, a, "pod-b", "/definitions", "", http.StatusConflict)
+	start := call(http.MethodPost, a, "pod-a", "", `{"definitionId":"summary","input":"read @literal","messageId":"draft","workspaceId":"original-workspace"}`, http.StatusAccepted)
+	var receipt agentrun.Receipt
+	if err := json.Unmarshal(start.Body.Bytes(), &receipt); err != nil {
+		t.Fatal(err)
+	}
+	path := "/" + receipt.ConversationID
+	call(http.MethodGet, b, "pod-b", path, "", http.StatusNotFound)
+	call(http.MethodPost, b, "pod-b", path+"/runs/"+receipt.RunID+"/cancel", `{"messageId":"stop"}`, http.StatusNotFound)
+	call(http.MethodGet, a, "pod-a", path+"/events?after=1000", "", http.StatusConflict)
+	w := call(http.MethodGet, a, "pod-a", path, "", http.StatusOK)
+	var snap agentrun.Snapshot
+	if err := json.Unmarshal(w.Body.Bytes(), &snap); err != nil || snap.ActiveRunID != receipt.RunID || snap.Cursor != snap.SnapshotCursor {
+		t.Fatalf("unexpected manual snapshot %+v, %v", snap, err)
+	}
+}
+
+type fixtureConversationPods map[string]string
+
+func (p fixtureConversationPods) Target(context.Context, agentrun.Job) (agentrun.Target, error) {
+	return nil, agentrun.ErrUnavailable
+}
+
+func (p fixtureConversationPods) ConversationAvailable(_ context.Context, scope agentrun.Scope) error {
+	if p[scope.WorkerID] != scope.PodUID {
+		return agentrun.ErrPodReplaced
+	}
+	return nil
 }

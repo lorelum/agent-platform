@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	wire "github.com/lorelum/agent-platform/contracts/agent-run/v1"
 	"github.com/lorelum/agent-platform/internal/apperr"
 )
 
@@ -21,6 +22,7 @@ const (
 	Succeeded   = "succeeded"
 	Failed      = "failed"
 	Unknown     = "unknown"
+	Cancelled   = wire.Cancelled
 )
 
 const (
@@ -95,15 +97,26 @@ type Run struct {
 type Job struct {
 	Run
 	Owner, Input, PodUID   string
+	PreviousRunID          string
+	WorkerCursor           int64
 	AcceptedAt, DispatchAt time.Time
 }
 
 type Store interface {
 	PublishRunDefinition(context.Context, string, string, Definition) (Version, error)
-	AcceptAgentRun(context.Context, string, Submission) (Receipt, error)
+	AcceptAgentRun(context.Context, string, Submission) (Receipt, bool, error)
 	ReplayAgentRun(context.Context, string, Submission) (Receipt, error)
 	GetAgentRun(context.Context, string, string) (Run, error)
 	PendingAgentRuns(context.Context) ([]Job, error)
 	BindAgentRun(context.Context, Job, string) (Version, bool, error)
 	RecordAgentRun(context.Context, Job, string, string, string) error
+	RecordRunObservation(context.Context, Job, string, string, string, []wire.Event) error
+	AcceptConversationRun(context.Context, Scope, string, ConversationInput, bool) (Receipt, bool, error)
+	RunDefinitions(context.Context, Scope) ([]DefinitionSummary, error)
+	RunConversations(context.Context, Scope) ([]Conversation, error)
+	ConversationSnapshot(context.Context, Scope, string) (Snapshot, error)
+	ConversationEvents(context.Context, Scope, string, int64, *int64) (EventPage, error)
+	ConversationRevisions(context.Context) (map[string]int64, error)
+	ConversationControl(context.Context, Scope, string, wire.Control) (Job, bool, error)
+	RecordConversationControl(context.Context, Job, wire.Control) error
 }

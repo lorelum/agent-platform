@@ -1795,7 +1795,7 @@ export interface components {
             definitionId: string;
             workerId: string;
             /** @enum {string} */
-            status: "accepted" | "dispatching" | "running" | "succeeded" | "failed" | "unknown";
+            status: "accepted" | "dispatching" | "running" | "succeeded" | "failed" | "unknown" | "cancelled";
             /** @description Present once dispatch binds the revision. */
             revision?: number;
             contentId?: string;

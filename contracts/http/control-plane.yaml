@@ -3453,7 +3453,7 @@ components:
           properties:
             definitionId: { type: string }
             workerId: { type: string }
-            status: { type: string, enum: [accepted, dispatching, running, succeeded, failed, unknown] }
+            status: { type: string, enum: [accepted, dispatching, running, succeeded, failed, unknown, cancelled] }
             revision: { type: integer, minimum: 1, description: Present once dispatch binds the revision. }
             contentId: { type: string }
             report: { type: string, description: Final assistant text on success. }

@@ -81,6 +81,7 @@ func NewPaseoAdmissionHandler(admission *controlplane.PaseoAdmission) http.Handl
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(purged)
 	})
+	paseoConversationRoutes(mux, admission)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
 		if r.TLS == nil || VerifyPaseoCentral(*r.TLS) != nil {
@@ -119,6 +120,7 @@ func streamPaseoWorkerStates(w http.ResponseWriter, r *http.Request, admission *
 	for ctx.Err() == nil {
 		// Subscribe before reading so concurrent writes force another read.
 		lifecycle, pods := admission.WorkerStateChanges()
+		conversations := admission.ConversationChanges()
 		readCtx, cancel := context.WithTimeout(ctx, 8*time.Second)
 		states, err := admission.WorkerStates(readCtx)
 		cancel()
@@ -139,6 +141,8 @@ func streamPaseoWorkerStates(w http.ResponseWriter, r *http.Request, admission *
 			case <-lifecycle:
 				break waitForChange
 			case <-pods:
+				break waitForChange
+			case <-conversations:
 				break waitForChange
 			case <-keepalive.C:
 				if send(nil) != nil {
