@@ -38,7 +38,8 @@ paths:
         authenticated WorkerOps hello. Losing WorkerOps alone does not revoke an admitted
         execution Host. A JSON null is a keepalive. No snapshot is emitted if the
         authoritative read fails. Central confirms a missing ID with purged-workers before
-        deleting its persisted state.
+        deleting its persisted state. An optional agentConversationsRevision changes when a
+        new conversation is committed on that Worker, independently of the lifecycle revision.
       responses:
         '200':
           description: Initial and subsequent Worker status snapshots.
@@ -143,6 +144,7 @@ components:
                   `PASEO_HOOK_CLI`, and an empty or dash-prefixed program are rejected. If the tunnel
                   has neither launch capability, reject custom launches rather than silently ignoring them.
               workerSkillsVersion: {type: string, enum: ['1'], description: Confirmed Skills file operations on the current verified Pod. Omitted if unavailable.}
+              agentConversationsVersion: {type: string, enum: ['1'], description: Confirmed Agent Conversations capability on the current verified OMP Pod. Omitted if unavailable.}
               workerProviders:
                 type: array
                 description: Installed provider IDs from the verified Worker's fixed combination, in lexical order.

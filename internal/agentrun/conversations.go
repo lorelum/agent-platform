@@ -1,0 +1,204 @@
+package agentrun
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"strings"
+	"sync"
+
+	wire "github.com/lorelum/agent-platform/contracts/agent-run/v1"
+	"github.com/lorelum/agent-platform/internal/apperr"
+)
+
+// Scope is derived by CP from the currently authorized Worker generation.
+type Scope struct{ Owner, WorkerID, PodUID string }
+
+type DefinitionSummary struct {
+	DefinitionID string `json:"definitionId"`
+	Model        string `json:"model"`
+}
+
+type Conversation struct {
+	ConversationID string `json:"conversationId"`
+	DefinitionID   string `json:"definitionId"`
+	WorkspaceID    string `json:"workspaceId,omitempty"`
+}
+
+type ConversationInput struct {
+	DefinitionID string `json:"definitionId,omitempty"`
+	WorkspaceID  string `json:"workspaceId,omitempty"`
+	MessageID    string `json:"messageId"`
+	Input        string `json:"input"`
+}
+
+type RunSummary struct {
+	RunID    string `json:"runId"`
+	Status   string `json:"status"`
+	Revision int64  `json:"revision,omitempty"`
+}
+
+type EventPage struct {
+	Cursor int64             `json:"cursor"`
+	Events []json.RawMessage `json:"events"`
+}
+
+type Snapshot struct {
+	ConversationID string       `json:"conversationId"`
+	DefinitionID   string       `json:"definitionId"`
+	ActiveRunID    string       `json:"activeRunId,omitempty"`
+	Runs           []RunSummary `json:"runs"`
+	SnapshotCursor int64        `json:"snapshotCursor"`
+	EventPage
+}
+
+type conversationChanges struct {
+	mu   sync.Mutex
+	next chan struct{}
+}
+
+func (s *Service) ConversationChanges() <-chan struct{} {
+	s.changes.mu.Lock()
+	defer s.changes.mu.Unlock()
+	return s.changes.next
+}
+
+func (s *Service) notifyConversation() {
+	s.changes.mu.Lock()
+	defer s.changes.mu.Unlock()
+	close(s.changes.next)
+	s.changes.next = make(chan struct{})
+}
+
+func (s *Service) wakeDispatcher() {
+	select {
+	case s.wake <- struct{}{}:
+	default:
+	}
+}
+
+func (s *Service) Enabled() bool { return s.workers != nil }
+
+// ConversationAvailable probes the actual Pod via the distinct Run role.
+func (s *Service) ConversationAvailable(ctx context.Context, scope Scope) error {
+	prober, ok := s.workers.(interface {
+		ConversationAvailable(context.Context, Scope) error
+	})
+	if !ok {
+		return ErrUnavailable
+	}
+	return prober.ConversationAvailable(ctx, scope)
+}
+
+func (s *Service) Definitions(ctx context.Context, scope Scope) ([]DefinitionSummary, error) {
+	return s.store.RunDefinitions(ctx, scope)
+}
+
+func (s *Service) Conversations(ctx context.Context, scope Scope) ([]Conversation, error) {
+	return s.store.RunConversations(ctx, scope)
+}
+
+func (s *Service) ConversationRevisions(ctx context.Context) (map[string]int64, error) {
+	return s.store.ConversationRevisions(ctx)
+}
+
+func (s *Service) StartConversation(ctx context.Context, scope Scope, cid string, input ConversationInput) (Receipt, error) {
+	if cid != "" && !wire.ValidID(cid) {
+		return Receipt{}, apperr.ErrNotFound
+	}
+	if !requestKey.MatchString(input.MessageID) || strings.TrimSpace(input.Input) == "" || len(input.Input) > MaxInput {
+		return Receipt{}, apperr.ErrInvalid
+	}
+	if cid == "" && (!definitionID.MatchString(input.DefinitionID) || !requestKey.MatchString(input.WorkspaceID)) {
+		return Receipt{}, apperr.ErrInvalid
+	}
+	r, fresh, err := s.store.AcceptConversationRun(ctx, scope, cid, input, s.Enabled())
+	if err == nil {
+		if fresh && cid == "" {
+			s.notifyConversation()
+		}
+		s.wakeDispatcher()
+	}
+	return r, err
+}
+
+func (s *Service) Snapshot(ctx context.Context, scope Scope, cid string) (Snapshot, error) {
+	if !wire.ValidID(cid) {
+		return Snapshot{}, apperr.ErrNotFound
+	}
+	return s.store.ConversationSnapshot(ctx, scope, cid)
+}
+
+func (s *Service) Events(ctx context.Context, scope Scope, cid string, after int64, through *int64) (EventPage, error) {
+	if !wire.ValidID(cid) {
+		return EventPage{}, apperr.ErrNotFound
+	}
+	return s.store.ConversationEvents(ctx, scope, cid, after, through)
+}
+
+func (s *Service) Control(ctx context.Context, scope Scope, rid string, c wire.Control) error {
+	if !wire.ValidID(c.ConversationID) || !wire.ValidID(rid) {
+		return apperr.ErrNotFound
+	}
+	if !ValidControl(c) {
+		return apperr.ErrInvalid
+	}
+	job, replay, err := s.store.ConversationControl(ctx, scope, rid, c)
+	if err != nil || replay {
+		return err
+	}
+	if !s.Enabled() || job.PodUID != scope.PodUID || job.Revision == 0 {
+		return apperr.ErrConflict
+	}
+	target, err := s.workers.Target(ctx, job)
+	if err != nil {
+		return fmt.Errorf("control target no longer proven: %w", apperr.ErrConflict)
+	}
+	controller, ok := target.(interface {
+		Control(context.Context, string, wire.Control) error
+	})
+	if !ok {
+		return apperr.ErrConflict
+	}
+	if err := controller.Control(ctx, rid, c); err != nil {
+		return err
+	}
+	// The Worker has already saved the affirmative receipt. A lost CP response
+	// can recover the same receipt without asking the SDK to apply it again.
+	if err := s.store.RecordConversationControl(ctx, job, c); err != nil {
+		if errors.Is(err, apperr.ErrConflict) {
+			return err
+		}
+		return fmt.Errorf("could not confirm control receipt: %w", apperr.ErrConflict)
+	}
+	s.wakeDispatcher()
+	return nil
+}
+
+func ValidControl(c wire.Control) bool {
+	if !wire.ValidID(c.ConversationID) || !requestKey.MatchString(c.MessageID) {
+		return false
+	}
+	switch c.Action {
+	case "steer":
+		return strings.TrimSpace(c.Input) != "" && len(c.Input) <= MaxInput && c.CallID == "" && c.Decision == ""
+	case "cancel":
+		return c.Input == "" && c.CallID == "" && c.Decision == ""
+	case "permission":
+		return c.Input == "" && requestKey.MatchString(c.CallID) && (c.Decision == "allow" || c.Decision == "deny")
+	}
+	return false
+}
+
+func ControlFingerprint(c wire.Control) string {
+	data, _ := json.Marshal(c)
+	hash := sha256.Sum256(data)
+	return hex.EncodeToString(hash[:])
+}
+
+func Active(status string) bool {
+	return status == Accepted || status == Dispatching || status == Running
+}

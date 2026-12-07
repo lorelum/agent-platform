@@ -13,10 +13,14 @@ import (
 )
 
 var (
-	ErrUnavailable   = errors.New("Agent Run dispatch unavailable")
-	ErrPodReplaced   = errors.New("Agent Run Worker Pod was replaced")
-	ErrStartRejected = errors.New("Worker rejected Agent Run start")
+	ErrUnavailable    = errors.New("Agent Run dispatch unavailable")
+	ErrPodReplaced    = errors.New("Agent Run Worker Pod was replaced")
+	ErrStartRejected  = errors.New("Worker rejected Agent Run start")
+	ErrStartUnclaimed = errors.New("Worker rejected Agent Run before claim")
 )
+
+// FailureStartUnclaimed is persisted only for a definitive start refusal.
+const FailureStartUnclaimed = "worker_start_rejected_before_claim"
 
 type Target interface {
 	PodUID() string
@@ -33,10 +37,12 @@ type Service struct {
 	workers Workers
 	logger  *slog.Logger
 	wake    chan struct{}
+	changes conversationChanges
 }
 
 func New(store Store, workers Workers, logger *slog.Logger) *Service {
-	return &Service{store: store, workers: workers, logger: logger, wake: make(chan struct{}, 1)}
+	return &Service{store: store, workers: workers, logger: logger, wake: make(chan struct{}, 1),
+		changes: conversationChanges{next: make(chan struct{})}}
 }
 
 func (s *Service) Publish(ctx context.Context, owner, id string, definition Definition) (Version, error) {
@@ -57,12 +63,12 @@ func (s *Service) Submit(ctx context.Context, owner string, input Submission) (R
 		}
 		return receipt, err
 	}
-	receipt, err := s.store.AcceptAgentRun(ctx, owner, input)
+	receipt, fresh, err := s.store.AcceptAgentRun(ctx, owner, input)
 	if err == nil {
-		select {
-		case s.wake <- struct{}{}:
-		default:
+		if fresh {
+			s.notifyConversation()
 		}
+		s.wakeDispatcher()
 	}
 	return receipt, err
 }
@@ -122,7 +128,7 @@ func (s *Service) step(parent context.Context, job Job) error {
 	target, err := s.workers.Target(ctx, job)
 	if err != nil {
 		switch {
-		case job.Status == Accepted && (errors.Is(err, apperr.ErrNotFound) || errors.Is(err, apperr.ErrConflict) || time.Since(job.AcceptedAt) > time.Minute):
+		case job.Status == Accepted && (errors.Is(err, apperr.ErrNotFound) || errors.Is(err, apperr.ErrConflict) || errors.Is(err, ErrPodReplaced) || time.Since(job.AcceptedAt) > time.Minute):
 			return s.store.RecordAgentRun(parent, job, Failed, "", "worker_unavailable_before_start")
 		case job.Status != Accepted && errors.Is(err, ErrPodReplaced):
 			return s.store.RecordAgentRun(parent, job, Unknown, "", "worker_pod_replaced")
@@ -147,7 +153,11 @@ func (s *Service) step(parent context.Context, job Job) error {
 		job.DispatchAt = time.Now()
 		obs, err = target.Start(ctx, wire.Manifest{ConversationID: job.ConversationID, RunID: job.RunID,
 			DefinitionID: version.DefinitionID, Revision: version.Revision, ContentID: version.ContentID,
-			Model: version.Model, SystemInstructions: version.SystemInstructions, Tools: version.Tools, Input: job.Input})
+			Model: version.Model, SystemInstructions: version.SystemInstructions, Tools: version.Tools, Input: job.Input,
+			PreviousRunID: job.PreviousRunID})
+		if errors.Is(err, ErrStartUnclaimed) {
+			return s.store.RecordAgentRun(parent, job, Failed, "", FailureStartUnclaimed)
+		}
 		if errors.Is(err, ErrStartRejected) {
 			return s.store.RecordAgentRun(parent, job, Failed, "", "worker_rejected_start")
 		}
@@ -155,7 +165,13 @@ func (s *Service) step(parent context.Context, job Job) error {
 			return nil // Next pass queries this exact R and Pod. The only POST is above.
 		}
 	} else {
-		obs, err = target.Observe(ctx, job.RunID)
+		if reader, ok := target.(interface {
+			ObserveEvents(context.Context, string, int64) (wire.Observation, error)
+		}); ok {
+			obs, err = reader.ObserveEvents(ctx, job.RunID, job.WorkerCursor)
+		} else {
+			obs, err = target.Observe(ctx, job.RunID)
+		}
 		if err != nil {
 			if time.Since(job.DispatchAt) > wire.RunTimeout+time.Minute {
 				return s.store.RecordAgentRun(parent, job, Unknown, "", "worker_observation_unavailable")
@@ -169,21 +185,37 @@ func (s *Service) step(parent context.Context, job Job) error {
 		}
 		return fmt.Errorf("worker observation differs from bound Run identity")
 	}
+	cursor := job.WorkerCursor
+	for _, e := range obs.Events {
+		cursor++
+		if e.Seq != cursor || e.RunID != job.RunID || e.ID == "" ||
+			(e.Type != "user" && e.Type != "assistant" && e.Type != "tool" && e.Type != "permission") {
+			return fmt.Errorf("invalid Worker transcript event")
+		}
+	}
+	if (obs.EventCursor != 0 || len(obs.Events) > 0) && obs.EventCursor != cursor || obs.MoreEvents && cursor == job.WorkerCursor {
+		return fmt.Errorf("invalid Worker transcript cursor")
+	}
+	if obs.MoreEvents {
+		return s.store.RecordRunObservation(parent, job, job.Status, "", "", obs.Events)
+	}
 	switch obs.Status {
 	case wire.Starting, wire.Running:
 		if time.Since(job.DispatchAt) > wire.RunTimeout+time.Minute {
 			return s.store.RecordAgentRun(parent, job, Unknown, "", "worker_completion_unconfirmed")
 		}
-		if obs.Status == wire.Running && job.Status != Running {
-			return s.store.RecordAgentRun(parent, job, Running, "", "")
+		status := job.Status
+		if obs.Status == wire.Running {
+			status = Running
 		}
-		return nil
+		return s.store.RecordRunObservation(parent, job, status, "", "", obs.Events)
 	case wire.Succeeded:
-		return s.store.RecordAgentRun(parent, job, Succeeded, obs.Report, "")
-	case wire.Failed:
-		return s.store.RecordAgentRun(parent, job, Failed, "", obs.Failure)
-	case wire.Unknown:
-		return s.store.RecordAgentRun(parent, job, Unknown, "", obs.Failure)
+		return s.store.RecordRunObservation(parent, job, Succeeded, obs.Report, "", obs.Events)
+	case wire.Failed, wire.Unknown, wire.Cancelled:
+		if obs.Failure == FailureStartUnclaimed {
+			obs.Failure = "runner_failed"
+		}
+		return s.store.RecordRunObservation(parent, job, obs.Status, "", obs.Failure, obs.Events)
 	default:
 		if time.Since(job.DispatchAt) > wire.RunTimeout+time.Minute {
 			return s.store.RecordAgentRun(parent, job, Unknown, "", "worker_observation_invalid")

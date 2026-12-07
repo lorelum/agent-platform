@@ -60,9 +60,10 @@ func (c *Service) Available() bool                    { return c.operator != nil
 func (c *Service) StartProvision(container Container) { go c.provision(container) }
 
 type PaseoWorkerState struct {
-	State    string `json:"state"`
-	PodUID   string `json:"podUid,omitempty"`
-	Revision uint64 `json:"revision"`
+	State                      string `json:"state"`
+	PodUID                     string `json:"podUid,omitempty"`
+	Revision                   uint64 `json:"revision"`
+	AgentConversationsRevision int64  `json:"agentConversationsRevision,omitempty"`
 }
 
 type paseoRuntimeState interface {

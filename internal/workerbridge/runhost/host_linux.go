@@ -1,6 +1,6 @@
 //go:build linux
 
-// Package runhost owns one-shot OMP SDK processes independently of HTTP requests.
+// Package runhost owns isolated OMP turns independently of HTTP requests.
 package runhost
 
 import (
@@ -17,6 +17,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"syscall"
@@ -35,14 +36,15 @@ type Host struct {
 	ctx       context.Context
 	uid, root string
 	command   func(context.Context, string) *exec.Cmd
-	mu        sync.Mutex // serializes the durable claim, active map, and shutdown admission
-	active    map[string]record
+	mu        sync.Mutex // serializes durable claims and the process registry
+	active    map[string]*activeRun
 	work      sync.WaitGroup
 }
 
 type record struct {
 	wire.Observation
-	Fingerprint string `json:"fingerprint"`
+	Fingerprint    string `json:"fingerprint"`
+	ConversationID string `json:"conversationId,omitempty"`
 }
 
 // Resident opens the Run host only on a Worker with the OMP assets and state.
@@ -59,7 +61,7 @@ func Resident(ctx context.Context, uid string, command func(context.Context, str
 	if info, err := os.Lstat(root); err != nil || !info.IsDir() {
 		return nil, fmt.Errorf("agent run state is not a directory")
 	}
-	return &Host{ctx: ctx, uid: uid, root: root, command: command, active: make(map[string]record)}, nil
+	return &Host{ctx: ctx, uid: uid, root: root, command: command, active: make(map[string]*activeRun)}, nil
 }
 
 // Wait joins processes after the owning bridge context is canceled.
@@ -70,7 +72,7 @@ func (h *Host) Wait() {
 }
 
 func (h *Host) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	id := strings.TrimPrefix(r.URL.Path, wire.Path)
+	id, suffix, _ := strings.Cut(strings.TrimPrefix(r.URL.Path, wire.Path), "/")
 	if !wire.ValidID(id) {
 		http.NotFound(w, r)
 		return
@@ -79,14 +81,32 @@ func (h *Host) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "Worker Pod UID mismatch", http.StatusConflict)
 		return
 	}
+	if suffix != "" {
+		if suffix != "control" || r.Method != http.MethodPost {
+			http.NotFound(w, r)
+			return
+		}
+		h.serveControl(w, r, id)
+		return
+	}
 	var rec record
 	var status int
 	switch r.Method {
 	case http.MethodHead:
+		w.Header().Set("X-AP-Agent-Conversations", "1")
 		w.WriteHeader(http.StatusNoContent)
 		return
 	case http.MethodGet:
-		rec, status = h.observe(id)
+		var after int64
+		if r.URL.Query().Has("after") {
+			var err error
+			after, err = strconv.ParseInt(r.URL.Query().Get("after"), 10, 64)
+			if err != nil || after < 0 {
+				http.Error(w, "invalid Run cursor", http.StatusBadRequest)
+				return
+			}
+		}
+		rec, status = h.observe(id, after)
 	case http.MethodPost:
 		r.Body = http.MaxBytesReader(w, r.Body, wire.MaxManifest)
 		var m wire.Manifest
@@ -94,11 +114,15 @@ func (h *Host) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		dec.DisallowUnknownFields()
 		if err := dec.Decode(&m); err != nil || dec.Decode(new(json.RawMessage)) != io.EOF ||
 			m.RunID != id || !wire.ValidID(m.ConversationID) || m.DefinitionID == "" || m.Revision <= 0 || m.ContentID == "" ||
+			(m.PreviousRunID != "" && (!wire.ValidID(m.PreviousRunID) || m.PreviousRunID == id)) ||
 			m.Model == "" || m.SystemInstructions == "" || m.Input == "" || m.Tools == nil || len(m.Tools) != 0 {
 			http.Error(w, "invalid Agent Run manifest", http.StatusUnprocessableEntity)
 			return
 		}
 		rec, status = h.start(m)
+		if status == http.StatusTooManyRequests {
+			w.Header().Set(wire.UnclaimedHeader, "1")
+		}
 	default:
 		w.Header().Set("Allow", "HEAD, GET, POST")
 		w.WriteHeader(http.StatusMethodNotAllowed)
@@ -114,15 +138,11 @@ func (h *Host) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Host) load(id string) (record, error) {
-	if rec, ok := h.active[id]; ok {
-		return rec, nil
+	if run := h.active[id]; run != nil {
+		return run.record, nil
 	}
-	raw, err := os.ReadFile(filepath.Join(h.root, id, "observation.json"))
+	rec, err := readRecord(filepath.Join(h.root, id))
 	if err != nil {
-		return record{}, err
-	}
-	var rec record
-	if err := json.Unmarshal(raw, &rec); err != nil {
 		return record{}, err
 	}
 	if rec.PodUID != h.uid || rec.RunID != id {
@@ -134,17 +154,34 @@ func (h *Host) load(id string) (record, error) {
 	return rec, nil
 }
 
-func (h *Host) observe(id string) (record, int) {
+func readRecord(dir string) (record, error) {
+	raw, err := os.ReadFile(filepath.Join(dir, "observation.json"))
+	if err != nil {
+		return record{}, err
+	}
+	var rec record
+	if err := json.Unmarshal(raw, &rec); err != nil {
+		return record{}, err
+	}
+	return rec, nil
+}
+
+func (h *Host) observe(id string, after int64) (record, int) {
 	h.mu.Lock()
-	defer h.mu.Unlock()
 	rec, err := h.load(id)
+	h.mu.Unlock()
 	switch {
 	case errors.Is(err, os.ErrNotExist):
 		return record{}, http.StatusNotFound
 	case err != nil:
 		log.Printf("agent-run runId=%s observation_unreadable", id)
 		return record{}, http.StatusInternalServerError
+	case after > rec.EventCursor:
+		return record{}, http.StatusConflict
 	default:
+		if err := h.readEvents(id, &rec.Observation, after); err != nil {
+			return record{}, http.StatusInternalServerError
+		}
 		return rec, http.StatusOK
 	}
 }
@@ -153,6 +190,7 @@ func (h *Host) start(m wire.Manifest) (record, int) {
 	body, _ := json.Marshal(m)
 	fingerprint := sha256.Sum256(body)
 	rec := record{Observation: wire.Observation{RunID: m.RunID, PodUID: h.uid, Revision: m.Revision, ContentID: m.ContentID, Status: wire.Starting}, Fingerprint: hex.EncodeToString(fingerprint[:])}
+	rec.ConversationID = m.ConversationID
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	if prev, err := h.load(m.RunID); err == nil {
@@ -163,10 +201,26 @@ func (h *Host) start(m wire.Manifest) (record, int) {
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return record{}, http.StatusInternalServerError
 	}
-	if h.ctx.Err() != nil || len(h.active) >= capacity {
-		return record{}, http.StatusTooManyRequests
+	busy := h.ctx.Err() != nil || len(h.active) >= capacity
+	if !busy {
+		for _, run := range h.active {
+			if run.ConversationID == m.ConversationID {
+				busy = true
+				break
+			}
+		}
 	}
 	dir := filepath.Join(h.root, m.RunID)
+	if busy {
+		// A recorded claim is not required for the directory to fence a Run.
+		// Only its confirmed absence permits a pre-claim rejection.
+		if _, err := os.Lstat(dir); err == nil {
+			return record{}, http.StatusConflict
+		} else if !errors.Is(err, os.ErrNotExist) {
+			return record{}, http.StatusInternalServerError
+		}
+		return record{}, http.StatusTooManyRequests
+	}
 	// A directory is a claim even if the supervisor stopped before recording it.
 	if err := os.Mkdir(dir, 0700); err != nil {
 		if errors.Is(err, os.ErrExist) {
@@ -178,10 +232,11 @@ func (h *Host) start(m wire.Manifest) (record, int) {
 		log.Printf("agent-run runId=%s claim_not_saved", m.RunID)
 		return record{}, http.StatusInternalServerError
 	}
-	h.active[m.RunID] = rec
+	run := &activeRun{record: rec}
+	h.active[m.RunID] = run
 	h.work.Add(1)
 	log.Printf("agent-run runId=%s conversationId=%s revision=%d status=starting", m.RunID, m.ConversationID, m.Revision)
-	go h.run(dir, m, rec)
+	go h.run(dir, m, run)
 	return rec, http.StatusAccepted
 }
 
@@ -197,29 +252,27 @@ func save(dir string, rec record) error {
 	return os.Rename(tmp, filepath.Join(dir, "observation.json"))
 }
 
-func (h *Host) run(dir string, m wire.Manifest, rec record) {
+func (h *Host) run(dir string, m wire.Manifest, run *activeRun) {
 	defer h.work.Done()
-	rec.Status, rec.Report, rec.Failure = h.execute(dir, m, rec)
+	status, report, failure := h.execute(dir, m, run)
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	defer delete(h.active, m.RunID)
-	if err := save(dir, rec); err != nil {
+	run.Status, run.Report, run.Failure = status, report, failure
+	if err := save(dir, run.record); err != nil {
 		log.Printf("agent-run runId=%s terminal_observation_not_saved", m.RunID)
-		return
 	}
-	log.Printf("agent-run runId=%s status=%s failure=%s", m.RunID, rec.Status, rec.Failure)
+	log.Printf("agent-run runId=%s status=%s failure=%s", m.RunID, status, failure)
 }
 
-func (h *Host) execute(dir string, m wire.Manifest, rec record) (status, report, failure string) {
-	cwd, home, history := filepath.Join(dir, "work"), filepath.Join(dir, "home"), filepath.Join(dir, "history")
-	for _, path := range []string{cwd, home, history} {
-		if err := os.Mkdir(path, 0700); err != nil {
-			return wire.Failed, "", "run_directory_unavailable"
-		}
+func (h *Host) execute(dir string, m wire.Manifest, run *activeRun) (status, report, failure string) {
+	state, legacy, err := h.conversationDirectory(m)
+	if err != nil {
+		return wire.Failed, "", "history_unavailable"
 	}
 	ctx, cancel := context.WithTimeout(h.ctx, wire.RunTimeout)
 	defer cancel()
-	cmd := h.command(ctx, dir)
+	cmd := h.command(ctx, state)
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true, Pdeathsig: syscall.SIGKILL}
 	cmd.Cancel = func() error { return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL) }
 	cmd.WaitDelay = 2 * time.Second
@@ -237,6 +290,10 @@ func (h *Host) execute(dir string, m wire.Manifest, rec record) (status, report,
 		return wire.Failed, "", "runner_start_failed"
 	}
 	defer func() {
+		h.mu.Lock()
+		run.commands = nil
+		run.finishControl(http.StatusConflict)
+		h.mu.Unlock()
 		_ = stdin.Close()
 		if ctx.Err() == nil {
 			_ = cmd.Cancel()
@@ -244,13 +301,16 @@ func (h *Host) execute(dir string, m wire.Manifest, rec record) (status, report,
 		_ = cmd.Wait()
 	}()
 	scan := bufio.NewScanner(stdout)
-	scan.Buffer(make([]byte, 4096), wire.MaxReport*6+4096)
+	scan.Buffer(make([]byte, 4096), wire.MaxEventBytes+4096)
 	encoder := json.NewEncoder(stdin)
 	bootstrap := struct {
 		Model              string   `json:"model"`
 		SystemInstructions string   `json:"systemInstructions"`
 		Tools              []string `json:"tools"`
-	}{Model: m.Model, SystemInstructions: m.SystemInstructions, Tools: m.Tools}
+		RunID              string   `json:"runId"`
+		PreviousRunID      string   `json:"previousRunId,omitempty"`
+		LegacyHistory      bool     `json:"legacyHistory,omitempty"`
+	}{m.Model, m.SystemInstructions, m.Tools, m.RunID, m.PreviousRunID, legacy}
 	if err := encoder.Encode(bootstrap); err != nil {
 		return wire.Failed, "", "runner_bootstrap_failed"
 	}
@@ -261,12 +321,10 @@ func (h *Host) execute(dir string, m wire.Manifest, rec record) (status, report,
 		}
 		return wire.Failed, "", "runner_not_ready"
 	}
-	rec.Status = wire.Running
+	commands := make(chan wire.Control, 1)
 	h.mu.Lock()
-	err = save(dir, rec)
-	if err == nil {
-		h.active[m.RunID] = rec
-	}
+	run.Status = wire.Running
+	err = save(dir, run.record)
 	h.mu.Unlock()
 	if err != nil {
 		return wire.Failed, "", "ready_observation_not_saved"
@@ -275,29 +333,58 @@ func (h *Host) execute(dir string, m wire.Manifest, rec record) (status, report,
 	if err := encoder.Encode(m.Input); err != nil {
 		return wire.Unknown, "", "prompt_delivery_unknown"
 	}
-	_ = stdin.Close()
 	log.Printf("agent-run runId=%s prompt_sent=1", m.RunID)
-	final, err := readFrame(scan)
-	if err != nil {
-		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
-			return wire.Unknown, "", "runner_timed_out_after_prompt"
+	h.mu.Lock()
+	run.commands = commands
+	h.mu.Unlock()
+	done := make(chan struct{})
+	defer close(done)
+	go func() {
+		for {
+			select {
+			case <-done:
+				return
+			case control := <-commands:
+				if err := encoder.Encode(control); err != nil {
+					_ = stdin.Close()
+					return
+				}
+			}
 		}
-		return wire.Unknown, "", "runner_result_missing_after_prompt"
-	}
-	switch final.Type {
-	case "succeeded":
-		if strings.TrimSpace(final.Report) != "" && len(final.Report) <= wire.MaxReport {
-			return wire.Succeeded, final.Report, ""
+	}()
+	for {
+		frame, err := readFrame(scan)
+		if err != nil {
+			if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+				return wire.Unknown, "", "runner_timed_out_after_prompt"
+			}
+			return wire.Unknown, "", "runner_result_missing_after_prompt"
 		}
-	case "failed":
-		return wire.Failed, "", failureCode(final.Failure)
+		switch frame.Type {
+		case "event":
+			if frame.Event == nil || h.appendEvent(dir, run, *frame.Event) != nil {
+				return wire.Unknown, "", "event_write_failed"
+			}
+		case "control_accepted", "control_conflict":
+			h.acknowledge(dir, run, frame)
+		case "succeeded":
+			if strings.TrimSpace(frame.Report) != "" && len(frame.Report) <= wire.MaxReport {
+				return wire.Succeeded, frame.Report, ""
+			}
+			return wire.Unknown, "", "runner_result_invalid_after_prompt"
+		case "failed":
+			return wire.Failed, "", failureCode(frame.Failure)
+		case "cancelled":
+			return wire.Cancelled, "", ""
+		default:
+			return wire.Unknown, "", "runner_result_invalid_after_prompt"
+		}
 	}
-	return wire.Unknown, "", "runner_result_invalid_after_prompt"
 }
 
 func failureCode(code string) string {
 	switch code {
-	case "model_not_configured", "sdk_setup_failed", "sdk_tools_present", "model_request_failed", "empty_report", "report_too_large", "history_write_failed":
+	case "model_not_configured", "sdk_setup_failed", "sdk_tools_present", "model_request_failed", "empty_report", "report_too_large", "history_write_failed", "history_unavailable", "history_incompatible":
 		return code
 	default:
 		return "runner_failed"

@@ -302,7 +302,7 @@ func main() {
 	}
 
 	if cfg.PaseoExposureEnabled {
-		admission, err := startPaseoAdmission(cfg, store, k8sClient, lifecycle, logger)
+		admission, err := startPaseoAdmission(cfg, store, k8sClient, lifecycle, agentRuns, logger)
 		if err != nil {
 			logger.Error("Paseo admission startup", "err", err)
 			os.Exit(1)

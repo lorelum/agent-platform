@@ -1,0 +1,128 @@
+package httpapi
+
+import (
+	"encoding/json"
+	"errors"
+	"net/http"
+	"strconv"
+
+	wire "github.com/lorelum/agent-platform/contracts/agent-run/v1"
+	"github.com/lorelum/agent-platform/internal/agentrun"
+	"github.com/lorelum/agent-platform/internal/apperr"
+	"github.com/lorelum/agent-platform/internal/controlplane"
+)
+
+func paseoConversationRoutes(mux *http.ServeMux, admission *controlplane.PaseoAdmission) {
+	const prefix = "/internal/paseo/v1/workers/{workerId}/agent-conversations"
+	add := func(pattern string, operation func(*http.Request, http.ResponseWriter, *agentrun.Service, agentrun.Scope) (any, error)) {
+		mux.HandleFunc(pattern, func(w http.ResponseWriter, r *http.Request) {
+			readHistory := (r.Method == http.MethodGet || r.Method == http.MethodHead) && r.PathValue("conversationId") != ""
+			runs, scope, err := admission.AgentConversations(r.Context(), r.PathValue("workerId"), r.Header.Get(wire.PodHeader), readHistory)
+			var body any
+			if err == nil {
+				body, err = operation(r, w, runs, scope)
+			}
+			if err != nil {
+				writeConversationError(w, err)
+				return
+			}
+			w.Header().Set("Content-Type", "application/json")
+			if _, ok := body.(agentrun.Receipt); ok {
+				w.WriteHeader(http.StatusAccepted)
+			}
+			_ = json.NewEncoder(w).Encode(body)
+		})
+	}
+	add("GET "+prefix+"/definitions", func(r *http.Request, _ http.ResponseWriter, s *agentrun.Service, scope agentrun.Scope) (any, error) {
+		definitions, err := s.Definitions(r.Context(), scope)
+		return struct {
+			Definitions []agentrun.DefinitionSummary `json:"definitions"`
+		}{definitions}, err
+	})
+	add("GET "+prefix, func(r *http.Request, _ http.ResponseWriter, s *agentrun.Service, scope agentrun.Scope) (any, error) {
+		conversations, err := s.Conversations(r.Context(), scope)
+		return struct {
+			Conversations []agentrun.Conversation `json:"conversations"`
+		}{conversations}, err
+	})
+	add("GET "+prefix+"/{conversationId}", func(r *http.Request, _ http.ResponseWriter, s *agentrun.Service, scope agentrun.Scope) (any, error) {
+		return s.Snapshot(r.Context(), scope, r.PathValue("conversationId"))
+	})
+	add("GET "+prefix+"/{conversationId}/events", func(r *http.Request, _ http.ResponseWriter, s *agentrun.Service, scope agentrun.Scope) (any, error) {
+		query := r.URL.Query()
+		after, err := strconv.ParseInt(query.Get("after"), 10, 64)
+		if err != nil || len(query["after"]) != 1 {
+			after = -1
+		}
+		var through *int64
+		if query.Has("through") {
+			value, err := strconv.ParseInt(query.Get("through"), 10, 64)
+			if err != nil || len(query["through"]) != 1 {
+				value = -1
+			}
+			through = &value
+		}
+		return s.Events(r.Context(), scope, r.PathValue("conversationId"), after, through)
+	})
+	add("POST "+prefix, func(r *http.Request, w http.ResponseWriter, s *agentrun.Service, scope agentrun.Scope) (any, error) {
+		var input agentrun.ConversationInput
+		if err := decodeLimitedJSON(w, r, &input, wire.MaxManifest); err != nil {
+			return nil, apperr.ErrInvalid
+		}
+		return s.StartConversation(r.Context(), scope, "", input)
+	})
+	add("POST "+prefix+"/{conversationId}/runs", func(r *http.Request, w http.ResponseWriter, s *agentrun.Service, scope agentrun.Scope) (any, error) {
+		var input struct {
+			MessageID string `json:"messageId"`
+			Input     string `json:"input"`
+		}
+		if err := decodeLimitedJSON(w, r, &input, wire.MaxManifest); err != nil {
+			return nil, apperr.ErrInvalid
+		}
+		return s.StartConversation(r.Context(), scope, r.PathValue("conversationId"), agentrun.ConversationInput{MessageID: input.MessageID, Input: input.Input})
+	})
+	for _, route := range []struct{ path, action string }{{"steer", "steer"}, {"cancel", "cancel"}, {"permissions/{callId}", "permission"}} {
+		add("POST "+prefix+"/{conversationId}/runs/{runId}/"+route.path, func(r *http.Request, w http.ResponseWriter, s *agentrun.Service, scope agentrun.Scope) (any, error) {
+			var input struct {
+				MessageID string `json:"messageId"`
+				Input     string `json:"input"`
+				Decision  string `json:"decision"`
+			}
+			if err := decodeLimitedJSON(w, r, &input, wire.MaxManifest); err != nil {
+				return nil, apperr.ErrInvalid
+			}
+			err := s.Control(r.Context(), scope, r.PathValue("runId"), wire.Control{ConversationID: r.PathValue("conversationId"),
+				MessageID: input.MessageID, Action: route.action, Input: input.Input, Decision: input.Decision, CallID: r.PathValue("callId")})
+			return struct {
+				Status string `json:"status"`
+			}{"accepted"}, err
+		})
+	}
+}
+
+func writeConversationError(w http.ResponseWriter, err error) {
+	var admission *controlplane.PaseoAdmissionError
+	if errors.As(err, &admission) {
+		writePaseoAdmissionError(w, err)
+		return
+	}
+	var status int
+	var code string
+	switch {
+	case errors.Is(err, apperr.ErrInvalid):
+		status, code = http.StatusBadRequest, "invalid_request"
+	case errors.Is(err, apperr.ErrNotFound):
+		status, code = http.StatusNotFound, "not_found"
+	case errors.Is(err, apperr.ErrConflict), errors.Is(err, agentrun.ErrPodReplaced):
+		status, code = http.StatusConflict, "conflict"
+	case errors.Is(err, agentrun.ErrUnavailable):
+		status, code = http.StatusServiceUnavailable, "temporarily_unavailable"
+	default:
+		status, code = http.StatusInternalServerError, "internal_error"
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(struct {
+		Code string `json:"code"`
+	}{code})
+}

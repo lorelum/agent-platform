@@ -7,7 +7,7 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/google/uuid"
+	wire "github.com/lorelum/agent-platform/contracts/agent-run/v1"
 	"github.com/lorelum/agent-platform/internal/agentrun"
 	"github.com/lorelum/agent-platform/internal/apperr"
 )
@@ -24,39 +24,14 @@ func (s *Store) PublishRunDefinition(ctx context.Context, owner, id string, d ag
 	return v, nil
 }
 
-func (s *Store) AcceptAgentRun(ctx context.Context, owner string, req agentrun.Submission) (agentrun.Receipt, error) {
-	var receipt agentrun.Receipt
-	// The owner check and insert share a statement. Replays remain readable after Worker removal.
-	err := s.db.QueryRowContext(ctx, `INSERT INTO agent_runs (id,conversation_id,owner_user_id,request_key,worker_id,definition_id,input)
-  SELECT ?, ?, ?, ?, ?, ?, ? WHERE EXISTS (SELECT 1 FROM containers WHERE id=? AND owner_user_id=?)
-  AND EXISTS (SELECT 1 FROM agent_run_definitions WHERE owner_user_id=? AND definition_id=?)
-  ON CONFLICT (owner_user_id, request_key) DO NOTHING RETURNING conversation_id,id`,
-		uuid.NewString(), uuid.NewString(), owner, req.RequestKey, req.WorkerID, req.DefinitionID, req.Input,
-		req.WorkerID, owner, owner, req.DefinitionID).Scan(&receipt.ConversationID, &receipt.RunID)
-	if err == nil {
-		return receipt, nil
-	}
-	if !errors.Is(err, sql.ErrNoRows) {
-		return receipt, fmt.Errorf("accept Agent Run: %w", err)
-	}
-	return s.ReplayAgentRun(ctx, owner, req)
+func (s *Store) AcceptAgentRun(ctx context.Context, owner string, req agentrun.Submission) (agentrun.Receipt, bool, error) {
+	return s.acceptConversationRun(ctx, agentrun.Scope{Owner: owner, WorkerID: req.WorkerID}, "",
+		agentrun.ConversationInput{DefinitionID: req.DefinitionID, MessageID: req.RequestKey, Input: req.Input}, "api", true)
 }
 
 func (s *Store) ReplayAgentRun(ctx context.Context, owner string, req agentrun.Submission) (agentrun.Receipt, error) {
-	var receipt agentrun.Receipt
-	var previous agentrun.Submission
-	err := s.db.QueryRowContext(ctx, `SELECT conversation_id,id,worker_id,definition_id,input FROM agent_runs WHERE owner_user_id=? AND request_key=?`, owner, req.RequestKey).
-		Scan(&receipt.ConversationID, &receipt.RunID, &previous.WorkerID, &previous.DefinitionID, &previous.Input)
-	if errors.Is(err, sql.ErrNoRows) {
-		return agentrun.Receipt{}, apperr.ErrNotFound
-	}
-	if err != nil {
-		return agentrun.Receipt{}, mapStorageError("find accepted Agent Run", err)
-	}
-	if req.WorkerID != previous.WorkerID || req.DefinitionID != previous.DefinitionID || req.Input != previous.Input {
-		return agentrun.Receipt{}, fmt.Errorf("requestKey already used with a different submission: %w", apperr.ErrConflict)
-	}
-	return receipt, nil
+	return replayConversationRun(ctx, s.db, agentrun.Scope{Owner: owner, WorkerID: req.WorkerID}, "",
+		agentrun.ConversationInput{DefinitionID: req.DefinitionID, MessageID: req.RequestKey, Input: req.Input}, "api")
 }
 
 const agentRunSelect = `SELECT r.id,r.conversation_id,r.definition_id,r.worker_id,r.status,COALESCE(r.revision,0),COALESCE(d.content_id,'')`
@@ -77,7 +52,8 @@ func (s *Store) GetAgentRun(ctx context.Context, owner, id string) (agentrun.Run
 }
 
 func (s *Store) PendingAgentRuns(ctx context.Context) ([]agentrun.Job, error) {
-	rows, err := s.db.QueryContext(ctx, agentRunSelect+`,r.owner_user_id,r.input,r.pod_uid,r.accepted_at,COALESCE(r.dispatch_at,0)`+agentRunFrom+`
+	rows, err := s.db.QueryContext(ctx, agentRunSelect+`,r.owner_user_id,r.input,r.pod_uid,r.accepted_at,COALESCE(r.dispatch_at,0),
+  r.previous_run_id,r.worker_cursor`+agentRunFrom+`
   WHERE r.status IN ('accepted','dispatching','running') ORDER BY r.accepted_at,r.id`)
 	if err != nil {
 		return nil, fmt.Errorf("list pending Agent Runs: %w", err)
@@ -88,7 +64,7 @@ func (s *Store) PendingAgentRuns(ctx context.Context) ([]agentrun.Job, error) {
 		var j agentrun.Job
 		var accepted, dispatch int64
 		if err := rows.Scan(&j.RunID, &j.ConversationID, &j.DefinitionID, &j.WorkerID, &j.Status, &j.Revision, &j.ContentID,
-			&j.Owner, &j.Input, &j.PodUID, &accepted, &dispatch); err != nil {
+			&j.Owner, &j.Input, &j.PodUID, &accepted, &dispatch, &j.PreviousRunID, &j.WorkerCursor); err != nil {
 			return nil, fmt.Errorf("scan pending Agent Run: %w", err)
 		}
 		j.AcceptedAt, j.DispatchAt = time.Unix(accepted, 0), time.Unix(dispatch, 0)
@@ -124,6 +100,9 @@ func (s *Store) BindAgentRun(ctx context.Context, j agentrun.Job, podUID string)
 		return agentrun.Version{}, false, fmt.Errorf("load bound Run definition: %w", err)
 	}
 	v.Tools = []string{}
+	if err := appendConversationEvents(ctx, tx, j.ConversationID, runEvent(j.RunID, agentrun.Dispatching, v.Revision)); err != nil {
+		return agentrun.Version{}, false, err
+	}
 	if err := tx.Commit(); err != nil {
 		return agentrun.Version{}, false, fmt.Errorf("commit Agent Run binding: %w", err)
 	}
@@ -131,9 +110,38 @@ func (s *Store) BindAgentRun(ctx context.Context, j agentrun.Job, podUID string)
 }
 
 func (s *Store) RecordAgentRun(ctx context.Context, j agentrun.Job, status, report, failure string) error {
-	if _, err := s.db.ExecContext(ctx, `UPDATE agent_runs SET status=?,report=?,failure=? WHERE id=? AND status=?`,
-		status, report, failure, j.RunID, j.Status); err != nil {
+	return s.RecordRunObservation(ctx, j, status, report, failure, nil)
+}
+
+func (s *Store) RecordRunObservation(ctx context.Context, j agentrun.Job, status, report, failure string, events []wire.Event) error {
+	if status == j.Status && len(events) == 0 {
+		return nil
+	}
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("begin Run observation: %w", err)
+	}
+	defer tx.Rollback()
+	cursor := j.WorkerCursor + int64(len(events))
+	res, err := tx.ExecContext(ctx, `UPDATE agent_runs SET status=?,report=?,failure=?,worker_cursor=?
+		WHERE id=? AND status=? AND worker_cursor=?`, status, report, failure, cursor, j.RunID, j.Status, j.WorkerCursor)
+	if err != nil {
 		return fmt.Errorf("record Agent Run observation: %w", err)
 	}
-	return nil
+	n, err := res.RowsAffected()
+	if err != nil || n == 0 {
+		return err
+	}
+	// Older Workers report only the final text. It is the only historical
+	// assistant item we can prove for those Runs.
+	if status == agentrun.Succeeded && cursor == 0 && report != "" {
+		events = append(events, wire.Event{RunID: j.RunID, Type: "assistant", ID: j.RunID + ":report", Text: &report})
+	}
+	if status != j.Status {
+		events = append(events, runEvent(j.RunID, status, j.Revision))
+	}
+	if err := appendConversationEvents(ctx, tx, j.ConversationID, events...); err != nil {
+		return err
+	}
+	return tx.Commit()
 }

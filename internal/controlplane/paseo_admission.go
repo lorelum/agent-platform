@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/lorelum/agent-platform/internal/accounts"
+	"github.com/lorelum/agent-platform/internal/agentrun"
 	"github.com/lorelum/agent-platform/internal/apperr"
 	"github.com/lorelum/agent-platform/internal/environment"
 	"github.com/lorelum/agent-platform/internal/workerprotocol"
@@ -41,6 +42,7 @@ type PaseoAdmission struct {
 	suffix, namespace string
 	epoch             uint64
 	observationMu     sync.Mutex
+	conversations     *agentrun.Service
 	sequence          uint64
 }
 
@@ -131,15 +133,16 @@ func (s *PaseoAdmission) beginObservation() PaseoObservationVersion {
 }
 
 type PaseoAdmissionResult struct {
-	WorkerID            string                  `json:"workerId"`
-	Version             PaseoObservationVersion `json:"version"`
-	Revision            uint64                  `json:"revision"`
-	ServerID            string                  `json:"serverId"`
-	Target              PaseoExecutionTarget    `json:"target"`
-	TerminalURL         string                  `json:"terminalUrl,omitempty"`
-	WorkerSkillsVersion string                  `json:"workerSkillsVersion,omitempty"`
-	WorkerProviders     []string                `json:"workerProviders"`
-	Permissions         []string                `json:"permissions"`
+	WorkerID                  string                  `json:"workerId"`
+	Version                   PaseoObservationVersion `json:"version"`
+	Revision                  uint64                  `json:"revision"`
+	ServerID                  string                  `json:"serverId"`
+	Target                    PaseoExecutionTarget    `json:"target"`
+	TerminalURL               string                  `json:"terminalUrl,omitempty"`
+	WorkerSkillsVersion       string                  `json:"workerSkillsVersion,omitempty"`
+	AgentConversationsVersion string                  `json:"agentConversationsVersion,omitempty"`
+	WorkerProviders           []string                `json:"workerProviders"`
+	Permissions               []string                `json:"permissions"`
 }
 
 type paseoPrincipal struct {
@@ -210,9 +213,22 @@ func (s *PaseoAdmission) WorkerStates(ctx context.Context) (PaseoWorkerSnapshot,
 	if err != nil {
 		return PaseoWorkerSnapshot{}, err
 	}
+	var revisions map[string]int64
+	if s.conversations != nil {
+		revisions, err = s.conversations.ConversationRevisions(ctx)
+		if err != nil {
+			return PaseoWorkerSnapshot{}, err
+		}
+	}
 	for id := range states {
 		if !paseoWorkerID.MatchString(id) {
 			delete(states, id)
+			continue
+		}
+		if revision := revisions[id]; revision != 0 {
+			state := states[id]
+			state.AgentConversationsRevision = revision
+			states[id] = state
 		}
 	}
 	return PaseoWorkerSnapshot{Version: version, Workers: states}, nil
@@ -328,6 +344,20 @@ func (s *PaseoAdmission) Admit(ctx context.Context, host, password string, offer
 	if err != nil {
 		return PaseoAdmissionResult{}, err
 	}
+	var conversationsVersion string
+	if s.conversations != nil {
+		if _, hasOMP := refs.Combination.Agents["omp"]; hasOMP {
+			// Capability is optional during a rolling upgrade. Reserve the
+			// admission deadline for the final lifecycle and Pod checks.
+			probeCtx, cancel := context.WithTimeout(ctx, time.Second)
+			if s.conversations.ConversationAvailable(probeCtx, agentrun.Scope{
+				WorkerID: id, Owner: principal.Owner, PodUID: worker.target.PodUID,
+			}) == nil {
+				conversationsVersion = "1"
+			}
+			cancel()
+		}
+	}
 	// WorkerOps can call Central while CP holds a lifecycle operation lock.
 	// Compare the durable status revision and current authenticated Pod without
 	// taking that lock, at the same ordering point used by the Worker stream.
@@ -350,14 +380,15 @@ func (s *PaseoAdmission) Admit(ctx context.Context, host, password string, offer
 		return PaseoAdmissionResult{}, paseoRejection(PaseoTargetChanged, "worker_recheck", "changed")
 	}
 	return PaseoAdmissionResult{
-		WorkerID:            id,
-		Version:             version,
-		Revision:            after.PaseoRevision,
-		ServerID:            worker.serverID,
-		Target:              worker.target,
-		TerminalURL:         worker.terminalURL,
-		WorkerSkillsVersion: worker.skillsVersion,
-		WorkerProviders:     providers,
-		Permissions:         []string{"daemon.read", "daemon.manage", "tunnel.manage", "access.manage", "workspace.read", "workspace.write", "workspace.manage", "automation.manage", "hub.execute"},
+		WorkerID:                  id,
+		Version:                   version,
+		Revision:                  after.PaseoRevision,
+		ServerID:                  worker.serverID,
+		Target:                    worker.target,
+		TerminalURL:               worker.terminalURL,
+		WorkerSkillsVersion:       worker.skillsVersion,
+		AgentConversationsVersion: conversationsVersion,
+		WorkerProviders:           providers,
+		Permissions:               []string{"daemon.read", "daemon.manage", "tunnel.manage", "access.manage", "workspace.read", "workspace.write", "workspace.manage", "automation.manage", "hub.execute"},
 	}, nil
 }

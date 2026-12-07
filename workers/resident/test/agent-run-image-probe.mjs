@@ -52,10 +52,36 @@ const inputs = ['completed-alpha @/etc/omp-config/note.txt', 'completed-bravo'];
 const canary = (await readFile('/etc/omp-config/note.txt', 'utf8')).trim();
 const arrived = new Map();
 const { promise: release, resolve: finish } = Promise.withResolvers();
+const firstInteractive = 'Remember the fact: aurora is green';
+const steerText = 'Also note @/etc/omp-config/note.txt as literal text';
+const followUp = 'Recall the fact';
+const waitForCancel = 'Hold this run until it is interrupted';
+const interactiveRequests = [];
+const { promise: releaseInteractive, resolve: finishInteractive } = Promise.withResolvers();
+const { promise: releaseCancel, resolve: finishCancel } = Promise.withResolvers();
 const model = createServer(async (req, res) => {
   let text = '';
   for await (const chunk of req) text += chunk;
   const body = JSON.parse(text);
+  const messages = JSON.stringify(body.messages);
+  if (messages.includes(firstInteractive) || messages.includes(waitForCancel)) {
+    interactiveRequests.push(messages);
+    res.writeHead(200, { 'content-type': 'text/event-stream' });
+    const send = (delta, reason = null) => res.write(`data: ${JSON.stringify({
+      id: 'interactive', object: 'chat.completion.chunk', created: 1, model: body.model,
+      choices: [{ index: 0, delta, finish_reason: reason }],
+    })}\n\n`);
+    const lastInput = [...body.messages].reverse().find(message => message.role === 'user');
+    const lastText = JSON.stringify(lastInput);
+    send({ role: 'assistant', content: 'same output' });
+    if (lastText.includes(waitForCancel)) await releaseCancel;
+    else if (lastText.includes(firstInteractive)) await releaseInteractive;
+    if (res.destroyed) return;
+    send({ content: ' done' });
+    send({}, 'stop');
+    res.end('data: [DONE]\n\n');
+    return;
+  }
   const input = inputs.find(value => JSON.stringify(body.messages).includes(value));
   if (!input) { res.writeHead(400); res.end(); return; }
   const calls = arrived.get(input) ?? [];
@@ -115,7 +141,7 @@ try {
     assert.ok(JSON.stringify(body.messages).includes(instructions));
     assert.ok(!JSON.stringify(body.messages).includes(canary), 'business input expanded a file into the model request');
     assert.ok(!JSON.stringify(body.messages).includes(other));
-    const dir = `/var/lib/omp-state/agent-runs/${manifest.runId}`;
+    const dir = `/var/lib/omp-state/agent-runs/conversations/${manifest.conversationId}`;
     assert.deepEqual(await readdir(`${dir}/work`), []);
     const history = (await readdir(`${dir}/history`)).filter(name => name.endsWith('.jsonl'));
     assert.equal(history.length, 1);
@@ -124,9 +150,61 @@ try {
     assert.ok(!bytes.includes(canary), 'business input expanded a file into SDK history');
     assert.ok(!bytes.includes(other));
   }
-  console.log('Agent Run fixture verified authenticated roles, lost ACK, concurrent zero-tool prompts and separate SDK histories');
+  const first = { ...manifests[0], runId: randomUUID(), conversationId: randomUUID(), input: firstInteractive };
+  const control = (manifest, body, options) => call('POST', path(manifest.runId) + '/control', {
+    ...options, body: { conversationId: manifest.conversationId, ...body },
+  });
+  const observe = async manifest => (await call('GET', path(manifest.runId))).body;
+  const terminal = manifest => until(async () => {
+    const obs = await observe(manifest);
+    return ['succeeded', 'cancelled', 'failed', 'unknown'].includes(obs.status) && obs;
+  });
+  assert.equal((await call('POST', path(first.runId), { body: first })).status, 202);
+  const partial = await until(async () => {
+    const obs = await observe(first);
+    return obs.status === 'running' && obs.events?.find(event => event.text === 'same output');
+  });
+  const steer = { action: 'steer', messageId: randomUUID(), input: steerText };
+  await control(first, steer, { disconnect: true });
+  assert.equal((await control(first, steer)).status, 204);
+  assert.equal((await control(first, { ...steer, input: 'changed' })).status, 409);
+  assert.equal((await control(first, {
+    action: 'permission', messageId: randomUUID(), callId: 'missing', decision: 'allow',
+  })).status, 409);
+  finishInteractive();
+  const firstDone = await terminal(first);
+  assert.equal(firstDone.status, 'succeeded', JSON.stringify(firstDone));
+  assert.equal(interactiveRequests.filter(messages => messages.includes(steerText)).length, 1);
+  assert.ok(interactiveRequests.every(messages => !messages.includes(canary)));
+  const replay = (await call('GET', `${path(first.runId)}?after=${partial.seq}`)).body;
+  assert.ok(replay.events.every(event => event.seq > partial.seq));
+  assert.ok(replay.events.some(event => event.id === partial.id && event.text === 'same output done'));
+  assert.equal(replay.events.filter(event => event.id === steer.messageId).length, 1);
+  const repeats = firstDone.events.filter(event => event.type === 'assistant' && event.text === 'same output done');
+  assert.equal(new Set(repeats.map(event => event.id)).size, 2);
+
+  const second = { ...first, runId: randomUUID(), previousRunId: first.runId, input: followUp };
+  assert.equal((await call('POST', path(second.runId), { body: second })).status, 202);
+  assert.equal((await control(first, { action: 'cancel', messageId: randomUUID() })).status, 409);
+  const secondDone = await terminal(second);
+  assert.equal(secondDone.status, 'succeeded', JSON.stringify(secondDone));
+  const nextRequest = interactiveRequests.find(messages => messages.includes(followUp));
+  assert.ok(nextRequest?.includes(firstInteractive), 'R2 did not restore R1 SDK history');
+
+  const third = { ...first, runId: randomUUID(), previousRunId: second.runId, input: waitForCancel };
+  assert.equal((await call('POST', path(third.runId), { body: third })).status, 202);
+  await until(() => interactiveRequests.find(messages => messages.includes(waitForCancel)));
+  const cancel = { action: 'cancel', messageId: randomUUID() };
+  assert.equal((await control(third, cancel)).status, 204);
+  const cancelled = await terminal(third);
+  assert.equal(cancelled.status, 'cancelled', JSON.stringify(cancelled));
+  assert.equal((await control(third, cancel)).status, 204);
+  assert.equal((await control(third, { ...steer, messageId: randomUUID() })).status, 409);
+  console.log('Agent Run fixture verified TLS roles, disconnected requests, literal steering at the model, replay item identity, SDK history resume and confirmed interruption');
 } finally {
   finish();
+  finishInteractive();
+  finishCancel();
   model.closeAllConnections();
   model.close();
 }

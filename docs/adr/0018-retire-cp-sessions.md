@@ -20,11 +20,15 @@ Paseo/原生客户端拥有常驻交互、thread/turn/session 和原生历史。
 
 ### AP 自定义 OMP Run
 
-[#475](https://github.com/lorelum/agent-platform/issues/475) 的一次性任务由 CP 接受和派发。SQLite 保存账号私有的定义版本、来源请求键、对话和 Run ID、实际绑定版本及最终汇报。派发前固定目标 Pod 和当前授权 revision。受理后即使调用方退出，CP 仍负责查证和保存结果。SDK 进程、独立 cwd 和历史归 Worker，历史保留在 OMP 状态卷。
+AP 自定义 OMP 任务由 CP 受理。SQLite 保存账号私有的定义版本、对话和 Run、请求键、真实绑定版本和可重放的事件。CP 先持久化受理记录，再通知消费者。API 与交互入口共用派发。Central 在已授权的 Worker Host 内保存展示位置和会话句柄，通过私有 mTLS admission 入口读取 AP 会话和控制指定 Run。Worker 状态流通知新对话，订阅者用列表和游标恢复。见 [#475](https://github.com/lorelum/agent-platform/issues/475)、[#477](https://github.com/lorelum/agent-platform/issues/477) 和 [Central ↔ AP 合同](../../contracts/agent-run/v1/paseo.md)。
 
 Run 复用 Worker bridge 的私网 4601 和 Pod 服务端 TLS。CP 用已有 Worker 签发根在内存签发短期 `run-control-plane` 客户端叶子，Worker 从服务端证书链加载公开根，并分别验证 Run 与 Central 的根、URI 和 `clientAuth`。Run 身份只进 Run 路由，Central 原生和终端身份沿用原入口。CP 同时核对 Service DNS、Pod UID 和签发记录中的叶子。这样可复用私网路由及 CP 现有的 Secret 权限，又保留两个入口各自的授权。见 [Worker Run 合同](../../contracts/agent-run/v1/protocol.md)。
 
-Run 进程由 Worker bridge 监管，派发连接不拥有它。Runner 在独立 user/PID namespace 中读取 OMP 资产和模型投影，只有本次 Run 的目录可写。连接中断后，CP 查证原 Pod 和 Run ID。Worker 的持久记录可以证明终态，原实例消失或记录不足则保存 `unknown`，不重放。Pod 替换可以保留 SDK 历史，但本期不从历史恢复执行。
+Worker bridge 监管 SDK 进程，连接的生命周期不影响执行。每个对话在 OMP 专用状态卷上拥有隔离的工作目录和 SDK 历史，每轮拥有独立的 Run claim。同一对话只有一个活动 Run。派发前 CP 持久化目标 Pod 和实际使用的授权 revision。续轮只有在 Worker 能打开相容的已保存 SDK 历史时才启动，仍按当前授权绑定定义。
+
+SDK 提供活动输出及实际输入队列。OMP SDK 19.1.1 的 `joinActiveTurn` 依赖上层 `AgentSession.prompt`，且会展开文件引用，AP 因而在同一同步步骤核验活动状态并调用 SDK 的 `agent.steer`。Worker 确认接收后保存操作回执。输入仍按纯文本处理，停派确认依赖 SDK 观察到中断。当前定义仅支持零工具，权限响应要求实际存在的待审批调用。
+
+断线后 CP 按原 Pod 和 Run ID 回读，直到持久观察证明终态。中途失去原来的运行实例或证据不足时保存 `unknown`。SDK 历史只能用于用户明确创建的下一轮，原 Run 不重放。配套升级 CP、Worker bridge 和 OMP SDK 资产。迁移保留原 #475 的 C/R、输入、已保存报告及绑定状态。回退须恢复升级前数据库备份。
 
 ## 替代方案与取舍
 
@@ -40,6 +44,4 @@ Run 进程由 Worker bridge 监管，派发连接不拥有它。Runner 在独立
 
 ## 后果与验证边界
 
-CP 不提供活动 turn 的恢复或重放承诺。环境的 `running` 表达平台可证明的资源与通道事实，Run 的 `running` 源自 Runner 的 ready。恢复验证必须包含原卷/UID/身份、released 的零副本和迟到登记拒绝。真实客户端能否继续原生历史需另行取证。
-
-若未来确需平台拥有交互契约，应重新定义数据真源、授权和恢复边界，不能以添加一个 session/start 兼容入口逐步绕过此分工。
+CP 不恢复或重放已失去实例的活动 Run。环境的 `running` 表达平台可证明的资源与通道事实，Run 的 `running` 源自 Runner 的 ready。原生历史恢复和 AP 自定义会话接手各自通过对应客户端验收。
