@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"strings"
 	"testing"
+	"time"
 
 	wire "github.com/lorelum/agent-platform/contracts/agent-run/v1"
 	"github.com/lorelum/agent-platform/internal/agentrun"
@@ -17,7 +18,7 @@ func TestAgentConversationPlacementReplayAndFixedSnapshot(t *testing.T) {
 	store := openTestStore(t)
 	ctx := context.Background()
 	const owner = "conversation-owner"
-	a := agentrun.Scope{Owner: owner, WorkerID: "ctr-000000000001", PodUID: "pod-a"}
+	a := agentrun.Scope{Owner: owner, WorkerID: "ctr-000000000001", PodUID: "pod-accepted"}
 	b := agentrun.Scope{Owner: owner, WorkerID: "ctr-000000000002", PodUID: "pod-b"}
 	if _, err := store.db.Exec(`INSERT INTO accounts(id,username,password_hash,admin,enabled,credential_revision) VALUES (?,?,'',0,1,1)`, owner, owner); err != nil {
 		t.Fatal(err)
@@ -57,8 +58,13 @@ func TestAgentConversationPlacementReplayAndFixedSnapshot(t *testing.T) {
 		t.Fatal("idempotent retry notified discovery")
 	default:
 	}
-	if other, err := svc.StartConversation(ctx, b, "", input); err != nil || other == first {
+	other, err := svc.StartConversation(ctx, b, "", input)
+	if err != nil || other == first {
 		t.Fatalf("separate Worker start = %+v, %v", other, err)
+	}
+	otherJob := agentrun.Job{Run: agentrun.Run{Receipt: other, Status: agentrun.Accepted}}
+	if err := store.RecordAgentRun(ctx, otherJob, agentrun.Failed, "", "fixture_before_start"); err != nil {
+		t.Fatal(err)
 	}
 	listed, err := svc.Conversations(ctx, a)
 	if err != nil || len(listed) != 1 || listed[0].ConversationID != first.ConversationID || listed[0].WorkspaceID != input.WorkspaceID {
@@ -132,5 +138,63 @@ func TestAgentConversationPlacementReplayAndFixedSnapshot(t *testing.T) {
 	disabled := agentrun.New(store, nil, slog.New(slog.DiscardHandler))
 	if replay, err := disabled.StartConversation(ctx, a, first.ConversationID, follow); err != nil || replay != second {
 		t.Fatalf("continuation retry with dispatch paused = %+v, %v", replay, err)
+	}
+	// An accepted attempt can fail before binding when its Pod is replaced.
+	// Keep its receipt and failure while resuming the last proven SDK history.
+	r2 := agentrun.Job{Run: agentrun.Run{Receipt: second, Status: agentrun.Accepted}}
+	if err := store.RecordAgentRun(ctx, r2, agentrun.Failed, "", "worker_unavailable_before_start"); err != nil {
+		t.Fatal(err)
+	}
+	secondView, err := svc.Get(ctx, owner, second.RunID)
+	if err != nil || secondView.Status != agentrun.Failed || secondView.Revision != 0 {
+		t.Fatalf("failed R2 = %+v, %v", secondView, err)
+	}
+	latest, err := svc.Snapshot(ctx, a, first.ConversationID)
+	if err != nil || len(latest.Runs) != 1 || latest.Runs[0].RunID != second.RunID {
+		t.Fatalf("latest attempt = %+v, %v", latest.Runs, err)
+	}
+	dispatch := &lostRunStart{started: make(chan wire.Manifest, 1), mayComplete: make(chan struct{})}
+	svc = agentrun.New(store, dispatch, slog.New(slog.DiscardHandler))
+	third, err := svc.StartConversation(ctx, a, first.ConversationID, agentrun.ConversationInput{MessageID: "third", Input: "resume the original history"})
+	if err != nil || third.ConversationID != first.ConversationID {
+		t.Fatalf("R3 continuation = %+v, %v", third, err)
+	}
+	runCtx, stop := context.WithTimeout(ctx, 5*time.Second)
+	done := make(chan struct{})
+	go func() { defer close(done); svc.Serve(runCtx) }()
+	defer func() { stop(); <-done }()
+	select {
+	case manifest := <-dispatch.started:
+		if manifest.RunID != third.RunID || manifest.PreviousRunID != first.RunID || dispatch.calls.Load() != 1 {
+			t.Fatalf("dispatch after pre-bind failure = %+v, starts=%d", manifest, dispatch.calls.Load())
+		}
+	case <-runCtx.Done():
+		t.Fatal("R3 did not dispatch")
+	}
+	if replay, err := svc.StartConversation(ctx, a, first.ConversationID, follow); err != nil || replay != second {
+		t.Fatalf("failed R2 replay = %+v, %v", replay, err)
+	}
+	stop()
+	<-done
+	jobs, err = store.PendingAgentRuns(ctx)
+	if err != nil || len(jobs) != 1 || jobs[0].RunID != third.RunID {
+		t.Fatalf("pending after R3 dispatch = %+v, %v", jobs, err)
+	}
+	if err := store.RecordAgentRun(ctx, jobs[0], agentrun.Failed, "", "possible_history_write"); err != nil {
+		t.Fatal(err)
+	}
+	fourth, err := svc.StartConversation(ctx, a, first.ConversationID, agentrun.ConversationInput{MessageID: "fourth", Input: "try the current history"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	jobs, err = store.PendingAgentRuns(ctx)
+	if err != nil || len(jobs) != 1 || jobs[0].RunID != fourth.RunID || jobs[0].PreviousRunID != third.RunID {
+		t.Fatalf("a bound failure must remain the history predecessor: %+v, %v", jobs, err)
+	}
+	if err := store.RecordAgentRun(ctx, jobs[0], agentrun.Unknown, "", "fixture_unknown"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.StartConversation(ctx, a, first.ConversationID, agentrun.ConversationInput{MessageID: "fifth", Input: "try again"}); !errors.Is(err, apperr.ErrConflict) {
+		t.Fatalf("continuation across unknown attempt = %v", err)
 	}
 }

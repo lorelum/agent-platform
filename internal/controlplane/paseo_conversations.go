@@ -6,6 +6,7 @@ import (
 
 	"github.com/lorelum/agent-platform/internal/agentrun"
 	"github.com/lorelum/agent-platform/internal/apperr"
+	"github.com/lorelum/agent-platform/internal/environment"
 )
 
 // SetAgentConversations wires the Run service before the admission listener starts.
@@ -20,7 +21,7 @@ func (s *PaseoAdmission) ConversationChanges() <-chan struct{} {
 
 // AgentConversations derives tenant scope from the current Worker. Only the
 // Central identity reaches this method, after Central authorizes the operation.
-func (s *PaseoAdmission) AgentConversations(ctx context.Context, id, podUID string) (*agentrun.Service, agentrun.Scope, error) {
+func (s *PaseoAdmission) AgentConversations(ctx context.Context, id, podUID string, readHistory bool) (*agentrun.Service, agentrun.Scope, error) {
 	var scope agentrun.Scope
 	if !paseoWorkerID.MatchString(id) || s == nil || s.conversations == nil {
 		return nil, scope, apperr.ErrNotFound
@@ -51,10 +52,29 @@ func (s *PaseoAdmission) AgentConversations(ctx context.Context, id, podUID stri
 		return nil, scope, err
 	}
 	scope = agentrun.Scope{Owner: owner, WorkerID: id, PodUID: podUID}
-	// The authenticated Run probe verifies the Pod even if the WorkerOps
-	// observation connection is briefly down.
-	if err := s.conversations.ConversationAvailable(ctx, scope); err != nil {
-		if errors.Is(err, agentrun.ErrPodReplaced) {
+	if readHistory {
+		// History is served from SQLite. Revalidate the current credential and
+		// published Pod, without probing the execution endpoint on every page.
+		_, credentialUID, credentialErr := s.credentials.ReadPaseoPasswordGeneration(ctx, id)
+		if errors.Is(credentialErr, environment.ErrObjectNotFound) || errors.Is(credentialErr, environment.ErrSpecDrift) ||
+			errors.Is(credentialErr, environment.ErrConflict) || credentialErr == nil && credentialUID == "" {
+			return nil, scope, paseoFailure(PaseoRevoked)
+		}
+		if credentialErr != nil {
+			return nil, scope, paseoCheckFailure("password_secret", credentialErr)
+		}
+		verifier, ok := s.credentials.(interface {
+			VerifyPaseoHistoryTarget(context.Context, string, environment.K8sRefs, string) error
+		})
+		if !ok {
+			return nil, scope, paseoFailure(PaseoTargetUnavailable)
+		}
+		err = verifier.VerifyPaseoHistoryTarget(ctx, id, *refs, podUID)
+	} else {
+		err = s.conversations.ConversationAvailable(ctx, scope)
+	}
+	if err != nil {
+		if errors.Is(err, environment.ErrBridgeTargetChanged) || errors.Is(err, agentrun.ErrPodReplaced) {
 			return nil, scope, paseoFailure(PaseoTargetChanged)
 		}
 		return nil, scope, paseoCheckFailure("conversation_target", err)

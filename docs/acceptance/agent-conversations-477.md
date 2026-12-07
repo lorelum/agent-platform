@@ -15,3 +15,9 @@ AP 基线 `be343d465b27`，Paseo fork 基线 `05b92c5f0a25`。结果来自两个
 修复前，开启「显示后台工作区」后列表为空。修复将隐藏属性留在共享 workspace 上。重新登记后，窗口通过原有标签进入两个会话。Windows 验收环境缺少 `paseo://` 系统关联，操作系统直接唤起深链仍待验证。真实工具审批随 #479 联验。
 
 AP 定向验证 `TestAgentConversationPlacementReplayAndFixedSnapshot` 和 `TestPaseoAgentConversationRoutesScopeToCurrentWorker` 覆盖固定上界分页和 Host 授权。fork 的 0.18.2 无窗口客户端验证首条幂等、历史分页、增量及定向重试。单窗口证据文件包括 `background-ui-fixed.jsonl`、`active-ui-steer.jsonl` 和 `active-ui-cancel.jsonl`。
+
+## #484 合并前回归
+
+- SQLite 夹具先保存 R1 的终态，再让同一 C 的 R2 在绑定前失败。快照仍显示 R2，原回执可查询。派发器只发出一次启动请求，目标是新建的 R3，且 `previousRunId` 指向 R1。此处验证 AP 的历史选择和派发。实际 OMP SDK 的续聊证据见上表。
+- 两个空闲标签各轮询 10 次。Go 测试通过实际 client-go 向本地 HTTP 夹具发请求，完整探测路径计数为 100 次 Kubernetes 请求和 20 次 Worker `HEAD`，改动后为 60 次和 0 次。两个首屏快照另计 6 次 Kubernetes 请求。每个历史请求检查凭据、已发布目标和当前 Pod。夹具覆盖目标撤回、Pod 替换和账号禁用。
+- 配套 fork 以当前连接已经收到的 Run 状态选择首次操作目标。已知空闲时可创建新轮，已知活动时固定该轮，缺少已交付状态时拒绝。上表记录的是此前的 Desktop 配对结果。

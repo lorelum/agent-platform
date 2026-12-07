@@ -727,3 +727,36 @@ func (c *Client) bridgeTargetPublished(ctx context.Context, id string, target *b
 	}
 	return cm.Data[id+".json"] == bridgeTargetJSON(target), nil
 }
+
+// VerifyPaseoHistoryTarget rechecks the published generation and its live Pod.
+// History is read from CP storage, so it does not need a fresh execution lease.
+func (c *Client) VerifyPaseoHistoryTarget(ctx context.Context, id string, stored environment.K8sRefs, uid string) error {
+	if !stored.Complete || stored.Deployment == "" || stored.Service == "" || !bridgePodUIDPattern.MatchString(uid) {
+		return environment.ErrInvalidSpec
+	}
+	refs := environment.ObjectRefs{Namespace: c.namespace, ContainerID: id, Deployment: stored.Deployment, Service: stored.Service}
+	dns := refs.Service + "." + c.namespace + ".svc.cluster.local"
+	published, err := c.bridgeTargetPublished(ctx, id, targetForPod(uid, dns))
+	if err != nil {
+		return workerCheckFailure("published_target", err)
+	}
+	if !published {
+		return environment.ErrBridgeTargetChanged
+	}
+	// Kubernetes assigns Pod UIDs and never reuses them across replacements.
+	pods, err := c.clientset.CoreV1().Pods(c.namespace).List(ctx, metav1.ListOptions{LabelSelector: LabelWorker + "=" + refs.Deployment})
+	if err != nil {
+		return workerCheckFailure("history_pod", err)
+	}
+	if len(pods.Items) != 1 || string(pods.Items[0].UID) != uid {
+		return environment.ErrBridgeTargetChanged
+	}
+	pod := &pods.Items[0]
+	if err := verifyOwnership("history Pod", pod.Name, pod.Labels, bridgeWorkerLabels(refs)); err != nil {
+		return workerCheckFailure("history_pod", err)
+	}
+	if pod.DeletionTimestamp != nil || !podIsReady(pod) {
+		return environment.ErrBridgeTargetChanged
+	}
+	return nil
+}

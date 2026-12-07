@@ -16,7 +16,8 @@ func paseoConversationRoutes(mux *http.ServeMux, admission *controlplane.PaseoAd
 	const prefix = "/internal/paseo/v1/workers/{workerId}/agent-conversations"
 	add := func(pattern string, operation func(*http.Request, http.ResponseWriter, *agentrun.Service, agentrun.Scope) (any, error)) {
 		mux.HandleFunc(pattern, func(w http.ResponseWriter, r *http.Request) {
-			runs, scope, err := admission.AgentConversations(r.Context(), r.PathValue("workerId"), r.Header.Get(wire.PodHeader))
+			readHistory := (r.Method == http.MethodGet || r.Method == http.MethodHead) && r.PathValue("conversationId") != ""
+			runs, scope, err := admission.AgentConversations(r.Context(), r.PathValue("workerId"), r.Header.Get(wire.PodHeader), readHistory)
 			var body any
 			if err == nil {
 				body, err = operation(r, w, runs, scope)

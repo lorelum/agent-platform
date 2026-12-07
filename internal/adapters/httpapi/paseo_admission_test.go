@@ -137,11 +137,12 @@ func TestPaseoAgentConversationRoutesScopeToCurrentWorker(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	admission, err := controlplane.NewPaseoAdmission(ctx, server.lifecycle, store, &k8s.Client{}, "example.test", "agents")
+	pods := fixtureConversationPods{a: "pod-a", b: "pod-b"}
+	admission, err := controlplane.NewPaseoAdmission(ctx, server.lifecycle, store, pods, "example.test", "agents")
 	if err != nil {
 		t.Fatal(err)
 	}
-	runs := agentrun.New(store, fixtureConversationPods{a: "pod-a", b: "pod-b"}, slog.New(slog.DiscardHandler))
+	runs := agentrun.New(store, pods, slog.New(slog.DiscardHandler))
 	admission.SetAgentConversations(runs)
 	if _, err := runs.Publish(ctx, owner.ID, "summary", agentrun.Definition{
 		Model: "offline/smoke", SystemInstructions: "Summarize", Tools: []string{},
@@ -184,6 +185,10 @@ func TestPaseoAgentConversationRoutesScopeToCurrentWorker(t *testing.T) {
 	if err := json.Unmarshal(w.Body.Bytes(), &snap); err != nil || snap.ActiveRunID != receipt.RunID || snap.Cursor != snap.SnapshotCursor {
 		t.Fatalf("unexpected manual snapshot %+v, %v", snap, err)
 	}
+	pods[a] = "replacement-pod"
+	call(http.MethodGet, a, "pod-a", path+"/events?after=0", "", http.StatusConflict)
+	delete(pods, a)
+	call(http.MethodGet, a, "replacement-pod", path, "", http.StatusForbidden)
 }
 
 type fixtureConversationPods map[string]string
@@ -197,4 +202,19 @@ func (p fixtureConversationPods) ConversationAvailable(_ context.Context, scope 
 		return agentrun.ErrPodReplaced
 	}
 	return nil
+}
+
+func (p fixtureConversationPods) ReadPaseoPasswordGeneration(_ context.Context, id string) (string, string, error) {
+	if p[id] == "" {
+		return "", "", environment.ErrObjectNotFound
+	}
+	return "", "fixture-password-generation", nil
+}
+
+func (p fixtureConversationPods) ReadPaseoServerID(context.Context, string) (string, error) {
+	return "", environment.ErrObjectNotFound
+}
+
+func (p fixtureConversationPods) VerifyPaseoHistoryTarget(ctx context.Context, id string, _ environment.K8sRefs, pod string) error {
+	return p.ConversationAvailable(ctx, agentrun.Scope{WorkerID: id, PodUID: pod})
 }
