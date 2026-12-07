@@ -46,24 +46,28 @@ const client = await connectLocalPaseo();
 const ids = [];
 async function create(name, extra = {}) {
   const cwd = `${dir}/${name}`; await mkdir(cwd);
-  const before = await pids();
   const agent = await client.createAgent({ provider: 'codex', cwd, model: 'ap275-smoke-after', ...extra });
-  const added = [...await pids()].filter((id) => !before.has(id));
-  assert.equal(added.length, 1, 'one native Codex app-server per created agent');
-  ids.push(agent.id); return { ...agent, pid: added[0] };
+  const owned = [...await pids(agent.id)];
+  assert.equal(owned.length, 1, `expected one native Codex app-server for ${agent.id}`);
+  ids.push(agent.id); return { ...agent, pid: owned[0] };
 }
 async function turn(agentId, text) {
   await client.sendMessage(agentId, text);
   const result = await client.waitForFinish(agentId, 30_000);
   assert.equal(result.status, 'idle', `native turn status: ${result.status}`);
 }
-async function pids() {
+async function pids(agentId) {
   const result = new Set();
   for (const name of await readdir('/proc')) {
     if (!/^\d+$/.test(name)) continue;
     try {
       const argv = (await readFile(`/proc/${name}/cmdline`, 'utf8')).split('\0');
-      if (argv[0].endsWith('/codex') && argv.includes('app-server')) result.add(name);
+      if (!argv[0].endsWith('/codex') || !argv.includes('app-server')) continue;
+      if (agentId) {
+        const env = (await readFile(`/proc/${name}/environ`, 'utf8')).split('\0');
+        if (!env.includes(`PASEO_AGENT_ID=${agentId}`)) continue;
+      }
+      result.add(name);
     } catch { /* exited process */ }
   }
   return result;
