@@ -13,6 +13,7 @@ import (
 	"fmt"
 	"net/url"
 	"slices"
+	"sync"
 	"time"
 
 	"github.com/lorelum/agent-platform/internal/environment"
@@ -43,6 +44,8 @@ type bridgeTrust struct {
 	clientRoots *x509.CertPool
 	clientCAPEM []byte
 	probe       tls.Certificate
+	runMu       sync.Mutex
+	runLeaf     *tls.Certificate
 }
 
 // ConfigureWorkerBridge loads the fixed trust material at CP startup.
@@ -140,7 +143,7 @@ func (t *bridgeTrust) issue(uid, dns string, now time.Time) (map[string][]byte, 
 		return nil, fmt.Errorf("encode bridge Worker key: %w", err)
 	}
 	return map[string][]byte{
-		bridgeCertKey:    pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}),
+		bridgeCertKey:    append(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}), pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: t.issuer.Raw})...),
 		bridgePrivateKey: pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: privateDER}),
 		bridgeClientCA:   t.clientCAPEM,
 	}, nil

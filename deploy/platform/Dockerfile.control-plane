@@ -20,6 +20,7 @@ RUN wget -q https://github.com/cli/cli/releases/download/v2.97.0/gh_2.97.0_linux
     && mkdir -p /out \
     && cp /tmp/gh_2.97.0_linux_amd64/bin/gh /out/gh
 COPY cmd/ cmd/
+COPY contracts/agent-run/v1/*.go contracts/agent-run/v1/
 COPY internal/ internal/
 # modernc SQLite 为纯 Go；同时准备无 PVC 挂载时的可写 DB 目录。
 RUN --mount=type=cache,target=/root/.cache/go-build CGO_ENABLED=0 go build -ldflags="-s -w" -o /out/control-plane ./cmd/control-plane \

@@ -4,6 +4,57 @@
  */
 
 export interface paths {
+    "/v1/agent-definitions/{definitionId}/versions": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** @description Publish the next immutable revision of an account-owned definition. */
+        post: operations["publishAgentRunDefinition"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/agent-runs": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** @description Accept a one-shot Run for an account-owned definition and Worker. Each account has its own request-key space. The management Bearer uses the administrator's own resources. A replay with the same key, Worker, definition and input returns the original receipt. The latest published revision is bound when dispatch starts. */
+        post: operations["submitAgentRun"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/agent-runs/{runId}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** @description Return the account's current Run status, bound version, and terminal report or reason. */
+        get: operations["getAgentRun"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/public-resources": {
         parameters: {
             query?: never;
@@ -1714,6 +1765,45 @@ export interface paths {
 export type webhooks = Record<string, never>;
 export interface components {
     schemas: {
+        AgentRunDefinition: {
+            /** @description OMP provider/model in the Worker's model projection. */
+            model: string;
+            /** @description At most 32768 UTF-8 bytes. */
+            systemInstructions: string;
+            tools: string[];
+        };
+        AgentRunDefinitionVersion: components["schemas"]["AgentRunDefinition"] & {
+            definitionId: string;
+            revision: number;
+            /** @description SHA-256 identity of the published content. */
+            contentId: string;
+        };
+        AgentRunSubmission: {
+            definitionId: string;
+            workerId: string;
+            /** @description At most 65536 UTF-8 bytes. */
+            input: string;
+            requestKey: string;
+        };
+        AgentRunReceipt: {
+            /** Format: uuid */
+            conversationId: string;
+            /** Format: uuid */
+            runId: string;
+        };
+        AgentRun: components["schemas"]["AgentRunReceipt"] & {
+            definitionId: string;
+            workerId: string;
+            /** @enum {string} */
+            status: "accepted" | "dispatching" | "running" | "succeeded" | "failed" | "unknown";
+            /** @description Present once dispatch binds the revision. */
+            revision?: number;
+            contentId?: string;
+            /** @description Final assistant text on success. */
+            report?: string;
+            /** @description Diagnostic code for failed or unknown runs. */
+            failure?: string;
+        };
         ProvidedBindings: {
             activeAlias: string | null;
             groups: {
@@ -3236,6 +3326,110 @@ export interface components {
 }
 export type $defs = Record<string, never>;
 export interface operations {
+    publishAgentRunDefinition: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                definitionId: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                /** @description The request accepts only the three definition fields. */
+                "application/json": components["schemas"]["AgentRunDefinition"];
+            };
+        };
+        responses: {
+            /** @description Published revision. */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AgentRunDefinitionVersion"];
+                };
+            };
+            default: components["responses"]["Internal"];
+        };
+    };
+    submitAgentRun: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["AgentRunSubmission"];
+            };
+        };
+        responses: {
+            /** @description Durable acceptance or original receipt. */
+            202: {
+                headers: {
+                    Location?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AgentRunReceipt"];
+                };
+            };
+            /** @description Definition or Worker not found for this account. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description This account used the request key with a different submission. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            default: components["responses"]["Internal"];
+        };
+    };
+    getAgentRun: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                runId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Current Run observation. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AgentRun"];
+                };
+            };
+            /** @description Run not found for this account. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            default: components["responses"]["Internal"];
+        };
+    };
     listPublicResources: {
         parameters: {
             query?: {

@@ -12,6 +12,7 @@ import (
 	"errors"
 	"fmt"
 	"github.com/lorelum/agent-platform/internal/accounts"
+	"github.com/lorelum/agent-platform/internal/agentrun"
 	"github.com/lorelum/agent-platform/internal/adapters/gatewayclient"
 	"github.com/lorelum/agent-platform/internal/adapters/kubernetes"
 	"github.com/lorelum/agent-platform/internal/adapters/workerops"
@@ -44,6 +45,7 @@ const maxJSONBodyBytes = 1 << 20
 type Server struct {
 	environments    *taskenv.Service
 	executions      *service.Service
+	agentRuns       *agentrun.Service
 	cfg             *config.Config
 	containers      Containers
 	combinations    Combinations
@@ -117,6 +119,7 @@ func (s *Server) routes() {
 	s.mux.Handle("/readyz", methodHandler("GET", s.handleReadyz))
 
 	s.accountRoutes()
+	s.agentRunRoutes()
 	s.publicResourceRoutes()
 	s.mux.Handle("/v1/model-bindings", s.requireUser(methodHandler("GET", s.handleProvidedModels)))
 	s.mux.Handle("/v1/provided-models", s.requireUser(methodHandler("GET", s.handleProvidedModels)))

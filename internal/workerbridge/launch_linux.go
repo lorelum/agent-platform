@@ -1,6 +1,7 @@
 package workerbridge
 
 import (
+	"context"
 	"fmt"
 	"os"
 	"os/exec"
@@ -81,13 +82,46 @@ func isolatedCommand(req startRequest, dir *os.File) (*exec.Cmd, error) {
 }
 
 func namespaceCommand(bwrap string, native *exec.Cmd) *exec.Cmd {
-	args := []string{
-		"--unshare-user", "--unshare-pid", "--die-with-parent", "--dev-bind", "/", "/",
+	args := append(namespaceArgs(),
+		"--dev-bind", "/", "/",
 		"--tmpfs", "/etc/worker-bridge", "--tmpfs", "/etc/ipc", "--tmpfs", "/root/.paseo",
 		"--tmpfs", terminalHome, "--proc", "/proc", "--",
-	}
+	)
 	cmd := exec.Command(bwrap, append(args, native.Args...)...)
 	cmd.Dir, cmd.Env = native.Dir, native.Env
+	return cmd
+}
+
+func namespaceArgs() []string {
+	return []string{"--unshare-user", "--unshare-pid", "--die-with-parent"}
+}
+
+// A zero-tool Run has only its own writable directories, the OMP assets and
+// model projection. The container root and credential mounts are absent.
+func isolatedRunCommand(ctx context.Context, dir string) *exec.Cmd {
+	args := append(namespaceArgs(),
+		"--dev", "/dev", "--proc", "/proc", "--tmpfs", "/tmp",
+		"--ro-bind", "/usr", "/usr",
+		"--symlink", "usr/lib", "/lib", "--symlink", "usr/lib64", "/lib64",
+		"--symlink", "usr/bin", "/bin",
+		"--ro-bind", "/etc/ssl/certs", "/etc/ssl/certs",
+		"--ro-bind", "/etc/resolv.conf", "/etc/resolv.conf",
+		"--ro-bind", "/etc/hosts", "/etc/hosts",
+		"--ro-bind", "/etc/nsswitch.conf", "/etc/nsswitch.conf",
+		"--ro-bind", "/opt/agents/omp", "/opt/agents/omp",
+		"--ro-bind", "/etc/omp-config", "/etc/omp-config",
+		"--bind", filepath.Join(dir, "work"), "/run/agent/work",
+		"--bind", filepath.Join(dir, "home"), "/run/agent/home",
+		"--bind", filepath.Join(dir, "history"), "/run/agent/history",
+		"--chdir", "/run/agent/work", "--",
+		"/opt/agents/omp/bin/bun", "run", "--no-env-file", "/opt/agents/omp/runner/run.ts", "/run/agent/history",
+	)
+	cmd := exec.CommandContext(ctx, bridgeBwrap, args...)
+	cmd.Env = []string{
+		"HOME=/run/agent/home", "XDG_CONFIG_HOME=/run/agent/home/config", "XDG_DATA_HOME=/run/agent/home/data",
+		"XDG_CACHE_HOME=/run/agent/home/cache", "XDG_STATE_HOME=/run/agent/home/state", "TMPDIR=/tmp",
+		"PATH=/opt/agents/omp/bin:/usr/bin:/bin", "LANG=C.UTF-8",
+	}
 	return cmd
 }
 

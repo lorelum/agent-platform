@@ -1,0 +1,91 @@
+package k8s
+
+import (
+	"context"
+	"crypto/tls"
+	"crypto/x509"
+	"errors"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"testing"
+	"time"
+
+	wire "github.com/lorelum/agent-platform/contracts/agent-run/v1"
+)
+
+func TestAgentRunTransportAuthenticatesWorkerAndCP(t *testing.T) {
+	root := makeBridgeCertificate(t, "worker-root", nil)
+	roots := x509.NewCertPool()
+	roots.AddCert(root.cert)
+	trust := &bridgeTrust{issuer: root.cert, signer: root.key, workerRoots: roots}
+	const uid = "worker-pod"
+	const dns = "worker.agents.svc.cluster.local"
+	load := func(certUID string) tls.Certificate {
+		t.Helper()
+		data, err := trust.issue(certUID, dns, time.Now())
+		if err != nil {
+			t.Fatal(err)
+		}
+		cert, err := tls.X509KeyPair(data[bridgeCertKey], data[bridgePrivateKey])
+		if err != nil {
+			t.Fatal(err)
+		}
+		return cert
+	}
+	worker := load(uid)
+	server := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !hasBridgeIdentity(r.TLS.PeerCertificates[0], wire.RunIdentity, x509.ExtKeyUsageClientAuth) {
+			http.Error(w, "client is not CP Run", http.StatusForbidden)
+			return
+		}
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	server.TLS = &tls.Config{MinVersion: tls.VersionTLS13, Certificates: []tls.Certificate{worker}, ClientCAs: roots, ClientAuth: tls.RequireAndVerifyClientCert}
+	server.StartTLS()
+	defer server.Close()
+	c := &Client{bridge: trust, bridgeDial: func(ctx context.Context, network, _ string) (net.Conn, error) {
+		return (&net.Dialer{}).DialContext(ctx, network, server.Listener.Addr().String())
+	}}
+	differentLeaf := load(uid)
+	for _, tc := range []struct {
+		name, uid, dns string
+		leaf           *x509.Certificate
+		wantErr        error
+	}{
+		{"correct target", uid, dns, worker.Leaf, nil},
+		{"wrong DNS", uid, "other.agents.svc.cluster.local", worker.Leaf, x509.HostnameError{}},
+		{"wrong Pod UID", "replaced-pod", dns, worker.Leaf, errBridgePodChanged},
+		{"different leaf for same Pod", uid, dns, differentLeaf.Leaf, errBridgePodChanged},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+			defer cancel()
+			req, err := http.NewRequestWithContext(ctx, http.MethodHead, "https://"+tc.dns+wire.Path, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			resp, err := c.runTransport(tc.uid, tc.dns, tc.leaf).RoundTrip(req)
+			if tc.wantErr != nil {
+				if resp != nil {
+					resp.Body.Close()
+				}
+				if _, ok := tc.wantErr.(x509.HostnameError); ok {
+					if _, ok := errors.AsType[x509.HostnameError](err); !ok {
+						t.Fatalf("want DNS mismatch, got %v", err)
+					}
+				} else if !errors.Is(err, tc.wantErr) {
+					t.Fatalf("transport error = %v, want %v", err, tc.wantErr)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer resp.Body.Close()
+			if resp.StatusCode != http.StatusNoContent {
+				t.Fatalf("CP Run certificate rejected with HTTP %d", resp.StatusCode)
+			}
+		})
+	}
+}

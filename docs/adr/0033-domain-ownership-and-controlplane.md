@@ -1,4 +1,4 @@
-# ADR 0033: 四领域、装配所有权与薄控制面协调
+# ADR 0033: 领域边界、装配所有权与薄控制面协调
 
 - **状态**：Accepted
 
@@ -13,7 +13,7 @@
 - **生命周期服务 + 全局 storage 模型中心**：短期接线少，但装配政策和业务模型仍由生命周期与持久化实现牵引。
 - **只重命名目录**：不改变依赖和规则归属，无法阻止同类问题继续累积。
 - **拆服务、拆库或通用 Apply/Manager**：增加外部一致性或统一模型成本，没有当前独立运行需求支撑。
-- **四领域的模块化单体 + 薄跨域用例**：采用。保留同进程原子受理和锁，将技术与原生知识隔离到明确边界。
+- **模块化单体 + 薄跨域用例**：采用。保留同进程原子受理和锁，将技术与原生知识隔离到明确边界。
 
 ## 职责
 
@@ -28,6 +28,7 @@
 | `assembly/instructions` | 命名文本、覆盖/清除与应用事实 |
 | `assembly/connections` | GitHub 稳定账号/OAuth 与 Lark 稳定 appId 命名配置、共享引用/删除政策；Lark 受限原生操作的公开输入与 Secret 保存事实，不拥有用户 token |
 | `execution` | 临时任务环境准入、生命周期、Pod 签名协议与运行/收集/交付 |
+| `agentrun` | 账号私有的 OMP 定义版本、一次性 C/R 受理、派发与汇报。SQLite 保存所用 revision 和目标 Pod，Worker 监管独立进程并保存 SDK 历史 |
 | `gateway` | 独立三协议服务、管理写与逐请求执行授权 |
 | `controlplane` | 创建输入的原子受理、显式整组更新、首次装配及账号启停与 worker 的薄协调；GitHub 创建必选且固定，Lark 创建可选、运行中可显式注入 |
 
@@ -35,9 +36,11 @@
 
 领域定义模型、不变量和所需窄端口；`adapters/sqlite` 实现持久化、既有迁移与跨域原子事务。环境、固定组合、首次输入、幂等和引用守卫在同一 DB 事务受理；保留环境/创建互斥的范围和顺序。Secret/DB 非分布式事务，只有未受理资源才允许失败清理，不能补偿删除已接受资源。
 
-`native/{codex,omp,pi,paseo}` 只拥有原生格式、路径、参数、provider 和加载语义，不依赖 HTTP、SQLite、client-go 或完整环境对象。`adapters/{httpapi,sqlite,kubernetes,workerops,github,gatewayclient,registry}` 处理外部技术；Kubernetes 只解释资源与准备后的投影，OCI 组合准入规则仍归 execution。CP 通过管理 API 访问网关，不导入网关内核。
+`native/{codex,omp,pi,paseo}` 只拥有原生格式、路径、参数、provider 和加载语义，不依赖 HTTP、SQLite、client-go 或完整环境对象。`adapters/{httpapi,sqlite,kubernetes,workerops,runworker,github,gatewayclient,registry}` 处理外部技术。Kubernetes 只解释资源与准备后的投影，OCI 组合准入规则仍归 execution。CP 通过管理 API 访问网关，不导入网关内核。
 
 web 按 environment/assembly/execution/gateway/runtime-assets 组织实际业务，共享 UI/API 基础设施仅保留真实复用。契约源为 `contracts/http` 与 `contracts/ipc`；执行签名协议归 execution。`workers/resident` 拥有公共启动、工具和 supervisor，`agents/<agent>/<mode>` 只交付专属资产。
+
+`internal/workerbridge/runhost` 执行并监管已接受的 Run。`agents/omp/resident/runner` 从固定只读 OMP 资产挂载启动 SDK。`agentrun` 的后台派发处理自己的 C/R 记录，与环境和装配 reconciler 独立。Run 合同与信任边界见 [ADR 0018](./0018-retire-cp-sessions.md#ap-自定义-omp-run)。
 
 ## 依赖与受理不变量
 

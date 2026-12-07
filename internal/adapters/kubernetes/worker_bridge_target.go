@@ -306,7 +306,8 @@ func (c *Client) prepareBridgePod(ctx context.Context, spec environment.WorkerSp
 
 func (t *bridgeTrust) projectedLeaf(sec *corev1.Secret, uid, dns string) (*x509.Certificate, error) {
 	pair, err := tls.X509KeyPair(sec.Data[bridgeCertKey], sec.Data[bridgePrivateKey])
-	if err != nil || len(pair.Certificate) != 1 || !hasBridgeIdentity(pair.Leaf, bridgeIdentity+"worker/"+uid, x509.ExtKeyUsageServerAuth) || !bytes.Equal(sec.Data[bridgeClientCA], t.clientCAPEM) {
+	if err != nil || len(pair.Certificate) > 2 || (len(pair.Certificate) == 2 && !bytes.Equal(pair.Certificate[1], t.issuer.Raw)) ||
+		!hasBridgeIdentity(pair.Leaf, bridgeIdentity+"worker/"+uid, x509.ExtKeyUsageServerAuth) || !bytes.Equal(sec.Data[bridgeClientCA], t.clientCAPEM) {
 		return nil, fmt.Errorf("replace bridge Worker with invalid leaf delivery: %w", environment.ErrSpecDrift)
 	}
 	// Check the issuance and DNS separately from time. An expired leaf is

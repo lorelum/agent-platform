@@ -148,16 +148,15 @@ def smoke(base, fixture, codex, omp, plugins_only=False, http_test=None):
             finally:
                 print(f"Resident smoke {label}: {monotonic() - started:.1f}s", flush=True)
 
-        # Plugin role volumes are private; Lark and OMP use distinct shared-volume paths.
-        # Join all lanes before cleanup, including when any lane fails.
-        with ThreadPoolExecutor(max_workers=4) as executor:
+        # Leave the plugin's cold SDK catalog load out of the other native startup lanes.
+        with ThreadPoolExecutor(max_workers=3) as executor:
             futures = [executor.submit(timed, label, operation)
                        for label, operation in (
-                           ("plugins", lambda: plugin_smoke(fixture, program_mount, name, volumes, containers, http_test)),
                            ("connectors", connectors), ("published layout", published_layout),
                            ("offline provider protocol/recovery", worker))]
             for future in futures:
                 future.result()
+        timed("plugins", lambda: plugin_smoke(fixture, program_mount, name, volumes, containers, http_test))
         print("Published resident layout + offline native Codex/OMP requests, reload and recovery passed", flush=True)
     finally:
         for container in containers:

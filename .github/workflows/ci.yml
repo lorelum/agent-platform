@@ -118,6 +118,7 @@ jobs:
               - '!cmd/**/*_test.go'
               # TS 已不进入 CP；IPC schema 也不是镜像内容输入，保留额外契约守卫。
               - contracts/ipc/**
+              - contracts/agent-run/v1/*.go
               # 控制台由 CP 镜像构建并同源提供，包含生成类型在内的 web 输入变更需重建。
               - web/**
               # OpenAPI 源不直接进入镜像；生成类型变化已由 web/** 覆盖。
@@ -133,6 +134,7 @@ jobs:
               - cmd/worker-bridge/**
               - internal/workerbridge/**
               - internal/workerprotocol/**
+              - contracts/agent-run/v1/*.go
               - '!**/*_test.go'
               - workers/resident/**
               - '!workers/resident/test/**'

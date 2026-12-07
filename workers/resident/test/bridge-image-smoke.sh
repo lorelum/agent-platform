@@ -23,22 +23,30 @@ uid=fixture-pod
 prefix=spiffe://agent-platform/worker-bridge
 openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -noenc -days 1 \
   -subj /CN=fixture-ca -keyout "$fixture/ca.key" -out "$fixture/ca.pem" 2>/dev/null
+openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -noenc -days 1 \
+  -subj /CN=fixture-worker-ca -keyout "$fixture/worker-ca.key" -out "$fixture/worker-ca.pem" 2>/dev/null
 issue() {
-  local role=$1 eku=$2 san=$3
+  local role=$1 eku=$2 san=$3 issuer=$4
   openssl req -new -newkey ec -pkeyopt ec_paramgen_curve:P-256 -noenc -subj "/CN=$role" \
     -keyout "$fixture/$role.key" -out "$fixture/$role.csr" 2>/dev/null
   printf 'basicConstraints=critical,CA:FALSE\nextendedKeyUsage=%s\nsubjectAltName=%s\n' "$eku" "$san" > "$fixture/$role.ext"
-  openssl x509 -req -in "$fixture/$role.csr" -CA "$fixture/ca.pem" -CAkey "$fixture/ca.key" \
+  openssl x509 -req -in "$fixture/$role.csr" -CA "$fixture/$issuer.pem" -CAkey "$fixture/$issuer.key" \
     -CAcreateserial -days 1 -extfile "$fixture/$role.ext" -out "$fixture/$role.pem" 2>/dev/null
 }
-issue worker serverAuth "URI:$prefix/worker/$uid,IP:127.0.0.1"
-issue central clientAuth "URI:$prefix/central"
-rm "$fixture/ca.key"
+issue worker serverAuth "URI:$prefix/worker/$uid,IP:127.0.0.1" worker-ca
+issue central clientAuth "URI:$prefix/central" ca
+issue run clientAuth "URI:$prefix/run-control-plane" worker-ca
+issue wrong-run clientAuth "URI:$prefix/run-control-plane" ca
+issue wrong-central clientAuth "URI:$prefix/central" worker-ca
+cat "$fixture/worker-ca.pem" >> "$fixture/worker.pem"
+rm "$fixture/ca.key" "$fixture/worker-ca.key"
 openssl rand -hex 24 | tr -d '\n' > "$fixture/ipc-token"
 mkdir "$fixture/omp-config"
+printf '%s\n' 'ap-plain-text-canary' > "$fixture/omp-config/note.txt"
 printf '%s\n' '{"setupVersion":2,"enabledModels":["offline/smoke"],"modelRoles":{"default":"offline/smoke"}}' > "$fixture/omp-config/config.yml"
 printf '%s\n' '{"providers":{"offline":{"api":"openai-completions","baseUrl":"http://127.0.0.1:18765/v1","apiKey":"smoke-only","models":[{"id":"smoke","name":"Offline smoke","contextWindow":400000,"maxTokens":16384}]}}}' > "$fixture/omp-config/models.yml"
 cp workers/resident/test/bridge-image-probe.mjs "$fixture/probe.mjs"
+cp workers/resident/test/agent-run-image-probe.mjs "$fixture/run-probe.mjs"
 cat > "$fixture/codex" <<'SH'
 #!/bin/sh
 set -eu
@@ -112,6 +120,7 @@ docker exec -w /workspace "$container" sh -eu -c '
   rm "$HOME/.ap-native-terminal-smoke"
 '
 timeout 60s docker exec "$container" node /fixture/probe.mjs
+timeout 60s docker exec "$container" node /fixture/run-probe.mjs
 docker exec "$container" sh -c 'kill -KILL "$(supervisorctl -c /etc/supervisor/supervisord.conf pid worker-bridge)"'
 exit_code=$(timeout 20s docker wait "$container")
 test "$(docker inspect --format '{{.State.Running}} {{.State.Pid}}' "$container")" = 'false 0'

@@ -74,8 +74,18 @@ await loadOrCreateDaemonKeyPair(process.env.PASEO_HOME); await writeFile(process
 const owner = spawn('/usr/local/bin/resident-start', [], { env: process.env, stdio: 'ignore' });
 let client;
 try {
- for (let attempt = 0; attempt < 60; attempt++) { try { client = await connectLocalPaseo(); break; } catch { await delay(500); } }
- assert.ok(client, 'Paseo did not start');
+ const startupDeadline = performance.now() + 60_000;
+ for (;;) {
+  try {
+   client = await connectLocalPaseo();
+   break;
+  } catch (cause) {
+   if (owner.exitCode !== null || owner.signalCode || performance.now() >= startupDeadline) {
+    throw new Error('GitHub fixture Paseo did not become ready', { cause });
+   }
+   await delay(500);
+  }
+ }
  const daemonPid = execFileSync('supervisorctl', ['-c', '/etc/supervisor/supervisord.conf', 'pid', 'paseo-daemon'], { encoding: 'utf8' }).trim();
  const agents = new Map();
  for (const provider of ['codex', 'omp']) {

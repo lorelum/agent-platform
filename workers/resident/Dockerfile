@@ -62,6 +62,7 @@ WORKDIR /workspace
 FROM golang:1.26-alpine@sha256:5cb67f19c5e7994dcb80c074f7cfca8aeeada45bbdca035f73df269cefdcce61 AS bridge-builder
 WORKDIR /src
 COPY go.mod go.sum ./
+COPY contracts/agent-run/v1/*.go contracts/agent-run/v1/
 COPY cmd/worker-bridge/ cmd/worker-bridge/
 COPY internal/workerbridge/ internal/workerbridge/
 COPY internal/workerprotocol/ internal/workerprotocol/

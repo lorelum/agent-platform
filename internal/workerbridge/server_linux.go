@@ -2,6 +2,7 @@ package workerbridge
 
 import (
 	"context"
+	"crypto/x509"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -17,6 +18,8 @@ import (
 	"time"
 
 	"github.com/coder/websocket"
+	wire "github.com/lorelum/agent-platform/contracts/agent-run/v1"
+	"github.com/lorelum/agent-platform/internal/workerbridge/runhost"
 	"github.com/lorelum/agent-platform/internal/workerprotocol"
 	"golang.org/x/sys/unix"
 )
@@ -51,6 +54,10 @@ type writerIdentity struct {
 func Run(ctx context.Context) error {
 	uid := os.Getenv("WORKER_BRIDGE_POD_UID")
 	tlsConfig, err := workerTLS(uid, os.Getenv("WORKER_BRIDGE_TLS_CERT"), os.Getenv("WORKER_BRIDGE_TLS_KEY"), os.Getenv("WORKER_BRIDGE_CLIENT_CA"))
+	if err != nil {
+		return err
+	}
+	bridgeTLS, runEnabled, err := runClientTLS(tlsConfig)
 	if err != nil {
 		return err
 	}
@@ -100,9 +107,27 @@ func Run(ctx context.Context) error {
 		workspaceSlots: make(chan struct{}, maxWorkspaceRequests),
 		openSkills:     openResidentSkills,
 	}
+	var runHost *runhost.Host
+	if runEnabled {
+		runHost, err = runhost.Resident(ctx, uid, isolatedRunCommand)
+		if err != nil {
+			return err
+		}
+		if runHost != nil {
+			defer func() {
+				cancel()
+				runHost.Wait()
+			}()
+		}
+	}
+	var runs http.Handler
+	if runHost != nil {
+		runs = runHost
+	}
+	route := bridgeRoleHandler(http.HandlerFunc(b.serve), runs)
 	var active sync.WaitGroup
 	srv := &http.Server{
-		TLSConfig:         tlsConfig,
+		TLSConfig:         bridgeTLS,
 		ReadHeaderTimeout: startLimit,
 		WriteTimeout:      startLimit,
 		IdleTimeout:       startLimit,
@@ -110,7 +135,7 @@ func Run(ctx context.Context) error {
 		Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			active.Add(1)
 			defer active.Done()
-			b.serve(w, r)
+			route.ServeHTTP(w, r)
 		}),
 	}
 	defer srv.Close()
@@ -144,6 +169,31 @@ func Run(ctx context.Context) error {
 			return fmt.Errorf("stop bridge sessions: %w", deadline.Err())
 		}
 	}
+}
+
+func bridgeRoleHandler(central, runs http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		isRun := strings.HasPrefix(r.URL.Path, wire.Path)
+		runClient := r.TLS != nil && len(r.TLS.PeerCertificates) != 0 &&
+			roleCertificate(r.TLS.PeerCertificates[0], wire.RunIdentity, x509.ExtKeyUsageClientAuth) == nil
+		if isRun != runClient {
+			http.Error(w, "Worker bridge route forbidden for TLS client role", http.StatusForbidden)
+			return
+		}
+		if isRun {
+			if runs == nil {
+				http.NotFound(w, r)
+				return
+			}
+			if err := http.NewResponseController(w).SetReadDeadline(time.Now().Add(startLimit)); err != nil {
+				http.Error(w, "Worker Run request deadline unavailable", http.StatusInternalServerError)
+				return
+			}
+			runs.ServeHTTP(w, r)
+			return
+		}
+		central.ServeHTTP(w, r)
+	})
 }
 
 func (b *bridge) serve(w http.ResponseWriter, r *http.Request) {

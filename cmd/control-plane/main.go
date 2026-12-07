@@ -19,8 +19,10 @@ import (
 	httpsrv "github.com/lorelum/agent-platform/internal/adapters/httpapi"
 	"github.com/lorelum/agent-platform/internal/adapters/kubernetes"
 	"github.com/lorelum/agent-platform/internal/adapters/registry"
+	"github.com/lorelum/agent-platform/internal/adapters/runworker"
 	"github.com/lorelum/agent-platform/internal/adapters/sqlite"
 	"github.com/lorelum/agent-platform/internal/adapters/workerops"
+	"github.com/lorelum/agent-platform/internal/agentrun"
 	"github.com/lorelum/agent-platform/internal/assembly/agentconfig"
 	"github.com/lorelum/agent-platform/internal/assembly/connections"
 	"github.com/lorelum/agent-platform/internal/assembly/instructions"
@@ -242,6 +244,12 @@ func main() {
 		Skills: store, Instructions: store, Connections: store, Audit: store, Health: store,
 	}, logger, gateway, creator, lifecycle, skillsApp, skills.New(store), instructionsApp, codexService, configApp)
 	srv.SetAccounts(accountService)
+	var runWorkers agentrun.Workers
+	if cfg.PaseoExposureEnabled && k8sClient != nil {
+		runWorkers = runworker.New(store, k8sClient)
+	}
+	agentRuns := agentrun.New(store, runWorkers, logger)
+	srv.SetAgentRuns(agentRuns)
 	srv.SetOMPConfigService(ompService)
 	srv.SetGitHubConfigService(githubService)
 	srv.SetLarkService(larkService)
@@ -313,6 +321,11 @@ func main() {
 	if cfg.K8sConfigured {
 		go runLifecycleBackground(ctx, lifecycle, logger)
 	}
+	runsDone := make(chan struct{})
+	go func() {
+		defer close(runsDone)
+		agentRuns.Serve(ctx)
+	}()
 	shutdownDone := make(chan struct{})
 	go func() {
 		defer close(shutdownDone)
@@ -330,6 +343,7 @@ func main() {
 	}
 	stop()
 	<-shutdownDone
+	<-runsDone
 }
 
 // runLifecycleBackground is shared by production and its lifecycle regression test.
