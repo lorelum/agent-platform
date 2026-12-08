@@ -1,0 +1,91 @@
+package agentrun
+
+import (
+	"context"
+	"errors"
+	"log/slog"
+	"testing"
+	"testing/synctest"
+	"time"
+
+	wire "github.com/lorelum/agent-platform/contracts/agent-run/v1"
+)
+
+// A throttled lookup can finish just before the old shared deadline. Binding
+// must still lead to one complete Start request on the original target.
+func TestStartHasBudgetAfterSlowDiscovery(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		store := &dispatchResultStore{}
+		target := &slowDiscoveryWorker{}
+		service := New(store, target, slog.New(slog.DiscardHandler))
+		job := Job{Run: Run{Status: Accepted}, AcceptedAt: time.Now()}
+		if err := service.step(t.Context(), job); err != nil || target.starts != 1 || store.status != Running {
+			t.Fatalf("after slow lookup: starts=%d status=%s err=%v", target.starts, store.status, err)
+		}
+	})
+}
+
+type slowDiscoveryWorker struct{ missingClaimWorker }
+
+func (w *slowDiscoveryWorker) Target(context.Context, Job) (Target, error) {
+	time.Sleep(5 * time.Second)
+	return w, nil
+}
+
+func (w *slowDiscoveryWorker) Start(ctx context.Context, m wire.Manifest) (wire.Observation, error) {
+	time.Sleep(2 * time.Second)
+	if err := ctx.Err(); err != nil {
+		return wire.Observation{}, err
+	}
+	w.starts++
+	return wire.Observation{PodUID: w.PodUID(), Revision: m.Revision, ContentID: m.ContentID, Status: wire.Running}, nil
+}
+
+func (*dispatchResultStore) BindAgentRun(context.Context, Job, string) (Version, bool, error) {
+	return Version{Revision: 1, ContentID: "bound"}, true, nil
+}
+
+func (s *dispatchResultStore) RecordRunObservation(_ context.Context, _ Job, status, _, _ string, _ []wire.Event, _ ...wire.Artifact) error {
+	s.status = status
+	return nil
+}
+
+func TestUnfencedMissingClaimRemainsUncertain(t *testing.T) {
+	ctx := t.Context()
+	worker := &missingClaimWorker{}
+	store := &dispatchResultStore{}
+	svc := New(store, worker, slog.New(slog.DiscardHandler))
+	job := Job{Run: Run{Status: Dispatching}, PodUID: worker.PodUID(), DispatchAt: time.Now()}
+	if err := svc.step(ctx, job); err != nil || store.status != "" {
+		t.Fatalf("recent GET 404 finalized dispatch: %s, %v", store.status, err)
+	}
+	job.DispatchAt = time.Now().Add(-wire.RunTimeout - 2*time.Minute)
+	if err := svc.step(ctx, job); !errors.Is(err, ErrUnclaimed) || store.status != Unknown || store.failure != "worker_claim_unconfirmed" {
+		t.Fatalf("expired GET 404 = %s/%s, %v", store.status, store.failure, err)
+	}
+	if worker.starts != 0 {
+		t.Fatalf("started %d times despite only observing an existing binding", worker.starts)
+	}
+}
+
+type dispatchResultStore struct {
+	Store
+	status, failure string
+}
+
+func (s *dispatchResultStore) RecordAgentRun(_ context.Context, _ Job, status, _, failure string) error {
+	s.status, s.failure = status, failure
+	return nil
+}
+
+type missingClaimWorker struct{ starts int }
+
+func (w *missingClaimWorker) Target(context.Context, Job) (Target, error) { return w, nil }
+func (*missingClaimWorker) PodUID() string                            { return "original-pod" }
+func (w *missingClaimWorker) Start(context.Context, wire.Manifest) (wire.Observation, error) {
+	w.starts++
+	return wire.Observation{}, ErrStartUnclaimed
+}
+func (*missingClaimWorker) Observe(context.Context, string) (wire.Observation, error) {
+	return wire.Observation{}, ErrUnclaimed
+}

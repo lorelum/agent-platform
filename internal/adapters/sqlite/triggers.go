@@ -234,6 +234,10 @@ func acceptTriggeredRun(ctx context.Context, tx *sql.Tx, owner string, t *agentr
 	hash := sha256.Sum256([]byte(input))
 	t.InputSHA256 = hex.EncodeToString(hash[:])
 	t.Status = "not_dispatched"
+	if input == "/compact" {
+		t.Reason = agentrun.TriggerCompactionWithoutHistory
+		return nil
+	}
 	var status string
 	err := tx.QueryRowContext(ctx, `SELECT CASE WHEN a.enabled=0 THEN 'account_disabled' WHEN c.id IS NULL THEN 'worker_unavailable'
 		WHEN c.status='released' THEN 'worker_released' WHEN c.status<>'running' THEN 'worker_unavailable'

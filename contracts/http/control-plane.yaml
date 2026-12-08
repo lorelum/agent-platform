@@ -227,6 +227,11 @@ paths:
             application/json:
               schema: { $ref: '#/components/schemas/ErrorResponse' }
         '413': { description: Body exceeds 256 KiB. }
+        '422':
+          description: Invalid event or rendered first-turn input, including exactly `/compact`.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorResponse' }
         '503': { description: The webhook Secret service is temporarily unavailable. }
   /v1/agent-schedules:
     get:
@@ -3639,6 +3644,11 @@ components:
           additionalProperties: false
           properties:
             save_report: { type: string, enum: [allow, ask, deny] }
+        skills:
+          type: object
+          maxProperties: 32
+          additionalProperties: { type: string, minLength: 1 }
+          description: Revision-scoped text skills invoked with /skill:<name>. Names follow the definition ID syntax. Names and bodies together may use 32768 UTF-8 bytes.
     AgentRunDefinitionVersion:
       allOf:
         - $ref: '#/components/schemas/AgentRunDefinition'
@@ -3722,7 +3732,7 @@ components:
         - type: object
           required: [input, cron, timezone]
           properties:
-            input: { type: string, description: At most 65536 UTF-8 bytes. }
+            input: { type: string, description: At most 65536 UTF-8 bytes. The exact input `/compact` is invalid for a first turn. }
             cron: { type: string, description: Five fields interpreted in timezone. }
             timezone: { type: string, description: IANA time zone. }
     AgentSchedule:
@@ -3751,7 +3761,7 @@ components:
         timezone: { type: string }
         inputSha256: { type: string }
         status: { type: string, enum: [accepted, not_dispatched] }
-        reason: { type: string }
+        reason: { type: string, description: A legacy plan with input exactly `/compact` records `compaction_requires_history` without creating a Run. }
         conversationId: { type: string, format: uuid }
         runId: { type: string, format: uuid }
     ProvidedBindings:

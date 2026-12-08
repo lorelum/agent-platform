@@ -197,11 +197,11 @@ func (p fixtureConversationPods) Target(context.Context, agentrun.Job) (agentrun
 	return nil, agentrun.ErrUnavailable
 }
 
-func (p fixtureConversationPods) ConversationAvailable(_ context.Context, scope agentrun.Scope) error {
+func (p fixtureConversationPods) ConversationCapabilities(_ context.Context, scope agentrun.Scope) (agentrun.RunCapabilities, error) {
 	if p[scope.WorkerID] != scope.PodUID {
-		return agentrun.ErrPodReplaced
+		return agentrun.RunCapabilities{}, agentrun.ErrPodReplaced
 	}
-	return nil
+	return agentrun.RunCapabilities{}, nil
 }
 
 func (p fixtureConversationPods) ReadPaseoPasswordGeneration(_ context.Context, id string) (string, string, error) {
@@ -216,5 +216,6 @@ func (p fixtureConversationPods) ReadPaseoServerID(context.Context, string) (str
 }
 
 func (p fixtureConversationPods) VerifyPaseoHistoryTarget(ctx context.Context, id string, _ environment.K8sRefs, pod string) error {
-	return p.ConversationAvailable(ctx, agentrun.Scope{WorkerID: id, PodUID: pod})
+	_, err := p.ConversationCapabilities(ctx, agentrun.Scope{WorkerID: id, PodUID: pod})
+	return err
 }

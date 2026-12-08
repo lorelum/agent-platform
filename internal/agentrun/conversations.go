@@ -14,12 +14,31 @@ import (
 	"github.com/lorelum/agent-platform/internal/apperr"
 )
 
+// FailureClaimUnconfirmed is CP's timed-out, unfenced missing-claim observation.
+const FailureClaimUnconfirmed = "worker_claim_unconfirmed"
+
+// FailureObservationUnavailable is CP's timed-out observation without Worker evidence.
+const FailureObservationUnavailable = "worker_observation_unavailable"
+
 // Scope is derived by CP from the currently authorized Worker generation.
-type Scope struct{ Owner, WorkerID, PodUID string }
+type Scope struct {
+	Owner, WorkerID, PodUID string
+	RunCapabilities        RunCapabilities
+}
+
+type RunCapabilities struct {
+	Report, Commands bool
+}
 
 type DefinitionSummary struct {
 	DefinitionID string `json:"definitionId"`
 	Model        string `json:"model"`
+	Commands []Command `json:"commands,omitempty"`
+}
+
+type Command struct {
+	Name string `json:"name"`
+	Kind string `json:"kind"`
 }
 
 type Conversation struct {
@@ -84,17 +103,40 @@ func (s *Service) Enabled() bool { return s.workers != nil }
 
 // ConversationAvailable probes the actual Pod via the distinct Run role.
 func (s *Service) ConversationAvailable(ctx context.Context, scope Scope) error {
+	_, err := s.ConversationCapabilities(ctx, scope)
+	return err
+}
+
+func (s *Service) ConversationCapabilities(ctx context.Context, scope Scope) (RunCapabilities, error) {
 	prober, ok := s.workers.(interface {
-		ConversationAvailable(context.Context, Scope) error
+		ConversationCapabilities(context.Context, Scope) (RunCapabilities, error)
 	})
 	if !ok {
-		return ErrUnavailable
+		return RunCapabilities{}, ErrUnavailable
 	}
-	return prober.ConversationAvailable(ctx, scope)
+	return prober.ConversationCapabilities(ctx, scope)
 }
 
 func (s *Service) Definitions(ctx context.Context, scope Scope) ([]DefinitionSummary, error) {
-	return s.store.RunDefinitions(ctx, scope)
+	definitions, err := s.store.RunDefinitions(ctx, scope)
+	if err != nil || scope.RunCapabilities.Report && scope.RunCapabilities.Commands {
+		return definitions, err
+	}
+	compatible := definitions[:0]
+definition:
+	for _, d := range definitions {
+		for _, command := range d.Commands {
+			if !scope.RunCapabilities.Report && strings.HasPrefix(command.Name, "tool:") ||
+				!scope.RunCapabilities.Commands && command.Kind == "skill" {
+				continue definition
+			}
+		}
+		if !scope.RunCapabilities.Commands {
+			d.Commands = nil
+		}
+		compatible = append(compatible, d)
+	}
+	return compatible, nil
 }
 
 func (s *Service) Conversations(ctx context.Context, scope Scope) ([]Conversation, error) {
@@ -147,24 +189,31 @@ func (s *Service) Control(ctx context.Context, scope Scope, rid string, c wire.C
 		return apperr.ErrInvalid
 	}
 	job, replay, err := s.store.ConversationControl(ctx, scope, rid, c)
-	if err != nil || replay {
+	if err != nil || (replay && (c.Action != "cancel" || job.CancelConfirmed)) {
 		return err
 	}
-	if !s.Enabled() || job.PodUID != scope.PodUID || job.Revision == 0 {
-		return apperr.ErrConflict
-	}
-	target, err := s.workers.Target(ctx, job)
-	if err != nil {
-		return fmt.Errorf("control target no longer proven: %w", apperr.ErrConflict)
-	}
-	controller, ok := target.(interface {
-		Control(context.Context, string, wire.Control) error
-	})
-	if !ok {
-		return apperr.ErrConflict
-	}
-	if err := controller.Control(ctx, rid, c); err != nil {
-		return err
+	// Older CP versions recorded the receipt fingerprint without the cancel
+	// fence. Replaying such a receipt can install the fence without redelivery.
+	if !replay {
+		if !s.Enabled() || job.PodUID == "" || job.PodUID != scope.PodUID || job.Revision == 0 {
+			return apperr.ErrConflict
+		}
+		target, err := s.workers.Target(ctx, job)
+		if err != nil {
+			return fmt.Errorf("control target no longer proven: %w", errors.Join(apperr.ErrConflict, err))
+		}
+		if target.PodUID() != job.PodUID {
+			return apperr.ErrConflict
+		}
+		controller, ok := target.(interface {
+			Control(context.Context, string, wire.Control) error
+		})
+		if !ok {
+			return apperr.ErrConflict
+		}
+		if err := controller.Control(ctx, rid, c); err != nil {
+			return err
+		}
 	}
 	// The Worker has already saved the affirmative receipt. A lost CP response
 	// can recover the same receipt without asking the SDK to apply it again.

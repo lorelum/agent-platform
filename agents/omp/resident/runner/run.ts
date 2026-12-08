@@ -1,10 +1,12 @@
 import { readFile, readdir, realpath, rename, writeFile } from 'node:fs/promises';
 import { basename, join } from 'node:path';
 import { createInterface } from 'node:readline';
+import { shouldCompact } from '@oh-my-pi/pi-agent-core/compaction';
 import type { AssistantMessage } from '@oh-my-pi/pi-ai';
 import { ModelRegistry } from '@oh-my-pi/pi-coding-agent/config/model-registry';
 import { Settings } from '@oh-my-pi/pi-coding-agent/config/settings';
 import { createAgentSession, discoverAuthStorage } from '@oh-my-pi/pi-coding-agent/sdk';
+import { resolveModelCompactionSettings } from '@oh-my-pi/pi-coding-agent/session/model-compaction-threshold';
 import { SessionManager } from '@oh-my-pi/pi-coding-agent/session/session-manager';
 import { reportTool, type ReportTool } from './tools/save-report';
 
@@ -52,11 +54,14 @@ async function openHistory(cwd: string, history: string, previous: string, model
     file = head.file;
   }
   const manager = await SessionManager.open(join(history, file), history, undefined, { throwIfMissing: true });
-  const context = manager.buildSessionContext();
-  if (!context.messages.some(message => message.role === 'user')) throw new Error('missing context');
+  // The active context can be entirely summarized; its persisted branch still
+  // contains the original entries used for history ownership and legacy checks.
+  const branch = manager.getBranchView();
+  if (!branch.some(entry => entry.type === 'message' && entry.message.role === 'user')) throw new Error('missing context');
   if (legacy) {
-    const last = context.messages.findLast(message => message.role === 'assistant');
-    if (last?.role !== 'assistant' || `${last.provider}/${last.model}` !== model) throw new Error('incompatible history');
+    const last = branch.findLast(entry => entry.type === 'message' && entry.message.role === 'assistant');
+    if (last?.type !== 'message' || last.message.role !== 'assistant' ||
+        `${last.message.provider}/${last.message.model}` !== model) throw new Error('incompatible history');
   }
   return manager;
 }
@@ -73,6 +78,8 @@ function textOf(message: AssistantMessage) {
   return message.content.flatMap(part => part.type === 'text' ? [part.text] : []).join('\n');
 }
 
+const skillName = /^[a-z0-9][a-z0-9_-]*$/;
+
 let failure = 'sdk_setup_failed';
 try {
   const first = await lines.next();
@@ -83,6 +90,12 @@ try {
     throw new Error('invalid runner bootstrap');
   }
   const selected = manifest.tools;
+  const skills = manifest.skills;
+  if (skills !== undefined &&
+      (!object(skills) || Object.entries(skills).some(([name, body]) =>
+        !skillName.test(name) || typeof body !== 'string' || !body.trim()))) {
+    throw new Error('invalid inline skills');
+  }
   let reports: ReportTool | undefined;
   if (selected.length !== 0) {
     if (selected.length !== 1 || selected[0] !== 'save_report' || typeof manifest.conversationId !== 'string' ||
@@ -138,29 +151,78 @@ try {
       const input: unknown = next.done ? undefined : JSON.parse(next.value);
       failure = 'model_request_failed';
       if (typeof input !== 'string' || input.length === 0) throw new Error('invalid input frame');
+      // Only interpret the small set of AP-approved commands. In particular,
+      // no SDK command, skill, model mention or @file discovery sees user text.
+      const manualCompact = input === '/compact';
+      const forced = reports && /^\/tool:save_report\s+(\S[\s\S]*)$/.exec(input);
+      const skill = /^\/skill:([a-z0-9][a-z0-9_-]*)(?:\s+([\s\S]*))?$/.exec(input);
+      const body = skill && object(skills) && Object.hasOwn(skills, skill[1]) ? skills[skill[1]] : undefined;
+      const prompt = {
+        role: 'user' as const,
+        content: [{
+          type: 'text' as const,
+          text: forced ? forced[1] : skill && typeof body === 'string'
+            ? `Apply the approved skill ${skill[1]}:\n\n${body}${skill[2] ? `\n\nUser input:\n${skill[2]}` : ''}`
+            : input,
+        }],
+        timestamp: Date.now(),
+      };
       let currentItem = 0;
       let published = '';
       let nextUpdate = 0;
       let interrupted = false;
-      let lastStop: string | undefined;
+      let compaction: AbortController | undefined;
+      let lastAssistant: AssistantMessage | undefined;
+      let forcedInvoked = false;
       let finished = false;
+      let inputTokens = 0, outputTokens = 0, cacheReadTokens = 0, cacheWriteTokens = 0;
+      const publish = (text: string, withUsage = false) => {
+        const context = withUsage ? session.getContextUsage() : undefined;
+        const event = {
+          type: 'assistant', id: `${manifest.runId}:assistant:${currentItem || 1}`, text,
+          ...(withUsage ? { usage: {
+            ...(lastAssistant ? { inputTokens, outputTokens, cacheReadTokens, cacheWriteTokens } : {}),
+            contextWindowUsedTokens: context?.tokens,
+            contextWindowMaxTokens: context?.contextWindow,
+            thinkingLevel: session.thinkingLevel,
+          } } : {}),
+        };
+        void send({ type: 'event', event }).catch(() => session.agent.abort());
+      };
       const unsubscribe = session.agent.subscribe(event => {
+        if (event.type === 'tool_execution_start' || event.type === 'tool_execution_end') {
+          if (event.type === 'tool_execution_start' && event.toolName === 'save_report') forcedInvoked = true;
+          // Tool arguments can contain the entire report. Only publish lifecycle metadata.
+          void send({ type: 'event', event: {
+            type: 'tool', id: event.toolCallId, toolName: event.toolName,
+            status: event.type === 'tool_execution_start' ? 'running' : event.isError ? 'failed' : 'completed',
+          } }).catch(() => session.agent.abort());
+          return;
+        }
         if ((event.type !== 'message_start' && event.type !== 'message_update' && event.type !== 'message_end') ||
             event.message.role !== 'assistant') return;
+        if (event.type === 'message_update' && event.assistantMessageEvent.type !== 'text_delta' &&
+            event.assistantMessageEvent.type !== 'text_end') return;
         if (event.type === 'message_start') {
           currentItem++;
           published = '';
           nextUpdate = 0;
         }
+        if (event.type === 'message_end') {
+          lastAssistant = event.message;
+          const { input, output, cacheRead, cacheWrite } = event.message.usage;
+          inputTokens += input;
+          outputTokens += output;
+          cacheReadTokens += cacheRead;
+          cacheWriteTokens += cacheWrite;
+        }
         const now = Date.now();
-        if (event.type === 'message_end') lastStop = event.message.stopReason;
         if (event.type !== 'message_end' && now < nextUpdate) return;
         const text = textOf(event.message);
         if (text === published || Buffer.byteLength(text) > maxReportBytes) return;
         published = text;
         nextUpdate = now + 250;
-        void send({ type: 'event', event: { type: 'assistant', id: `${manifest.runId}:assistant:${currentItem}`, text } })
-          .catch(() => session.agent.abort());
+        publish(text);
       });
       const controls = async () => {
         while (!finished) {
@@ -175,41 +237,74 @@ try {
           }
           if (typeof request.messageId !== 'string') continue;
           let accepted = false;
-          if (!interrupted && session.agent.state.isStreaming) {
-            if (request.action === 'steer' && typeof request.input === 'string' && request.input.length > 0) {
-              // SDK 19.1.1 joinActiveTurn requires AgentSession.prompt and expands file
-              // mentions. Core steering keeps the input literal and does not drain an idle queue.
-              session.agent.steer({ role: 'user', content: [{ type: 'text', text: request.input }], timestamp: Date.now() });
-              accepted = true;
-            } else if (request.action === 'cancel') {
-              interrupted = true;
-              session.agent.clearAllQueues();
-              session.agent.abort();
-              accepted = true;
-            }
+          if (!interrupted && request.action === 'cancel' && (session.agent.state.isStreaming || compaction)) {
+            interrupted = true;
+            session.agent.clearAllQueues();
+            compaction?.abort();
+            session.agent.abort();
+            accepted = true;
+          } else if (!interrupted && session.agent.state.isStreaming &&
+                     request.action === 'steer' && typeof request.input === 'string' && request.input.length > 0) {
+            // Do not route live steering through any SDK input expansion.
+            session.agent.steer({ role: 'user', content: [{ type: 'text', text: request.input }], timestamp: Date.now() });
+            accepted = true;
           }
           await send({ type: accepted ? 'control_accepted' : 'control_conflict', messageId: request.messageId });
         }
       };
+      let compacted = false;
       try {
-        // AgentSession.prompt expands file mentions even with templates disabled.
-        const running = session.agent.prompt(input);
-        void controls().catch(() => session.agent.abort());
-        await running;
-        await session.waitForRunEnd();
+        void controls().catch(() => {
+          compaction?.abort();
+          session.agent.abort();
+        });
+        // AgentSession.prompt preflights compaction but unconditionally reads
+        // @file mentions. Core prompting keeps input literal, and SDK hooks still
+        // own mid-turn and post-turn maintenance. Add its missing pre-turn pass.
+        const branch = manager.getBranchView();
+        if (manualCompact && branch.length === 0) {
+          failure = 'compaction_failed';
+          throw new Error('no context to compact');
+        }
+        const context = manualCompact || branch.length === 0 ? undefined
+          : session.getContextBreakdown({ pendingMessages: [prompt] });
+        if (manualCompact || (context && shouldCompact(
+          context.usedTokens, context.contextWindow, resolveModelCompactionSettings(settings, session.model),
+        ))) {
+          failure = 'compaction_failed';
+          compaction = new AbortController();
+          try {
+            await session.compact(undefined, { signal: compaction.signal, suppressContinuation: true });
+            compacted = true;
+          } catch (error) {
+            if (!interrupted && !(error instanceof Error && error.name === 'ManualCompactionNoOpError')) throw error;
+          } finally {
+            compaction = undefined;
+          }
+        }
+        failure = 'model_request_failed';
+        if (!manualCompact && !interrupted) {
+          if (forced) session.setForcedToolChoice('save_report');
+          await session.agent.prompt(prompt);
+          await session.waitForRunEnd();
+        }
       } finally {
         finished = true;
         session.agent.clearAllQueues();
         unsubscribe();
       }
+      if (manualCompact && !interrupted) published = compacted ? 'Context compacted.' : 'Nothing to compact.';
+      if (currentItem !== 0 || published) publish(published, true);
       failure = 'history_write_failed';
       await saveHistory(manager, history, manifest.runId, manifest.model);
       failure = 'model_request_failed';
-      if (interrupted && lastStop === 'aborted') {
+      if (interrupted && (lastAssistant?.stopReason === 'aborted' || !lastAssistant)) {
         terminal = { type: 'cancelled' };
+      } else if (manualCompact) {
+        terminal = { type: 'succeeded', report: published };
       } else {
-        const message = session.getLastAssistantMessage();
-        if (!message || lastStop !== 'stop' || message.stopReason !== 'stop') throw new Error('model did not finish');
+        const message = lastAssistant;
+        if (!message || message.stopReason !== 'stop' || (forced && !forcedInvoked)) throw new Error('model did not finish');
         const report = textOf(message);
         failure = 'empty_report';
         if (!report.trim()) throw new Error('empty report');

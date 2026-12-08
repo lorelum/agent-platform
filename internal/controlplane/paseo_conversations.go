@@ -71,7 +71,7 @@ func (s *PaseoAdmission) AgentConversations(ctx context.Context, id, podUID stri
 		}
 		err = verifier.VerifyPaseoHistoryTarget(ctx, id, *refs, podUID)
 	} else {
-		err = s.conversations.ConversationAvailable(ctx, scope)
+		scope.RunCapabilities, err = s.conversations.ConversationCapabilities(ctx, scope)
 	}
 	if err != nil {
 		if errors.Is(err, environment.ErrBridgeTargetChanged) || errors.Is(err, agentrun.ErrPodReplaced) {

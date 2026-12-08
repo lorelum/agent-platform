@@ -39,8 +39,9 @@ type Host struct {
 	mu        sync.Mutex // serializes durable claims and the process registry
 	active    map[string]*activeRun
 	work      sync.WaitGroup
-	reportTool bool
-	draining   bool
+	reportTool  bool
+	runCommands bool
+	draining    bool
 }
 
 type record struct {
@@ -48,6 +49,7 @@ type record struct {
 	Fingerprint    string `json:"fingerprint"`
 	ConversationID string `json:"conversationId,omitempty"`
 	VolumeUID      string `json:"volumeUid,omitempty"`
+	PrePromptControl string `json:"prePromptControl,omitempty"`
 }
 
 // Resident opens the Run host only on a Worker with the OMP assets and state.
@@ -64,8 +66,11 @@ func Resident(ctx context.Context, uid string, command func(context.Context, str
 	if info, err := os.Lstat(root); err != nil || !info.IsDir() {
 		return nil, fmt.Errorf("agent run state is not a directory")
 	}
-	marker, _ := os.ReadFile(filepath.Join(filepath.Dir(residentRunner), "save-report-v1"))
-	h := &Host{ctx: ctx, uid: uid, root: root, command: command, active: make(map[string]*activeRun), reportTool: string(marker) == "save_report/v1\n"}
+	assetDir := filepath.Dir(residentRunner)
+	report, _ := os.ReadFile(filepath.Join(assetDir, "save-report-v1"))
+	commands, _ := os.ReadFile(filepath.Join(assetDir, "run-commands-v1"))
+	h := &Host{ctx: ctx, uid: uid, root: root, command: command, active: make(map[string]*activeRun),
+		reportTool: string(report) == "save_report/v1\n", runCommands: string(commands) == "run_commands/v1\n"}
 	if err := h.loadDrain(); err != nil {
 		return nil, fmt.Errorf("read Pod drain marker: %w", err)
 	}
@@ -113,6 +118,9 @@ func (h *Host) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		if h.reportTool {
 			w.Header().Set(wire.ReportCapability, "1")
 		}
+		if h.runCommands {
+			w.Header().Set(wire.RunCommandsCapability, "1")
+		}
 		w.WriteHeader(http.StatusNoContent)
 		return
 	case http.MethodGet:
@@ -135,6 +143,7 @@ func (h *Host) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			m.RunID != id || !wire.ValidID(m.ConversationID) || m.DefinitionID == "" || m.Revision <= 0 || m.ContentID == "" ||
 			(m.PreviousRunID != "" && (!wire.ValidID(m.PreviousRunID) || m.PreviousRunID == id)) ||
 			m.Model == "" || m.SystemInstructions == "" || m.Input == "" || !wire.ValidTools(m.Tools, m.ToolPolicies) ||
+			(!h.runCommands && m.RequiresRunCommands()) ||
 			(len(m.Tools) > 0 && (!h.reportTool || m.VolumeUID == "" || (m.Mode != wire.Interactive && m.Mode != wire.Unattended))) {
 			http.Error(w, "invalid Agent Run manifest", http.StatusUnprocessableEntity)
 			return
@@ -300,6 +309,12 @@ func (h *Host) run(ctx context.Context, dir string, m wire.Manifest, run *active
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	defer delete(h.active, m.RunID)
+	if run.prePromptCancel {
+		receipt := savePrePromptCancel(dir, &run.record, run.pending.fingerprint)
+		run.finishControl(receipt)
+		log.Printf("agent-run runId=%s status=%s failure=%s control_status=%d", m.RunID, run.Status, run.Failure, receipt)
+		return
+	}
 	run.Status, run.Report, run.Failure = status, report, failure
 	if run.releasing && ctx.Err() == context.Canceled && status == wire.Unknown && failure == "runner_result_missing_after_prompt" {
 		run.Status, run.Failure = wire.Cancelled, "release"
@@ -348,7 +363,9 @@ func (h *Host) execute(ctx context.Context, dir string, m wire.Manifest, run *ac
 			}
 		}
 		run.commands = nil
-		run.finishControl(http.StatusConflict)
+		if !run.prePromptCancel {
+			run.finishControl(http.StatusConflict)
+		}
 		h.mu.Unlock()
 		_ = stdin.Close()
 		if ctx.Err() == nil {
@@ -376,6 +393,13 @@ func (h *Host) execute(ctx context.Context, dir string, m wire.Manifest, run *ac
 	}
 	commands := make(chan wire.Control, 1)
 	h.mu.Lock()
+	if run.prePromptCancel {
+		h.mu.Unlock()
+		return wire.Cancelled, "", wire.CancelledBeforePrompt
+	}
+	// This lock linearizes pre-prompt cancellation against the first possible
+	// stdin write. An Encode error can be a partial write, never proof of absence.
+	run.promptAttempted = true
 	run.Status = wire.Running
 	err = save(dir, run.record)
 	h.mu.Unlock()
@@ -450,7 +474,7 @@ func (h *Host) execute(ctx context.Context, dir string, m wire.Manifest, run *ac
 
 func failureCode(code string) string {
 	switch code {
-	case "model_not_configured", "sdk_setup_failed", "sdk_tools_present", "model_request_failed", "empty_report", "report_too_large", "history_write_failed", "history_unavailable", "history_incompatible", "report_directory_unavailable":
+	case "model_not_configured", "sdk_setup_failed", "sdk_tools_present", "model_request_failed", "empty_report", "report_too_large", "history_write_failed", "history_unavailable", "history_incompatible", "report_directory_unavailable", "compaction_failed":
 		return code
 	default:
 		return "runner_failed"

@@ -87,6 +87,11 @@ func TestAgentWebhookReceiptsSurviveRuleEditsAndRejectForgedOrChangedDeliveries(
 	if replay := deliver("first", body, true, http.StatusAccepted); replay.RunID != first.RunID || replay.ConversationID != first.ConversationID {
 		t.Fatalf("source edit changed event identity: %+v", replay)
 	}
+	rule.InputTemplate = "{{payload.subject}}"
+	if updated := accountRequestTest(s, http.MethodPut, rules+"/"+rule.ID, cookie, rule); updated.Code != http.StatusOK {
+		t.Fatalf("update webhook template: %d %s", updated.Code, updated.Body)
+	}
+	deliver("invalid-first-turn", `{"type":"completed","payload":{"subject":"/compact"}}`, true, http.StatusUnprocessableEntity)
 	rule.InputTemplate = "New template {{payload.absent}}"
 	rule.Enabled = false
 	if updated := accountRequestTest(s, http.MethodPut, rules+"/"+rule.ID, cookie, rule); updated.Code != http.StatusOK {

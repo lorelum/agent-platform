@@ -2,12 +2,14 @@ package sqlite
 
 import (
 	"context"
+	"errors"
 	"log/slog"
 	"path/filepath"
 	"testing"
 	"time"
 
 	"github.com/lorelum/agent-platform/internal/agentrun"
+	"github.com/lorelum/agent-platform/internal/apperr"
 )
 
 func TestAgentScheduleTransactionsFencePauseAndRecordReleasedTarget(t *testing.T) {
@@ -40,8 +42,53 @@ func TestAgentScheduleTransactionsFencePauseAndRecordReleasedTarget(t *testing.T
 			t.Fatalf("scan %s: accepted=%v error=%v", due, received, err)
 		}
 	}
+	legacyCfg := cfg
+	legacyCfg.Input = "/compact"
+	service := agentrun.New(store, nil, slog.New(slog.DiscardHandler))
+	for _, id := range []string{"", plan.ID} {
+		if _, err := service.SaveSchedule(ctx, owner, id, legacyCfg); !errors.Is(err, apperr.ErrInvalid) {
+			t.Fatalf("save first-turn compaction for schedule %q: %v", id, err)
+		}
+	}
+	// Insert through storage to represent a plan saved before validation.
+	legacy, err := store.SaveSchedule(ctx, owner, "", legacyCfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	apply(legacy, firstFold, secondFold, false)
+	apply(legacy, firstFold, secondFold, false)
+	persisted, err := store.Schedule(ctx, owner, legacy.ID)
+	if err != nil || persisted.NextDue == nil || !persisted.NextDue.Equal(secondFold) {
+		t.Fatalf("legacy next occurrence: %+v, %v", persisted, err)
+	}
+	history, err := store.Triggers(ctx, owner, "", legacy.ID, 0)
+	if err != nil || len(history.Triggers) != 1 {
+		t.Fatalf("legacy receipts: %+v, %v", history, err)
+	}
+	if rejected := history.Triggers[0]; rejected.Status != "not_dispatched" || rejected.Reason != agentrun.TriggerCompactionWithoutHistory ||
+		rejected.RunID != "" || rejected.ConversationID != "" {
+		t.Fatalf("invalid legacy receipt: %+v", rejected)
+	}
+	legacyCfg.Enabled = false
+	disabled, err := service.SaveSchedule(ctx, owner, legacy.ID, legacyCfg)
+	if err != nil || disabled.Enabled || disabled.NextDue != nil {
+		t.Fatalf("disable legacy schedule: %+v, %v", disabled, err)
+	}
+	apply(persisted, secondFold, afterFold, false)
+	history, err = store.Triggers(ctx, owner, "", legacy.ID, 0)
+	if err != nil || len(history.Triggers) != 1 {
+		t.Fatalf("stale scan after disable: %+v, %v", history, err)
+	}
+	legacyCfg.Enabled = true
+	if _, err := service.SaveSchedule(ctx, owner, legacy.ID, legacyCfg); !errors.Is(err, apperr.ErrInvalid) {
+		t.Fatalf("re-enable legacy schedule: %v", err)
+	}
 	apply(plan, firstFold, secondFold, true)
 	apply(plan, firstFold, secondFold, false)
+	jobs, err := store.PendingAgentRuns(ctx)
+	if err != nil || len(jobs) != 1 || jobs[0].Input != cfg.Input {
+		t.Fatalf("two plans produced %+v, %v; want only the normal Run once", jobs, err)
+	}
 	apply(plan, secondFold, afterFold, true)
 	p, err := store.Triggers(ctx, owner, "", plan.ID, 0)
 	if err != nil || len(p.Triggers) != 2 || p.Triggers[0].RunID == p.Triggers[1].RunID || p.Triggers[0].ConversationID == p.Triggers[1].ConversationID ||

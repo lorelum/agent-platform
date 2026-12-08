@@ -14,6 +14,9 @@ const (
 	Path            = "/v1/agent-runs/"
 	PodHeader       = "X-AP-Pod-UID"
 	UnclaimedHeader = "X-AP-Run-Unclaimed"
+	ControlRevisionHeader = "X-AP-Run-Revision"
+	ControlContentHeader  = "X-AP-Run-Content"
+	CancelledBeforePrompt = "cancelled_before_prompt"
 	IdentityPrefix  = "spiffe://agent-platform/worker-bridge/"
 	RunIdentity     = IdentityPrefix + "run-control-plane"
 	MaxManifest     = 640 << 10 // includes JSON escaping of input and instructions
@@ -26,6 +29,7 @@ const (
 	MaxArtifacts     = 8
 	ReportTool       = "save_report"
 	ReportCapability = "X-AP-Save-Report"
+	RunCommandsCapability = "X-AP-Run-Commands"
 	Interactive      = "interactive"
 	Unattended       = "unattended"
 )
@@ -46,9 +50,18 @@ type Manifest struct {
 	Input              string   `json:"input"`
 	Tools              []string `json:"tools"`
 	ToolPolicies       map[string]string `json:"toolPolicies,omitempty"`
+	Skills             map[string]string `json:"skills,omitempty"`
 	Mode               string            `json:"mode,omitempty"`
 	VolumeUID          string            `json:"volumeUid,omitempty"`
 }
+
+// RequiresRunCommands matches features older runners reject or send as text.
+func (m Manifest) RequiresRunCommands() bool {
+	return len(m.Skills) != 0 || m.Input == "/compact" || len(m.Tools) != 0 && explicitReport.MatchString(m.Input)
+}
+
+// Match the runner's ECMAScript whitespace semantics.
+var explicitReport = regexp.MustCompile("^/tool:save_report[\\t\\n\\v\\f\\r\\p{Zs}\\x{2028}\\x{2029}\\x{FEFF}]+[^\\t\\n\\v\\f\\r\\p{Zs}\\x{2028}\\x{2029}\\x{FEFF}]")
 
 func ValidTools(tools []string, policies map[string]string) bool {
 	if tools == nil || len(tools) != len(policies) {
@@ -137,6 +150,18 @@ type Event struct {
 	ToolName string          `json:"toolName,omitempty"`
 	Input    json.RawMessage `json:"input,omitempty"`
 	Output   json.RawMessage `json:"output,omitempty"`
+	Usage    *Usage          `json:"usage,omitempty"`
+}
+
+// Usage is SDK-reported metadata on an assistant item. An absent count is unknown.
+type Usage struct {
+	InputTokens            *int64 `json:"inputTokens,omitempty"`
+	OutputTokens           *int64 `json:"outputTokens,omitempty"`
+	CacheReadTokens        *int64 `json:"cacheReadTokens,omitempty"`
+	CacheWriteTokens       *int64 `json:"cacheWriteTokens,omitempty"`
+	ContextWindowUsedTokens *int64 `json:"contextWindowUsedTokens,omitempty"`
+	ContextWindowMaxTokens *int64 `json:"contextWindowMaxTokens,omitempty"`
+	ThinkingLevel          string `json:"thinkingLevel,omitempty"`
 }
 
 type Control struct {
