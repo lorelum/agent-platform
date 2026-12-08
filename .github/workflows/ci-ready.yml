@@ -52,6 +52,7 @@ jobs:
               - '**'
               - '!docs/**'
               - '!**/*.md'
+              - '!agents/omp/custom-agent/**'
 
   ci:
     name: full CI

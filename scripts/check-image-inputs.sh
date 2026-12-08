@@ -32,7 +32,7 @@ if [ -n "$gw_extra" ]; then
 fi
 
 # resident-worker: workers/resident/** + workers/ops-runtime/** and bridge Go inputs;
-# codex-assets: agents/codex/resident/**; omp-assets: agents/omp/{resident,custom-agent}/**.
+# codex-assets: agents/codex/resident/**; omp-assets: agents/omp/resident/**.
 # COPY inputs must stay inside these roots; the shared base must not install Codex.
 # Parse COPY sources so a cross-owner move cannot silently reuse a stale sha image.
 python3 - <<'PY'
@@ -43,7 +43,7 @@ from pathlib import Path
 inputs = {
     "workers/resident/Dockerfile": ("workers/resident/", "workers/ops-runtime/"),
     "agents/codex/resident/Dockerfile": ("agents/codex/resident/",),
-    "agents/omp/resident/Dockerfile": ("agents/omp/resident/", "agents/omp/custom-agent/"),
+    "agents/omp/resident/Dockerfile": ("agents/omp/resident/",),
 }
 for filename, roots in inputs.items():
     stage = ""

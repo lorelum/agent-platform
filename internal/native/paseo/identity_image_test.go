@@ -73,7 +73,9 @@ func TestIdentityImage(t *testing.T) {
 		}
 	})
 	programMount := "type=volume,src=" + programs + ",dst=/opt/agents/codex"
+	started := time.Now()
 	docker(t, nil, "run", "--rm", "--network=none", "--read-only", "--mount", programMount, assets, "/opt/agents/codex")
+	t.Logf("identity read-only Codex asset preparation: %s", time.Since(started).Round(time.Millisecond))
 	native := `import {loadOrCreateDaemonKeyPair} from '/opt/worker-deps/node_modules/@getpaseo/server/dist/server/server/daemon-keypair.js';`
 	for _, legacy := range []bool{false, true} {
 		t.Run(map[bool]string{false: "new_identity", true: "legacy_import"}[legacy], func(t *testing.T) {
@@ -119,9 +121,9 @@ old.unlink()
 `), "run", "--rm", "-i", "--network=none", "--mount", stateMount, "--mount", "type=bind,src="+secretFile+",dst=/run/identity.json,readonly", "--entrypoint", "python3", image)
 			}
 			script := []byte(identityDaemonProbe)
-			// Two new containers with the same state volume and immutable identity file.
-			for range 2 {
-				docker(t, script, "run", "--rm", "-i", "--network=none", "--env", "PASEO_PASSWORD", "--mount", stateMount, "--mount", secretMount, "--mount", programMount+",readonly", "--entrypoint", "python3", image)
+			// Restart the daemon in place, then verify one native start in its replacement container.
+			for _, starts := range []string{"2", "1"} {
+				docker(t, script, "run", "--rm", "-i", "--network=none", "--env", "PASEO_PASSWORD", "--mount", stateMount, "--mount", secretMount, "--mount", programMount+",readonly", "--entrypoint", "python3", image, "-", starts)
 			}
 			if !bytes.Equal(data, mustReadIdentityFile(t, secretFile)) {
 				t.Fatal("Paseo mutated the source identity")
@@ -172,7 +174,7 @@ for pattern in config.get('include','files',fallback='').split():
 command=shlex.split(config.get('program:paseo-daemon','command'))
 `
 
-const identityDaemonProbe = identityDaemonCommand + `import pathlib, subprocess, os, time, urllib.request, signal
+const identityDaemonProbe = identityDaemonCommand + `import pathlib, subprocess, os, sys, time, urllib.request, signal
 root=pathlib.Path('/root/.paseo')
 key=root/'daemon-keypair.json'
 identity=key.read_bytes()
@@ -189,7 +191,7 @@ server=root/'server-id'
 expected_id=server.read_bytes() if server.exists() else None
 p=None
 try:
-    for attempt in range(2):
+    for attempt in range(int(sys.argv[1])):
         p=subprocess.Popen(command,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,start_new_session=True)
         end=time.monotonic()+60
         while True:

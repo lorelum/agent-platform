@@ -54,7 +54,7 @@ Paseo Central 持有 Host、工作区和客户端展示记录。对于 AP 自定
 
 | 想了解什么 | 从这里开始 |
 | --- | --- |
-| 配置 Skills、MCP、Plugin，或登记常驻镜像候选 | [运维手册](docs/operations/ops-runbook.md) |
+| 配置 Skills、MCP、Plugin，或查看常驻镜像验证、证明复用与候选登记 | [运维手册](docs/operations/ops-runbook.md) |
 | 升级已有实例或评估回退 | [控制面存储升级与恢复](docs/operations/storage-upgrades.md) · [架构决策](docs/adr/) |
 | 修改代码并验证 | [开发约定、契约和测试入口](AGENTS.md) |
 

@@ -6,7 +6,7 @@
 | --- | --- | --- |
 | 公共层 | `workers/resident/Dockerfile`、`resident-start`、supervisor 配置 | `resident-worker`：Worker Bridge、终端、系统工具与 TS 运维 runtime |
 | Codex | 本目录 `Dockerfile`、`export-agent-assets`、`worker-package*.json` | `codex-assets`：固定 Codex 0.169.0 程序与专属依赖 |
-| OMP | `agents/omp/resident/Dockerfile`、`export-agent-assets`、`package*.json` | `omp-assets`：OMP 19.1.1、固定 Bun 1.4.4 与专属依赖 |
+| OMP | `agents/omp/resident/` 下的 Dockerfile、导出脚本、依赖锁、MCP 适配与 runner | `omp-assets`：锁版原生 OMP CLI 和 SDK、固定 Bun 1.4.4、AP Agent Run 入口 |
 | 公共 TS 包 | `workers/ops-runtime/` | IPC 认证/诊断、公共 Paseo 定向 reload、Codex catalog 与 OMP 配置应用；不拥有会话治理 |
 
 三个 Dockerfile 均从仓库根构建。公共 TS 运维 runtime 使用锁定的 Paseo client 连接 Central。各 agent 的依赖与锁位于各自资产目录。
@@ -48,10 +48,10 @@ python3 workers/resident/test/instructions-smoke.py agent-platform/resident-work
 
 ## CI 与完整候选交付
 
-- PR：任一公共基座、ops-runtime 或 Codex/OMP 资产输入变化，都构建三个镜像并跑实际组合冒烟；Pi execution 保持独立。
-- main：各镜像按自己的输入独立构建，未变化者复用直接前驱的不可变 sha tag；全部发布完成后拉取本提交的基座/资产，运行组合冒烟。`main`/sha tag 本身不是可用候选。
-- baseline tag：复用已完成的 main 产物，完整 retag 清单为 `control-plane resident-worker codex-assets omp-assets llm-gateway-v2 pi-runtime`。任一 retag/pull/组合冒烟失败，不生成/上传候选，不改变上一登记。
-- 只有上述步骤全部通过，CI 才交付 `resident-candidate-<baseline-tag>` artifact，内含 `resident-candidate.json`。同一 run 日志记录实际 pull digest 和组合运行证据。不得从部分存在的 tag 或不同批次手拼候选。
+- PR 按镜像输入分别重建，按风险运行组合、身份和深度插件回归。Pi execution 独立。
+- main 为实际发布的常驻三镜像取得核心组合证据，插件风险改动还要求深度插件回归。本次输入与直接前驱的证明及其范围匹配时可以复用。`main`/sha tag 本身不是可用候选。
+- baseline tag 的 retag 清单为 `control-plane resident-worker codex-assets omp-assets llm-gateway-v2 pi-runtime`。以实际拉取的发布镜像 digest 核对同一提交的 main 证明，只有核验或回归成功才上传候选。详细规则见[运维手册](../../../docs/operations/ops-runbook.md#常驻镜像-ci-与发布证明)。
+- CI 交付 `resident-candidate-<baseline-tag>` artifact，内含同一个发布批次的 `resident-candidate.json`。日志记录实际 pull digest 和采用的验证证据。
 
 候选文件仅有一个完整对象：
 
@@ -65,7 +65,7 @@ python3 workers/resident/test/instructions-smoke.py agent-platform/resident-work
 }
 ```
 
-管理员从成功的 tag 发布 CI 下载 `resident-candidate.json`，核对来源后原样登记。Control Plane 校验固定镜像仓库、相同 tag 和完整组合，不访问 GitHub 发布 API。`image-smoke.py --candidate PATH` 只在组合成功后写入文件；本地 `:ci` 冒烟文件不是发布候选。不复用 release tag，不逐仓库读取 latest。
+管理员从成功的 tag 发布 CI 下载 `resident-candidate.json`，核对来源后原样登记。Control Plane 校验固定镜像仓库、相同 tag 和完整组合，不访问 GitHub 发布 API。`image-smoke.py --candidate PATH` 在组合通过冒烟或通过发布证明校验后写入文件。本地 `:ci` 冒烟文件不是发布候选。每次发布使用新的 baseline tag。
 
 候选登记不滚动旧实例；创建/显式整组更新的固定引用、running/released/Deployment 缺失旧记录事实核对、维护切换、原数据和身份恢复均归 #304。旧一体镜像不可能凭改记录转换为等价拆分资产；切换必须显式确认中断和程序变化。备份与迁移流程见 [运维手册](../../../docs/operations/ops-runbook.md)，架构边界见 [ADR 0029](../../../docs/adr/0029-multi-agent-resident-environment.md)。
 
@@ -73,6 +73,6 @@ python3 workers/resident/test/instructions-smoke.py agent-platform/resident-work
 
 显式配置应用是文件 SHA-256 到位 → 本地目标 provider/cwd 目录刷新与模型确认 → 逐项原生 reload 顶层会话。Codex 与 OMP 共用 `workers/ops-runtime/src/paseo/reload.ts`，只重载选定 provider，不重启共享 Paseo、IPC 或 Pod；部分失败按文件/目录/会话显示，不自动重建或续跑。见 [ADR 0030](../../../docs/adr/0030-targeted-codex-catalog-reload.md)。
 
-公共 supervisor 直接运行 Paseo 官方 `/opt/worker-deps/node_modules/@getpaseo/server/dist/scripts/supervisor-entrypoint.js`，保留 `--no-relay --no-inject-mcp --no-web-ui`。正常 SIGTERM 仅发给 PID-lock owner，20s 后以进程组兜底；不删 PID lock、不按端口杀进程。
+生产基座的 supervisor 运行 Worker Bridge，独立 Paseo daemon 仅用于离线兼容性夹具。历史 `agents/omp/custom-agent` 源码留在仓库，所有镜像构建均排除它。
 
 普通数据保留边界见[常驻数据保留说明](../../../docs/acceptance/resident-data-retention.md)。程序卷可重建，不属于持久数据或备份；不提供运行中独立安装/卸载 agent。身份私钥仍以每实例 immutable Secret 为真源，普通初始化和程序交付均不写身份。

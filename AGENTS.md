@@ -23,7 +23,7 @@
 | Go ↔ TS 运维 IPC | 对照 [WorkerOps schema](contracts/ipc/worker-ops.schema.json) 修改两端，在 `workers/ops-runtime/` 运行 `npm ci && npm test`。测试清单由包的 `test` 脚本维护。 |
 | Paseo Central ↔ Worker bridge | 核对 [bridge 协议与兼容样例](contracts/worker-bridge/v2/) 和[工作区读取协议](contracts/worker-bridge/workspace-read/v1/protocol.md)。协议变化须同时说明 Central 与 Worker 的版本配对、授权角色和目标 Pod 身份。 |
 | Agent Run 与 Paseo 续聊 | 分别对照 [CP ↔ Worker 协议](contracts/agent-run/v1/protocol.md) 和 [Central ↔ AP 会话契约](contracts/agent-run/v1/paseo.md)。覆盖 Pod 身份、回执丢失、重复请求和同一会话的历史恢复等受影响行为。 |
-| 常驻镜像或原生启动链 | 用实际三镜像执行 `python3 workers/resident/test/image-smoke.py BASE CODEX OMP --identity`，参数依次为基座、Codex 和 OMP 资产镜像。 |
+| 常驻镜像或原生启动链 | 用实际三镜像执行 `python3 workers/resident/test/image-smoke.py BASE CODEX OMP`，参数依次为基座、Codex 和 OMP 资产镜像。身份风险改动另覆盖 `--identity`。 |
 | Go 领域、Web 或 Pi wrapper | Go 先测改动包，全量入口为 `go build ./cmd/...`、`go vet ./...`、`go test -race ./...`。Web 在 `web/` 运行 `npm ci && npm test && npm run build`。Pi 在 `agents/pi/execution/` 运行 `npm ci --ignore-scripts && npm test`。 |
 
 已发布的 SQLite 迁移按原样保留，schema 变化追加[迁移文件](internal/adapters/sqlite/migrations/)。从受影响的旧 schema 准备有代表性的数据，用生产迁移路径打开副本，断言升级后仍能读到正确的资源、归属或历史。涉及卷和 Secret 时，分别说明恢复边界。[控制面存储升级与恢复](docs/operations/storage-upgrades.md)
@@ -32,8 +32,8 @@
 
 - 从最新 `origin/main` 切 `feat/`、`fix/`、`docs/` 或 `chore/` 分支。一个 issue 一个 PR，使用 Conventional Commits。API、部署和架构行为变更先在 issue 对齐。
 - 先开 draft，Ready 后核对适用任务。纯文档变更由维护者检查链接和命令。保留 fork 隔离，自托管 runner 只运行受信代码。任务与路径过滤以 [CI](.github/workflows/ci.yml) 和 [Ready 入口](.github/workflows/ci-ready.yml) 为准。
-- PR 构建变更的镜像。未变的常驻资产仅可复用已验证 PR base 的 digest，基线无法确认时从 checkout 构建，已解析镜像拉取失败即失败。
-- main 推送镜像并运行完整组合冒烟。新的 `baseline-vX.Y` 标签触发发布，release 镜像与同一提交的成功验收记录匹配才可复用。记录缺失或过期则完整冒烟，记录损坏或不匹配则停止交付。每次发布使用新标签。
+- PR 分开判定镜像重建和组合冒烟。未变的常驻资产仅可复用已验证 PR base 的 digest，基线无法确认时从 checkout 构建，已解析镜像拉取失败即失败。身份和深度插件回归分别由相关路径触发。
+- main 为发布的三镜像组合取得核心验证证据，插件风险改动还要求深度回归证据。证明复用要求验证范围及输入匹配。新的 `baseline-vX.Y` 标签触发发布，发布 CI 只复用同一提交的成功 main 证明。缺少有效证明时完整复跑，损坏或不匹配的证明按运维手册停止交付。
 - CP 和网关通过 infra-gitops 与 Flux 更新。管理员登记 `resident-candidate.json` 后，新环境可以选择该候选，已有实例由显式整组更新切换。详见[运维手册](docs/operations/ops-runbook.md)。
 
 ## 执行约束：最小充分
