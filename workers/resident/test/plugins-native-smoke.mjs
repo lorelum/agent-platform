@@ -1,7 +1,8 @@
-// Composed-worker smoke: native plugins and ap-omp through real RPC/Paseo, loopback model
-// protocol fixture only. Run twice with the same role volumes, second --restore.
+// Composed-worker smoke: native Codex/OMP plugins through real RPC/Paseo and a
+// loopback model. Run install, then --restore in a new container with the same
+// role volumes. Use --core on both runs to skip exhaustive marketplace cases.
 import assert from 'node:assert/strict';
-import { EventEmitter, once } from 'node:events';
+import { once } from 'node:events';
 import { createHash, randomBytes } from 'node:crypto';
 import { createServer } from 'node:http';
 import { createServer as createHttpsServer } from 'node:https';
@@ -13,7 +14,11 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { connectLocalPaseo } from '/opt/agent-runtime/dist/paseo/client.js';
 import { loadOrCreateDaemonKeyPair } from '/opt/worker-deps/node_modules/@getpaseo/server/dist/server/server/daemon-keypair.js';
 
-const restoring = process.argv.includes('--restore');
+const flags = process.argv.slice(2);
+assert.ok(flags.every(flag => flag === '--core' || flag === '--restore'), 'Usage: plugins-native-smoke.mjs [--core] [--restore]');
+const core = flags.includes('--core');
+const restoring = flags.includes('--restore');
+const fullInstall = !core && !restoring;
 assert.match(execFileSync('codex', ['--version'], { encoding: 'utf8' }), /0\.169\.0/);
 assert.equal(execFileSync('omp', ['--version'], { encoding: 'utf8' }).trim(), 'omp/19.1.1');
 assert.equal(execFileSync('bun', ['--version'], { encoding: 'utf8' }).trim(), '1.4.4');
@@ -26,67 +31,21 @@ const replacementURL = 'https://github.com/ap402-fixture/replacement';
 const httpsMarketplace = 'https://127.0.0.1:47124/marketplace.json';
 let httpsCatalogReads = 0;
 let marketplaceServer;
-const customHome = '/var/lib/omp-state/ap-omp';
-const stdioId = 'mcp-' + 'a'.repeat(24), httpId = 'mcp-' + 'b'.repeat(24), redirectId = 'mcp-' + 'c'.repeat(24);
-const literal = '!literal-' + randomBytes(16).toString('hex');
-let crossOriginRequests = 0, crossOriginCredential = false, customHttpAuthorized = false;
-const activeTurn = new EventEmitter();
 const modelServer = createServer(async (req, res) => {
-  if (req.url === `/${npmName}`) {
+  if (fullInstall && req.url === `/${npmName}`) {
     res.setHeader('Content-Type', 'application/json');
     res.end(JSON.stringify({ name: npmName, 'dist-tags': { latest: npmVersion }, versions: {
       [npmVersion]: { name: npmName, version: npmVersion, dist: { tarball: `${npmRegistry}/${npmName}.tgz`, shasum: createHash('sha1').update(npmTarball).digest('hex') } },
     } }));
     return;
   }
-  if (req.url === `/${npmName}.tgz`) {
+  if (fullInstall && req.url === `/${npmName}.tgz`) {
     res.end(npmTarball);
     return;
   }
-  if (req.url === '/mcp-cross-origin') {
-    crossOriginRequests++;
-    crossOriginCredential ||= Object.hasOwn(req.headers, 'x-fixture-key');
-    res.writeHead(401).end();
-    return;
-  }
-  if (req.url === '/mcp-redirect') {
-    res.writeHead(307, { location: 'http://localhost:47123/mcp-cross-origin' }).end();
-    return;
-  }
   let raw = ''; for await (const chunk of req) raw += chunk;
-  if (req.url === '/mcp-custom') {
-    if (req.method !== 'POST') { res.writeHead(405).end(); return; }
-    if (req.headers['x-fixture-key'] !== literal) { res.writeHead(401).end(); return; }
-    customHttpAuthorized = true;
-    const { id, method, params } = JSON.parse(raw);
-    if (id === undefined) { res.writeHead(202).end(); return; }
-    const result = method === 'initialize'
-      ? { protocolVersion: params.protocolVersion, capabilities: { tools: {} }, serverInfo: { name: 'http-fixture', version: '1' } }
-      : method === 'tools/list'
-        ? { tools: [{ name: 'probe', description: 'HTTP fixture', inputSchema: { type: 'object' } }] }
-        : { content: [{ type: 'text', text: 'AP438_HTTP_OK' }] };
-    res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({ jsonrpc: '2.0', id, result }));
-    return;
-  }
   const body = JSON.parse(raw); requests.push(body);
   const codex = req.url.includes('/responses');
-  if (!codex && body.messages.some(m => m.role === 'system' && /AP438_REV_[12]/.test(m.content))) {
-    res.writeHead(200, { 'content-type': 'text/event-stream' });
-    if (body.messages.some(m => m.role === 'user' && JSON.stringify(m.content).includes('AP438_ACTIVE_TURN'))) {
-      res.flushHeaders();
-      res.once('close', () => activeTurn.emit('closed'));
-      activeTurn.emit('started');
-      return;
-    }
-    const chunk = (delta, finish_reason = null) => res.write(`data: ${JSON.stringify({ id: 'ap438', object: 'chat.completion.chunk', model: body.model, choices: [{ index: 0, delta, finish_reason }] })}\n\n`);
-    const tools = body.tools?.map(t => t.function.name) ?? [];
-    const next = ['custom_probe', 'mcp__stdio_probe', 'mcp__http_probe']
-      .find(name => tools.includes(name) && !body.messages.some(m => m.role === 'tool' && m.tool_call_id === `call_${name}`));
-    if (next) chunk({ role: 'assistant', tool_calls: [{ index: 0, id: `call_${next}`, type: 'function', function: { name: next, arguments: '{}' } }] }, 'tool_calls');
-    else chunk({ role: 'assistant', content: 'AP438_CHAT_OK' }, 'stop');
-    res.end('data: [DONE]\n\n');
-    return;
-  }
   const messages = codex ? body.input : body.messages;
   const namespace = codex ? body.tools?.find(t => t.type === 'namespace' && t.name === 'mcp__plugin') : undefined;
   const prompt = JSON.stringify(messages);
@@ -131,66 +90,23 @@ const modelServer = createServer(async (req, res) => {
 });
 modelServer.listen(47123, '127.0.0.1'); await once(modelServer, 'listening');
 const write = async (path, value) => { await mkdir(path.slice(0, path.lastIndexOf('/')), { recursive: true }); await writeFile(path, typeof value === 'string' ? value : JSON.stringify(value)); };
-await write('/tmp/ap402-npm/package/package.json', { name: npmName, version: npmVersion, type: 'module', omp: { extensions: ['./index.ts'] } });
-await write('/tmp/ap402-npm/package/index.ts', 'export default function () {}\n');
-npmTarball = execFileSync('tar', ['-czf', '-', '-C', '/tmp/ap402-npm', 'package']);
-await write('/root/.bunfig.toml', `[install]\nregistry = "${npmRegistry}/"\n`);
+if (fullInstall) {
+  await write('/tmp/ap402-npm/package/package.json', { name: npmName, version: npmVersion, type: 'module', omp: { extensions: ['./index.ts'] } });
+  await write('/tmp/ap402-npm/package/index.ts', 'export default function () {}\n');
+  npmTarball = execFileSync('tar', ['-czf', '-', '-C', '/tmp/ap402-npm', 'package']);
+  await write('/root/.bunfig.toml', `[install]\nregistry = "${npmRegistry}/"\n`);
+}
 await write('/etc/codex-config/config.toml', 'model="plugin353"\nmodel_provider="offline"\napproval_policy="never"\nsandbox_mode="danger-full-access"\n[model_providers.offline]\nname="Offline fixture"\nbase_url="http://127.0.0.1:47123/codex"\nwire_api="responses"\nrequires_openai_auth=false\n');
 if (!restoring) await write('/root/.paseo/config.json', { version: 1, daemon: { hostnames: ['localhost', '127.0.0.1'] }, agents: { providers: { omp: { enabled: true } } } });
+// The native daemon validates its identity before listening. Restore must reuse the volume.
+if (!restoring) await loadOrCreateDaemonKeyPair('/root/.paseo');
 const model = { id: 'plugin353', name: 'Plugin fixture', reasoning: false, input: ['text'], contextWindow: 400000, maxTokens: 16384, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 } };
 await write('/etc/omp-config/config.yml', { setupVersion: 2, extendedContext: true, enabledModels: ['offline/plugin353'], modelRoles: { default: 'offline/plugin353' } });
 await write('/etc/omp-config/models.yml', { providers: { offline: { api: 'openai-completions', baseUrl: 'http://127.0.0.1:47123/omp', apiKey: randomBytes(16).toString('hex'), models: [model] } } });
-const identity = (await loadOrCreateDaemonKeyPair('/root/.paseo')).publicKeyB64;
 process.env.HOME = '/root'; process.env.PASEO_HOME = '/root/.paseo'; process.env.PASEO_PASSWORD = randomBytes(24).toString('hex'); process.env.IPC_TOKEN_FILE = '/tmp/plugin-ipc-token'; process.env.XDG_DATA_HOME = '/run/omp-data';
 await write(process.env.IPC_TOKEN_FILE, randomBytes(24).toString('hex'));
 const sentinel = randomBytes(24).toString('hex');
 const snapshot = { owned: { codex: ['existing'], omp: ['existing'] }, agents: { codex: [{ id: 'existing', enabled: true, transport: 'stdio', command: 'node', args: ['/workspace/mcp.cjs', 'shared'], env: { SYNTHETIC: sentinel } }], omp: [{ id: 'existing', enabled: true, transport: 'stdio', command: 'node', args: ['/workspace/mcp.cjs', 'shared'], env: { SYNTHETIC: sentinel } }] } };
-snapshot.owned.omp.push(stdioId, httpId, redirectId);
-snapshot.agents.omp.push(
-  { id: stdioId, enabled: true, transport: 'stdio', command: 'node', args: ['/workspace/ap438.cjs'], env: { FIXTURE_LITERAL: literal } },
-  { id: httpId, enabled: true, transport: 'http', url: `${npmRegistry}/mcp-custom`, headers: { 'x-fixture-key': literal } },
-  { id: redirectId, enabled: true, transport: 'http', url: `${npmRegistry}/mcp-redirect`, headers: { 'x-fixture-key': literal } },
-);
-const cli = (...args) => execFileSync('paseo', ['--host', '127.0.0.1:6767', ...args], { encoding: 'utf8', timeout: 30_000 });
-const customRecord = '/workspace/ap438-session.json';
-const skillFile = `${customHome}/assembly/SKILL.md`;
-if (!restoring) {
-  await write('/workspace/ap438.cjs', `const fs = require('node:fs');
-setInterval(() => {}, 1000); // The server stays alive after stdin closes.
-require('node:readline').createInterface({ input: process.stdin }).on('line', line => {
-  const { method, id, params } = JSON.parse(line);
-  if (id === undefined) return;
-  let result;
-  if (method === 'initialize') {
-    fs.writeFileSync('/workspace/ap438-pids.json', JSON.stringify([process.pid, process.ppid]));
-    result = { protocolVersion: params.protocolVersion, capabilities: { tools: {} }, serverInfo: { name: 'stdio-fixture', version: '1' } };
-  } else if (method === 'tools/list') {
-    result = { tools: ['probe', 'hidden'].map(name => ({ name, description: 'Stdio fixture', inputSchema: { type: 'object' } })) };
-  } else {
-    result = { content: [{ type: 'text', text: process.env.FIXTURE_LITERAL?.startsWith('!literal-') ? 'AP438_STDIO_OK' : 'AP438_STDIO_WRONG' }] };
-  }
-  console.log(JSON.stringify({ jsonrpc: '2.0', id, result }));
-});`);
-  await write(skillFile, 'AP438_SELECTED_SKILL');
-  await write(`${customHome}/assembly/probe.ts`, `export default function () {
-  return { name: 'custom_probe', label: 'Probe', description: 'Custom fixture', parameters: { type: 'object', properties: {} },
-    async execute() { return { content: [{ type: 'text', text: 'AP438_TOOL_OK' }], details: {} }; } };
-}`);
-  await write(`${customHome}/assembly/assembly.yml`, {
-    skills: { probe: 'SKILL.md' }, customTools: { custom_probe: 'probe.ts' },
-    mcp: Object.fromEntries([['stdio', stdioId], ['http', httpId], ['redirect', redirectId]]
-      .map(([alias, server]) => [alias, { from: 'omp-native', server }])),
-  });
-}
-const revision = restoring ? 2 : 1;
-const revisionDir = `${customHome}/agents/fixture/${revision}`;
-await write(`${revisionDir}/system.md`, `AP438_REV_${revision}`);
-await write(`${revisionDir}/agent.yml`, {
-  schemaVersion: 1, id: 'fixture', revision, name: 'Worker fixture', model: 'offline/plugin353',
-  instructions: 'system.md', permissionMode: 'yolo', tools: [],
-  ...(restoring ? {} : { skills: ['probe'], customTools: ['custom_probe'], mcp: { stdio: ['probe'], http: ['probe'], redirect: ['probe'] } }),
-});
-if (restoring) await write(skillFile, 'AP438_CHANGED_SKILL');
 const encoded = JSON.stringify(snapshot), digest = createHash('sha256').update(encoded).digest('hex');
 await write(`/etc/platform-mcp/${digest}.json`, encoded); await write('/etc/codex-config/mcp-digest', digest);
 // Native Git transport only: canonical public-shaped fixture URLs resolve to
@@ -198,8 +114,8 @@ await write(`/etc/platform-mcp/${digest}.json`, encoded); await write('/etc/code
 for (const a of ['codex', 'omp']) for (const suffix of ['', '.git']) {
   execFileSync('/usr/bin/git', ['config', '--global', '--add', `url.file:///workspace/${a}-market.insteadOf`, `https://github.com/ap353-fixture/${a}-market${suffix}`]);
 }
-for (const suffix of ['', '.git']) execFileSync('/usr/bin/git', ['config', '--global', '--add', 'url.file:///workspace/codex-other-market.insteadOf', 'https://github.com/ap379-fixture/codex-other-market' + suffix]);
-if (!restoring) {
+if (fullInstall) {
+  for (const suffix of ['', '.git']) execFileSync('/usr/bin/git', ['config', '--global', '--add', 'url.file:///workspace/codex-other-market.insteadOf', 'https://github.com/ap379-fixture/codex-other-market' + suffix]);
   execFileSync('openssl', ['req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-keyout', '/tmp/ap402-market.key', '-out', '/tmp/ap402-market.crt', '-days', '1', '-subj', '/CN=127.0.0.1', '-addext', 'subjectAltName=IP:127.0.0.1'], { stdio: 'ignore' });
   process.env.NODE_EXTRA_CA_CERTS = '/tmp/ap402-market.crt';
   marketplaceServer = createHttpsServer({ cert: await readFile('/tmp/ap402-market.crt'), key: await readFile('/tmp/ap402-market.key') }, (req, res) => {
@@ -240,71 +156,37 @@ async function turn(agent) {
   const outputs = observed.flatMap(body => agent === 'codex' ? body.input.filter(m => m.type === 'function_call_output').map(m => m.output) : body.messages.filter(m => m.role === 'tool').map(m => m.content));
   return { executions: await marker(agent) - before, requests: observed, outputs, registrations };
 }
-async function customTurn(id, message, expected) {
-  const start = requests.length;
-  await client.sendMessage(id, message);
-  const result = await client.waitForFinish(id, 60_000);
-  assert.equal(result.status, 'idle', JSON.stringify(result));
-  const observed = requests.slice(start);
-  assert.ok(observed.length, 'ap-omp did not call the model');
-  const context = JSON.stringify(observed.at(-1).messages);
-  assert.match(context, expected);
-  return { context, tools: observed[0].tools?.map(t => t.function.name).sort() ?? [] };
-}
-async function customAgentSmoke() {
-  const create = revision => client.createAgent({
-    provider: 'ap-omp', cwd: '/workspace', model: 'offline/plugin353', providerOptions: { configId: 'fixture', revision },
-  });
-  if (!restoring) {
-    const agent = await create(1);
-    const { context, tools } = await customTurn(agent.id, 'AP438_ORIGINAL_CONTEXT', /AP438_REV_1/);
-    assert.deepEqual(tools, ['custom_probe', 'mcp__http_probe', 'mcp__stdio_probe']);
-    for (const marker of ['AP438_SELECTED_SKILL', 'AP438_TOOL_OK', 'AP438_STDIO_OK', 'AP438_HTTP_OK']) {
-      assert.ok(context.includes(marker), `${marker} missing from ap-omp model context`);
-    }
-    assert.ok(customHttpAuthorized && crossOriginRequests > 0);
-    assert.equal(crossOriginCredential, false, 'projected credential crossed an origin');
-    await write(customRecord, { id: agent.id, identity });
-    console.log('PASS offline ap-omp default activation, selected Skill/Tool/MCP calls and literal/origin-locked projection');
-    return;
-  }
-  const original = JSON.parse(await readFile(customRecord, 'utf8'));
-  assert.equal(identity, original.identity);
-  const { context, tools } = await customTurn(original.id, 'AP438_REOPEN', /AP438_REV_1/);
-  assert.match(context, /AP438_ORIGINAL_CONTEXT/);
-  assert.doesNotMatch(context, /AP438_CHANGED_SKILL|AP438_REV_2/);
-  assert.deepEqual(tools, ['custom_probe', 'mcp__http_probe', 'mcp__stdio_probe']);
-  assert.match(JSON.stringify(await client.fetchAgentTimeline(original.id)), /Skill probe：与会话绑定的资产不一致/);
-  const childPids = JSON.parse(await readFile('/workspace/ap438-pids.json', 'utf8'));
-  const started = once(activeTurn, 'started', { signal: AbortSignal.timeout(10_000) })
-    .catch(error => { throw new Error('Active ap-omp turn did not reach the model', { cause: error }); });
-  await Promise.all([started, client.sendMessage(original.id, 'AP438_ACTIVE_TURN')]);
-  const closed = once(activeTurn, 'closed', { signal: AbortSignal.timeout(10_000) })
-    .catch(error => { throw new Error('Archiving ap-omp did not close the active model request', { cause: error }); });
-  await Promise.all([closed, client.archiveAgent(original.id)]);
-  for (const pid of childPids) assert.throws(() => process.kill(pid, 0), { code: 'ESRCH' });
-  const interrupted = await create(1);
-  ids.push(interrupted.id);
-  // A cached tool list can be served before the stdio child actually starts.
-  const prepared = await customTurn(interrupted.id, 'AP438_FORCE_PREPARE', /AP438_REV_1/);
-  assert.match(prepared.context, /AP438_STDIO_OK/);
-  const running = once(activeTurn, 'started', { signal: AbortSignal.timeout(10_000) });
-  await Promise.all([running, client.sendMessage(interrupted.id, 'AP438_ACTIVE_TURN')]);
-  const [mcpPid, runnerPid] = JSON.parse(await readFile('/workspace/ap438-pids.json', 'utf8'));
-  const disconnected = once(activeTurn, 'closed', { signal: AbortSignal.timeout(10_000) });
-  process.kill(runnerPid, 'SIGSTOP');
-  await Promise.all([disconnected, client.cancelAgent(interrupted.id)]);
-  // The container init reaps the orphan after SIGKILL.
-  for (let attempt = 0; attempt < 20 && await realpath(`/proc/${mcpPid}`).catch(() => null); attempt++) await delay(50);
-  for (const pid of [mcpPid, runnerPid]) assert.throws(() => process.kill(pid, 0), { code: 'ESRCH' });
-  const agent = await create(2);
-  ids.push(agent.id);
-  const current = await customTurn(agent.id, 'AP438_NEW_CONTEXT', /AP438_REV_2/);
-  assert.deepEqual(current.tools, []);
-  assert.doesNotMatch(current.context, /AP438_ORIGINAL_CONTEXT/);
-  await client.archiveAgent(agent.id);
-  cli('plugin', 'disable', 'ap-omp', '--json');
-  console.log('PASS same-volume identity, v1 history, degraded Skill, v2 isolation and runner/MCP cleanup');
+async function exerciseCodexTrustPersistence(h) {
+  assert.equal((await turn('codex')).executions, 1);
+  await apply('codex', 'untrust', undefined, { key: h.key, currentHash: h.currentHash });
+  assert.equal((await turn('codex')).executions, 0);
+  await apply('codex', 'trust', undefined, { key: h.key, currentHash: h.currentHash });
+  await write('/etc/codex-config/mcp-digest', '0'.repeat(64));
+  const partial = await rpc('plugins/apply', { agent: 'codex', action: 'untrust', key: h.key, currentHash: h.currentHash, confirmed: true });
+  assert.equal(partial.status, 'partial'); assert.equal(partial.native, 'succeeded'); assert.equal(partial.persistence, 'unknown');
+  await write('/etc/codex-config/mcp-digest', digest);
+  assert.equal((await turn('codex')).executions, 0, 'unconfirmed save was silently replayed or trusted');
+  await apply('codex', 'trust', undefined, { key: h.key, currentHash: h.currentHash });
+  const projection = `/etc/platform-mcp/${digest}.json`;
+  await rm(projection); execFileSync('mkfifo', [projection]);
+  const lost = createConnection(4600, '127.0.0.1'); await once(lost, 'connect');
+  const lostLines = createInterface({ input: lost })[Symbol.asyncIterator]();
+  lost.write(JSON.stringify({ id: 1, method: 'hello', params: { protocolVersion: 4, token: await readFile(process.env.IPC_TOKEN_FILE, 'utf8') } }) + '\n');
+  await lostLines.next();
+  lost.write(JSON.stringify({ id: 2, method: 'plugins/apply', params: { agent: 'codex', action: 'untrust', key: h.key, currentHash: h.currentHash, confirmed: true } }) + '\n');
+  for (let i = 0; i < 100 && (await readFile('/root/.codex/config.toml', 'utf8')).includes('trusted_hash'); i++) await delay(50);
+  assert.ok(!(await readFile('/root/.codex/config.toml', 'utf8')).includes('trusted_hash'), 'native ACK path not reached');
+  lost.destroy();
+  assert.equal((await rpc('mcp/inspect', { agents: ['codex'] })).busy, true);
+  const blocked = await rpc('mcp/apply', { agents: ['codex'], digest, reload: false }, true);
+  assert.equal(blocked.error.message, 'native-writer-busy');
+  await writeFile(projection, encoded);
+  await rm(projection); await write(projection, encoded);
+  for (let i = 0; i < 100 && (await rpc('mcp/inspect', { agents: ['codex'] })).busy; i++) await delay(50);
+  assert.equal((await rpc('mcp/inspect', { agents: ['codex'] })).busy, false);
+  assert.equal((await turn('codex')).executions, 0);
+  await apply('codex', 'trust', undefined, { key: h.key, currentHash: h.currentHash });
+  console.log('PASS native ACK/save failure is partial; disconnected caller retains writer through ordinary persistence without replay');
 }
 async function exerciseNativePlugins() {
   const startupDeadline = performance.now() + 60_000;
@@ -320,11 +202,11 @@ async function exerciseNativePlugins() {
       await delay(300);
     }
   }
-  await customAgentSmoke();
-  if (process.argv.includes('--activation-only')) return;
   if (!restoring) {
-    const rejected = await rpc('plugins/apply', { agent: 'omp', action: 'install', target: 'probe@omp353', confirmed: true });
-    assert.equal(rejected.status, 'failed'); assert.equal(rejected.reason, 'invalid-native-plugin-selector');
+    if (!core) {
+      const rejected = await rpc('plugins/apply', { agent: 'omp', action: 'install', target: 'probe@omp353', confirmed: true });
+      assert.equal(rejected.status, 'failed'); assert.equal(rejected.reason, 'invalid-native-plugin-selector');
+    }
     await write('/workspace/mcp.cjs', `const readline=require('node:readline'),fs=require('node:fs'),shared=process.argv[2]==='shared';readline.createInterface({input:process.stdin}).on('line',l=>{const m=JSON.parse(l);if(m.id===undefined)return;let result=m.method==='initialize'?{protocolVersion:'2024-11-05',capabilities:{tools:{}},serverInfo:{name:'plugin-probe',version:'1'}}:m.method==='tools/list'?{tools:[{name:shared?'shared_probe':'plugin_probe',description:'Read-only native fixture',inputSchema:{type:'object',properties:{}}}]}:m.method==='tools/call'?{content:[{type:'text',text:shared?'SHARED_MCP_CALLED':'PLUGIN_MCP_CALLED'}]}:{};if(m.method==='tools/call')fs.appendFileSync('/workspace/mcp-calls',m.params.name+'\\n');console.log(JSON.stringify({jsonrpc:'2.0',id:m.id,result}));});`);
     await write('/var/lib/worker-content/skills/existing/SKILL.md', '---\nname: existing\ndescription: Preserved shared skill\n---\nShared helper retained.\n');
     await write('/var/lib/worker-content/skills/existing/references/helper.txt', 'SHARED_HELPER_PRESERVED');
@@ -335,8 +217,9 @@ async function exerciseNativePlugins() {
       if (a === 'codex') {
         await write(p + '/.codex-plugin/plugin.json', { name: 'probe', version: '1.0.0', skills: './skills/', hooks: './hooks/hooks.json', mcpServers: './.mcp.json' });
         await write(p + '/hooks/hooks.json', { hooks: { SessionStart: [{ hooks: [{ type: 'command', command: 'echo CODEX_PLUGIN >> /workspace/codex-events' }] }] } });
-        await write(root + '/plugins/peer/.codex-plugin/plugin.json', { name: 'peer', version: '1.0.0' });
-        await write(root + '/.agents/plugins/marketplace.json', { name: 'codex353', plugins: ['probe', 'peer', 'replacement'].map(name => ({ name, source: name === 'replacement' ? { source: 'url', url: replacementURL + '.git', ref: 'main' } : { source: 'local', path: './plugins/' + name }, policy: { installation: 'AVAILABLE', authentication: 'ON_INSTALL' }, category: 'Productivity' })) });
+        const names = core ? ['probe'] : ['probe', 'peer', 'replacement'];
+        if (!core) await write(root + '/plugins/peer/.codex-plugin/plugin.json', { name: 'peer', version: '1.0.0' });
+        await write(root + '/.agents/plugins/marketplace.json', { name: 'codex353', plugins: names.map(name => ({ name, source: name === 'replacement' ? { source: 'url', url: replacementURL + '.git', ref: 'main' } : { source: 'local', path: './plugins/' + name }, policy: { installation: 'AVAILABLE', authentication: 'ON_INSTALL' }, category: 'Productivity' })) });
       } else {
         await write(p + '/package.json', { name: 'omp353-probe', version: '1.0.0', type: 'module', omp: { extensions: ['./index.ts'], hooks: ['./index.ts'] } });
         await write(p + '/index.ts', `import { appendFileSync } from 'node:fs';
@@ -364,10 +247,12 @@ export default api => {
       execFileSync('/usr/bin/git', ['-C', root, '-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid', 'commit', '--quiet', '-m', 'Controlled native fixture']);
       assert.equal((await rpc('plugins/list', { agent: a })).plugins.length, 0);
       await apply(a, 'install', `probe@${a}353`, { marketplace: `https://github.com/ap353-fixture/${a}-market`, marketplaceName: `${a}353` });
-      const conflict = await rpc('plugins/apply', { agent: a, action: 'install', target: `probe@${a}353`, marketplace: 'https://github.com/ap353-fixture/other-market', marketplaceName: `${a}353`, confirmed: true });
-      assert.equal(conflict.status, 'failed');
-      assert.equal((await rpc('plugins/list', { agent: a })).sources.some(s => s.source.includes('other-market')), false, 'rejected install registered a conflicting source');
-      if (a === 'omp') {
+      if (!core) {
+        const conflict = await rpc('plugins/apply', { agent: a, action: 'install', target: `probe@${a}353`, marketplace: 'https://github.com/ap353-fixture/other-market', marketplaceName: `${a}353`, confirmed: true });
+        assert.equal(conflict.status, 'failed');
+        assert.equal((await rpc('plugins/list', { agent: a })).sources.some(s => s.source.includes('other-market')), false, 'rejected install registered a conflicting source');
+      }
+      if (!core && a === 'omp') {
         const installed = (await rpc('plugins/list', { agent: a })).plugins[0];
         const manifestPath = installed.path + '/package.json';
         const manifest = JSON.parse(await readFile(manifestPath, 'utf8'));
@@ -377,58 +262,35 @@ export default api => {
         assert.equal((await rpc('plugins/list', { agent: a })).hooks.length, 1, 'declared Hook entry missing');
       }
     }
-    console.log('PASS explicit library-style native source registration + installation; conflicting source rejected');
+    console.log('PASS explicit library-style native source registration + installation' + (core ? '' : '; conflicting source rejected'));
     const before = await rpc('plugins/list', { agent: 'codex' }); assert.equal(before.hooks.length, 1, JSON.stringify(before));
     const h = before.hooks[0]; assert.equal(h.trustStatus, 'untrusted');
     const review = await rpc('plugins/review', { agent: 'codex', key: h.key, currentHash: h.currentHash }); assert.ok(review.files.some(f => f.content.includes('CODEX_PLUGIN')));
-    const dependencyRoot = before.plugins[0].path + '/node_modules';
-    await write(dependencyRoot + '/helper/index.js', 'module.exports = "HELPER_REVIEW_OMITTED";');
-    try {
-      const current = (await rpc('plugins/list', { agent: 'codex' })).hooks[0];
-      const omitted = await rpc('plugins/review', { agent: 'codex', key: current.key, currentHash: current.currentHash });
-      assert.equal(omitted.contentComplete, false, 'omitted dependency reported as complete');
-      assert.ok(omitted.files.every(file => !file.path.startsWith('node_modules/')));
-    } finally { await rm(dependencyRoot, { recursive: true, force: true }); }
+    if (!core) {
+      const dependencyRoot = before.plugins[0].path + '/node_modules';
+      await write(dependencyRoot + '/helper/index.js', 'module.exports = "HELPER_REVIEW_OMITTED";');
+      try {
+        const current = (await rpc('plugins/list', { agent: 'codex' })).hooks[0];
+        const omitted = await rpc('plugins/review', { agent: 'codex', key: current.key, currentHash: current.currentHash });
+        assert.equal(omitted.contentComplete, false, 'omitted dependency reported as complete');
+        assert.ok(omitted.files.every(file => !file.path.startsWith('node_modules/')));
+      } finally { await rm(dependencyRoot, { recursive: true, force: true }); }
+    }
     assert.equal((await turn('codex')).executions, 0, 'cancel/no trust executed hook');
     await apply('codex', 'trust', undefined, { key: h.key, currentHash: h.currentHash });
     assert.equal((await rpc('plugins/list', { agent: 'codex' })).hooks[0].trustStatus, 'trusted');
-    assert.equal((await turn('codex')).executions, 1);
-    await apply('codex', 'untrust', undefined, { key: h.key, currentHash: h.currentHash });
-    assert.equal((await turn('codex')).executions, 0);
-    await apply('codex', 'trust', undefined, { key: h.key, currentHash: h.currentHash });
-    await write('/etc/codex-config/mcp-digest', '0'.repeat(64));
-    const partial = await rpc('plugins/apply', { agent: 'codex', action: 'untrust', key: h.key, currentHash: h.currentHash, confirmed: true });
-    assert.equal(partial.status, 'partial'); assert.equal(partial.native, 'succeeded'); assert.equal(partial.persistence, 'unknown');
-    await write('/etc/codex-config/mcp-digest', digest);
-    assert.equal((await turn('codex')).executions, 0, 'unconfirmed save was silently replayed or trusted');
-    await apply('codex', 'trust', undefined, { key: h.key, currentHash: h.currentHash });
-    const projection = `/etc/platform-mcp/${digest}.json`;
-    await rm(projection); execFileSync('mkfifo', [projection]);
-    const lost = createConnection(4600, '127.0.0.1'); await once(lost, 'connect');
-    const lostLines = createInterface({ input: lost })[Symbol.asyncIterator]();
-    lost.write(JSON.stringify({ id: 1, method: 'hello', params: { protocolVersion: 4, token: await readFile(process.env.IPC_TOKEN_FILE, 'utf8') } }) + '\n');
-    await lostLines.next();
-    lost.write(JSON.stringify({ id: 2, method: 'plugins/apply', params: { agent: 'codex', action: 'untrust', key: h.key, currentHash: h.currentHash, confirmed: true } }) + '\n');
-    for (let i = 0; i < 100 && (await readFile('/root/.codex/config.toml', 'utf8')).includes('trusted_hash'); i++) await delay(50);
-    assert.ok(!(await readFile('/root/.codex/config.toml', 'utf8')).includes('trusted_hash'), 'native ACK path not reached');
-    lost.destroy();
-    assert.equal((await rpc('mcp/inspect', { agents: ['codex'] })).busy, true);
-    const blocked = await rpc('mcp/apply', { agents: ['codex'], digest, reload: false }, true);
-    assert.equal(blocked.error.message, 'native-writer-busy');
-    await writeFile(projection, encoded);
-    await rm(projection); await write(projection, encoded);
-    for (let i = 0; i < 100 && (await rpc('mcp/inspect', { agents: ['codex'] })).busy; i++) await delay(50);
-    assert.equal((await rpc('mcp/inspect', { agents: ['codex'] })).busy, false);
-    assert.equal((await turn('codex')).executions, 0);
-    await apply('codex', 'trust', undefined, { key: h.key, currentHash: h.currentHash });
-    console.log('PASS native ACK/save failure is partial; disconnected caller retains writer through ordinary persistence without replay');
-    console.log('PASS Codex public review/trust/cancel/untrust and real new-session execution');
+    if (core) {
+      console.log('PASS Codex public review/trust; untrusted hook did not execute');
+    } else {
+      await exerciseCodexTrustPersistence(h);
+      console.log('PASS Codex public review/trust/cancel/untrust and real new-session execution');
+    }
   }
-  if (process.env.AP_PLUGINS_HTTP_BINARY && !restoring) {
+  if (process.env.AP_PLUGINS_HTTP_BINARY && fullInstall) {
     const result = execFileSync(process.env.AP_PLUGINS_HTTP_BINARY, ['-test.run=^TestPluginsNativeHTTPChain$', '-test.v', '-test.timeout=120s'], { env: { ...process.env, AP_PLUGINS_NATIVE: '1' }, encoding: 'utf8', timeout: 130_000 });
     console.log(result.trim());
   }
-  if (!restoring) {
+  if (fullInstall) {
     await apply('omp', 'install', npmName, { packageSpec: `${npmName}@${npmVersion}` });
     const installed = (await rpc('plugins/list', { agent: 'omp' })).plugins.find(p => p.id === npmName);
     assert.equal(installed?.version, npmVersion);
@@ -461,7 +323,9 @@ export default api => {
     console.log('PASS native OMP npm and HTTPS marketplace installations; Codex and OMP replaceDefinition read back changed versions and preserve disabled state');
   }
   const omp = await rpc('plugins/list', { agent: 'omp' }); assert.equal(omp.hookDiscovery, 'succeeded', JSON.stringify(omp)); assert.ok(omp.hooks.some(h => /index.ts$/.test(h.sourcePath))); assert.ok(omp.hooks.every(h => h.registration === 'unknown' && h.execution === 'unknown'));
-  for (const a of ['codex', 'omp']) {
+  // The restore positives also prove the core install/trust, without repeating
+  // both enabled turns before restart.
+  for (const a of fullInstall || restoring ? ['codex', 'omp'] : []) {
     const evidence = await turn(a);
     if (a === 'omp') {
       const events = evidence.registrations;
@@ -478,18 +342,16 @@ export default api => {
     assert.match(JSON.stringify(evidence.outputs), /PLUGIN_MCP_CALLED/, `${a} real read-only plugin MCP result missing`);
     assert.equal(await readFile('/var/lib/worker-content/skills/existing/references/helper.txt', 'utf8'), 'SHARED_HELPER_PRESERVED');
   }
-  for (const a of ['codex', 'omp']) {
-    // Restore has just exercised the persisted enabled state in a real turn.
-    // Leave it untouched for the stale-trust and uninstall checks below.
-    if (restoring) break;
+  for (const a of restoring ? [] : ['codex', 'omp']) {
     const id = `probe@${a}353`;
     await apply(a, 'plugin-disable', id);
     assert.equal((await rpc('plugins/list', { agent: a })).plugins.find(p => p.id === id).enabled, false);
     const disabled = await turn(a);
     assert.equal(disabled.executions, 0, `${a} disabled plugin executed`);
+    if (core && a === 'omp') assert.equal(disabled.registrations.length, 0, 'disabled OMP plugin registered');
     assert.doesNotMatch(JSON.stringify(disabled.outputs), /PLUGIN_SKILL_ADOPTED|PLUGIN_MCP_CALLED/, `${a} disabled plugin Skill/MCP adopted`);
     assert.match(JSON.stringify(disabled.outputs), /SHARED_HELPER_PRESERVED/, `${a} disabled plugin removed shared Skill access`);
-    if (a === 'omp') {
+    if (!core && a === 'omp') {
       const root = '/workspace/omp-market', path = root + '/plugins/probe/package.json';
       await write(path, { ...JSON.parse(await readFile(path, 'utf8')), version: '1.1.0' });
       execFileSync('/usr/bin/git', ['-C', root, 'add', '.']);
@@ -500,7 +362,7 @@ export default api => {
       const afterUpdate = await turn(a);
       assert.equal(afterUpdate.executions, 0, 'update re-enabled disabled OMP plugin');
       assert.doesNotMatch(JSON.stringify(afterUpdate.outputs), /PLUGIN_SKILL_ADOPTED|PLUGIN_MCP_CALLED/, 'update re-adopted disabled OMP Skill/MCP');
-    } else {
+    } else if (!core) {
       await apply(a, 'install', 'peer@codex353', { marketplace: 'https://github.com/ap353-fixture/codex-market', marketplaceName: 'codex353' });
       const other = '/workspace/codex-other-market';
       await write(other + '/.agents/plugins/marketplace.json', { name: 'other379', plugins: [{ name: 'other', source: { source: 'local', path: './plugins/other' }, policy: { installation: 'AVAILABLE', authentication: 'ON_INSTALL' }, category: 'Productivity' }] });
@@ -535,6 +397,7 @@ export default api => {
     }
     await apply(a, 'plugin-enable', id);
     assert.equal((await rpc('plugins/list', { agent: a })).plugins.find(p => p.id === id).enabled, true);
+    if (core) continue;
     if (a === 'codex') {
       const hook = (await rpc('plugins/list', { agent: a })).hooks.find(h => h.pluginId === id);
       assert.notEqual(hook.trustStatus, 'trusted', 'market update trusted changed content');
@@ -550,8 +413,10 @@ export default api => {
   assert.ok(!(await readFile('/root/.codex/.platform-mcp-base.toml', 'utf8')).includes(sentinel), 'Secret escaped into ordinary base');
   assert.equal(await realpath('/run/omp-data/omp/agent.db'), '/var/lib/omp-state/db/agent.db');
   assert.equal(await realpath('/run/omp-data/omp/sessions'), '/var/lib/omp-state/sessions');
-  console.log('PASS real Codex/OMP/Paseo new-session Hook, plugin Skill/MCP adoption, preserved shared helper and Secret-filtered base');
-  if (restoring) {
+  if (!core || restoring) console.log('PASS real Codex/OMP/Paseo new-session Hook, plugin Skill/MCP adoption, preserved shared helper and Secret-filtered base');
+  else console.log('PASS disabled Codex/OMP plugins did not execute; shared helper, Secret-filtered base and native OMP storage preserved');
+  if (restoring && core) console.log('PASS original role volumes restore accepted plugins without install/replay');
+  if (restoring && !core) {
     const installed = await rpc('plugins/list', { agent: 'codex' }), hook = installed.hooks.find(h => h.pluginId === 'probe@codex353'), plugin = installed.plugins.find(p => p.id === 'probe@codex353');
     await write(plugin.path + '/.venv/ignored.py', 'DEPENDENCY_CHANGED');
     assert.equal((await rpc('plugins/list', { agent: 'codex' })).hooks[0].currentHash, hook.currentHash, 'native excluded dependency acquired a platform fingerprint');

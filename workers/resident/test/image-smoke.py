@@ -1,6 +1,7 @@
 """Fixed Codex+OMP composition smoke. Offline provider requests, no registry writes or real credentials."""
 import argparse
 from concurrent.futures import ThreadPoolExecutor
+from hashlib import sha256
 import json
 import os
 from pathlib import Path
@@ -49,7 +50,7 @@ def plugin_phases(base, program_mount, name, volumes, containers, http_test):
                *mounts, "--entrypoint", "node", base, "/tmp/plugins-native-smoke.mjs", *phase)
 
 
-def smoke(base, fixture, codex, omp, plugins_only, http_test, identity, pr_smoke):
+def smoke(base, fixture, codex, omp, plugins_only, http_test, identity, pr_smoke, plugin_matrix):
     root = Path(__file__).resolve().parents[3]
     name = "resident-smoke-" + uuid.uuid4().hex[:12]
     programs, state, projection = (name + suffix for suffix in ("-programs", "-state", "-projection"))
@@ -172,26 +173,24 @@ def smoke(base, fixture, codex, omp, plugins_only, http_test, identity, pr_smoke
             worker()
             restore_worker()
 
-        # The plugin and protocol fixtures each start several native processes.
-        # Give each cold start the runner's CPU budget before launching the next.
+        plugin_args = () if plugin_matrix else ("--core",)
         install, restore = plugin_phases(fixture, program_mount, name, volumes, containers, http_test)
-        if pr_smoke:
-            timed("ap-omp activation", lambda: run(*install, "--activation-only"))
-            timed("worker bridge and Agent Runs", lambda: run("bash", "workers/resident/test/bridge-image-smoke.sh", base, codex, omp, cwd=root))
-            timed("identity", verify_identity)
-            timed("published layout", published_layout)
-            return
-        timed("plugin install", lambda: run(*install))
-        timed("plugin restore", lambda: run(*restore))
-        timed("offline provider protocol/recovery", protocol)
-        timed("worker bridge", lambda: run("bash", "workers/resident/test/bridge-image-smoke.sh", base, codex, omp, cwd=root))
+        # Layout reads the immutable program volume. Keep both plugin containers ordered
+        # and never run protocol and connectors together: their projections are shared.
+        with ThreadPoolExecutor(max_workers=1) as background:
+            layout = background.submit(timed, "published layout", published_layout)
+            timed("plugin install", lambda: run(*install, *plugin_args))
+            timed("plugin restore", lambda: run(*restore, *plugin_args))
+            layout.result()
+            if not pr_smoke:
+                timed("offline provider protocol/recovery", protocol)
+            connector_check = None if pr_smoke else background.submit(timed, "connectors", connectors)
+            timed("worker bridge and Agent Runs", lambda: run(
+                "bash", "workers/resident/test/bridge-image-smoke.sh", base, codex, omp, cwd=root))
+            if connector_check:
+                connector_check.result()
         if identity:
-            verify_identity()
-        with ThreadPoolExecutor(max_workers=2) as executor:
-            connector_check = executor.submit(timed, "connectors", connectors)
-            timed("published layout", published_layout)
-            connector_check.result()
-        print("Published resident layout + offline native Codex/OMP requests, reload and recovery passed", flush=True)
+            timed("identity", verify_identity)
     finally:
         for container in containers:
             subprocess.run(["docker", "rm", "-f", container], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=30)
@@ -199,15 +198,69 @@ def smoke(base, fixture, codex, omp, plugins_only, http_test, identity, pr_smoke
             run("docker", "volume", "rm", volume)
 
 
-def verify(base, codex, omp, plugins_only, http_test, identity, pr_smoke=False):
+def verify(base, codex, omp, plugins_only, http_test, identity, pr_smoke=False, plugin_matrix=False):
     root = Path(__file__).resolve().parents[3]
     fixture = 'ap-resident-protocol-fixture:' + uuid.uuid4().hex[:12]
     try:
         run('docker', 'build', '--builder', 'default', '--build-arg', f'RESIDENT_IMAGE={base}',
             '-f', 'workers/resident/test/paseo-fixture/Dockerfile', '-t', fixture, '.', cwd=root)
-        smoke(base, fixture, codex, omp, plugins_only, http_test, identity, pr_smoke)
+        smoke(base, fixture, codex, omp, plugins_only, http_test, identity, pr_smoke, plugin_matrix)
     finally:
         subprocess.run(['docker', 'image', 'rm', fixture], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=30)
+
+
+def published_smoke_inputs():
+    root = Path(__file__).resolve().parents[3]
+    # Checkout assets consumed by the derived fixture, bind mounts and probes.
+    # Everything exercised from the published images is bound by their digests.
+    tree = run("git", "ls-tree", "-r", "-z", "HEAD", "--",
+               "workers/resident/test", ".dockerignore", ".github/workflows/ci.yml",
+               "internal/native/codex/defaults/model-catalog.json",
+               cwd=root, capture_output=True).stdout
+    platform_override = os.environ.get("DOCKER_DEFAULT_PLATFORM", "").encode()
+    return sha256(tree + b"\0" + platform_override).hexdigest()
+
+
+def proof_object(items):
+    result = dict(items)
+    if len(result) != len(items):
+        raise ValueError("Duplicate key in published resident proof")
+    return result
+
+
+def reusable_scope(path, source_commit, record, release):
+    prior = json.loads(path.read_text(encoding="utf-8"), object_pairs_hook=proof_object)
+    legacy_fields = {"commit", "platform", "composition"}
+    if not isinstance(prior, dict) or set(prior) not in (legacy_fields, set(record)):
+        raise ValueError("Unrecognized published resident proof")
+    if prior["commit"] != source_commit:
+        raise ValueError("Published resident proof has the wrong source commit")
+
+    def matches_shape(value, expected):
+        if isinstance(expected, dict):
+            return (isinstance(value, dict) and value.keys() == expected.keys()
+                    and all(matches_shape(value[key], field) for key, field in expected.items()))
+        return (isinstance(value, str) and bool(value)
+                and ("@sha256:" not in expected or re.fullmatch(r"[^@\s]+@sha256:[0-9a-f]{64}", value)))
+
+    if (not isinstance(prior["platform"], str) or not re.fullmatch(r"[a-z0-9]+/[a-z0-9]+", prior["platform"])
+            or not matches_shape(prior["composition"], record["composition"])):
+        raise ValueError("Invalid platform or composition in published resident proof")
+    same_images = all(prior[field] == record[field] for field in ("platform", "composition"))
+    if release and not same_images:
+        raise ValueError("Published release does not match the verified main composition")
+    if set(prior) == legacy_fields:
+        # Old artifacts still bind the release composition, but cannot prove current smoke inputs.
+        return None
+
+    if (prior["scope"] not in ("core", "matrix") or not isinstance(prior["smokeInputs"], str)
+            or not re.fullmatch(r"[0-9a-f]{64}", prior["smokeInputs"])):
+        raise ValueError("Invalid smoke inputs or scope in published resident proof")
+    if not same_images or prior["smokeInputs"] != record["smokeInputs"]:
+        return None
+    if record["scope"] == "matrix" and prior["scope"] != "matrix":
+        return None
+    return prior["scope"]
 
 
 def main():
@@ -216,39 +269,60 @@ def main():
     parser.add_argument("codex")
     parser.add_argument("omp")
     parser.add_argument("--candidate", type=Path, help="Write the complete candidate only after the combined smoke succeeds")
-    proof = parser.add_mutually_exclusive_group()
-    proof.add_argument("--record-proof", type=Path)
-    proof.add_argument("--reuse-proof", type=Path)
+    parser.add_argument("--record-proof", type=Path)
+    parser.add_argument("--reuse-proof", type=Path)
+    parser.add_argument("--proof-source-commit")
+    parser.add_argument("--matrix-on-proof-miss", action="store_true",
+                        help="If release evidence cannot be reused, run the full plugin matrix")
     parser.add_argument("--plugins-only", action="store_true", help="Run only the native Plugin/Hook install and replacement smoke")
     parser.add_argument("--http-test", type=Path, help="Linux httpapi test binary; also exercise the real authenticated HTTP -> IPC chain")
     parser.add_argument("--identity", action="store_true", help="Also run the isolated Paseo identity protocol fixture")
-    parser.add_argument("--pr-smoke", action="store_true", help="Verify composed assets, native identity, bridge and Agent Runs")
+    parser.add_argument("--pr-smoke", action="store_true", help="Check delivery without the published protocol/connector suite")
+    parser.add_argument("--plugin-matrix", action="store_true", help="Include the exhaustive native marketplace and update regressions")
     args = parser.parse_args()
-    if args.pr_smoke and (args.plugins_only or args.http_test or args.identity or args.record_proof or args.reuse_proof or args.candidate):
-        parser.error("--pr-smoke is a standalone PR check")
+    if args.pr_smoke and (args.plugins_only or args.http_test or args.record_proof or args.reuse_proof or args.candidate):
+        parser.error("--pr-smoke cannot issue published evidence or run the plugins-only suite")
     if args.plugins_only and args.candidate:
         parser.error("--candidate requires the complete composition smoke")
+    if args.matrix_on_proof_miss and not args.candidate:
+        parser.error("--matrix-on-proof-miss requires --candidate")
+    if bool(args.reuse_proof) != bool(args.proof_source_commit):
+        parser.error("--reuse-proof requires --proof-source-commit (and vice versa)")
+    published = args.record_proof or args.reuse_proof or args.candidate
+    if (args.record_proof or args.reuse_proof) and (args.plugins_only or args.identity or args.http_test):
+        parser.error("Published proofs apply only to the standard composition smoke")
     images = (args.base, args.codex, args.omp)
-    if args.record_proof or args.reuse_proof:
-        if args.plugins_only or args.identity or args.http_test:
-            parser.error("Published proofs apply only to the standard complete smoke")
+    if published:
         images = tuple(pull_published(image) for image in images)
     candidate = {"base": image_spec(args.base), "agents": {"codex": image_spec(args.codex), "omp": image_spec(args.omp)}, "ghVersion": "2.97.0", "mcpVersion": "1", "larkVersion": "1.0.99"}
-    if not args.reuse_proof:
-        verify(*images, args.plugins_only, args.http_test, args.identity, args.pr_smoke)
     candidate["pluginInstallVersion"] = "2"
     candidate["workerTerminalVersion"] = "1"
     candidate["workerSkillsVersion"] = "1"
+    scope = None
     if args.record_proof or args.reuse_proof:
+        commit = os.environ["COMMIT_SHA"]
+        source = args.proof_source_commit
+        if (not re.fullmatch(r"[0-9a-f]{40}", commit)
+                or (source and (not re.fullmatch(r"[0-9a-f]{40}", source) or (args.candidate and source != commit)))):
+            raise ValueError("Invalid published resident proof commit")
         # Compare every capability and repository; release tag names differ by design.
         spec = dict(candidate, base=images[0], agents={"codex": images[1], "omp": images[2]})
-        record = {"commit": os.environ["COMMIT_SHA"], "platform": run(
+        record = {"commit": commit, "platform": run(
             "docker", "version", "--format", "{{.Server.Os}}/{{.Server.Arch}}",
-            capture_output=True, text=True).stdout.strip(), "composition": spec}
-        if args.record_proof:
-            args.record_proof.write_text(json.dumps(record), encoding="utf-8")
-        elif json.loads(args.reuse_proof.read_text(encoding="utf-8")) != record:
-            raise ValueError("Published release does not match the verified main composition")
+            capture_output=True, text=True).stdout.strip(), "composition": spec,
+            "smokeInputs": published_smoke_inputs(), "scope": "matrix" if args.plugin_matrix else "core"}
+        if not re.fullmatch(r"[a-z0-9]+/[a-z0-9]+", record["platform"]):
+            raise ValueError("Cannot establish the published resident smoke platform")
+        if args.reuse_proof:
+            scope = reusable_scope(args.reuse_proof, source, record, release=bool(args.candidate))
+    if scope:
+        print(f"Reusing verified resident {scope} smoke from {source}", flush=True)
+    else:
+        verify(*images, args.plugins_only, args.http_test, args.identity, args.pr_smoke,
+               args.plugin_matrix or args.matrix_on_proof_miss)
+    if args.record_proof:
+        record["scope"] = scope or ("matrix" if args.matrix_on_proof_miss else record["scope"])
+        args.record_proof.write_text(json.dumps(record), encoding="utf-8")
     if args.candidate:
         temporary = args.candidate.with_suffix(args.candidate.suffix + ".tmp")
         temporary.write_text(json.dumps(candidate, indent=2) + "\n", encoding="utf-8")

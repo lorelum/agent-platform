@@ -31,6 +31,7 @@ on:
       - "**"
       - "!docs/**"
       - "!**/*.md"
+      - "!agents/omp/custom-agent/**"
   workflow_call: {}
   workflow_dispatch: {}
 
@@ -71,6 +72,8 @@ jobs:
       resident-worker: ${{ (steps.filter.outputs.resident-worker == 'true' || steps.production-ci.outputs.rebuild == 'true') && 'true' || 'false' }}
       codex-assets: ${{ (steps.filter.outputs.codex-assets == 'true' || steps.production-ci.outputs.rebuild == 'true') && 'true' || 'false' }}
       omp-assets: ${{ (steps.filter.outputs.omp-assets == 'true' || steps.production-ci.outputs.rebuild == 'true') && 'true' || 'false' }}
+      plugin-matrix: ${{ steps.filter.outputs.plugin-matrix }}
+      resident-identity: ${{ steps.filter.outputs.resident-identity }}
       resident-smoke: >-
         ${{ (steps.filter.outputs.resident-smoke == 'true' ||
         steps.filter.outputs.resident-worker == 'true' ||
@@ -144,15 +147,36 @@ jobs:
             resident-smoke:
               - workers/resident/test/**
               - scripts/ci-resident-images.sh
+              - scripts/ci-fetch-resident-proof.sh
               - internal/native/paseo/**
               - internal/native/codex/defaults/model-catalog.json
+            # Native providers and the base/fixture can change behavior without changing the plugin API.
+            plugin-matrix:
+              - .github/workflows/ci.yml
+              - .dockerignore
+              - workers/resident/**
+              - workers/ops-runtime/**
+              - agents/codex/resident/**
+              - agents/omp/resident/**
+              - '!agents/omp/resident/runner/**'
+            resident-identity:
+              - .github/workflows/ci.yml
+              - .dockerignore
+              - internal/native/paseo/**
+              - workers/resident/Dockerfile
+              - workers/resident/resident-start
+              - workers/resident/test/image-smoke.py
+              - workers/resident/test/paseo-fixture/**
+              - workers/ops-runtime/**
+              - agents/codex/resident/**
+              - go.mod
+              - go.sum
             codex-assets:
               - .dockerignore
               - agents/codex/resident/**
             omp-assets:
               - .dockerignore
               - agents/omp/resident/**
-              - agents/omp/custom-agent/**
             llm-gateway-v2:
               - .dockerignore
               # 网关二进制由 go.mod/go.sum 参与构建（Dockerfile 先 COPY 两者再
@@ -335,7 +359,7 @@ jobs:
 
       # 同一 no-push job 内验证最终 rootfs、1000:1000、CA 与挂载 SQLite/WAL。
       - name: Setup Go for image smoke
-        if: needs.verify.outputs.control-plane == 'true' || needs.verify.outputs.resident-smoke == 'true'
+        if: needs.verify.outputs.control-plane == 'true' || needs.verify.outputs.resident-identity == 'true'
         uses: actions/setup-go@v5
         with:
           go-version-file: go.mod
@@ -410,9 +434,14 @@ jobs:
           BASE_IMAGE: ${{ steps.resident.outputs.base }}
           CODEX_IMAGE: ${{ steps.resident.outputs.codex }}
           OMP_IMAGE: ${{ steps.resident.outputs.omp }}
+          PLUGIN_MATRIX: ${{ needs.verify.outputs.plugin-matrix }}
+          CHECK_IDENTITY: ${{ needs.verify.outputs.resident-identity }}
         run: |
           python3 workers/resident/test/release-proof-test.py
-          python3 workers/resident/test/image-smoke.py "$BASE_IMAGE" "$CODEX_IMAGE" "$OMP_IMAGE" --pr-smoke
+          args=(--pr-smoke)
+          if [[ "$PLUGIN_MATRIX" == true ]]; then args+=(--plugin-matrix); fi
+          if [[ "$CHECK_IDENTITY" == true ]]; then args+=(--identity); fi
+          python3 workers/resident/test/image-smoke.py "$BASE_IMAGE" "$CODEX_IMAGE" "$OMP_IMAGE" "${args[@]}"
 
       - name: Build llm-gateway-v2 image
         if: needs.verify.outputs.llm-gateway-v2 == 'true'
@@ -476,6 +505,7 @@ jobs:
 
     permissions:
       contents: read
+      actions: read
       packages: write
 
     steps:
@@ -647,16 +677,31 @@ jobs:
             -t "ghcr.io/${IMAGE_REPOSITORY}/pi-runtime:sha-${SHORT_SHA}" \
             "${{ steps.images.outputs.source-pi-runtime }}"
 
-      - name: Smoke published resident composition
-        timeout-minutes: 15
+      - name: Verify published resident composition
+        # A matrix includes multiple cold native sessions; its deadline is not the core speed target.
+        timeout-minutes: ${{ needs.verify.outputs.plugin-matrix == 'true' && 30 || 15 }}
         env:
           COMMIT_SHA: ${{ github.sha }}
+          GH_TOKEN: ${{ github.token }}
+          PROOF_SOURCE_COMMIT: ${{ github.event.before }}
+          PLUGIN_MATRIX: ${{ needs.verify.outputs.plugin-matrix }}
         run: |
+          set -euo pipefail
+          dir=$(mktemp -d)
+          trap 'rm -rf "$dir"' EXIT
+          bash scripts/ci-fetch-resident-proof.sh "$PROOF_SOURCE_COMMIT" "$dir"
+          proof=()
+          if [[ -f "$dir/resident-proof.json" ]]; then
+            proof=(--reuse-proof "$dir/resident-proof.json" --proof-source-commit "$PROOF_SOURCE_COMMIT")
+          fi
+          if [[ "$PLUGIN_MATRIX" == true ]]; then
+            proof+=(--plugin-matrix)
+          fi
           python3 workers/resident/test/image-smoke.py \
             "ghcr.io/${IMAGE_REPOSITORY}/resident-worker:sha-${SHORT_SHA}" \
             "ghcr.io/${IMAGE_REPOSITORY}/codex-assets:sha-${SHORT_SHA}" \
             "ghcr.io/${IMAGE_REPOSITORY}/omp-assets:sha-${SHORT_SHA}" \
-            --record-proof resident-proof.json
+            --record-proof resident-proof.json "${proof[@]}"
 
       - name: Save verified resident composition
         uses: actions/upload-artifact@v4
@@ -671,7 +716,7 @@ jobs:
   release-retag:
     name: retag release from sha digest
     runs-on: ${{ fromJSON(vars.CI_RUNNER || '["ubuntu-24.04"]') }}
-    timeout-minutes: 20
+    timeout-minutes: 40
     needs: [verify]
     if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/')
 
@@ -720,50 +765,23 @@ jobs:
 
       # A partial retag failure stops before smoke/artifact; old registered candidate remains.
       - name: Verify published release and prepare complete candidate
-        timeout-minutes: 15
+        timeout-minutes: 30
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          run=$(gh api "repos/${GITHUB_REPOSITORY}/actions/workflows/ci.yml/runs?branch=main&event=push&status=success&head_sha=${COMMIT_SHA}&per_page=1" \
-            --jq '.workflow_runs[0] | select(. != null) | "\(.id) \(.run_attempt)"')
+          dir=$(mktemp -d)
+          trap 'rm -rf "$dir"' EXIT
+          bash scripts/ci-fetch-resident-proof.sh "$COMMIT_SHA" "$dir"
           proof=()
-          if [[ -n "$run" ]]; then
-            read -r run_id attempt <<< "$run"
-            name="resident-proof-${attempt}"
-            retained_count() {
-              gh api "repos/${GITHUB_REPOSITORY}/actions/runs/${run_id}/artifacts?name=${name}" \
-                --jq '[.artifacts[] | select(.expired == false)] | length'
-            }
-            available=$(retained_count)
-            if [[ "$available" == 1 ]]; then
-              dir=$(mktemp -d)
-              if gh run download "$run_id" --name "$name" --dir "$dir"; then
-                proof=(--reuse-proof "$dir/resident-proof.json")
-              else
-                available=$(retained_count)
-                [[ "$available" == 0 ]] || exit 1
-              fi
-            elif [[ "$available" != 0 ]]; then
-              exit 1
-            fi
-          fi
-          if (( ${#proof[@]} == 0 )); then
-            echo 'No retained main proof; running the complete published release smoke.'
-            for image in resident-worker codex-assets omp-assets; do
-              docker pull "ghcr.io/${IMAGE_REPOSITORY}/${image}:${RELEASE_TAG}"
-            done
+          if [[ -f "$dir/resident-proof.json" ]]; then
+            proof=(--reuse-proof "$dir/resident-proof.json" --proof-source-commit "$COMMIT_SHA")
           fi
           python3 workers/resident/test/image-smoke.py \
             "ghcr.io/${IMAGE_REPOSITORY}/resident-worker:${RELEASE_TAG}" \
             "ghcr.io/${IMAGE_REPOSITORY}/codex-assets:${RELEASE_TAG}" \
             "ghcr.io/${IMAGE_REPOSITORY}/omp-assets:${RELEASE_TAG}" \
-            --candidate resident-candidate.json "${proof[@]}"
-          docker image inspect \
-            "ghcr.io/${IMAGE_REPOSITORY}/resident-worker:${RELEASE_TAG}" \
-            "ghcr.io/${IMAGE_REPOSITORY}/codex-assets:${RELEASE_TAG}" \
-            "ghcr.io/${IMAGE_REPOSITORY}/omp-assets:${RELEASE_TAG}" \
-            --format '{{json .RepoDigests}}'
+            --candidate resident-candidate.json --matrix-on-proof-miss "${proof[@]}"
 
       - name: Deliver verified complete candidate
         uses: actions/upload-artifact@v4

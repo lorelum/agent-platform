@@ -6,7 +6,7 @@
 
 Dependabot dependency graph 和 alerts 用于发现漏洞；普通版本由维护者手动更新，`.github/dependabot.yml` 禁用普通版本更新 PR。security updates 当前暂停，待现有修复完成后由维护者手动开启；npm 安全更新按目录分组。常驻基座、Codex 和 OMP 资产使用标准 npm 清单和锁文件，供 Dependabot 识别。安全更新需检查 PR 和 CI，禁止自动合并。Pi 镜像冒烟将实际 CLI 版本与 `agents/pi/execution/package-lock.json` 比较，并执行工具调用及会话恢复；更新锁文件后无需另改冒烟版本，但行为不兼容仍须修复。无法自动修复的告警由维护者跟进。
 
-Pi 的 musl 负向冒烟默认从 `mirror.gcr.io` 拉取固定 digest；镜像源不可用时可通过 `MUSL_IMAGE` 指定同一 digest 的可达镜像源，不能跳过该检查。PR 的 `--pr-smoke` 验证真实 ap-omp 模型调用和工具投影、常驻镜像布局、Codex/OMP bridge、Agent Run 与身份。main 完整冒烟另验插件市场安装和更新、同卷恢复、原生协议及连接器，并在成功后生成发布证明。全量复跑使用 `image-smoke.py` 的默认入口。
+Pi 的 musl 负向冒烟默认从 `mirror.gcr.io` 拉取固定 digest。镜像源不可用时可通过 `MUSL_IMAGE` 指定同一 digest 的可达镜像源。
 
 CI 的 verify 阶段先判定变更输入：纯前端或 Pi 更新不安装 Go，也不执行无关 Go build/vet/race、Go 边界检查与 TS runtime 测试；Go 或未知输入继续执行 Go 与 TS runtime 检查。Web 安装、类型生成、三项漂移检查、测试和构建，与 Go/TS 检查在同一 runner 的两条路径并行执行，任一路径失败均使步骤失败；Go race 必须等待 TS runtime 的 `npm test` 构建 dist 后执行。并行会增加同时内存占用。tag/手动入口保留原有 Web 执行边界，没有路径过滤结果时不跳过 Go 检查。镜像 job 仍按实际冒烟需求安装 Go。PR 不上传 `.dockerbuild` 构建记录，保留构建日志、摘要及缓存；main 发布仍保留构建记录。不增加 Actions npm 缓存，自托管 runner 继续复用本地下载缓存。
 
@@ -14,10 +14,6 @@ Go race 使用 `GOMAXPROCS=2 go test -race -p 2 ./...`：最多两个包并行�
 
 HTTP 归属、共享资源和连接清理测试从已认证会话开始，仍通过真实 HTTP 鉴权验证权限；登录、密码和会话撤销用例仍走实际认证接口。OMP HTTP 测试复用初始化后的数据库夹具，每个用例仍使用独立的可写副本。
 SQLite 执行存储测试和 Kubernetes 执行集成测试各自复用已迁移的空库快照，每个用例仍使用独立可写副本。重启用例重新打开已有数据的库，迁移用例仍从各自的历史 schema 起跑。
-
-main 可按 digest 复用直接前驱的不变镜像，但每次发布仍对实际发布的常驻组合执行完整冒烟；成功 CI 记录不能证明可变标签当前指向的 digest 已验收。tag 发布仍完整验收。
-
-常驻 PR 分开判定镜像重建与组合冒烟：只改离线夹具或冒烟脚本仍触发 PR 组合与身份验收。未变镜像只从 PR 在 `main` 上的完整 base SHA 所对应的成功 push CI 获取 `sha-*` 标签，按 digest 拉取。查不到成功记录或某镜像的 digest 则从当前 checkout 构建。已解析 digest 拉取失败直接报错。
 
 漏洞跟踪保留 Dependabot，不再运行额外的源码或镜像漏洞扫描工作流。
 
@@ -142,11 +138,20 @@ GitHub/Lark 配置与 MCP 来源删除先撤销可装配的 DB 来源，再清�
 
 启用新模板前，确认目标节点支持可执行的只读镜像卷及其 `subPath`，当前部署使用 RKE2/Kubernetes 1.36。用独立 Worker 验证热缓存、冷节点镜像拉取，以及 Paseo 中的 OMP 启动和 reload。已有复制布局在 OMP 镜像引用不变时继续沿用。若需回退至只识别复制布局的旧版 CP，先在维护窗口停掉自动对拍，将已切换的 Deployment 恢复为其当前固定 OMP 镜像对应的 `omp-assets` init 与 `emptyDir` 挂载，再启动旧版 CP。保留原 PVC、Secret 和固定镜像引用。
 
+### 常驻镜像 CI 与发布证明
+
+- PR 分开判定镜像重建和组合冒烟，离线夹具或冒烟脚本改动也能触发组合检查。组合覆盖资产布局、原生插件核心场景和同卷恢复、Codex/OMP bridge 与 Agent Run。Paseo 身份验证仅由身份风险输入触发，例如身份实现、原生启动链、Codex 资产和相关夹具。未变镜像从 PR 在 `main` 上的完整 base SHA 所对应的成功 push CI 获取，按 digest 拉取。查不到成功记录或某镜像的 digest 时从当前 checkout 构建，已解析 digest 拉取失败即报错。
+- main 的发布核心检查还包括离线原生协议和连接器。涉及原生插件安装、更新、配置或对应镜像和夹具的风险改动时，PR 和 main 还执行深度插件回归。路径规则见 [CI](../../.github/workflows/ci.yml)。
+- main 记录提交、运行平台、三张镜像的 digest、冒烟输入指纹、验证范围和能力版本。可复用直接前驱的成功 main push 证明，前提是组合 digest、平台、冒烟输入一致，且证明范围覆盖本次所需检查。复用时为当前提交记录证明，输入变化或证据范围不足时运行本次所需的冒烟。
+- baseline tag 只接受同一提交的成功 main push 证明，并比对实际发布组合 digest、运行平台和当前冒烟输入。缺失、过期或旧版证据触发包含深度插件回归的完整离线检查。证明损坏或同一提交的镜像组合、平台不匹配时停止发布。
+
+本地使用 `python3 workers/resident/test/image-smoke.py BASE CODEX OMP` 运行发布核心检查。加 `--plugin-matrix` 覆盖深度插件回归，或加 `--identity` 覆盖身份夹具。
+
 ### 发布完成后原子登记完整候选
 
 管理员从成功的 tag 发布 CI 下载 `resident-candidate.json`，原样导入，不拼接不同发布或手填能力。登记时校验组合结构和同批 tag，不在线查询 GitHub；发布来源由导入者核对。
 
-main 在完整常驻冒烟通过后保存 commit、运行平台、三张镜像 digest 和能力版本。发布 CI 仍拉取实际 release tag；同一 commit 的成功 main push 记录与发布组合完全一致才复用结果。记录缺失或过期时重新执行完整冒烟，记录损坏或组合不匹配时停止交付。
+发布 CI 根据实际拉取的 release 镜像核验组合证据。只有证明核验或回归通过才生成候选，详见[常驻镜像 CI 与发布证明](#常驻镜像-ci-与发布证明)。
 
 ```bash
 curl -fsS -X PUT -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" \
@@ -470,7 +475,7 @@ python workers/resident/test/image-smoke.py <base-image> <codex-assets-image> <o
 
 脚本创建并清理独立角色卷，以锁版原生程序、Paseo 和离线协议模型夹具验证原生来源登记与安装、已有安装拒绝覆盖、真实新会话 Hook/Skill/MCP 采用、插件停用后不采用及重新启用、OMP 禁用状态更新、Codex 所选市场两个插件更新且保留启用选择/另一市场不变/新内容不自动信任、保存失败、断连互斥、审阅/撤销/过期 hash、独立新容器恢复及卸载后 Hook/Skill/MCP 不再采用。模型夹具遵循原生发现：Codex 按 Skill roots 表展开短路径，OMP 通过 `read` 读取已公布的 `skill://plugin-skill`；不从安装清单强制读取缓存文件。采用证据断言真实工具返回内容，共享与插件 MCP 工具分别命名，避免将共享工具调用误判为插件采用。`--http-test` 额外验证实际鉴权 HTTP→已保存条目安装→TCP IPC→原生落盘、删除最后一个库条目后安装保留，以及 Hook 审阅/信任；公共 GitHub 元数据读取另验。上述新增路径未执行前不得宣称原生采用已通过；它不证明真实 LLM 推理、Kubernetes PVC 替换或私有仓库认证。
 
-`ap-omp` 冒烟通过 Bun 读取原生 OMP 模型目录并发起离线模型调用。目录冷启动超过 25 秒会报 `OMP model catalog lookup timed out`，该阶段失败会停止组合冒烟。
+OMP 插件夹具使用锁版原生 CLI 和隔离的本地模型验证工具发现及实际采用。
 
 Codex 普通配置持久化保留可供原生命令增量编辑的 TOML 表；新增市场或插件不得覆盖已有项，更新不得重置停用选择。
 
@@ -492,7 +497,7 @@ Plugin 共享列表沿用私人列表的 `resource-identity` / `resource-icon` �
 
 Plugin 分开记录目录传输、插件本体来源、公共定义版本和原生实际安装版本。Codex 支持原生市场里的 npm 条目，不支持裸 npm 或平台生成的本地市场；OMP 支持独立 `npm:package@spec` 和公共 HTTPS JSON/Git 市场，不把 OMP 尚不支持的“市场 npm 条目”转换成其他格式。重新登记同一 OMP npm 包的 spec 更新当前私人定义，保留来源 ID；已发布定义不跟随变化。选用公共定义使用原 spec，区别于按包名执行的原生 upgrade；显式替换安装后恢复此前停用选择，不自动授予 Hook 信任。外部 npm 范围、Git 或 HTTP 内容可能变化，不宣称冻结外部制品。原生回读和普通状态保存继续分别报告 completed/partial/unknown，不自动重放未知写入。
 公共 Plugin 的确认绑定目标运行修订；取得既有 worker 操作锁后，受理事务再次比较 `desired_revision`。确认后运行修订已变化则拒绝，不写公共选择、不派发原生安装，须重新确认；不新增锁或队列。
-旧 worker 仍可执行已有私人 Git 市场安装；独立 npm、HTTPS JSON 市场安装及公共定义替换要求固定组合声明 `pluginInstallVersion: "2"`；旧 `"1"` 不再作为放行依据。新版声明仅在三条原生路径全部通过组合冒烟后生成。独立私人 Plugin 副本保留原生定位，但不占用私人登记的同源唯一索引；如已产生同源副本，旧索引的数据库降级会拒绝，不删除副本。
+旧 worker 仍可执行已有私人 Git 市场安装。独立 npm、HTTPS JSON 市场安装及公共定义替换要求固定组合声明 `pluginInstallVersion: "2"`。该能力声明随通过[发布验证](#常驻镜像-ci-与发布证明)的组合交付。独立私人 Plugin 副本保留原生定位，但不占用私人登记的同源唯一索引；如已产生同源副本，旧索引的数据库降级会拒绝，不删除副本。
 
 本地隔离复核：Windows，OMP 18.22.0（项目锁版的真实源码 CLI）、Codex 0.169.0（本机与项目依赖同版），临时 HOME/XDG、npm/Git 配置和信任 CA，惰性自制包及回环服务，无真实模型调用或既有凭据。已验证 OMP 独立 npm 精确重装、停用状态及按包名更新，HTTPS JSON 市场 Git 条目安装/更新；Codex npm 市场两个条目的安装与整市场 1.0.0→1.1.0 升级。OMP `--force` 重装会重新启用插件，故平台必须还原旧状态；原生 upgrade 保留停用。另以真实 OMP discovery 验证平台 private/public MCP 的空值、`${...}`、`!` 字面值与策略，非托管展开不变。项目 Codex 依赖已同步升级到 0.169.0；本机证据不替代 Linux worker/Paseo 新会话采用、角色卷恢复或 Kubernetes 验收。
 

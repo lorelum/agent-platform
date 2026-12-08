@@ -5,7 +5,8 @@
 .vscode
 **/node_modules
 **/dist
-agents/omp/custom-agent/server/build
+# Archived standalone Paseo plugin sources are not image inputs.
+agents/omp/custom-agent
 # Go test sources are exercised from the checkout, not compiled into runtime images.
 **/*_test.go
 build
