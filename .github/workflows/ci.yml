@@ -688,8 +688,8 @@ jobs:
             "${{ steps.images.outputs.source-pi-runtime }}"
 
       - name: Verify published resident composition
-        # A matrix includes multiple cold native sessions; its deadline is not the core speed target.
-        timeout-minutes: ${{ needs.verify.outputs.plugin-matrix == 'true' && 30 || 15 }}
+        # Missing predecessor evidence also requires the matrix, even on a docs-only push.
+        timeout-minutes: 30
         env:
           COMMIT_SHA: ${{ github.sha }}
           GH_TOKEN: ${{ github.token }}

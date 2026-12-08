@@ -144,6 +144,7 @@ GitHub/Lark 配置与 MCP 来源删除先撤销可装配的 DB 来源，再清�
 - main 的发布核心检查还包括离线原生协议和连接器。涉及原生插件安装、更新、配置或对应镜像和夹具的风险改动时，PR 和 main 还执行深度插件回归。路径规则见 [CI](../../.github/workflows/ci.yml)。
 - 仅修改 OMP runner 或 bridge 探针时，PR 保留镜像组合冒烟，不触发全仓 Go race 和插件市场矩阵。GitHub/Lark 连接器探针改动还会在 PR 上跑实际连接器（本地用 `--pr-smoke connectors`）。混合改动按所有受影响路径选择检查。
 - main 记录提交、运行平台、三张镜像的 digest、冒烟输入指纹、验证范围和能力版本。可复用直接前驱的成功 main push 证明，前提是组合 digest、平台、冒烟输入一致，且证明范围覆盖本次所需检查。复用时为当前提交记录证明，输入变化或证据范围不足时运行本次所需的冒烟。
+- 若直接前驱没有成功证明，main 即使只改文档也必须跑深度矩阵，避免继承前驱已推送但未通过验收的镜像。main/tag 都先查 registry manifest；命中证明不下载镜像层，需要实跑才按已解析的 digest 拉取。
 - baseline tag 只接受同一提交的成功 main push 证明，并比对实际发布组合 digest、运行平台和当前冒烟输入。缺失、过期或旧版证据触发包含深度插件回归的完整离线检查。证明损坏或同一提交的镜像组合、平台不匹配时停止发布。
 
 本地使用 `python3 workers/resident/test/image-smoke.py BASE CODEX OMP` 运行发布核心检查。加 `--plugin-matrix` 覆盖深度插件回归，或加 `--identity` 覆盖身份夹具。

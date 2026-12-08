@@ -20,13 +20,12 @@ def image_spec(reference):
     return {"repository": repository, "tag": tag}
 
 
-def pull_published(reference):
-    output = run("docker", "pull", reference, stdout=subprocess.PIPE, text=True)
-    print(output.stdout, flush=True)
-    digest = re.search(r"^Digest: (sha256:[0-9a-f]{64})$", output.stdout, re.MULTILINE)
-    if not digest:
-        raise ValueError(f"Missing digest after pulling {reference}")
-    return image_spec(reference)["repository"] + "@" + digest[1]
+def resolve_published(reference):
+    digest = run("docker", "buildx", "imagetools", "inspect", reference, "--format", "{{.Manifest.Digest}}",
+                 capture_output=True, text=True).stdout.strip()
+    if not re.fullmatch(r"sha256:[0-9a-f]{64}", digest):
+        raise ValueError(f"Missing registry manifest digest for {reference}")
+    return image_spec(reference)["repository"] + "@" + digest
 
 
 def plugin_phases(base, program_mount, name, volumes, containers, http_test):
@@ -228,7 +227,7 @@ def proof_object(items):
     return result
 
 
-def reusable_scope(path, source_commit, record, release):
+def proof_decision(path, source_commit, record, release):
     prior = json.loads(path.read_text(encoding="utf-8"), object_pairs_hook=proof_object)
     legacy_fields = {"commit", "platform", "composition"}
     if not isinstance(prior, dict) or set(prior) not in (legacy_fields, set(record)):
@@ -251,16 +250,16 @@ def reusable_scope(path, source_commit, record, release):
         raise ValueError("Published release does not match the verified main composition")
     if set(prior) == legacy_fields:
         # Old artifacts still bind the release composition, but cannot prove current smoke inputs.
-        return None
+        return "matrix", False
 
     if (prior["scope"] not in ("core", "matrix") or not isinstance(prior["smokeInputs"], str)
             or not re.fullmatch(r"[0-9a-f]{64}", prior["smokeInputs"])):
         raise ValueError("Invalid smoke inputs or scope in published resident proof")
     if not same_images or prior["smokeInputs"] != record["smokeInputs"]:
-        return None
+        return record["scope"], False
     if record["scope"] == "matrix" and prior["scope"] != "matrix":
-        return None
-    return prior["scope"]
+        return "matrix", False
+    return prior["scope"], True
 
 
 def main():
@@ -294,12 +293,13 @@ def main():
         parser.error("Published proofs apply only to the standard composition smoke")
     images = (args.base, args.codex, args.omp)
     if published:
-        images = tuple(pull_published(image) for image in images)
+        images = tuple(resolve_published(image) for image in images)
     candidate = {"base": image_spec(args.base), "agents": {"codex": image_spec(args.codex), "omp": image_spec(args.omp)}, "ghVersion": "2.97.0", "mcpVersion": "1", "larkVersion": "1.0.99"}
     candidate["pluginInstallVersion"] = "2"
     candidate["workerTerminalVersion"] = "1"
     candidate["workerSkillsVersion"] = "1"
-    scope = None
+    scope = "matrix" if args.plugin_matrix else "core"
+    reused = False
     if args.record_proof or args.reuse_proof:
         commit = os.environ["COMMIT_SHA"]
         source = args.proof_source_commit
@@ -311,18 +311,25 @@ def main():
         record = {"commit": commit, "platform": run(
             "docker", "version", "--format", "{{.Server.Os}}/{{.Server.Arch}}",
             capture_output=True, text=True).stdout.strip(), "composition": spec,
-            "smokeInputs": published_smoke_inputs(), "scope": "matrix" if args.plugin_matrix else "core"}
+            "smokeInputs": published_smoke_inputs(), "scope": scope}
         if not re.fullmatch(r"[a-z0-9]+/[a-z0-9]+", record["platform"]):
             raise ValueError("Cannot establish the published resident smoke platform")
         if args.reuse_proof:
-            scope = reusable_scope(args.reuse_proof, source, record, release=bool(args.candidate))
-    if scope:
+            scope, reused = proof_decision(args.reuse_proof, source, record, release=bool(args.candidate))
+        elif args.record_proof:
+            # A failed parent may already have pushed the images inherited by a low-risk commit.
+            scope = "matrix"
+    if reused:
         print(f"Reusing verified resident {scope} smoke from {source}", flush=True)
     else:
-        verify(*images, args.plugins_only, args.http_test, args.identity, args.pr_smoke,
-               args.plugin_matrix or args.matrix_on_proof_miss)
+        if args.matrix_on_proof_miss:
+            scope = "matrix"
+        if published:
+            for image in images:
+                run("docker", "pull", image)
+        verify(*images, args.plugins_only, args.http_test, args.identity, args.pr_smoke, scope == "matrix")
     if args.record_proof:
-        record["scope"] = scope or ("matrix" if args.matrix_on_proof_miss else record["scope"])
+        record["scope"] = scope
         args.record_proof.write_text(json.dumps(record), encoding="utf-8")
     if args.candidate:
         temporary = args.candidate.with_suffix(args.candidate.suffix + ".tmp")
