@@ -70,7 +70,7 @@ func (s *Store) GetAgentRun(ctx context.Context, owner, id string) (agentrun.Run
 
 func (s *Store) PendingAgentRuns(ctx context.Context) ([]agentrun.Job, error) {
 	rows, err := s.db.QueryContext(ctx, agentRunSelect+`,r.owner_user_id,r.input,r.pod_uid,r.accepted_at,COALESCE(r.dispatch_at,0),
-  r.previous_run_id,r.worker_cursor,r.mode,r.volume_uid`+agentRunFrom+`
+  r.previous_run_id,r.worker_cursor,r.mode,r.volume_uid,r.cancel_confirmed`+agentRunFrom+`
   WHERE r.status IN ('accepted','dispatching','running')
   AND NOT EXISTS (SELECT 1 FROM agent_run_releases x WHERE x.worker_id=r.worker_id) ORDER BY r.accepted_at,r.id`)
 	if err != nil {
@@ -82,7 +82,7 @@ func (s *Store) PendingAgentRuns(ctx context.Context) ([]agentrun.Job, error) {
 		var j agentrun.Job
 		var accepted, dispatch int64
 		if err := rows.Scan(&j.RunID, &j.ConversationID, &j.DefinitionID, &j.WorkerID, &j.Status, &j.Revision, &j.ContentID,
-			&j.Owner, &j.Input, &j.PodUID, &accepted, &dispatch, &j.PreviousRunID, &j.WorkerCursor, &j.Mode, &j.VolumeUID); err != nil {
+			&j.Owner, &j.Input, &j.PodUID, &accepted, &dispatch, &j.PreviousRunID, &j.WorkerCursor, &j.Mode, &j.VolumeUID, &j.CancelConfirmed); err != nil {
 			return nil, fmt.Errorf("scan pending Agent Run: %w", err)
 		}
 		j.AcceptedAt, j.DispatchAt = time.Unix(accepted, 0), time.Unix(dispatch, 0)
@@ -155,9 +155,12 @@ func (s *Store) RecordRunObservation(ctx context.Context, j agentrun.Job, status
 	}
 	defer tx.Rollback()
 	cursor := j.WorkerCursor + int64(len(events))
+	// A missing-claim result can only commit against the cancel evidence
+	// visible when this poll was scheduled. A later poll can still time out.
 	res, err := tx.ExecContext(ctx, `UPDATE agent_runs SET status=?,report=?,failure=?,worker_cursor=?
-		WHERE id=? AND status=? AND worker_cursor=? AND (? OR NOT EXISTS
-		  (SELECT 1 FROM agent_run_releases WHERE worker_id=agent_runs.worker_id))`, status, report, failure, cursor, j.RunID, j.Status, j.WorkerCursor, j.Draining)
+		WHERE id=? AND status=? AND worker_cursor=? AND (? <> ? OR cancel_confirmed=?) AND (? OR NOT EXISTS
+		  (SELECT 1 FROM agent_run_releases WHERE worker_id=agent_runs.worker_id))`,
+		status, report, failure, cursor, j.RunID, j.Status, j.WorkerCursor, failure, agentrun.FailureClaimUnconfirmed, j.CancelConfirmed, j.Draining)
 	if err != nil {
 		return fmt.Errorf("record Agent Run observation: %w", err)
 	}

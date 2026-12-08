@@ -190,7 +190,15 @@ try {
         void send({ type: 'event', event }).catch(() => session.agent.abort());
       };
       const unsubscribe = session.agent.subscribe(event => {
-        if (event.type === 'tool_execution_start' && event.toolName === 'save_report') forcedInvoked = true;
+        if (event.type === 'tool_execution_start' || event.type === 'tool_execution_end') {
+          if (event.type === 'tool_execution_start' && event.toolName === 'save_report') forcedInvoked = true;
+          // Tool arguments can contain the entire report. Only publish lifecycle metadata.
+          void send({ type: 'event', event: {
+            type: 'tool', id: event.toolCallId, toolName: event.toolName,
+            status: event.type === 'tool_execution_start' ? 'running' : event.isError ? 'failed' : 'completed',
+          } }).catch(() => session.agent.abort());
+          return;
+        }
         if ((event.type !== 'message_start' && event.type !== 'message_update' && event.type !== 'message_end') ||
             event.message.role !== 'assistant') return;
         if (event.type === 'message_update' && event.assistantMessageEvent.type !== 'text_delta' &&

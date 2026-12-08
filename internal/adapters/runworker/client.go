@@ -38,22 +38,17 @@ func New(store workerStore, cluster workerCluster) *Workers {
 	return &Workers{store: store, cluster: cluster}
 }
 
-func (w *Workers) ConversationAvailable(ctx context.Context, scope agentrun.Scope) error {
+func (w *Workers) ConversationCapabilities(ctx context.Context, scope agentrun.Scope) (agentrun.RunCapabilities, error) {
 	// HEAD uses a syntactically valid Run ID without creating a claim.
 	const probe = "00000000-0000-0000-0000-000000000000"
 	t, err := w.target(ctx, agentrun.Job{Run: agentrun.Run{WorkerID: scope.WorkerID}, Owner: scope.Owner, PodUID: scope.PodUID})
 	if err != nil {
-		return err
+		return agentrun.RunCapabilities{}, err
 	}
-	resp, err := t.exchange(ctx, http.MethodHead, probe, nil)
-	if err != nil {
-		return err
+	if err := t.probe(ctx, probe, true); err != nil {
+		return agentrun.RunCapabilities{}, err
 	}
-	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusNoContent || resp.Header.Get("X-AP-Agent-Conversations") != "1" {
-		return agentrun.ErrUnavailable
-	}
-	return nil
+	return t.capabilities, nil
 }
 
 func (w *Workers) Target(ctx context.Context, job agentrun.Job) (agentrun.Target, error) {
@@ -96,15 +91,10 @@ func (w *Workers) target(ctx context.Context, job agentrun.Job) (*target, error)
 	}
 	if job.Status == agentrun.Accepted || (job.PodUID == "" && job.VolumeUID != "") {
 		// Probe the actual combined bridge and OMP asset, not the configured tag.
-		resp, err := t.exchange(ctx, http.MethodHead, job.RunID, nil)
-		if err != nil {
+		if err := t.probe(ctx, job.RunID, false); err != nil {
 			return nil, err
 		}
-		resp.Body.Close()
-		if resp.StatusCode != http.StatusNoContent {
-			return nil, fmt.Errorf("probe Agent Run Worker HTTP status %d: %w", resp.StatusCode, agentrun.ErrUnavailable)
-		}
-		if resp.Header.Get(wire.ReportCapability) == "1" {
+		if t.capabilities.Report {
 			t.volumeUID, err = w.cluster.AgentRunVolumeUID(ctx, worker.ID, refs)
 			if err != nil {
 				return nil, err
@@ -115,16 +105,35 @@ func (w *Workers) target(ctx context.Context, job agentrun.Job) (*target, error)
 }
 
 type target struct {
-	uid, url string
-	volumeUID string
-	conn     http.RoundTripper
-	revision int64
-	contentID string
+	uid, url     string
+	volumeUID    string
+	conn         http.RoundTripper
+	revision     int64
+	contentID    string
+	capabilities agentrun.RunCapabilities
 }
 
 func (t *target) PodUID() string { return t.uid }
 
 func (t *target) ReportVolumeUID() string { return t.volumeUID }
+
+func (t *target) SupportsRunCommands() bool { return t.capabilities.Commands }
+
+func (t *target) probe(ctx context.Context, id string, interactive bool) error {
+	resp, err := t.exchange(ctx, http.MethodHead, id, nil)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusNoContent || interactive && resp.Header.Get("X-AP-Agent-Conversations") != "1" {
+		return fmt.Errorf("probe Agent Run Worker HTTP status %d: %w", resp.StatusCode, agentrun.ErrUnavailable)
+	}
+	t.capabilities = agentrun.RunCapabilities{
+		Report:   resp.Header.Get(wire.ReportCapability) == "1",
+		Commands: resp.Header.Get(wire.RunCommandsCapability) == "1",
+	}
+	return nil
+}
 
 func (t *target) reportResponse(ctx context.Context, path string, q wire.ArtifactQuery) (io.ReadCloser, error) {
 	query := url.Values{"conversationId": {q.ConversationID}, "volumeUid": {q.VolumeUID}}

@@ -2,9 +2,11 @@ package sqlite
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"log/slog"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -12,6 +14,7 @@ import (
 	wire "github.com/lorelum/agent-platform/contracts/agent-run/v1"
 	"github.com/lorelum/agent-platform/internal/agentrun"
 	"github.com/lorelum/agent-platform/internal/apperr"
+	"github.com/pressly/goose/v3"
 )
 
 func TestAgentConversationPlacementReplayAndFixedSnapshot(t *testing.T) {
@@ -35,6 +38,11 @@ func TestAgentConversationPlacementReplayAndFixedSnapshot(t *testing.T) {
 	}
 	change := svc.ConversationChanges()
 	input := agentrun.ConversationInput{DefinitionID: "summary", WorkspaceID: "work-original", MessageID: "draft-message", Input: "@test.txt"}
+	compact := input
+	compact.Input = "/compact"
+	if _, err := svc.StartConversation(ctx, a, "", compact); !errors.Is(err, apperr.ErrInvalid) {
+		t.Fatalf("compact cannot create an empty conversation: %v", err)
+	}
 	first, err := svc.StartConversation(ctx, a, "", input)
 	if err != nil {
 		t.Fatal(err)
@@ -256,6 +264,10 @@ func TestAgentConversationPlacementReplayAndFixedSnapshot(t *testing.T) {
 	if _, err := svc.StartConversation(ctx, a, first.ConversationID, agentrun.ConversationInput{MessageID: "fifth", Input: "try again"}); !errors.Is(err, apperr.ErrConflict) {
 		t.Fatalf("continuation across unknown attempt = %v", err)
 	}
+	compact = agentrun.ConversationInput{MessageID: "compact-empty", Input: "/compact"}
+	if _, err := svc.StartConversation(ctx, b, other.ConversationID, compact); !errors.Is(err, apperr.ErrConflict) {
+		t.Fatalf("compact after fenced initial cancellation must not create a first turn: %v", err)
+	}
 	restarted, err := svc.StartConversation(ctx, b, other.ConversationID, agentrun.ConversationInput{MessageID: "after-fenced-cancel", Input: "new turn"})
 	if err != nil || restarted.ConversationID != other.ConversationID || restarted.RunID == other.RunID {
 		t.Fatalf("fresh turn after initial fenced cancel = %+v, %v", restarted, err)
@@ -263,5 +275,142 @@ func TestAgentConversationPlacementReplayAndFixedSnapshot(t *testing.T) {
 	jobs, err = store.PendingAgentRuns(ctx)
 	if err != nil || len(jobs) != 1 || jobs[0].RunID != restarted.RunID || jobs[0].PreviousRunID != "" {
 		t.Fatalf("fresh turn must not adopt nonexistent history: %+v, %v", jobs, err)
+	}
+}
+
+func TestAgentRunCancelReceiptFencesStaleMissingClaim(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "agent-runs.db")
+	legacy, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer legacy.Close()
+	goose.SetBaseFS(migrationsFS)
+	if err := goose.SetDialect("sqlite"); err != nil {
+		t.Fatal(err)
+	}
+	if err := goose.UpTo(legacy, "migrations", 42); err != nil {
+		t.Fatal(err)
+	}
+	store := &Store{db: legacy}
+	ctx := context.Background()
+	scope := agentrun.Scope{Owner: "cancel-owner", WorkerID: "ctr-000000000001", PodUID: "pod-accepted"}
+	if _, err := store.db.Exec(`INSERT INTO accounts(id,username,password_hash,admin,enabled,credential_revision) VALUES (?,?,'',0,1,1)`, scope.Owner, scope.Owner); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.db.Exec(`INSERT INTO containers(id,name,framework,status,owner_user_id) VALUES (?,?,'omp','running',?)`, scope.WorkerID, scope.WorkerID, scope.Owner); err != nil {
+		t.Fatal(err)
+	}
+	svc := agentrun.New(store, &lostRunStart{}, slog.New(slog.DiscardHandler))
+	if _, err := svc.Publish(ctx, scope.Owner, "summary", agentrun.Definition{Model: "offline/summary", SystemInstructions: "summarize", Tools: []string{}}); err != nil {
+		t.Fatal(err)
+	}
+	cleanup := t.Cleanup
+	for _, order := range []string{"legacy-replay", "missing-before-receipt", "missing-after-receipt", "cancelled-before-receipt", "fresh-missing-after-receipt"} {
+		t.Run(order, func(t *testing.T) {
+			first, err := svc.StartConversation(ctx, scope, "", agentrun.ConversationInput{
+				DefinitionID: "summary", WorkspaceID: "work", MessageID: order, Input: "first turn",
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			job := agentrun.Job{Owner: scope.Owner, Run: agentrun.Run{Receipt: first, DefinitionID: "summary", Status: agentrun.Accepted}}
+			v, bound, err := store.BindAgentRun(ctx, job, scope.PodUID)
+			if err != nil || !bound {
+				t.Fatalf("bind: %t, %v", bound, err)
+			}
+			job.Status, job.Revision, job.PodUID = agentrun.Dispatching, v.Revision, scope.PodUID
+			control := wire.Control{ConversationID: first.ConversationID, Action: "cancel", MessageID: "stop"}
+			if order == "legacy-replay" {
+				if _, err := legacy.Exec(`UPDATE agent_runs SET status='unknown',failure=? WHERE id=?`, agentrun.FailureClaimUnconfirmed, first.RunID); err != nil {
+					t.Fatal(err)
+				}
+				if _, err := legacy.Exec(`INSERT INTO agent_run_controls(run_id,message_id,fingerprint) VALUES (?,?,?)`, first.RunID, control.MessageID, agentrun.ControlFingerprint(control)); err != nil {
+					t.Fatal(err)
+				}
+				if err := legacy.Close(); err != nil {
+					t.Fatal(err)
+				}
+				upgraded, err := Open(ctx, path)
+				if err != nil {
+					t.Fatal(err)
+				}
+				cleanup(func() { _ = upgraded.Close() })
+				store.db = upgraded.db
+				// No Worker implements Control in this fixture: the old receipt
+				// must recover the state without trying to redeliver the cancel.
+				if err := svc.Control(ctx, scope, first.RunID, control); err != nil {
+					t.Fatal(err)
+				}
+			}
+			recordMissing := func(j agentrun.Job) {
+				t.Helper()
+				if err := store.RecordAgentRun(ctx, j, agentrun.Unknown, "", agentrun.FailureClaimUnconfirmed); err != nil {
+					t.Fatal(err)
+				}
+			}
+			wantPrevious := ""
+			if order == "cancelled-before-receipt" {
+				wantPrevious = first.RunID
+			}
+			pending := func() []agentrun.Job {
+				t.Helper()
+				jobs, err := store.PendingAgentRuns(ctx)
+				if err != nil {
+					t.Fatal(err)
+				}
+				return jobs
+			}
+			if order == "missing-before-receipt" {
+				recordMissing(job)
+			} else if order == "cancelled-before-receipt" {
+				if err := store.RecordAgentRun(ctx, job, agentrun.Cancelled, "", ""); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := store.RecordConversationControl(ctx, job, control); err != nil {
+				t.Fatal(err)
+			}
+			if _, replay, err := store.ConversationControl(ctx, scope, first.RunID, control); err != nil || !replay {
+				t.Fatalf("cancel receipt replay = %t, %v", replay, err)
+			}
+			if order == "missing-after-receipt" {
+				recordMissing(job) // this observation started before the receipt committed
+			}
+			jobs := pending()
+			if order == "cancelled-before-receipt" {
+				if len(jobs) != 0 {
+					t.Fatalf("cancel receipt reopened a terminal Run: %+v", jobs)
+				}
+			} else {
+				if len(jobs) != 1 || jobs[0].RunID != first.RunID || jobs[0].Status != agentrun.Dispatching || jobs[0].PodUID != scope.PodUID || jobs[0].ContentID != v.ContentID {
+					t.Fatalf("must observe the original binding without Start: %+v", jobs)
+				}
+				if order == "fresh-missing-after-receipt" {
+					recordMissing(jobs[0])
+					if err := store.RecordConversationControl(ctx, job, control); err != nil {
+						t.Fatal(err)
+					}
+					if run, err := svc.Get(ctx, scope.Owner, first.RunID); err != nil || run.Status != agentrun.Unknown {
+						t.Fatalf("fresh missing claim after deadline = %+v, %v", run, err)
+					}
+					return
+				}
+				if err := store.RecordAgentRun(ctx, jobs[0], agentrun.Cancelled, "", wire.CancelledBeforePrompt); err != nil {
+					t.Fatal(err)
+				}
+			}
+			next, err := svc.StartConversation(ctx, scope, first.ConversationID, agentrun.ConversationInput{MessageID: "resume", Input: "continue here"})
+			if err != nil || next.ConversationID != first.ConversationID || next.RunID == first.RunID {
+				t.Fatalf("continue after observed cancel = %+v, %v", next, err)
+			}
+			jobs = pending()
+			if len(jobs) != 1 || jobs[0].RunID != next.RunID || jobs[0].PreviousRunID != wantPrevious {
+				t.Fatalf("continuation predecessor must reflect the observed cancel outcome: %+v", jobs)
+			}
+			if err := store.RecordAgentRun(ctx, jobs[0], agentrun.Failed, "", "worker_unavailable_before_start"); err != nil {
+				t.Fatal(err)
+			}
+		})
 	}
 }

@@ -39,8 +39,9 @@ type Host struct {
 	mu        sync.Mutex // serializes durable claims and the process registry
 	active    map[string]*activeRun
 	work      sync.WaitGroup
-	reportTool bool
-	draining   bool
+	reportTool  bool
+	runCommands bool
+	draining    bool
 }
 
 type record struct {
@@ -65,8 +66,11 @@ func Resident(ctx context.Context, uid string, command func(context.Context, str
 	if info, err := os.Lstat(root); err != nil || !info.IsDir() {
 		return nil, fmt.Errorf("agent run state is not a directory")
 	}
-	marker, _ := os.ReadFile(filepath.Join(filepath.Dir(residentRunner), "save-report-v1"))
-	h := &Host{ctx: ctx, uid: uid, root: root, command: command, active: make(map[string]*activeRun), reportTool: string(marker) == "save_report/v1\n"}
+	assetDir := filepath.Dir(residentRunner)
+	report, _ := os.ReadFile(filepath.Join(assetDir, "save-report-v1"))
+	commands, _ := os.ReadFile(filepath.Join(assetDir, "run-commands-v1"))
+	h := &Host{ctx: ctx, uid: uid, root: root, command: command, active: make(map[string]*activeRun),
+		reportTool: string(report) == "save_report/v1\n", runCommands: string(commands) == "run_commands/v1\n"}
 	if err := h.loadDrain(); err != nil {
 		return nil, fmt.Errorf("read Pod drain marker: %w", err)
 	}
@@ -114,6 +118,9 @@ func (h *Host) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		if h.reportTool {
 			w.Header().Set(wire.ReportCapability, "1")
 		}
+		if h.runCommands {
+			w.Header().Set(wire.RunCommandsCapability, "1")
+		}
 		w.WriteHeader(http.StatusNoContent)
 		return
 	case http.MethodGet:
@@ -136,6 +143,7 @@ func (h *Host) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			m.RunID != id || !wire.ValidID(m.ConversationID) || m.DefinitionID == "" || m.Revision <= 0 || m.ContentID == "" ||
 			(m.PreviousRunID != "" && (!wire.ValidID(m.PreviousRunID) || m.PreviousRunID == id)) ||
 			m.Model == "" || m.SystemInstructions == "" || m.Input == "" || !wire.ValidTools(m.Tools, m.ToolPolicies) ||
+			(!h.runCommands && m.RequiresRunCommands()) ||
 			(len(m.Tools) > 0 && (!h.reportTool || m.VolumeUID == "" || (m.Mode != wire.Interactive && m.Mode != wire.Unattended))) {
 			http.Error(w, "invalid Agent Run manifest", http.StatusUnprocessableEntity)
 			return

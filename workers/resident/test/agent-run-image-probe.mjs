@@ -121,14 +121,14 @@ const model = createServer(async (req, res) => {
 model.listen(18765, '127.0.0.1');
 await once(model, 'listening');
 
-async function until(check) {
-  const deadline = performance.now() + 20_000;
+async function until(check, { timeout = 20_000, awaiting = 'Agent Run observation' } = {}) {
+  const deadline = performance.now() + timeout;
   do {
     const result = await check();
     if (result) return result;
     await delay(100);
   } while (performance.now() < deadline);
-  throw new Error('timed out awaiting Agent Run observation');
+  throw new Error(`timed out awaiting ${awaiting}`);
 }
 
 const identity = { model: 'offline/smoke', systemInstructions: instructions, tools: [] };
@@ -182,6 +182,21 @@ try {
     const obs = await observe(manifest);
     return ['succeeded', 'cancelled', 'failed', 'unknown'].includes(obs.status) && obs;
   });
+  async function pendingReport(manifest) {
+    const inspect = async () => {
+      const obs = await observe(manifest);
+      assert.ok(['starting', 'running'].includes(obs.status),
+        `Run ${manifest.runId} exited before report approval: ${obs.status} ${obs.failure ?? ''}`);
+      return obs;
+    };
+    // CI can spend the original observation window before the SDK sends ready.
+    // Once ready, keep the normal deadline for the offline model and approval event.
+    await until(async () => (await inspect()).status === 'running',
+      { timeout: 45_000, awaiting: `Run ${manifest.runId} SDK readiness` });
+    return until(async () => (await inspect()).events?.find(event =>
+      event.type === 'permission' && event.toolName === 'save_report' && event.status === 'pending'),
+    { awaiting: `Run ${manifest.runId} pending report approval after SDK readiness` });
+  }
   assert.equal((await call('POST', path(first.runId), { body: first })).status, 202);
   const partial = await until(async () => {
     const obs = await observe(first);
@@ -240,6 +255,12 @@ try {
     ...first, runId: randomUUID(), conversationId: cid, previousRunId, input: `ap-save-report-${label}`,
     tools: ['save_report'], toolPolicies: { save_report: policy }, mode, volumeUid: 'fixture-volume',
   });
+  const assertReportTool = (obs, id, finalStatus) => {
+    const lifecycle = obs.events.filter(event => event.type === 'tool')
+      .map(({ runId, seq, ...event }) => event);
+    assert.deepEqual(lifecycle, ['running', finalStatus].map(status =>
+      ({ type: 'tool', id, toolName: 'save_report', status })));
+  };
   const runReports = async (m, expectedBytes) => {
     const done = await terminal(m);
     assert.equal(done.status, 'succeeded', JSON.stringify(done));
@@ -265,10 +286,11 @@ try {
   const allow = reportRun('allow', 'allow', 'unattended');
   await call('POST', path(allow.runId), { body: allow, disconnect: true });
   const attached = await runReports(allow, '# allow\n你好\n');
+  assertReportTool(attached, 'call_allow', 'completed');
   const ask = reportRun('ask', 'ask', 'interactive', allow.conversationId, allow.runId);
   ask.input = `/tool:save_report ${ask.input}`;
   assert.equal((await call('POST', path(ask.runId), { body: ask })).status, 202);
-  const pending = await until(async () => (await observe(ask)).events?.find(event => event.status === 'pending'));
+  const pending = await pendingReport(ask);
   assert.equal(pending.id, 'call_ask');
   assert.equal(pending.input.name, '报告.md');
   const approve = { action: 'permission', messageId: randomUUID(), callId: pending.id, decision: 'allow' };
@@ -276,19 +298,22 @@ try {
   assert.equal((await control(ask, approve)).status, 204);
   assert.equal((await control(ask, { ...approve, decision: 'deny' })).status, 409);
   const approved = await runReports(ask, '# ask\n你好\n');
+  assertReportTool(approved, pending.id, 'completed');
   assert.ok(approved.events.some(event => event.id === pending.id && event.output?.decision === 'allow'));
   assert.notEqual(approved.artifacts[0].artifactId, attached.artifacts[0].artifactId);
   for (const [label, policy, reason] of [['deny', 'deny', 'policy_denied'], ['unattended', 'ask', 'unattended_approval_required']]) {
     const blocked = reportRun(label, policy, 'unattended');
     assert.equal((await call('POST', path(blocked.runId), { body: blocked })).status, 202);
     const denied = await runReports(blocked, null);
+    assertReportTool(denied, `call_${label}`, 'failed');
     assert.ok(denied.report.includes(reason), denied.report);
   }
   console.log('save_report fixture verified the SDK tool set, same-name original bytes, recoverable Worker index and one authoritative approval');
 
   const draining = reportRun('drain', 'ask', 'interactive');
   assert.equal((await call('POST', path(draining.runId), { body: draining })).status, 202);
-  const drainingCall = await until(async () => (await observe(draining)).events?.find(event => event.status === 'pending'));
+  const drainingCall = await pendingReport(draining);
+  assert.equal(drainingCall.id, 'call_drain');
   assert.equal((await call('POST', path('_drain'))).status, 204);
   assert.equal((await call('POST', path('_drain'))).status, 204);
   assert.equal((await control(draining, { ...approve, callId: drainingCall.id })).status, 409);

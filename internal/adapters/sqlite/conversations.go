@@ -45,6 +45,13 @@ func acceptConversationRunTx(ctx context.Context, tx *sql.Tx, scope agentrun.Sco
 	var err error
 	r := agentrun.Receipt{ConversationID: cid, RunID: uuid.NewString()}
 	if cid == "" {
+		if input.Input == "/compact" {
+			replay, err := replayConversationRun(ctx, tx, scope, cid, input, source)
+			if errors.Is(err, apperr.ErrNotFound) {
+				err = fmt.Errorf("compaction requires a previous turn: %w", apperr.ErrInvalid)
+			}
+			return replay, false, err
+		}
 		r.ConversationID = uuid.NewString()
 		var created string
 		err = tx.QueryRowContext(ctx, `INSERT INTO agent_conversations (id,owner_user_id,worker_id,definition_id,workspace_id,discovery_revision)
@@ -75,7 +82,7 @@ func acceptConversationRunTx(ctx context.Context, tx *sql.Tx, scope agentrun.Sco
 		FROM agent_conversations c LEFT JOIN agent_runs r ON r.rowid=(
 		  SELECT rowid FROM agent_runs WHERE conversation_id=c.id
 		  AND NOT (
-		    (status='failed' AND ((revision IS NULL AND dispatch_at IS NULL) OR failure IN (?,?)))
+		    (status='failed' AND ((revision IS NULL AND dispatch_at IS NULL) OR failure IN (?,?,?)))
 		    OR (status='cancelled' AND ((revision IS NULL AND dispatch_at IS NULL AND failure='release') OR failure IN (?,?)))
 		  )
 		  ORDER BY rowid DESC LIMIT 1
@@ -83,10 +90,12 @@ func acceptConversationRunTx(ctx context.Context, tx *sql.Tx, scope agentrun.Sco
 		WHERE c.id=? AND c.owner_user_id=? AND c.worker_id=? AND ?
 		AND EXISTS (SELECT 1 FROM containers WHERE id=c.worker_id AND owner_user_id=c.owner_user_id AND status NOT IN ('released','deleting'))
 		AND (r.id IS NULL OR (r.status IN ('succeeded','cancelled','failed') AND r.revision IS NOT NULL))
+		AND (? <> '/compact' OR r.id IS NOT NULL)
 		AND NOT EXISTS (SELECT 1 FROM agent_runs WHERE conversation_id=c.id AND source='continuation' AND request_key=?)
 		RETURNING id`, r.RunID, input.MessageID, input.Input, scope.PodUID,
-			agentrun.FailureStartUnclaimed, agentrun.FailureSaveReportUnavailable, agentrun.FailureReleaseUnclaimed, wire.CancelledBeforePrompt,
-			cid, scope.Owner, scope.WorkerID, enabled, input.MessageID).Scan(&created)
+			agentrun.FailureStartUnclaimed, agentrun.FailureSaveReportUnavailable, agentrun.FailureRunCommandsUnavailable,
+			agentrun.FailureReleaseUnclaimed, wire.CancelledBeforePrompt,
+			cid, scope.Owner, scope.WorkerID, enabled, input.Input, input.MessageID).Scan(&created)
 		if errors.Is(err, sql.ErrNoRows) {
 			replay, err := replayConversationRun(ctx, tx, scope, cid, input, "continuation")
 			if !errors.Is(err, apperr.ErrNotFound) {
@@ -352,10 +361,10 @@ func conversationPage(ctx context.Context, tx *sql.Tx, cid string, after, throug
 func (s *Store) ConversationControl(ctx context.Context, scope agentrun.Scope, rid string, c wire.Control) (agentrun.Job, bool, error) {
 	var j agentrun.Job
 	var fingerprint string
-	err := s.db.QueryRowContext(ctx, agentRunSelect+`,r.pod_uid,COALESCE(k.fingerprint,'')`+agentRunFrom+`
+	err := s.db.QueryRowContext(ctx, agentRunSelect+`,r.pod_uid,r.cancel_confirmed,COALESCE(k.fingerprint,'')`+agentRunFrom+`
 	LEFT JOIN agent_run_controls k ON k.run_id=r.id AND k.message_id=?
 	WHERE r.id=? AND r.conversation_id=? AND r.owner_user_id=? AND r.worker_id=?`, c.MessageID, rid, c.ConversationID, scope.Owner, scope.WorkerID).
-		Scan(&j.RunID, &j.ConversationID, &j.DefinitionID, &j.WorkerID, &j.Status, &j.Revision, &j.ContentID, &j.PodUID, &fingerprint)
+		Scan(&j.RunID, &j.ConversationID, &j.DefinitionID, &j.WorkerID, &j.Status, &j.Revision, &j.ContentID, &j.PodUID, &j.CancelConfirmed, &fingerprint)
 	if errors.Is(err, sql.ErrNoRows) {
 		return j, false, apperr.ErrNotFound
 	}
@@ -371,7 +380,12 @@ func (s *Store) ConversationControl(ctx context.Context, scope agentrun.Scope, r
 }
 
 func (s *Store) RecordConversationControl(ctx context.Context, j agentrun.Job, c wire.Control) error {
-	res, err := s.db.ExecContext(ctx, `INSERT INTO agent_run_controls (run_id,message_id,fingerprint) VALUES (?,?,?)
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("begin Run control receipt: %w", err)
+	}
+	defer tx.Rollback()
+	res, err := tx.ExecContext(ctx, `INSERT INTO agent_run_controls (run_id,message_id,fingerprint) VALUES (?,?,?)
 	ON CONFLICT (run_id,message_id) DO UPDATE SET fingerprint=excluded.fingerprint
 	WHERE agent_run_controls.fingerprint=excluded.fingerprint`, j.RunID, c.MessageID, agentrun.ControlFingerprint(c))
 	if err != nil {
@@ -379,6 +393,31 @@ func (s *Store) RecordConversationControl(ctx context.Context, j agentrun.Job, c
 	}
 	if n, err := res.RowsAffected(); err != nil || n != 1 {
 		return apperr.ErrConflict
+	}
+	if c.Action == "cancel" {
+		// The receipt proves cancellation was accepted, not that the SDK turn
+		// is terminal or that no prompt was sent. Recover only a missing-claim
+		// result that predates this proof, and observe the original binding again.
+		res, err := tx.ExecContext(ctx, `UPDATE agent_runs SET status='dispatching',failure=''
+			WHERE id=? AND status='unknown' AND failure=? AND cancel_confirmed=0`, j.RunID, agentrun.FailureClaimUnconfirmed)
+		if err != nil {
+			return fmt.Errorf("recover Run observation after cancel receipt: %w", err)
+		}
+		n, err := res.RowsAffected()
+		if err != nil {
+			return fmt.Errorf("check Run observation recovery: %w", err)
+		}
+		if n != 0 {
+			if err := appendConversationEvents(ctx, tx, j.ConversationID, runEvent(j.RunID, agentrun.Dispatching, j.Revision)); err != nil {
+				return err
+			}
+		}
+		if _, err := tx.ExecContext(ctx, `UPDATE agent_runs SET cancel_confirmed=1 WHERE id=? AND cancel_confirmed=0`, j.RunID); err != nil {
+			return fmt.Errorf("record Run cancel confirmation: %w", err)
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("commit Run control receipt: %w", err)
 	}
 	return nil
 }

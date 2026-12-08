@@ -68,6 +68,7 @@ func TestPaseoAgentConversationTwoIdleTabsClientGoRequests(t *testing.T) {
 	pair := bridgeMust(tls.X509KeyPair(certData[bridgeCertKey], certData[bridgePrivateKey]))
 	var bridgeProbes atomic.Int64
 	var dispatching atomic.Bool
+	var runCommands atomic.Bool
 	var pvcReads, starts atomic.Int64
 	firstVolumeRead := make(chan struct{})
 	allowVolumeRead := make(chan struct{})
@@ -77,6 +78,9 @@ func TestPaseoAgentConversationTwoIdleTabsClientGoRequests(t *testing.T) {
 			switch r.Method {
 			case http.MethodHead:
 				w.Header().Set(wire.ReportCapability, "1")
+				if runCommands.Load() {
+					w.Header().Set(wire.RunCommandsCapability, "1")
+				}
 			case http.MethodPost:
 				var manifest wire.Manifest
 				if err := json.NewDecoder(r.Body).Decode(&manifest); err != nil {
@@ -262,6 +266,82 @@ func TestPaseoAgentConversationTwoIdleTabsClientGoRequests(t *testing.T) {
 				t.Fatalf("Run did not recover from timeout: %+v", r)
 			case <-tick.C:
 			}
+		}
+	})
+	t.Run("old bridge or OMP assets do not poison conversation history", func(t *testing.T) {
+		dispatching.Store(true)
+		defer dispatching.Store(false)
+		dispatchCtx, stop := context.WithTimeout(t.Context(), 10*time.Second)
+		done := make(chan struct{})
+		go func() { defer close(done); runs.Serve(dispatchCtx) }()
+		defer func() { stop(); <-done }()
+		plain := agentrun.Definition{Model: "offline/demo", SystemInstructions: "summarize", Tools: []string{}}
+		skills := plain
+		skills.Skills = map[string]string{"brief": "Be brief."}
+		bridgeMust(runs.Publish(ctx, owner.ID, "with-skills", skills))
+		catalog := func() []agentrun.DefinitionSummary {
+			t.Helper()
+			_, scope, err := admission.AgentConversations(dispatchCtx, id, uid, false)
+			if err != nil {
+				t.Fatal(err)
+			}
+			return bridgeMust(runs.Definitions(dispatchCtx, scope))
+		}
+		if defs := catalog(); len(defs) != 2 || defs[0].DefinitionID != "report" || defs[1].DefinitionID != "summary" ||
+			len(defs[0].Commands) != 0 || len(defs[1].Commands) != 0 {
+			t.Fatalf("old runner catalog = %+v", defs)
+		}
+		await := func(receipt agentrun.Receipt, status, failure string) agentrun.Run {
+			t.Helper()
+			tick := time.NewTicker(10 * time.Millisecond)
+			defer tick.Stop()
+			for {
+				r := bridgeMust(runs.Get(dispatchCtx, owner.ID, receipt.RunID))
+				if !agentrun.Active(r.Status) {
+					if r.Status != status || r.Failure != failure || r.Revision == 0 {
+						t.Fatalf("Run outcome = %+v, want %s/%s with a bound revision", r, status, failure)
+					}
+					return r
+				}
+				select {
+				case <-dispatchCtx.Done():
+					t.Fatalf("Run stayed active: %+v", r)
+				case <-tick.C:
+				}
+			}
+		}
+		first := bridgeMust(runs.StartConversation(dispatchCtx, workerScope, "", agentrun.ConversationInput{
+			DefinitionID: "summary", WorkspaceID: "workspace", MessageID: "first", Input: "hello",
+		}))
+		await(first, agentrun.Succeeded, "")
+		if m := <-started; m.RunID != first.RunID || m.Skills != nil || m.Input != "hello" {
+			t.Fatalf("old runner plain manifest = %+v", m)
+		}
+		before := starts.Load()
+		follow := func(messageID, input string) agentrun.Receipt {
+			return bridgeMust(runs.StartConversation(dispatchCtx, workerScope, first.ConversationID, agentrun.ConversationInput{
+				MessageID: messageID, Input: input,
+			}))
+		}
+		await(follow("compact", "/compact"), agentrun.Failed, agentrun.FailureRunCommandsUnavailable)
+		forced := bridgeMust(runs.Submit(dispatchCtx, owner.ID, agentrun.Submission{
+			WorkerID: id, DefinitionID: "report", RequestKey: "old-forced-report", Input: "/tool:save_report\u00a0write a report",
+		}))
+		await(forced, agentrun.Failed, agentrun.FailureRunCommandsUnavailable)
+		version := bridgeMust(runs.Publish(ctx, owner.ID, "summary", skills))
+		rejected := follow("old-assets", "continue")
+		if r := await(rejected, agentrun.Failed, agentrun.FailureRunCommandsUnavailable); r.Revision != version.Revision || starts.Load() != before {
+			t.Fatalf("old runner received a command or skills manifest: %+v, starts %d -> %d", r, before, starts.Load())
+		}
+		runCommands.Store(true)
+		if defs := catalog(); len(defs) != 3 || defs[1].DefinitionID != "summary" || len(defs[1].Commands) != 2 ||
+			defs[1].Commands[0].Name != "compact" || defs[1].Commands[1].Name != "skill:brief" {
+			t.Fatalf("upgraded runner catalog = %+v", defs)
+		}
+		next := follow("new-assets", "/skill:brief next")
+		await(next, agentrun.Succeeded, "")
+		if m := <-started; m.RunID != next.RunID || m.PreviousRunID != first.RunID || m.Skills["brief"] != "Be brief." {
+			t.Fatalf("new runner received incorrect history or revision: %+v", m)
 		}
 	})
 	withdrawn.Store(true)

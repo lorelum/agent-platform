@@ -29,6 +29,7 @@ const (
 	MaxArtifacts     = 8
 	ReportTool       = "save_report"
 	ReportCapability = "X-AP-Save-Report"
+	RunCommandsCapability = "X-AP-Run-Commands"
 	Interactive      = "interactive"
 	Unattended       = "unattended"
 )
@@ -53,6 +54,14 @@ type Manifest struct {
 	Mode               string            `json:"mode,omitempty"`
 	VolumeUID          string            `json:"volumeUid,omitempty"`
 }
+
+// RequiresRunCommands matches features older runners reject or send as text.
+func (m Manifest) RequiresRunCommands() bool {
+	return len(m.Skills) != 0 || m.Input == "/compact" || len(m.Tools) != 0 && explicitReport.MatchString(m.Input)
+}
+
+// Match the runner's ECMAScript whitespace semantics.
+var explicitReport = regexp.MustCompile("^/tool:save_report[\\t\\n\\v\\f\\r\\p{Zs}\\x{2028}\\x{2029}\\x{FEFF}]+[^\\t\\n\\v\\f\\r\\p{Zs}\\x{2028}\\x{2029}\\x{FEFF}]")
 
 func ValidTools(tools []string, policies map[string]string) bool {
 	if tools == nil || len(tools) != len(policies) {

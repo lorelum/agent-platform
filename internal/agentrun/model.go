@@ -113,6 +113,7 @@ type Job struct {
 	Owner, Input, PodUID   string
 	PreviousRunID          string
 	WorkerCursor           int64
+	CancelConfirmed        bool
 	AcceptedAt, DispatchAt time.Time
 	Draining               bool
 }

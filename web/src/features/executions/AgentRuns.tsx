@@ -120,9 +120,9 @@ function RunDetail({ id }: { id: string }) {
       if (!artifact) {
         await response.json();
         current.signal.throwIfAborted();
-        await run.refetch({ throwOnError: true });
+        const refreshed = await run.refetch({ throwOnError: true });
         current.signal.throwIfAborted();
-        setFeedback('已核对 Worker 的原件索引。');
+        setFeedback(`已刷新，当前登记原件 ${refreshed.data?.artifacts.length ?? 0} 个。`);
         return;
       }
       const blob = await response.blob();

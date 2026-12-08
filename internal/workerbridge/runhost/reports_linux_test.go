@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -153,5 +154,33 @@ func TestDispatchCancelFencesLateStartButNotPartialClaim(t *testing.T) {
 		if _, status := reopened.control(rid, req, 0, ""); status != http.StatusNoContent {
 			t.Fatalf("receipt replay = %d", status)
 		}
+	}
+}
+
+func TestOldOMPAssetRejectsSkillsBeforeClaim(t *testing.T) {
+	const rid = "00000000-0000-0000-0000-000000000002"
+	h := &Host{ctx: t.Context(), uid: "current", root: t.TempDir(), reportTool: true, draining: true}
+	do := func(method, body string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(method, wire.Path+rid, strings.NewReader(body))
+		req.Header.Set(wire.PodHeader, h.uid)
+		out := httptest.NewRecorder()
+		h.ServeHTTP(out, req)
+		return out
+	}
+	if head := do(http.MethodHead, ""); head.Code != http.StatusNoContent ||
+		head.Header().Get(wire.ReportCapability) != "1" || head.Header().Get(wire.RunCommandsCapability) != "" {
+		t.Fatalf("old asset advertised unexpected capabilities: %d %v", head.Code, head.Header())
+	}
+	const base = `{"conversationId":"00000000-0000-0000-0000-000000000001","runId":"` + rid +
+		`","definitionId":"demo","revision":1,"contentId":"bound","model":"offline/demo","systemInstructions":"test","input":"hello","tools":[]`
+	if post := do(http.MethodPost, base+`,"skills":{"brief":"Be brief"}}`); post.Code != http.StatusUnprocessableEntity {
+		t.Fatalf("old asset accepted a skill-bearing manifest: %d", post.Code)
+	}
+	if get := do(http.MethodGet, ""); get.Code != http.StatusNotFound {
+		t.Fatalf("rejected Start left a claim: %d", get.Code)
+	}
+	h.runCommands = true
+	if head := do(http.MethodHead, ""); head.Header().Get(wire.RunCommandsCapability) != "1" {
+		t.Fatalf("capable asset did not advertise command support: %v", head.Header())
 	}
 }

@@ -25,6 +25,9 @@ const FailureStartUnclaimed = "worker_start_rejected_before_claim"
 // FailureSaveReportUnavailable is recorded by CP before sending Start.
 const FailureSaveReportUnavailable = "worker_save_report_unavailable"
 
+// FailureRunCommandsUnavailable is recorded by CP before sending Start.
+const FailureRunCommandsUnavailable = "worker_run_commands_unavailable"
+
 type Target interface {
 	PodUID() string
 	Start(context.Context, wire.Manifest) (wire.Observation, error)
@@ -186,6 +189,12 @@ func (s *Service) step(parent context.Context, job Job) error {
 			}
 			manifest.ToolPolicies, manifest.Mode, manifest.VolumeUID = version.ToolPolicies, job.Mode, job.VolumeUID
 		}
+		if manifest.RequiresRunCommands() {
+			capable, ok := target.(interface{ SupportsRunCommands() bool })
+			if !ok || !capable.SupportsRunCommands() {
+				return s.store.RecordAgentRun(parent, job, Failed, "", FailureRunCommandsUnavailable)
+			}
+		}
 		// Only the Start RPC owns this budget. Target discovery and the binding
 		// transaction must not leave a persisted dispatch with no time to send.
 		ctx, cancel = context.WithTimeout(parent, phaseTimeout)
@@ -221,7 +230,7 @@ func (s *Service) step(parent context.Context, job Job) error {
 				failure := "worker_observation_unavailable"
 				if errors.Is(err, ErrUnclaimed) {
 					// An unfenced GET does not exclude a delayed or interrupted Start.
-					failure = "worker_claim_unconfirmed"
+					failure = FailureClaimUnconfirmed
 				}
 				return errors.Join(s.store.RecordAgentRun(parent, job, Unknown, "", failure), fmt.Errorf("observe bound Worker: %w", err))
 			}
@@ -272,7 +281,7 @@ func (s *Service) recordObservation(parent context.Context, job Job, obs wire.Ob
 		return s.store.RecordRunObservation(parent, job, Succeeded, obs.Report, "", obs.Events, obs.Artifacts...)
 	case wire.Failed, wire.Unknown, wire.Cancelled:
 		switch obs.Failure {
-		case FailureStartUnclaimed, FailureSaveReportUnavailable, FailureReleaseUnclaimed:
+		case FailureStartUnclaimed, FailureSaveReportUnavailable, FailureRunCommandsUnavailable, FailureReleaseUnclaimed, FailureClaimUnconfirmed:
 			obs.Failure = "runner_failed"
 		}
 		return s.store.RecordRunObservation(parent, job, obs.Status, "", obs.Failure, obs.Events, obs.Artifacts...)
