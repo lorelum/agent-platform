@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"net/url"
 	"strconv"
+	"strings"
 
 	wire "github.com/lorelum/agent-platform/contracts/agent-run/v1"
 	"github.com/lorelum/agent-platform/internal/agentrun"
@@ -90,6 +91,9 @@ func (w *Workers) target(ctx context.Context, job agentrun.Job) (*target, error)
 		return nil, err
 	}
 	t := &target{uid: uid, url: url + wire.Path, conn: conn}
+	if job.Status == agentrun.Dispatching {
+		t.revision, t.contentID = job.Revision, job.ContentID
+	}
 	if job.Status == agentrun.Accepted || (job.PodUID == "" && job.VolumeUID != "") {
 		// Probe the actual combined bridge and OMP asset, not the configured tag.
 		resp, err := t.exchange(ctx, http.MethodHead, job.RunID, nil)
@@ -98,7 +102,7 @@ func (w *Workers) target(ctx context.Context, job agentrun.Job) (*target, error)
 		}
 		resp.Body.Close()
 		if resp.StatusCode != http.StatusNoContent {
-			return nil, agentrun.ErrUnavailable
+			return nil, fmt.Errorf("probe Agent Run Worker HTTP status %d: %w", resp.StatusCode, agentrun.ErrUnavailable)
 		}
 		if resp.Header.Get(wire.ReportCapability) == "1" {
 			t.volumeUID, err = w.cluster.AgentRunVolumeUID(ctx, worker.ID, refs)
@@ -114,6 +118,8 @@ type target struct {
 	uid, url string
 	volumeUID string
 	conn     http.RoundTripper
+	revision int64
+	contentID string
 }
 
 func (t *target) PodUID() string { return t.uid }
@@ -184,11 +190,11 @@ func (t *target) Control(ctx context.Context, id string, control wire.Control) e
 	}
 	resp, err := t.exchange(ctx, http.MethodPost, id+"/control", bytes.NewReader(body))
 	if err != nil {
-		return fmt.Errorf("Worker control acceptance not proven: %w", apperr.ErrConflict)
+		return fmt.Errorf("Worker control acceptance not proven: %w", errors.Join(apperr.ErrConflict, err))
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusNoContent {
-		return apperr.ErrConflict
+		return fmt.Errorf("Worker control HTTP status %d: %w", resp.StatusCode, apperr.ErrConflict)
 	}
 	return nil
 }
@@ -229,6 +235,10 @@ func (t *target) exchange(ctx context.Context, method, id string, body io.Reader
 	req.Header.Set(wire.PodHeader, t.uid)
 	if body != nil {
 		req.Header.Set("Content-Type", "application/json")
+	}
+	if method == http.MethodPost && body != nil && t.revision > 0 && t.contentID != "" && strings.HasSuffix(id, "/control") {
+		req.Header.Set(wire.ControlRevisionHeader, strconv.FormatInt(t.revision, 10))
+		req.Header.Set(wire.ControlContentHeader, t.contentID)
 	}
 	resp, err := t.conn.RoundTrip(req)
 	if err != nil {

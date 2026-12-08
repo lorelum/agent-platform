@@ -13,6 +13,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strconv"
 
 	wire "github.com/lorelum/agent-platform/contracts/agent-run/v1"
 )
@@ -35,6 +36,7 @@ type activeRun struct {
 	decisions chan wire.Control
 	reserved  int
 	stopping, releasing bool
+	promptAttempted, prePromptCancel bool // guarded by Host.mu
 }
 
 func (r *activeRun) finishControl(status int) {
@@ -52,12 +54,20 @@ func (h *Host) conversationDirectory(m wire.Manifest) (string, bool, error) {
 	}
 	dir := filepath.Join(root, m.ConversationID)
 	if m.PreviousRunID == "" {
-		if err := os.Mkdir(dir, 0700); err != nil {
-			return "", false, err
-		}
-		for _, name := range []string{"work", "home", "history"} {
-			if err := os.Mkdir(filepath.Join(dir, name), 0700); err != nil {
-				return "", false, err
+		// A previous pre-prompt cancellation may have set up these
+		// directories. With no predecessor the SDK creates fresh history.
+		for _, path := range [...]string{dir, filepath.Join(dir, "work"), filepath.Join(dir, "home"), filepath.Join(dir, "history")} {
+			if err := os.Mkdir(path, 0700); err != nil {
+				if !errors.Is(err, os.ErrExist) {
+					return "", false, err
+				}
+				info, err := os.Lstat(path)
+				if err != nil {
+					return "", false, err
+				}
+				if !info.IsDir() {
+					return "", false, errors.New("conversation state is not a directory")
+				}
 			}
 		}
 		return dir, false, nil
@@ -181,7 +191,9 @@ func (h *Host) serveControl(w http.ResponseWriter, r *http.Request, id string) {
 		http.Error(w, "invalid Run control", http.StatusUnprocessableEntity)
 		return
 	}
-	pending, status := h.control(id, req)
+	revision, _ := strconv.ParseInt(r.Header.Get(wire.ControlRevisionHeader), 10, 64)
+	contentID := r.Header.Get(wire.ControlContentHeader)
+	pending, status := h.control(id, req, revision, contentID)
 	if pending != nil {
 		select {
 		case <-r.Context().Done():
@@ -193,19 +205,45 @@ func (h *Host) serveControl(w http.ResponseWriter, r *http.Request, id string) {
 	w.WriteHeader(status)
 }
 
-func (h *Host) control(id string, req wire.Control) (*pendingControl, int) {
+func (h *Host) control(id string, req wire.Control, revision int64, contentID string) (*pendingControl, int) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
+	body, _ := json.Marshal(req)
+	hash := sha256.Sum256(body)
+	fingerprint := hex.EncodeToString(hash[:])
 	rec, err := h.load(id)
-	if err != nil || rec.ConversationID != req.ConversationID {
+	if errors.Is(err, os.ErrNotExist) && req.Action == "cancel" && revision > 0 && contentID != "" && !h.draining {
+		// Mkdir is the same claim fence Start uses. A partial claim is not absence.
+		dir := filepath.Join(h.root, id)
+		if err := os.Mkdir(dir, 0700); err != nil {
+			return nil, http.StatusConflict
+		}
+		root, err := os.Open(h.root)
+		if err != nil {
+			return nil, http.StatusConflict
+		}
+		if err := errors.Join(root.Sync(), root.Close()); err != nil {
+			return nil, http.StatusConflict
+		}
+		rec = record{
+			Observation: wire.Observation{RunID: id, PodUID: h.uid, Revision: revision, ContentID: contentID},
+			ConversationID: req.ConversationID,
+		}
+		return nil, savePrePromptCancel(dir, &rec, fingerprint)
+	}
+	if err != nil || rec.ConversationID != req.ConversationID ||
+		(revision > 0 && (rec.Revision != revision || rec.ContentID != contentID)) {
+		return nil, http.StatusConflict
+	}
+	if rec.PrePromptControl != "" {
+		if rec.PrePromptControl == fingerprint {
+			return nil, http.StatusNoContent
+		}
 		return nil, http.StatusConflict
 	}
 	if req.Action == "permission" {
 		return nil, h.reportPermission(rec, req)
 	}
-	body, _ := json.Marshal(req)
-	hash := sha256.Sum256(body)
-	fingerprint := hex.EncodeToString(hash[:])
 	data, err := os.ReadFile(receiptPath(filepath.Join(h.root, id), req.MessageID))
 	if err == nil {
 		if string(data) == fingerprint {
@@ -217,13 +255,25 @@ func (h *Host) control(id string, req wire.Control) (*pendingControl, int) {
 		return nil, http.StatusConflict
 	}
 	run := h.active[id]
-	if run == nil || run.commands == nil || run.stopping || h.draining {
+	if run == nil || h.draining {
 		return nil, http.StatusConflict
 	}
 	if p := run.pending; p != nil {
 		if p.fingerprint == fingerprint {
 			return p, 0
 		}
+		return nil, http.StatusConflict
+	}
+	if run.stopping {
+		return nil, http.StatusConflict
+	}
+	if req.Action == "cancel" && !run.promptAttempted {
+		p := &pendingControl{request: req, fingerprint: fingerprint, done: make(chan struct{})}
+		run.pending, run.prePromptCancel, run.stopping = p, true, true
+		run.cancel()
+		return p, 0
+	}
+	if run.commands == nil {
 		return nil, http.StatusConflict
 	}
 	if req.Action == "cancel" && run.policy != "" {
@@ -237,6 +287,16 @@ func (h *Host) control(id string, req wire.Control) (*pendingControl, int) {
 	run.pending = p
 	run.commands <- req
 	return p, 0
+}
+
+func savePrePromptCancel(dir string, rec *record, fingerprint string) int {
+	rec.Status, rec.Report, rec.Failure = wire.Cancelled, "", wire.CancelledBeforePrompt
+	rec.PrePromptControl = fingerprint
+	body, err := json.Marshal(rec)
+	if err != nil || durableWrite(filepath.Join(dir, "observation.json"), body) != nil {
+		return http.StatusConflict
+	}
+	return http.StatusNoContent
 }
 
 func (h *Host) acknowledge(dir string, run *activeRun, frame wire.Frame) {

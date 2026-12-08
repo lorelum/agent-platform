@@ -134,18 +134,24 @@ func (s *Service) reconcile(ctx context.Context) {
 }
 
 func (s *Service) step(parent context.Context, job Job) error {
-	ctx, cancel := context.WithTimeout(parent, 6*time.Second)
-	defer cancel()
+	const phaseTimeout = 6 * time.Second
+	// Discovery performs several Kubernetes reads through the shared limiter;
+	// a full batch may need more than a single Worker RPC's budget.
+	targetAt := time.Now()
+	ctx, cancel := context.WithTimeout(parent, 12*time.Second)
 	target, err := s.workers.Target(ctx, job)
+	cancel()
+	targetElapsed := time.Since(targetAt)
 	if err != nil {
 		switch {
 		case job.Status == Accepted && (errors.Is(err, apperr.ErrNotFound) || errors.Is(err, apperr.ErrConflict) || errors.Is(err, ErrPodReplaced) || time.Since(job.AcceptedAt) > time.Minute):
-			return s.store.RecordAgentRun(parent, job, Failed, "", "worker_unavailable_before_start")
+			return errors.Join(s.store.RecordAgentRun(parent, job, Failed, "", "worker_unavailable_before_start"), fmt.Errorf("resolve Worker before Start: %w", err))
 		case job.Status != Accepted && errors.Is(err, ErrPodReplaced):
 			return s.store.RecordAgentRun(parent, job, Unknown, "", "worker_pod_replaced")
 		case job.Status != Accepted && time.Since(job.DispatchAt) > wire.RunTimeout+time.Minute:
-			return s.store.RecordAgentRun(parent, job, Unknown, "", "worker_observation_unavailable")
+			return errors.Join(s.store.RecordAgentRun(parent, job, Unknown, "", "worker_observation_unavailable"), fmt.Errorf("resolve bound Worker: %w", err))
 		}
+		s.logger.Debug("Agent Run Worker target unavailable", "runId", job.RunID, "status", job.Status, "elapsed", targetElapsed, "err", err)
 		return nil
 	}
 	var obs wire.Observation
@@ -154,7 +160,11 @@ func (s *Service) step(parent context.Context, job Job) error {
 		if supportsReports {
 			job.VolumeUID = reportTarget.ReportVolumeUID()
 		}
+		bindAt := time.Now()
+		ctx, cancel = context.WithTimeout(parent, phaseTimeout)
 		version, bound, bindErr := s.store.BindAgentRun(ctx, job, target.PodUID())
+		cancel()
+		bindElapsed := time.Since(bindAt)
 		if bindErr != nil {
 			return bindErr
 		}
@@ -169,14 +179,23 @@ func (s *Service) step(parent context.Context, job Job) error {
 		manifest := wire.Manifest{ConversationID: job.ConversationID, RunID: job.RunID,
 			DefinitionID: version.DefinitionID, Revision: version.Revision, ContentID: version.ContentID,
 			Model: version.Model, SystemInstructions: version.SystemInstructions, Tools: version.Tools, Input: job.Input,
-			PreviousRunID: job.PreviousRunID}
+			PreviousRunID: job.PreviousRunID, Skills: version.Skills}
 		if len(version.Tools) != 0 {
 			if job.VolumeUID == "" {
 				return s.store.RecordAgentRun(parent, job, Failed, "", FailureSaveReportUnavailable)
 			}
 			manifest.ToolPolicies, manifest.Mode, manifest.VolumeUID = version.ToolPolicies, job.Mode, job.VolumeUID
 		}
+		// Only the Start RPC owns this budget. Target discovery and the binding
+		// transaction must not leave a persisted dispatch with no time to send.
+		ctx, cancel = context.WithTimeout(parent, phaseTimeout)
+		startAt := time.Now()
 		obs, err = target.Start(ctx, manifest)
+		cancel()
+		startElapsed := time.Since(startAt)
+		if err == nil || errors.Is(err, ErrStartRejected) || errors.Is(err, ErrStartUnclaimed) {
+			s.logger.Debug("Agent Run Start completed", "runId", job.RunID, "targetElapsed", targetElapsed, "bindElapsed", bindElapsed, "startElapsed", startElapsed, "err", err)
+		}
 		if errors.Is(err, ErrStartUnclaimed) {
 			return s.store.RecordAgentRun(parent, job, Failed, "", FailureStartUnclaimed)
 		}
@@ -184,9 +203,11 @@ func (s *Service) step(parent context.Context, job Job) error {
 			return s.store.RecordAgentRun(parent, job, Failed, "", "worker_rejected_start")
 		}
 		if err != nil {
-			return nil // Next pass queries this exact R and Pod. The only POST is above.
+			// Next pass queries this exact Run and Pod. Never replay an uncertain Start.
+			return fmt.Errorf("Agent Run Start unconfirmed on Pod %s (target %s, bind %s, start %s): %w", job.PodUID, targetElapsed, bindElapsed, startElapsed, err)
 		}
 	} else {
+		ctx, cancel = context.WithTimeout(parent, phaseTimeout)
 		if reader, ok := target.(interface {
 			ObserveEvents(context.Context, string, int64) (wire.Observation, error)
 		}); ok {
@@ -194,9 +215,18 @@ func (s *Service) step(parent context.Context, job Job) error {
 		} else {
 			obs, err = target.Observe(ctx, job.RunID)
 		}
+		cancel()
 		if err != nil {
 			if time.Since(job.DispatchAt) > wire.RunTimeout+time.Minute {
-				return s.store.RecordAgentRun(parent, job, Unknown, "", "worker_observation_unavailable")
+				failure := "worker_observation_unavailable"
+				if errors.Is(err, ErrUnclaimed) {
+					// An unfenced GET does not exclude a delayed or interrupted Start.
+					failure = "worker_claim_unconfirmed"
+				}
+				return errors.Join(s.store.RecordAgentRun(parent, job, Unknown, "", failure), fmt.Errorf("observe bound Worker: %w", err))
+			}
+			if !errors.Is(err, ErrUnclaimed) {
+				s.logger.Debug("Agent Run Worker observation unavailable", "runId", job.RunID, "err", err)
 			}
 			return nil
 		}

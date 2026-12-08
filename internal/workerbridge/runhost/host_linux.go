@@ -48,6 +48,7 @@ type record struct {
 	Fingerprint    string `json:"fingerprint"`
 	ConversationID string `json:"conversationId,omitempty"`
 	VolumeUID      string `json:"volumeUid,omitempty"`
+	PrePromptControl string `json:"prePromptControl,omitempty"`
 }
 
 // Resident opens the Run host only on a Worker with the OMP assets and state.
@@ -300,6 +301,12 @@ func (h *Host) run(ctx context.Context, dir string, m wire.Manifest, run *active
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	defer delete(h.active, m.RunID)
+	if run.prePromptCancel {
+		receipt := savePrePromptCancel(dir, &run.record, run.pending.fingerprint)
+		run.finishControl(receipt)
+		log.Printf("agent-run runId=%s status=%s failure=%s control_status=%d", m.RunID, run.Status, run.Failure, receipt)
+		return
+	}
 	run.Status, run.Report, run.Failure = status, report, failure
 	if run.releasing && ctx.Err() == context.Canceled && status == wire.Unknown && failure == "runner_result_missing_after_prompt" {
 		run.Status, run.Failure = wire.Cancelled, "release"
@@ -348,7 +355,9 @@ func (h *Host) execute(ctx context.Context, dir string, m wire.Manifest, run *ac
 			}
 		}
 		run.commands = nil
-		run.finishControl(http.StatusConflict)
+		if !run.prePromptCancel {
+			run.finishControl(http.StatusConflict)
+		}
 		h.mu.Unlock()
 		_ = stdin.Close()
 		if ctx.Err() == nil {
@@ -376,6 +385,13 @@ func (h *Host) execute(ctx context.Context, dir string, m wire.Manifest, run *ac
 	}
 	commands := make(chan wire.Control, 1)
 	h.mu.Lock()
+	if run.prePromptCancel {
+		h.mu.Unlock()
+		return wire.Cancelled, "", wire.CancelledBeforePrompt
+	}
+	// This lock linearizes pre-prompt cancellation against the first possible
+	// stdin write. An Encode error can be a partial write, never proof of absence.
+	run.promptAttempted = true
 	run.Status = wire.Running
 	err = save(dir, run.record)
 	h.mu.Unlock()
@@ -450,7 +466,7 @@ func (h *Host) execute(ctx context.Context, dir string, m wire.Manifest, run *ac
 
 func failureCode(code string) string {
 	switch code {
-	case "model_not_configured", "sdk_setup_failed", "sdk_tools_present", "model_request_failed", "empty_report", "report_too_large", "history_write_failed", "history_unavailable", "history_incompatible", "report_directory_unavailable":
+	case "model_not_configured", "sdk_setup_failed", "sdk_tools_present", "model_request_failed", "empty_report", "report_too_large", "history_write_failed", "history_unavailable", "history_incompatible", "report_directory_unavailable", "compaction_failed":
 		return code
 	default:
 		return "runner_failed"

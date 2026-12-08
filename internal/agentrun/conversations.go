@@ -20,6 +20,12 @@ type Scope struct{ Owner, WorkerID, PodUID string }
 type DefinitionSummary struct {
 	DefinitionID string `json:"definitionId"`
 	Model        string `json:"model"`
+	Commands []Command `json:"commands,omitempty"`
+}
+
+type Command struct {
+	Name string `json:"name"`
+	Kind string `json:"kind"`
 }
 
 type Conversation struct {
@@ -150,12 +156,15 @@ func (s *Service) Control(ctx context.Context, scope Scope, rid string, c wire.C
 	if err != nil || replay {
 		return err
 	}
-	if !s.Enabled() || job.PodUID != scope.PodUID || job.Revision == 0 {
+	if !s.Enabled() || job.PodUID == "" || job.PodUID != scope.PodUID || job.Revision == 0 {
 		return apperr.ErrConflict
 	}
 	target, err := s.workers.Target(ctx, job)
 	if err != nil {
-		return fmt.Errorf("control target no longer proven: %w", apperr.ErrConflict)
+		return fmt.Errorf("control target no longer proven: %w", errors.Join(apperr.ErrConflict, err))
+	}
+	if target.PodUID() != job.PodUID {
+		return apperr.ErrConflict
 	}
 	controller, ok := target.(interface {
 		Control(context.Context, string, wire.Control) error

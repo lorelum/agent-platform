@@ -21,7 +21,10 @@ CP persists the revision, content identity and target Pod before sending the onl
 
 The fixed Bun entry reads a bootstrap JSON line. Once it emits `ready`, runhost writes one JSON string with the prompt, followed by control objects as needed. The entry emits SDK item upserts, control acknowledgements and one terminal `succeeded`, `failed` or `cancelled` frame. Confirmed interrupted SDK turns are `cancelled`. Only bounded diagnostic codes cross the process or network boundary. Logs include Run ID, readiness and prompt count.
 
+Assistant item upserts may include `usage` with SDK-reported token counts, context-window use and limit, and the current `thinkingLevel`. Missing measurements are unknown. A final upsert may change usage while preserving the previous text and item ID.
+
 The prompt is literal user text. References to files are not attachments and must not add file contents to model requests or SDK history.
+At the start of a turn `/compact` requests SDK compaction, `/tool:save_report <instructions>` invokes the selected report tool through its configured approval policy, and `/skill:<name> [input]` applies the named text skill from the bound definition revision. The `skills` manifest field maps names to instruction text. These commands grant only the capabilities selected by that revision.
 
 Tool manifests carry `toolPolicies`, `mode` (`interactive` or `unattended`) and the bound OMP PVC UID in `volumeUid`. Empty tool selections still use the legacy manifest. The runner requests a decision using only the display name, byte count, digest, stable artifact ID and call ID. The bridge persists the decision before allowing publication. Interactive `ask` uses `permission` events with `id=callId`, `status=pending`, `input={name,size,sha256,expiresAt}` and then `status=resolved`, `output={decision,reason}`. The deadline is 60 seconds. Unattended `ask` returns `unattended_approval_required` directly to the model.
 

@@ -44,7 +44,9 @@ func TestAgentRunTransportAuthenticatesWorkerAndCP(t *testing.T) {
 	server.TLS = &tls.Config{MinVersion: tls.VersionTLS13, Certificates: []tls.Certificate{worker}, ClientCAs: roots, ClientAuth: tls.RequireAndVerifyClientCert}
 	server.StartTLS()
 	defer server.Close()
+	dials := 0
 	c := &Client{bridge: trust, bridgeDial: func(ctx context.Context, network, _ string) (net.Conn, error) {
+		dials++
 		return (&net.Dialer{}).DialContext(ctx, network, server.Listener.Addr().String())
 	}}
 	differentLeaf := load(uid)
@@ -65,7 +67,10 @@ func TestAgentRunTransportAuthenticatesWorkerAndCP(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			resp, err := c.runTransport(tc.uid, tc.dns, tc.leaf).RoundTrip(req)
+			before := dials
+			transport := c.runTransport(tc.uid, tc.dns, tc.leaf)
+			defer transport.CloseIdleConnections()
+			resp, err := transport.RoundTrip(req)
 			if tc.wantErr != nil {
 				if resp != nil {
 					resp.Body.Close()
@@ -82,9 +87,21 @@ func TestAgentRunTransportAuthenticatesWorkerAndCP(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			defer resp.Body.Close()
+			resp.Body.Close()
 			if resp.StatusCode != http.StatusNoContent {
 				t.Fatalf("CP Run certificate rejected with HTTP %d", resp.StatusCode)
+			}
+			start, err := http.NewRequestWithContext(ctx, http.MethodPost, req.URL.String(), nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			resp, err = transport.RoundTrip(start)
+			if err != nil {
+				t.Fatal(err)
+			}
+			resp.Body.Close()
+			if resp.StatusCode != http.StatusNoContent || dials-before != 1 {
+				t.Fatalf("Start did not reuse the authenticated preflight connection: HTTP %d, %d dials", resp.StatusCode, dials-before)
 			}
 		})
 	}

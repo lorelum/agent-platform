@@ -1896,6 +1896,10 @@ export interface components {
                 /** @enum {string} */
                 save_report?: "allow" | "ask" | "deny";
             };
+            /** @description Revision-scoped text skills invoked with /skill:<name>. Names follow the definition ID syntax. Names and bodies together may use 32768 UTF-8 bytes. */
+            skills?: {
+                [key: string]: string;
+            };
         };
         AgentRunDefinitionVersion: components["schemas"]["AgentRunDefinition"] & {
             definitionId: string;

@@ -3639,6 +3639,11 @@ components:
           additionalProperties: false
           properties:
             save_report: { type: string, enum: [allow, ask, deny] }
+        skills:
+          type: object
+          maxProperties: 32
+          additionalProperties: { type: string, minLength: 1 }
+          description: Revision-scoped text skills invoked with /skill:<name>. Names follow the definition ID syntax. Names and bodies together may use 32768 UTF-8 bytes.
     AgentRunDefinitionVersion:
       allOf:
         - $ref: '#/components/schemas/AgentRunDefinition'

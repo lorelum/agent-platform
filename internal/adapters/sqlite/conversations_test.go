@@ -62,8 +62,13 @@ func TestAgentConversationPlacementReplayAndFixedSnapshot(t *testing.T) {
 	if err != nil || other == first {
 		t.Fatalf("separate Worker start = %+v, %v", other, err)
 	}
-	otherJob := agentrun.Job{Run: agentrun.Run{Receipt: other, Status: agentrun.Accepted}}
-	if err := store.RecordAgentRun(ctx, otherJob, agentrun.Failed, "", "fixture_before_start"); err != nil {
+	otherJob := agentrun.Job{Owner: owner, Run: agentrun.Run{Receipt: other, DefinitionID: "summary", Status: agentrun.Accepted}}
+	otherVersion, bound, err := store.BindAgentRun(ctx, otherJob, b.PodUID)
+	if err != nil || !bound {
+		t.Fatalf("bind initial cancellation fixture: %t, %v", bound, err)
+	}
+	otherJob.Status, otherJob.Revision = agentrun.Dispatching, otherVersion.Revision
+	if err := store.RecordAgentRun(ctx, otherJob, agentrun.Cancelled, "", wire.CancelledBeforePrompt); err != nil {
 		t.Fatal(err)
 	}
 	listed, err := svc.Conversations(ctx, a)
@@ -180,6 +185,7 @@ func TestAgentConversationPlacementReplayAndFixedSnapshot(t *testing.T) {
 	}{
 		{"release-before-binding", agentrun.Cancelled, "release", false},
 		{"drain-before-claim", agentrun.Cancelled, "release_before_claim", true},
+		{"cancel-before-prompt", agentrun.Cancelled, wire.CancelledBeforePrompt, true},
 		{"report-capability-missing", agentrun.Failed, "worker_save_report_unavailable", true},
 	} {
 		msg := agentrun.ConversationInput{MessageID: scenario.name, Input: "try with original history"}
@@ -249,5 +255,13 @@ func TestAgentConversationPlacementReplayAndFixedSnapshot(t *testing.T) {
 	}
 	if _, err := svc.StartConversation(ctx, a, first.ConversationID, agentrun.ConversationInput{MessageID: "fifth", Input: "try again"}); !errors.Is(err, apperr.ErrConflict) {
 		t.Fatalf("continuation across unknown attempt = %v", err)
+	}
+	restarted, err := svc.StartConversation(ctx, b, other.ConversationID, agentrun.ConversationInput{MessageID: "after-fenced-cancel", Input: "new turn"})
+	if err != nil || restarted.ConversationID != other.ConversationID || restarted.RunID == other.RunID {
+		t.Fatalf("fresh turn after initial fenced cancel = %+v, %v", restarted, err)
+	}
+	jobs, err = store.PendingAgentRuns(ctx)
+	if err != nil || len(jobs) != 1 || jobs[0].RunID != restarted.RunID || jobs[0].PreviousRunID != "" {
+		t.Fatalf("fresh turn must not adopt nonexistent history: %+v, %v", jobs, err)
 	}
 }

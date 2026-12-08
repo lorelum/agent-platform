@@ -14,6 +14,9 @@ const (
 	Path            = "/v1/agent-runs/"
 	PodHeader       = "X-AP-Pod-UID"
 	UnclaimedHeader = "X-AP-Run-Unclaimed"
+	ControlRevisionHeader = "X-AP-Run-Revision"
+	ControlContentHeader  = "X-AP-Run-Content"
+	CancelledBeforePrompt = "cancelled_before_prompt"
 	IdentityPrefix  = "spiffe://agent-platform/worker-bridge/"
 	RunIdentity     = IdentityPrefix + "run-control-plane"
 	MaxManifest     = 640 << 10 // includes JSON escaping of input and instructions
@@ -46,6 +49,7 @@ type Manifest struct {
 	Input              string   `json:"input"`
 	Tools              []string `json:"tools"`
 	ToolPolicies       map[string]string `json:"toolPolicies,omitempty"`
+	Skills             map[string]string `json:"skills,omitempty"`
 	Mode               string            `json:"mode,omitempty"`
 	VolumeUID          string            `json:"volumeUid,omitempty"`
 }
@@ -137,6 +141,18 @@ type Event struct {
 	ToolName string          `json:"toolName,omitempty"`
 	Input    json.RawMessage `json:"input,omitempty"`
 	Output   json.RawMessage `json:"output,omitempty"`
+	Usage    *Usage          `json:"usage,omitempty"`
+}
+
+// Usage is SDK-reported metadata on an assistant item. An absent count is unknown.
+type Usage struct {
+	InputTokens            *int64 `json:"inputTokens,omitempty"`
+	OutputTokens           *int64 `json:"outputTokens,omitempty"`
+	CacheReadTokens        *int64 `json:"cacheReadTokens,omitempty"`
+	CacheWriteTokens       *int64 `json:"cacheWriteTokens,omitempty"`
+	ContextWindowUsedTokens *int64 `json:"contextWindowUsedTokens,omitempty"`
+	ContextWindowMaxTokens *int64 `json:"contextWindowMaxTokens,omitempty"`
+	ThinkingLevel          string `json:"thinkingLevel,omitempty"`
 }
 
 type Control struct {

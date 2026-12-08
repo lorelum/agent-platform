@@ -99,7 +99,7 @@ func TestReportApprovalAfterDeadlineAuthorizesZeroPublications(t *testing.T) {
 		calls: map[string]*toolCall{call.CallID: call}, decisions: make(chan wire.Control, 1), reserved: 1}
 	h.active = map[string]*activeRun{rid: run}
 	req := wire.Control{Action: "permission", CallID: call.CallID, Decision: "allow", ConversationID: cid}
-	if _, status := h.control(rid, req); status != http.StatusConflict {
+	if _, status := h.control(rid, req, 0, ""); status != http.StatusConflict {
 		t.Fatalf("late approval: %d", status)
 	}
 	select {
@@ -110,7 +110,48 @@ func TestReportApprovalAfterDeadlineAuthorizesZeroPublications(t *testing.T) {
 	default:
 		t.Fatal("runner did not receive the expiry decision")
 	}
-	if _, status := h.control(rid, req); status != http.StatusConflict || run.EventCursor != 1 {
+	if _, status := h.control(rid, req, 0, ""); status != http.StatusConflict || run.EventCursor != 1 {
 		t.Fatalf("late retry reapplied decision: %d, cursor %d", status, run.EventCursor)
+	}
+}
+
+func TestDispatchCancelFencesLateStartButNotPartialClaim(t *testing.T) {
+	const cid = "00000000-0000-0000-0000-000000000001"
+	const rid = "00000000-0000-0000-0000-000000000002"
+	req := wire.Control{Action: "cancel", MessageID: "stop", ConversationID: cid}
+	m := wire.Manifest{RunID: rid, ConversationID: cid, Revision: 1, ContentID: "bound"}
+
+	for _, claimed := range []bool{false, true} {
+		h := &Host{ctx: t.Context(), uid: "original", root: t.TempDir()}
+		if claimed {
+			if err := os.Mkdir(filepath.Join(h.root, rid), 0700); err != nil {
+				t.Fatal(err)
+			}
+			if _, status := h.control(rid, req, m.Revision, m.ContentID); status != http.StatusConflict {
+				t.Fatalf("partial claim control = %d", status)
+			}
+			if _, status := h.observe(rid, 0); status != http.StatusConflict {
+				t.Fatalf("partial claim observation = %d", status)
+			}
+			continue
+		}
+		if _, status := h.observe(rid, 0); status != http.StatusNotFound {
+			t.Fatalf("unclaimed observation = %d", status)
+		}
+		if _, status := h.control(rid, req, m.Revision, m.ContentID); status != http.StatusNoContent {
+			t.Fatalf("unclaimed control = %d", status)
+		}
+		reopened := &Host{ctx: t.Context(), uid: h.uid, root: h.root}
+		if _, status := reopened.start(m); status != http.StatusConflict {
+			t.Fatalf("late Start after reopening Worker = %d", status)
+		}
+		rec, status := reopened.observe(rid, 0)
+		if status != http.StatusOK || rec.Status != wire.Cancelled || rec.Failure != wire.CancelledBeforePrompt ||
+			rec.RunID != rid || rec.PodUID != h.uid || rec.Revision != m.Revision || rec.ContentID != m.ContentID {
+			t.Fatalf("fenced observation = %+v, %d", rec, status)
+		}
+		if _, status := reopened.control(rid, req, 0, ""); status != http.StatusNoContent {
+			t.Fatalf("receipt replay = %d", status)
+		}
 	}
 }

@@ -41,12 +41,20 @@ type Definition struct {
 	SystemInstructions string   `json:"systemInstructions"`
 	Tools              []string `json:"tools"`
 	ToolPolicies       map[string]string `json:"toolPolicies,omitempty"`
+	Skills             map[string]string `json:"skills,omitempty"`
 }
 
 func (d Definition) Validate(id string) error {
 	if !definitionID.MatchString(id) || len(d.Model) > 256 || !modelID.MatchString(d.Model) ||
 		strings.TrimSpace(d.SystemInstructions) == "" || len(d.SystemInstructions) > MaxInstructions || !wire.ValidTools(d.Tools, d.ToolPolicies) {
 		return fmt.Errorf("definition requires a valid ID, provider/model, systemInstructions, and explicit registered tools with policies: %w", apperr.ErrInvalid)
+	}
+	size := 0
+	for name, text := range d.Skills {
+		size += len(name) + len(text)
+		if !definitionID.MatchString(name) || strings.TrimSpace(text) == "" || size > MaxInstructions || len(d.Skills) > 32 {
+			return fmt.Errorf("invalid definition-scoped skill: %w", apperr.ErrInvalid)
+		}
 	}
 	return nil
 }

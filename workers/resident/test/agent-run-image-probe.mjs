@@ -67,9 +67,13 @@ const model = createServer(async (req, res) => {
   const lastUser = body.messages.findLast(message => message.role === 'user');
   const reportLabel = /ap-save-report-([a-z]+)/.exec(JSON.stringify(lastUser))?.[1];
   if (reportLabel) {
-    assert.deepEqual(body.tools.map(tool => tool.function.name), ['save_report']);
     const callId = `call_${reportLabel}`;
     const toolResponse = body.messages.find(message => message.role === 'tool' && message.tool_call_id === callId);
+    if (!toolResponse || body.tools) assert.deepEqual(body.tools.map(tool => tool.function.name), ['save_report']);
+    if (!toolResponse && reportLabel === 'ask') {
+      assert.deepEqual(body.tool_choice, { type: 'function', function: { name: 'save_report' } });
+      assert.ok(!JSON.stringify(lastUser.content).includes('/tool:'));
+    }
     const deltas = toolResponse
       ? [[{ role: 'assistant', content: `Model saw: ${toolResponse.content}` }, 'stop']]
       : [[{ role: 'assistant', tool_calls: [{ index: 0, id: callId, type: 'function', function: {
@@ -201,6 +205,9 @@ try {
   assert.equal(replay.events.filter(event => event.id === steer.messageId).length, 1);
   const repeats = firstDone.events.filter(event => event.type === 'assistant' && event.text === 'same output done');
   assert.equal(new Set(repeats.map(event => event.id)).size, 2);
+  const usage = repeats.at(-1).usage;
+  assert.ok(usage.contextWindowUsedTokens > 0);
+  assert.ok(usage.contextWindowMaxTokens >= usage.contextWindowUsedTokens);
 
   const second = { ...first, runId: randomUUID(), previousRunId: first.runId, input: followUp };
   assert.equal((await call('POST', path(second.runId), { body: second })).status, 202);
@@ -210,7 +217,14 @@ try {
   const nextRequest = interactiveRequests.find(messages => messages.includes(followUp));
   assert.ok(nextRequest?.includes(firstInteractive), 'R2 did not restore R1 SDK history');
 
-  const third = { ...first, runId: randomUUID(), previousRunId: second.runId, input: waitForCancel };
+  const compact = { ...second, runId: randomUUID(), previousRunId: second.runId, input: '/compact' };
+  assert.equal((await call('POST', path(compact.runId), { body: compact })).status, 202);
+  const compactDone = await terminal(compact);
+  assert.equal(compactDone.status, 'succeeded', JSON.stringify(compactDone));
+  assert.equal(compactDone.report, 'Nothing to compact.');
+  assert.ok(interactiveRequests.every(messages => !messages.includes('/compact')));
+
+  const third = { ...first, runId: randomUUID(), previousRunId: compact.runId, input: waitForCancel };
   assert.equal((await call('POST', path(third.runId), { body: third })).status, 202);
   await until(() => interactiveRequests.find(messages => messages.includes(waitForCancel)));
   const cancel = { action: 'cancel', messageId: randomUUID() };
@@ -252,6 +266,7 @@ try {
   await call('POST', path(allow.runId), { body: allow, disconnect: true });
   const attached = await runReports(allow, '# allow\n你好\n');
   const ask = reportRun('ask', 'ask', 'interactive', allow.conversationId, allow.runId);
+  ask.input = `/tool:save_report ${ask.input}`;
   assert.equal((await call('POST', path(ask.runId), { body: ask })).status, 202);
   const pending = await until(async () => (await observe(ask)).events?.find(event => event.status === 'pending'));
   assert.equal(pending.id, 'call_ask');

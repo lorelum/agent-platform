@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"sort"
 
 	"github.com/google/uuid"
 	wire "github.com/lorelum/agent-platform/contracts/agent-run/v1"
@@ -70,21 +71,21 @@ func acceptConversationRunTx(ctx context.Context, tx *sql.Tx, scope agentrun.Sco
 		// that the runner could not have changed the conversation's SDK history.
 		var created string
 		err = tx.QueryRowContext(ctx, `INSERT INTO agent_runs (id,conversation_id,owner_user_id,request_key,worker_id,definition_id,input,source,previous_run_id,pod_uid,mode)
-		SELECT ?,c.id,c.owner_user_id,?,c.worker_id,c.definition_id,?,'continuation',r.id,?,'interactive'
-		FROM agent_conversations c JOIN agent_runs r ON r.rowid=(
+		SELECT ?,c.id,c.owner_user_id,?,c.worker_id,c.definition_id,?,'continuation',COALESCE(r.id,''),?,'interactive'
+		FROM agent_conversations c LEFT JOIN agent_runs r ON r.rowid=(
 		  SELECT rowid FROM agent_runs WHERE conversation_id=c.id
 		  AND NOT (
 		    (status='failed' AND ((revision IS NULL AND dispatch_at IS NULL) OR failure IN (?,?)))
-		    OR (status='cancelled' AND ((revision IS NULL AND dispatch_at IS NULL AND failure='release') OR failure=?))
+		    OR (status='cancelled' AND ((revision IS NULL AND dispatch_at IS NULL AND failure='release') OR failure IN (?,?)))
 		  )
 		  ORDER BY rowid DESC LIMIT 1
 		)
 		WHERE c.id=? AND c.owner_user_id=? AND c.worker_id=? AND ?
 		AND EXISTS (SELECT 1 FROM containers WHERE id=c.worker_id AND owner_user_id=c.owner_user_id AND status NOT IN ('released','deleting'))
-		AND r.status IN ('succeeded','cancelled','failed') AND r.revision IS NOT NULL
+		AND (r.id IS NULL OR (r.status IN ('succeeded','cancelled','failed') AND r.revision IS NOT NULL))
 		AND NOT EXISTS (SELECT 1 FROM agent_runs WHERE conversation_id=c.id AND source='continuation' AND request_key=?)
 		RETURNING id`, r.RunID, input.MessageID, input.Input, scope.PodUID,
-			agentrun.FailureStartUnclaimed, agentrun.FailureSaveReportUnavailable, agentrun.FailureReleaseUnclaimed,
+			agentrun.FailureStartUnclaimed, agentrun.FailureSaveReportUnavailable, agentrun.FailureReleaseUnclaimed, wire.CancelledBeforePrompt,
 			cid, scope.Owner, scope.WorkerID, enabled, input.MessageID).Scan(&created)
 		if errors.Is(err, sql.ErrNoRows) {
 			replay, err := replayConversationRun(ctx, tx, scope, cid, input, "continuation")
@@ -191,7 +192,7 @@ func conversation(ctx context.Context, db conversationReader, scope agentrun.Sco
 }
 
 func (s *Store) RunDefinitions(ctx context.Context, scope agentrun.Scope) ([]agentrun.DefinitionSummary, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT definition_id,model FROM agent_run_definitions d
+	rows, err := s.db.QueryContext(ctx, `SELECT definition_id,model,tools,(SELECT json_group_array(key) FROM json_each(d.skills) WHERE key IS NOT NULL) FROM agent_run_definitions d
 	WHERE owner_user_id=? AND revision=(SELECT MAX(revision) FROM agent_run_definitions
 	WHERE owner_user_id=d.owner_user_id AND definition_id=d.definition_id) ORDER BY definition_id`, scope.Owner)
 	if err != nil {
@@ -201,8 +202,24 @@ func (s *Store) RunDefinitions(ctx context.Context, scope agentrun.Scope) ([]age
 	out := []agentrun.DefinitionSummary{}
 	for rows.Next() {
 		var d agentrun.DefinitionSummary
-		if err := rows.Scan(&d.DefinitionID, &d.Model); err != nil {
+		var tools, skills []byte
+		if err := rows.Scan(&d.DefinitionID, &d.Model, &tools, &skills); err != nil {
 			return nil, fmt.Errorf("read Run definition: %w", err)
+		}
+		var toolNames, skillNames []string
+		if err := json.Unmarshal(tools, &toolNames); err != nil {
+			return nil, fmt.Errorf("read definition tools: %w", err)
+		}
+		if err := json.Unmarshal(skills, &skillNames); err != nil {
+			return nil, fmt.Errorf("read definition skill names: %w", err)
+		}
+		d.Commands = []agentrun.Command{{Name: "compact", Kind: "command"}}
+		for _, name := range toolNames {
+			d.Commands = append(d.Commands, agentrun.Command{Name: "tool:" + name, Kind: "command"})
+		}
+		sort.Strings(skillNames)
+		for _, name := range skillNames {
+			d.Commands = append(d.Commands, agentrun.Command{Name: "skill:" + name, Kind: "skill"})
 		}
 		out = append(out, d)
 	}
