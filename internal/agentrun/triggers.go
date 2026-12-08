@@ -170,7 +170,16 @@ func (s *Service) SaveSchedule(ctx context.Context, owner, id string, config Sch
 		return Schedule{}, fmt.Errorf("invalid schedule input: %w", apperr.ErrInvalid)
 	}
 	if config.Input == "/compact" {
-		return Schedule{}, fmt.Errorf("compaction requires a previous turn: %w", apperr.ErrInvalid)
+		if id == "" || config.Enabled {
+			return Schedule{}, fmt.Errorf("compaction requires a previous turn: %w", apperr.ErrInvalid)
+		}
+		existing, err := s.store.Schedule(ctx, owner, id)
+		if err != nil {
+			return Schedule{}, err
+		}
+		if existing.Input != config.Input {
+			return Schedule{}, fmt.Errorf("compaction requires a previous turn: %w", apperr.ErrInvalid)
+		}
 	}
 	plan, err := config.Parse()
 	if err != nil {

@@ -69,6 +69,20 @@ func TestAgentScheduleTransactionsFencePauseAndRecordReleasedTarget(t *testing.T
 		rejected.RunID != "" || rejected.ConversationID != "" {
 		t.Fatalf("invalid legacy receipt: %+v", rejected)
 	}
+	legacyCfg.Enabled = false
+	disabled, err := service.SaveSchedule(ctx, owner, legacy.ID, legacyCfg)
+	if err != nil || disabled.Enabled || disabled.NextDue != nil {
+		t.Fatalf("disable legacy schedule: %+v, %v", disabled, err)
+	}
+	apply(persisted, secondFold, afterFold, false)
+	history, err = store.Triggers(ctx, owner, "", legacy.ID, 0)
+	if err != nil || len(history.Triggers) != 1 {
+		t.Fatalf("stale scan after disable: %+v, %v", history, err)
+	}
+	legacyCfg.Enabled = true
+	if _, err := service.SaveSchedule(ctx, owner, legacy.ID, legacyCfg); !errors.Is(err, apperr.ErrInvalid) {
+		t.Fatalf("re-enable legacy schedule: %v", err)
+	}
 	apply(plan, firstFold, secondFold, true)
 	apply(plan, firstFold, secondFold, false)
 	jobs, err := store.PendingAgentRuns(ctx)
