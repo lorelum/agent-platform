@@ -17,6 +17,9 @@ import (
 // FailureClaimUnconfirmed is CP's timed-out, unfenced missing-claim observation.
 const FailureClaimUnconfirmed = "worker_claim_unconfirmed"
 
+// FailureObservationUnavailable is CP's timed-out observation without Worker evidence.
+const FailureObservationUnavailable = "worker_observation_unavailable"
+
 // Scope is derived by CP from the currently authorized Worker generation.
 type Scope struct {
 	Owner, WorkerID, PodUID string

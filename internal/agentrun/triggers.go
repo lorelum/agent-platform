@@ -155,6 +155,10 @@ func (s *Service) EventRules(ctx context.Context, owner string) ([]EventRule, er
 	return s.store.EventRules(ctx, owner)
 }
 
+// TriggerCompactionWithoutHistory records a legacy schedule that cannot start
+// a new conversation.
+const TriggerCompactionWithoutHistory = "compaction_requires_history"
+
 func (s *Service) SaveSchedule(ctx context.Context, owner, id string, config Schedule) (Schedule, error) {
 	if id != "" && !wire.ValidID(id) {
 		return Schedule{}, apperr.ErrNotFound
@@ -164,6 +168,9 @@ func (s *Service) SaveSchedule(ctx context.Context, owner, id string, config Sch
 	}
 	if strings.TrimSpace(config.Input) == "" || len(config.Input) > MaxInput {
 		return Schedule{}, fmt.Errorf("invalid schedule input: %w", apperr.ErrInvalid)
+	}
+	if config.Input == "/compact" {
+		return Schedule{}, fmt.Errorf("compaction requires a previous turn: %w", apperr.ErrInvalid)
 	}
 	plan, err := config.Parse()
 	if err != nil {
@@ -263,6 +270,9 @@ func RenderEvent(rule EventRule, body []byte) (string, error) {
 	text, err := renderTemplate(rule.InputTemplate, payload)
 	if err == nil && strings.TrimSpace(text) == "" {
 		err = fmt.Errorf("rendered Run input is empty: %w", apperr.ErrInvalid)
+	}
+	if err == nil && text == "/compact" {
+		err = fmt.Errorf("compaction requires a previous turn: %w", apperr.ErrInvalid)
 	}
 	return text, err
 }

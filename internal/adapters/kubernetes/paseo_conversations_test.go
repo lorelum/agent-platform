@@ -69,6 +69,7 @@ func TestPaseoAgentConversationTwoIdleTabsClientGoRequests(t *testing.T) {
 	var bridgeProbes atomic.Int64
 	var dispatching atomic.Bool
 	var runCommands atomic.Bool
+	var pauseVolumeRead atomic.Bool
 	var pvcReads, starts atomic.Int64
 	firstVolumeRead := make(chan struct{})
 	allowVolumeRead := make(chan struct{})
@@ -124,16 +125,18 @@ func TestPaseoAgentConversationTwoIdleTabsClientGoRequests(t *testing.T) {
 		case strings.Contains(path, "/services/"):
 			object = &corev1.Service{ObjectMeta: metav1.ObjectMeta{Name: id, Labels: labels}, Spec: corev1.ServiceSpec{Type: corev1.ServiceTypeClusterIP, Selector: map[string]string{LabelWorker: id}, Ports: []corev1.ServicePort{{Name: "bridge", Port: bridgePort, TargetPort: intstr.FromInt(bridgePort)}}}}
 		case strings.HasSuffix(path, "/persistentvolumeclaims/"+claimName):
-			if pvcReads.Add(1) == 1 {
-				w.WriteHeader(http.StatusGatewayTimeout)
-				_ = json.NewEncoder(w).Encode(metav1.Status{Status: metav1.StatusFailure, Reason: metav1.StatusReasonTimeout, Code: http.StatusGatewayTimeout})
-				close(firstVolumeRead)
-				return
-			}
-			select {
-			case <-allowVolumeRead:
-			case <-r.Context().Done():
-				return
+			if pauseVolumeRead.Load() {
+				if pvcReads.Add(1) == 1 {
+					w.WriteHeader(http.StatusGatewayTimeout)
+					_ = json.NewEncoder(w).Encode(metav1.Status{Status: metav1.StatusFailure, Reason: metav1.StatusReasonTimeout, Code: http.StatusGatewayTimeout})
+					close(firstVolumeRead)
+					return
+				}
+				select {
+				case <-allowVolumeRead:
+				case <-r.Context().Done():
+					return
+				}
 			}
 			object = &corev1.PersistentVolumeClaim{ObjectMeta: metav1.ObjectMeta{Name: claimName, UID: claimUID, Labels: labels}}
 		case strings.HasSuffix(path, "/"+bridgeSecretName(id)):
@@ -221,13 +224,15 @@ func TestPaseoAgentConversationTwoIdleTabsClientGoRequests(t *testing.T) {
 	if optimized >= baseline || optimizedBridge != 0 || baselineBridge != int64(polls*len(tabs)) {
 		t.Fatal("idle reads still probe the Worker or did not reduce Kubernetes requests")
 	}
+	bridgeMust(runs.Publish(ctx, owner.ID, "report", agentrun.Definition{
+		Model: "offline/demo", SystemInstructions: "write a report", Tools: []string{wire.ReportTool},
+		ToolPolicies: map[string]string{wire.ReportTool: "allow"},
+	}))
 	t.Run("report dispatch recovers from PVC lookup timeout", func(t *testing.T) {
+		pauseVolumeRead.Store(true)
+		defer pauseVolumeRead.Store(false)
 		dispatching.Store(true)
 		defer dispatching.Store(false)
-		bridgeMust(runs.Publish(ctx, owner.ID, "report", agentrun.Definition{
-			Model: "offline/demo", SystemInstructions: "write a report", Tools: []string{wire.ReportTool},
-			ToolPolicies: map[string]string{wire.ReportTool: "allow"},
-		}))
 		submission := agentrun.Submission{WorkerID: id, DefinitionID: "report", RequestKey: "volume-retry", Input: "work"}
 		receipt := bridgeMust(runs.Submit(ctx, owner.ID, submission))
 		dispatchCtx, stop := context.WithTimeout(t.Context(), 10*time.Second)

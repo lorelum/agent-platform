@@ -155,12 +155,13 @@ func (s *Store) RecordRunObservation(ctx context.Context, j agentrun.Job, status
 	}
 	defer tx.Rollback()
 	cursor := j.WorkerCursor + int64(len(events))
-	// A missing-claim result can only commit against the cancel evidence
-	// visible when this poll was scheduled. A later poll can still time out.
+	// A timed-out observation without Worker evidence can only commit against
+	// the cancel evidence visible when scheduled. A later poll can still time out.
 	res, err := tx.ExecContext(ctx, `UPDATE agent_runs SET status=?,report=?,failure=?,worker_cursor=?
-		WHERE id=? AND status=? AND worker_cursor=? AND (? <> ? OR cancel_confirmed=?) AND (? OR NOT EXISTS
+		WHERE id=? AND status=? AND worker_cursor=? AND (? NOT IN (?,?) OR cancel_confirmed=?) AND (? OR NOT EXISTS
 		  (SELECT 1 FROM agent_run_releases WHERE worker_id=agent_runs.worker_id))`,
-		status, report, failure, cursor, j.RunID, j.Status, j.WorkerCursor, failure, agentrun.FailureClaimUnconfirmed, j.CancelConfirmed, j.Draining)
+		status, report, failure, cursor, j.RunID, j.Status, j.WorkerCursor,
+		failure, agentrun.FailureClaimUnconfirmed, agentrun.FailureObservationUnavailable, j.CancelConfirmed, j.Draining)
 	if err != nil {
 		return fmt.Errorf("record Agent Run observation: %w", err)
 	}

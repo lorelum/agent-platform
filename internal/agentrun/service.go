@@ -152,7 +152,7 @@ func (s *Service) step(parent context.Context, job Job) error {
 		case job.Status != Accepted && errors.Is(err, ErrPodReplaced):
 			return s.store.RecordAgentRun(parent, job, Unknown, "", "worker_pod_replaced")
 		case job.Status != Accepted && time.Since(job.DispatchAt) > wire.RunTimeout+time.Minute:
-			return errors.Join(s.store.RecordAgentRun(parent, job, Unknown, "", "worker_observation_unavailable"), fmt.Errorf("resolve bound Worker: %w", err))
+			return errors.Join(s.store.RecordAgentRun(parent, job, Unknown, "", FailureObservationUnavailable), fmt.Errorf("resolve bound Worker: %w", err))
 		}
 		s.logger.Debug("Agent Run Worker target unavailable", "runId", job.RunID, "status", job.Status, "elapsed", targetElapsed, "err", err)
 		return nil
@@ -227,7 +227,7 @@ func (s *Service) step(parent context.Context, job Job) error {
 		cancel()
 		if err != nil {
 			if time.Since(job.DispatchAt) > wire.RunTimeout+time.Minute {
-				failure := "worker_observation_unavailable"
+				failure := FailureObservationUnavailable
 				if errors.Is(err, ErrUnclaimed) {
 					// An unfenced GET does not exclude a delayed or interrupted Start.
 					failure = FailureClaimUnconfirmed
@@ -281,7 +281,7 @@ func (s *Service) recordObservation(parent context.Context, job Job, obs wire.Ob
 		return s.store.RecordRunObservation(parent, job, Succeeded, obs.Report, "", obs.Events, obs.Artifacts...)
 	case wire.Failed, wire.Unknown, wire.Cancelled:
 		switch obs.Failure {
-		case FailureStartUnclaimed, FailureSaveReportUnavailable, FailureRunCommandsUnavailable, FailureReleaseUnclaimed, FailureClaimUnconfirmed:
+		case FailureStartUnclaimed, FailureSaveReportUnavailable, FailureRunCommandsUnavailable, FailureReleaseUnclaimed, FailureClaimUnconfirmed, FailureObservationUnavailable:
 			obs.Failure = "runner_failed"
 		}
 		return s.store.RecordRunObservation(parent, job, obs.Status, "", obs.Failure, obs.Events, obs.Artifacts...)

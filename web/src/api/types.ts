@@ -1966,7 +1966,7 @@ export interface components {
             secretRef: string;
         };
         AgentScheduleInput: components["schemas"]["AgentTriggerTarget"] & {
-            /** @description At most 65536 UTF-8 bytes. */
+            /** @description At most 65536 UTF-8 bytes. The exact input `/compact` is invalid for a first turn. */
             input: string;
             /** @description Five fields interpreted in timezone. */
             cron: string;
@@ -2007,6 +2007,7 @@ export interface components {
             inputSha256?: string;
             /** @enum {string} */
             status: "accepted" | "not_dispatched";
+            /** @description A legacy plan with input exactly `/compact` records `compaction_requires_history` without creating a Run. */
             reason?: string;
             /** Format: uuid */
             conversationId?: string;
@@ -3842,6 +3843,15 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content?: never;
+            };
+            /** @description Invalid event or rendered first-turn input, including exactly `/compact`. */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
             };
             /** @description The webhook Secret service is temporarily unavailable. */
             503: {

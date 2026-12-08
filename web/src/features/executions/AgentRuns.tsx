@@ -18,6 +18,7 @@ const triggerReasons: Record<string, string> = {
   rule_disabled: '规则已停用', missed_while_offline: '控制面离线，未补发', worker_released: 'Worker 已释放',
   worker_unavailable: 'Worker 不可用', account_disabled: '账号已禁用', definition_unavailable: '定义不可用',
   dispatch_unavailable: '运行派发不可用',
+  compaction_requires_history: '压缩上下文需要已有对话历史',
 };
 
 export default function AgentRuns() {

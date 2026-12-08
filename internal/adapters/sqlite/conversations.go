@@ -396,10 +396,11 @@ func (s *Store) RecordConversationControl(ctx context.Context, j agentrun.Job, c
 	}
 	if c.Action == "cancel" {
 		// The receipt proves cancellation was accepted, not that the SDK turn
-		// is terminal or that no prompt was sent. Recover only a missing-claim
-		// result that predates this proof, and observe the original binding again.
+		// is terminal or that no prompt was sent. Recover only an observation
+		// timeout that predates this proof, and observe the original binding again.
 		res, err := tx.ExecContext(ctx, `UPDATE agent_runs SET status='dispatching',failure=''
-			WHERE id=? AND status='unknown' AND failure=? AND cancel_confirmed=0`, j.RunID, agentrun.FailureClaimUnconfirmed)
+			WHERE id=? AND status='unknown' AND failure IN (?,?) AND cancel_confirmed=0`,
+			j.RunID, agentrun.FailureClaimUnconfirmed, agentrun.FailureObservationUnavailable)
 		if err != nil {
 			return fmt.Errorf("recover Run observation after cancel receipt: %w", err)
 		}
