@@ -6,7 +6,7 @@
 
 Dependabot dependency graph 和 alerts 用于发现漏洞；普通版本由维护者手动更新，`.github/dependabot.yml` 禁用普通版本更新 PR。security updates 当前暂停，待现有修复完成后由维护者手动开启；npm 安全更新按目录分组。常驻基座、Codex 和 OMP 资产使用标准 npm 清单和锁文件，供 Dependabot 识别。安全更新需检查 PR 和 CI，禁止自动合并。Pi 镜像冒烟将实际 CLI 版本与 `agents/pi/execution/package-lock.json` 比较，并执行工具调用及会话恢复；更新锁文件后无需另改冒烟版本，但行为不兼容仍须修复。无法自动修复的告警由维护者跟进。
 
-Pi 的 musl 负向冒烟默认从 `mirror.gcr.io` 拉取固定 digest；镜像源不可用时可通过 `MUSL_IMAGE` 指定同一 digest 的可达镜像源，不能跳过该检查。PR 的常驻组合和身份镜像冒烟并行执行，任一失败均阻止 CI 通过。组合脚本在同一 runner 内并行执行两条独立容器路径：Plugin 安装/恢复后执行 GitHub 验收，worker 验收后执行新容器恢复；程序资产只读共享，可变卷和端口隔离。两条路径全部结束后才清理资源，任何失败均禁止产出候选；日志分别记录两条路径耗时。Codex 与 OMP 的共享 daemon 验收仍顺序执行，分页夹具仍使用 201 个真实会话、每批最多四个并发启动。
+Pi 的 musl 负向冒烟默认从 `mirror.gcr.io` 拉取固定 digest；镜像源不可用时可通过 `MUSL_IMAGE` 指定同一 digest 的可达镜像源，不能跳过该检查。PR 的 `--pr-smoke` 验证真实 ap-omp 模型调用和工具投影、常驻镜像布局、Codex/OMP bridge、Agent Run 与身份。main 完整冒烟另验插件市场安装和更新、同卷恢复、原生协议及连接器，并在成功后生成发布证明。全量复跑使用 `image-smoke.py` 的默认入口。
 
 CI 的 verify 阶段先判定变更输入：纯前端或 Pi 更新不安装 Go，也不执行无关 Go build/vet/race、Go 边界检查与 TS runtime 测试；Go 或未知输入继续执行 Go 与 TS runtime 检查。Web 安装、类型生成、三项漂移检查、测试和构建，与 Go/TS 检查在同一 runner 的两条路径并行执行，任一路径失败均使步骤失败；Go race 必须等待 TS runtime 的 `npm test` 构建 dist 后执行。并行会增加同时内存占用。tag/手动入口保留原有 Web 执行边界，没有路径过滤结果时不跳过 Go 检查。镜像 job 仍按实际冒烟需求安装 Go。PR 不上传 `.dockerbuild` 构建记录，保留构建日志、摘要及缓存；main 发布仍保留构建记录。不增加 Actions npm 缓存，自托管 runner 继续复用本地下载缓存。
 
@@ -17,7 +17,7 @@ SQLite 执行存储测试和 Kubernetes 执行集成测试各自复用已迁移�
 
 main 可按 digest 复用直接前驱的不变镜像，但每次发布仍对实际发布的常驻组合执行完整冒烟；成功 CI 记录不能证明可变标签当前指向的 digest 已验收。tag 发布仍完整验收。
 
-常驻 PR 分开判定镜像重建与组合冒烟：只改离线夹具或冒烟脚本仍跑完整组合与身份验收，不将其视为发布镜像内容变化。未变镜像只从 PR 在 `main` 上的完整 base SHA 所对应的成功 push CI 获取 `sha-*` 标签，按 digest 拉取。查不到成功记录或某镜像的 digest 则从当前 checkout 构建。已解析 digest 拉取失败直接报错。
+常驻 PR 分开判定镜像重建与组合冒烟：只改离线夹具或冒烟脚本仍触发 PR 组合与身份验收。未变镜像只从 PR 在 `main` 上的完整 base SHA 所对应的成功 push CI 获取 `sha-*` 标签，按 digest 拉取。查不到成功记录或某镜像的 digest 则从当前 checkout 构建。已解析 digest 拉取失败直接报错。
 
 漏洞跟踪保留 Dependabot，不再运行额外的源码或镜像漏洞扫描工作流。
 

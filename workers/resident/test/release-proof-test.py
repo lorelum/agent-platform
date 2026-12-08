@@ -30,7 +30,7 @@ class PublishedCandidate(unittest.TestCase):
                 self.assertFalse(proof.exists())
                 verify.side_effect = None
                 smoke.main()
-                verify.assert_called_with(*digests.values(), False, None, False)
+                verify.assert_called_with(*digests.values(), False, None, False, False)
             release_args = ['smoke', *(repo + ':baseline-v9' for repo in repositories), '--reuse-proof', str(proof), '--candidate', str(candidate)]
             with patch.object(sys, 'argv', release_args):
                 verify.reset_mock()

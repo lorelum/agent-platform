@@ -49,7 +49,7 @@ def plugin_phases(base, program_mount, name, volumes, containers, http_test):
                *mounts, "--entrypoint", "node", base, "/tmp/plugins-native-smoke.mjs", *phase)
 
 
-def smoke(base, fixture, codex, omp, plugins_only, http_test, identity):
+def smoke(base, fixture, codex, omp, plugins_only, http_test, identity, pr_smoke):
     root = Path(__file__).resolve().parents[3]
     name = "resident-smoke-" + uuid.uuid4().hex[:12]
     programs, state, projection = (name + suffix for suffix in ("-programs", "-state", "-projection"))
@@ -175,6 +175,12 @@ def smoke(base, fixture, codex, omp, plugins_only, http_test, identity):
         # The plugin and protocol fixtures each start several native processes.
         # Give each cold start the runner's CPU budget before launching the next.
         install, restore = plugin_phases(fixture, program_mount, name, volumes, containers, http_test)
+        if pr_smoke:
+            timed("ap-omp activation", lambda: run(*install, "--activation-only"))
+            timed("worker bridge and Agent Runs", lambda: run("bash", "workers/resident/test/bridge-image-smoke.sh", base, codex, omp, cwd=root))
+            timed("identity", verify_identity)
+            timed("published layout", published_layout)
+            return
         timed("plugin install", lambda: run(*install))
         timed("plugin restore", lambda: run(*restore))
         timed("offline provider protocol/recovery", protocol)
@@ -193,13 +199,13 @@ def smoke(base, fixture, codex, omp, plugins_only, http_test, identity):
             run("docker", "volume", "rm", volume)
 
 
-def verify(base, codex, omp, plugins_only, http_test, identity):
+def verify(base, codex, omp, plugins_only, http_test, identity, pr_smoke=False):
     root = Path(__file__).resolve().parents[3]
     fixture = 'ap-resident-protocol-fixture:' + uuid.uuid4().hex[:12]
     try:
         run('docker', 'build', '--builder', 'default', '--build-arg', f'RESIDENT_IMAGE={base}',
             '-f', 'workers/resident/test/paseo-fixture/Dockerfile', '-t', fixture, '.', cwd=root)
-        smoke(base, fixture, codex, omp, plugins_only, http_test, identity)
+        smoke(base, fixture, codex, omp, plugins_only, http_test, identity, pr_smoke)
     finally:
         subprocess.run(['docker', 'image', 'rm', fixture], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=30)
 
@@ -216,7 +222,10 @@ def main():
     parser.add_argument("--plugins-only", action="store_true", help="Run only the native Plugin/Hook install and replacement smoke")
     parser.add_argument("--http-test", type=Path, help="Linux httpapi test binary; also exercise the real authenticated HTTP -> IPC chain")
     parser.add_argument("--identity", action="store_true", help="Also run the isolated Paseo identity protocol fixture")
+    parser.add_argument("--pr-smoke", action="store_true", help="Verify composed assets, native identity, bridge and Agent Runs")
     args = parser.parse_args()
+    if args.pr_smoke and (args.plugins_only or args.http_test or args.identity or args.record_proof or args.reuse_proof or args.candidate):
+        parser.error("--pr-smoke is a standalone PR check")
     if args.plugins_only and args.candidate:
         parser.error("--candidate requires the complete composition smoke")
     images = (args.base, args.codex, args.omp)
@@ -226,7 +235,7 @@ def main():
         images = tuple(pull_published(image) for image in images)
     candidate = {"base": image_spec(args.base), "agents": {"codex": image_spec(args.codex), "omp": image_spec(args.omp)}, "ghVersion": "2.97.0", "mcpVersion": "1", "larkVersion": "1.0.99"}
     if not args.reuse_proof:
-        verify(*images, args.plugins_only, args.http_test, args.identity)
+        verify(*images, args.plugins_only, args.http_test, args.identity, args.pr_smoke)
     candidate["pluginInstallVersion"] = "2"
     candidate["workerTerminalVersion"] = "1"
     candidate["workerSkillsVersion"] = "1"

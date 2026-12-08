@@ -412,7 +412,7 @@ jobs:
           OMP_IMAGE: ${{ steps.resident.outputs.omp }}
         run: |
           python3 workers/resident/test/release-proof-test.py
-          python3 workers/resident/test/image-smoke.py "$BASE_IMAGE" "$CODEX_IMAGE" "$OMP_IMAGE" --identity
+          python3 workers/resident/test/image-smoke.py "$BASE_IMAGE" "$CODEX_IMAGE" "$OMP_IMAGE" --pr-smoke
 
       - name: Build llm-gateway-v2 image
         if: needs.verify.outputs.llm-gateway-v2 == 'true'

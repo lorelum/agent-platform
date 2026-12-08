@@ -306,7 +306,7 @@ async function customAgentSmoke() {
   cli('plugin', 'disable', 'ap-omp', '--json');
   console.log('PASS same-volume identity, v1 history, degraded Skill, v2 isolation and runner/MCP cleanup');
 }
-try {
+async function exerciseNativePlugins() {
   const startupDeadline = performance.now() + 60_000;
   for (;;) {
     try {
@@ -321,6 +321,7 @@ try {
     }
   }
   await customAgentSmoke();
+  if (process.argv.includes('--activation-only')) return;
   if (!restoring) {
     const rejected = await rpc('plugins/apply', { agent: 'omp', action: 'install', target: 'probe@omp353', confirmed: true });
     assert.equal(rejected.status, 'failed'); assert.equal(rejected.reason, 'invalid-native-plugin-selector');
@@ -575,6 +576,9 @@ export default api => {
     }
     console.log('PASS original role volumes restore accepted plugins without install/replay; uninstall removes new-session Hook/Skill/MCP adoption');
   }
+}
+try {
+  await exerciseNativePlugins();
 } finally {
   if (client) { for (const id of ids) await client.archiveAgent(id).catch(() => {}); await client.close(); }
   owner.kill('SIGTERM'); modelServer.close(); modelServer.closeAllConnections(); marketplaceServer?.close();
