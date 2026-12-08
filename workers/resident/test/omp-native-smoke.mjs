@@ -151,16 +151,20 @@ try {
     assert.equal((await remote.waitForFinish(other.id, 45_000)).status, 'idle');
     console.log(`OMP phase: independent daemon ${((Date.now() - smokeStarted) / 1000).toFixed(1)}s`);
     // The worker fixture seeded newer inactive non-target records before daemon startup.
+    console.time('OMP probe: first discovery page');
     const firstPage = await client.fetchAgents({
       includeBackground: false, filter: { includeArchived: false, includeBackground: false },
       sort: [{ key: 'created_at', direction: 'desc' }], page: { limit: 200 },
     });
+    console.timeEnd('OMP probe: first discovery page');
     assert.ok(firstPage.pageInfo.hasMore, 'real daemon fixture must span multiple pages');
     assert.ok(!firstPage.entries.some(({ agent }) => agent.id === a.id || agent.id === b.id));
     const missing = await create('missing-cwd');
     await rm(missing.cwd, { recursive: true });
     await project('after', syntheticAfter);
+    console.time('OMP probe: apply projected config');
     const result = await apply();
+    console.timeEnd('OMP probe: apply projected config');
     assert.equal(result.file.status, 'succeeded');
     assert.equal(result.discovery.status, 'succeeded');
     console.log(`OMP phase: applied ${((Date.now() - smokeStarted) / 1000).toFixed(1)}s`);
@@ -176,10 +180,12 @@ try {
     assert.ok((await client.fetchAgent({ agentId: archived.id })).agent.archivedAt);
     assert.equal((await client.fetchAgent({ agentId: a.id })).agent.model, 'offline/before');
     // A user refresh on 0.17.4 can adopt the new config after WorkerOps reported rejection.
+    console.time('OMP probe: explicit refresh and model turn');
     await client.refreshAgent(a.id);
     await client.refreshAgent(b.id);
     await client.setAgentModel(a.id, 'offline/after');
     await turn(a.id, 'Recall the marker.');
+    console.timeEnd('OMP probe: explicit refresh and model turn');
     const latest = requests.at(-1);
     assert.equal(latest.path, '/after/chat/completions');
     assert.equal(latest.authorization, `Bearer ${syntheticAfter}`);

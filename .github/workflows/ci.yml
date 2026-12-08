@@ -73,6 +73,7 @@ jobs:
       codex-assets: ${{ (steps.filter.outputs.codex-assets == 'true' || steps.production-ci.outputs.rebuild == 'true') && 'true' || 'false' }}
       omp-assets: ${{ (steps.filter.outputs.omp-assets == 'true' || steps.production-ci.outputs.rebuild == 'true') && 'true' || 'false' }}
       plugin-matrix: ${{ steps.filter.outputs.plugin-matrix }}
+      connector-smoke: ${{ steps.filter.outputs.connector-smoke }}
       resident-identity: ${{ steps.filter.outputs.resident-identity }}
       resident-smoke: >-
         ${{ (steps.filter.outputs.resident-smoke == 'true' ||
@@ -159,6 +160,10 @@ jobs:
               - agents/codex/resident/**
               - agents/omp/resident/**
               - '!agents/omp/resident/runner/**'
+              - '!workers/resident/test/{agent-run-image-probe.mjs,bridge-image-probe.mjs,bridge-image-smoke.sh}'
+              - '!workers/resident/test/{github-native-probe.py,github-native-smoke.mjs,github-smoke.py,lark-smoke.mjs}'
+            connector-smoke:
+              - workers/resident/test/{github-native-probe.py,github-native-smoke.mjs,github-smoke.py,lark-smoke.mjs}
             resident-identity:
               - .github/workflows/ci.yml
               - .dockerignore
@@ -195,6 +200,9 @@ jobs:
               - '!web/**'
               - '!agents/pi/execution/**'
               - '!agents/omp/custom-agent/**'
+              - '!agents/omp/resident/runner/**'
+              - '!workers/resident/test/{agent-run-image-probe.mjs,bridge-image-probe.mjs,bridge-image-smoke.sh}'
+              - '!workers/resident/test/{github-native-probe.py,github-native-smoke.mjs,github-smoke.py,lark-smoke.mjs}'
               - '!docs/**'
               - '!**/*.md'
             web:
@@ -436,9 +444,11 @@ jobs:
           OMP_IMAGE: ${{ steps.resident.outputs.omp }}
           PLUGIN_MATRIX: ${{ needs.verify.outputs.plugin-matrix }}
           CHECK_IDENTITY: ${{ needs.verify.outputs.resident-identity }}
+          CHECK_CONNECTORS: ${{ needs.verify.outputs.connector-smoke }}
         run: |
           python3 workers/resident/test/release-proof-test.py
           args=(--pr-smoke)
+          if [[ "$CHECK_CONNECTORS" == true ]]; then args+=(connectors); fi
           if [[ "$PLUGIN_MATRIX" == true ]]; then args+=(--plugin-matrix); fi
           if [[ "$CHECK_IDENTITY" == true ]]; then args+=(--identity); fi
           python3 workers/resident/test/image-smoke.py "$BASE_IMAGE" "$CODEX_IMAGE" "$OMP_IMAGE" "${args[@]}"

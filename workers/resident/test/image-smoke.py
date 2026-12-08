@@ -184,7 +184,7 @@ def smoke(base, fixture, codex, omp, plugins_only, http_test, identity, pr_smoke
             layout.result()
             if not pr_smoke:
                 timed("offline provider protocol/recovery", protocol)
-            connector_check = None if pr_smoke else background.submit(timed, "connectors", connectors)
+            connector_check = None if pr_smoke == "core" else background.submit(timed, "connectors", connectors)
             timed("worker bridge and Agent Runs", lambda: run(
                 "bash", "workers/resident/test/bridge-image-smoke.sh", base, codex, omp, cwd=root))
             if connector_check:
@@ -277,7 +277,8 @@ def main():
     parser.add_argument("--plugins-only", action="store_true", help="Run only the native Plugin/Hook install and replacement smoke")
     parser.add_argument("--http-test", type=Path, help="Linux httpapi test binary; also exercise the real authenticated HTTP -> IPC chain")
     parser.add_argument("--identity", action="store_true", help="Also run the isolated Paseo identity protocol fixture")
-    parser.add_argument("--pr-smoke", action="store_true", help="Check delivery without the published protocol/connector suite")
+    parser.add_argument("--pr-smoke", nargs="?", const="core", choices=("core", "connectors"), default=False,
+                        help="Check delivery without the published protocol suite; opt into connector probes on relevant PRs")
     parser.add_argument("--plugin-matrix", action="store_true", help="Include the exhaustive native marketplace and update regressions")
     args = parser.parse_args()
     if args.pr_smoke and (args.plugins_only or args.http_test or args.record_proof or args.reuse_proof or args.candidate):
