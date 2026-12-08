@@ -29,6 +29,7 @@ const OmpConfigs = lazy(() => import('./features/assembly/OmpConfigs'));
 const OmpConfigEditor = lazy(() => import('./features/assembly/OmpConfigEditor'));
 const RuntimeAssets = lazy(() => import('./features/runtime-assets/RuntimeAssets'));
 const ExecutionEnvironments = lazy(() => import('./features/executions/ExecutionEnvironments'));
+const AgentRuns = lazy(() => import('./features/executions/AgentRuns'));
 const Skills = lazy(() => import('./features/assembly/Skills'));
 const SkillDetail = lazy(() => import('./features/assembly/SkillDetail'));
 const ExternalCLI = lazy(() => import('./features/assembly/ExternalCLI'));
@@ -55,6 +56,7 @@ async function clearSession(client: QueryClient) {
 }
 const navigation: { path: string; label: string; icon: IconName; group?: string }[] = [
   { path: '/environments', label: '常驻环境', icon: 'server', group: '工作环境' },
+  { path: '/agent-runs', label: '运行与交付', icon: 'terminal' },
   { path: '/agent-config/codex', label: 'Agent 配置', icon: 'settings', group: '配置与接入' },
   { path: '/gateway', label: '模型网关', icon: 'network' },
   { path: '/skills', label: 'Skill', icon: 'skill', group: '环境装配' },
@@ -268,6 +270,8 @@ const router = createHashRouter([
       { path: '/environments', element: <Containers /> },
       { path: '/environments/new', element: <CreateEnvironment /> },
       { path: '/environments/:id', element: <EnvironmentRoute /> },
+      { path: '/agent-runs', element: <AgentRuns /> },
+      { path: '/agent-runs/:runId', element: <AgentRuns /> },
       { path: '/agent-config/codex', element: <Catalog /> },
       { path: '/agent-config/codex/:id', element: <CodexRoute /> },
       { path: '/agent-config/omp', element: <OmpConfigs /> },

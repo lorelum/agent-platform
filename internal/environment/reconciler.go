@@ -255,6 +255,10 @@ func (r *Reconciler) reconcileRunning(ctx context.Context, current Container) {
 // 扩回）由副本对拍修复。对象缺失/不可变漂移只跳过不打 failed——released→
 // failed 不在迁移白名单，且对象删除的正规路径是 purge。
 func (r *Reconciler) reconcileReleased(ctx context.Context, current Container) {
+	if _, _, err := r.creator.drainRunRelease(ctx, current); err != nil {
+		r.logger.Warn("released Worker drain pending", "container", current.ID, "err", err)
+		return
+	}
 	spec, err := r.creator.workerSpec(ctx, current)
 	if err != nil {
 		r.logger.Error("render worker spec from desired state failed", "container", current.ID, "err", err)

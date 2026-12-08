@@ -306,7 +306,7 @@ async function customAgentSmoke() {
   cli('plugin', 'disable', 'ap-omp', '--json');
   console.log('PASS same-volume identity, v1 history, degraded Skill, v2 isolation and runner/MCP cleanup');
 }
-try {
+async function exerciseNativePlugins() {
   const startupDeadline = performance.now() + 60_000;
   for (;;) {
     try {
@@ -321,8 +321,8 @@ try {
     }
   }
   await customAgentSmoke();
+  if (process.argv.includes('--activation-only')) return;
   if (!restoring) {
-    if (process.env.AP_SMOKE_READY) await writeFile(process.env.AP_SMOKE_READY, '');
     const rejected = await rpc('plugins/apply', { agent: 'omp', action: 'install', target: 'probe@omp353', confirmed: true });
     assert.equal(rejected.status, 'failed'); assert.equal(rejected.reason, 'invalid-native-plugin-selector');
     await write('/workspace/mcp.cjs', `const readline=require('node:readline'),fs=require('node:fs'),shared=process.argv[2]==='shared';readline.createInterface({input:process.stdin}).on('line',l=>{const m=JSON.parse(l);if(m.id===undefined)return;let result=m.method==='initialize'?{protocolVersion:'2024-11-05',capabilities:{tools:{}},serverInfo:{name:'plugin-probe',version:'1'}}:m.method==='tools/list'?{tools:[{name:shared?'shared_probe':'plugin_probe',description:'Read-only native fixture',inputSchema:{type:'object',properties:{}}}]}:m.method==='tools/call'?{content:[{type:'text',text:shared?'SHARED_MCP_CALLED':'PLUGIN_MCP_CALLED'}]}:{};if(m.method==='tools/call')fs.appendFileSync('/workspace/mcp-calls',m.params.name+'\\n');console.log(JSON.stringify({jsonrpc:'2.0',id:m.id,result}));});`);
@@ -576,6 +576,9 @@ export default api => {
     }
     console.log('PASS original role volumes restore accepted plugins without install/replay; uninstall removes new-session Hook/Skill/MCP adoption');
   }
+}
+try {
+  await exerciseNativePlugins();
 } finally {
   if (client) { for (const id of ids) await client.archiveAgent(id).catch(() => {}); await client.close(); }
   owner.kill('SIGTERM'); modelServer.close(); modelServer.closeAllConnections(); marketplaceServer?.close();

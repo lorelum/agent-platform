@@ -2,14 +2,17 @@
 
 The private resident Worker bridge HTTPS listener on TCP 4601 serves this protocol. TLS 1.3 authenticates CP with the `spiffe://agent-platform/worker-bridge/run-control-plane` URI, explicit `clientAuth`, and the Worker signing CA. CP verifies the Worker CA, the private Service DNS name, explicit `serverAuth`, the `…/worker/<podUid>` URI, and the exact leaf issued for that Pod. The established Central role has its own trust root and route set. Transport credentials are absent from request bodies.
 
-All operations use `/v1/agent-runs/{runId}` and require `X-AP-Pod-UID` to match the instance actually handling the request. Both IDs use lowercase UUID syntax. The Go wire types beside this document define JSON field names and limits.
+Operations use `/v1/agent-runs/{runId}` except for the Pod-scoped drain. Every request requires `X-AP-Pod-UID` to match the instance handling it. Run and conversation IDs use lowercase UUID syntax. The Go wire types beside this document define JSON field names and limits.
 
 | Method | Request | Success |
 | --- | --- | --- |
-| HEAD | Pod UID header | `204` when the OMP Run host is available. `X-AP-Agent-Conversations: 1` advertises interactive Run support. |
+| HEAD | Pod UID header | `204` when the OMP Run host is available. `X-AP-Agent-Conversations: 1` advertises interactive Run support. `X-AP-Save-Report: 1` additionally means the read-only OMP assets ship the `save_report/v1` runner. |
 | POST | Manifest plus Pod UID header | `202` after the Worker records the claim, or `200` with the previous observation for an identical manifest |
 | GET | Pod UID header, optional `after` Worker event cursor | `200` with the observation and an ordered, bounded event batch. `eventCursor` is the last returned sequence, and `moreEvents` signals a remaining batch. |
-| POST `/{runId}/control` relative to `/v1/agent-runs` | Pod UID header and scoped `Control` body | `204` once the runner accepts the operation and its receipt is saved. `409` if the target, payload, active queue or pending call cannot be proven. |
+| POST `/{runId}/control` | Pod UID header and scoped `Control` body | `204` once a control receipt or authoritative permission decision is persisted. `409` for a mismatched, expired, cancelled or unconfirmed operation. |
+| GET `/{runId}/artifacts` | Pod UID header and `conversationId`, `volumeUid` query parameters | `200` with verified metadata from the original volume. |
+| GET `/{runId}/artifacts/{artifactId}` | Same scope as the index | `200` original bytes. `410` for invalid scope or missing or damaged bytes. |
+| POST `/_drain` | Pod UID header | `204` after this Pod has fenced new starts and approvals and joined claimed active Runs. CP then reads each Run's existing observation pages. |
 
 An observation echoes Run ID, Pod UID, definition revision and content identity. `starting` means the Worker has reserved the Run ID. `running` means the runner opened its SDK session and reported ready. `succeeded` includes assistant text. `failed` records a definite failure and `unknown` records missing evidence of the outcome. `403` denotes the wrong authenticated role, `404` denotes no endpoint or observation, `409` denotes a different target or manifest, `422` denotes an invalid manifest, and `429` denotes capacity or shutdown before claim.
 For a start refused at capacity or shutdown, the Worker adds `X-AP-Run-Unclaimed: 1` to `429` after confirming that the requested Run has no claim directory. CP may exclude that failed attempt when selecting a history predecessor. Preserve its bound revision and receipt. Treat bare `429`, `422`, legacy failure records, and uncertain outcomes conservatively when selecting history.
@@ -19,3 +22,9 @@ CP persists the revision, content identity and target Pod before sending the onl
 The fixed Bun entry reads a bootstrap JSON line. Once it emits `ready`, runhost writes one JSON string with the prompt, followed by control objects as needed. The entry emits SDK item upserts, control acknowledgements and one terminal `succeeded`, `failed` or `cancelled` frame. Confirmed interrupted SDK turns are `cancelled`. Only bounded diagnostic codes cross the process or network boundary. Logs include Run ID, readiness and prompt count.
 
 The prompt is literal user text. References to files are not attachments and must not add file contents to model requests or SDK history.
+
+Tool manifests carry `toolPolicies`, `mode` (`interactive` or `unattended`) and the bound OMP PVC UID in `volumeUid`. Empty tool selections still use the legacy manifest. The runner requests a decision using only the display name, byte count, digest, stable artifact ID and call ID. The bridge persists the decision before allowing publication. Interactive `ask` uses `permission` events with `id=callId`, `status=pending`, `input={name,size,sha256,expiresAt}` and then `status=resolved`, `output={decision,reason}`. The deadline is 60 seconds. Unattended `ask` returns `unattended_approval_required` directly to the model.
+
+The runner publishes a temporary directory to `.ap-omp/result/<conversationId>/<runId>/<artifactId>` on the OMP PVC. It syncs the body and completion record before atomic rename and syncs the directory before notifying the bridge. The bridge matches the completion record to a persisted `allow` and verifies original bytes before indexing or returning them. The authenticated observation carries `artifacts[]` metadata. CP indexes each page transactionally with its cursor. Recovery uses the same PVC on the current authenticated Pod and may add to the index without changing the old Run's status.
+
+A Pod-scoped drain marker survives a bridge restart on the same volume. Once drain is acknowledged, an observation `404` on the fenced Pod proves an absent claim. An incomplete claim returns conflict instead. CP falls back to `unknown/release` for unresolved bound Runs only after confirming the Worker Pods have exited.

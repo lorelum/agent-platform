@@ -405,14 +405,14 @@ jobs:
 
       - name: Smoke resident delivery
         if: needs.verify.outputs.resident-smoke == 'true'
-        timeout-minutes: 15
+        timeout-minutes: 30
         env:
           BASE_IMAGE: ${{ steps.resident.outputs.base }}
           CODEX_IMAGE: ${{ steps.resident.outputs.codex }}
           OMP_IMAGE: ${{ steps.resident.outputs.omp }}
         run: |
           python3 workers/resident/test/release-proof-test.py
-          python3 workers/resident/test/image-smoke.py "$BASE_IMAGE" "$CODEX_IMAGE" "$OMP_IMAGE" --identity
+          python3 workers/resident/test/image-smoke.py "$BASE_IMAGE" "$CODEX_IMAGE" "$OMP_IMAGE" --pr-smoke
 
       - name: Build llm-gateway-v2 image
         if: needs.verify.outputs.llm-gateway-v2 == 'true'

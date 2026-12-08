@@ -19,7 +19,8 @@ COPY --from=bun /usr/local/bin/bun /opt/agent-assets/omp/bin/bun
 # Use the shipped Bun source entry so CLI and Paseo SDK share the literal adapter.
 RUN chmod +x /opt/agent-assets/omp/node_modules/@oh-my-pi/pi-coding-agent/src/cli.ts \
     && ln -s ../node_modules/@oh-my-pi/pi-coding-agent/src/cli.ts /opt/agent-assets/omp/bin/omp
-COPY --chmod=0444 agents/omp/resident/runner/run.ts /opt/agent-assets/omp/runner/run.ts
+COPY --chmod=0444 agents/omp/resident/runner/run.ts agents/omp/resident/runner/save-report-v1 /opt/agent-assets/omp/runner/
+COPY --chmod=0444 agents/omp/resident/runner/tools/save-report.ts /opt/agent-assets/omp/runner/tools/
 COPY --from=custom-agent /opt/agents/omp/custom-agent /opt/agent-assets/omp/custom-agent
 COPY --chmod=755 agents/omp/resident/export-agent-assets /usr/local/bin/export-agent-assets
 ENTRYPOINT ["/usr/local/bin/export-agent-assets"]

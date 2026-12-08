@@ -19,6 +19,8 @@ const savedSession = z.discriminatedUnion('version', [
   z.object({ version: z.literal(1), data: persistenceData }),
   z.object({ version: z.literal(2), data: persistenceData.extend({ assets: z.record(z.string(), z.string().length(64)) }) }),
 ]);
+// Catalog lookup cold-starts the Bun/OMP runtime, just like session open.
+const catalogTimeoutMs = 25_000;
 const openTimeoutMs = 25_000;
 // Paseo 0.17.4 waits two seconds for an interrupt acknowledgement.
 const interruptTimeoutMs = 1000;
@@ -289,11 +291,14 @@ export default function contribute(server: PluginServerContext) {
               const { definitions } = await listDefinitionsOnHost(root);
               const ids = [...new Set(definitions.map(definition => definition.model))];
               const models: ProviderModel[] = ids.length ? JSON.parse((await run(bun, [runtime.entry, '--catalog', ...ids], {
-                env: runnerEnv, windowsHide: true, timeout: 8000,
+                env: runnerEnv, windowsHide: true, timeout: catalogTimeoutMs,
               })).stdout) : [];
               emit({ type: 'catalog', requestId: input.requestId, catalog: { models, modes: [], defaultModel: models[0]?.id } });
-            } catch {
-              failed(input.requestId, 'Could not read the OMP model catalog');
+            } catch (error) {
+              const timedOut = error instanceof Error && 'killed' in error && error.killed === true;
+              failed(input.requestId, timedOut
+                ? 'OMP model catalog lookup timed out'
+                : 'Could not read the OMP model catalog');
             }
             return;
           }

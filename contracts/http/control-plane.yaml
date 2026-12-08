@@ -38,7 +38,7 @@ paths:
         content:
           application/json:
             schema: { $ref: '#/components/schemas/AgentRunDefinition' }
-            description: The request accepts only the three definition fields.
+            description: Register only save_report with an explicit allow, ask, or deny policy. Omit policies for tools [].
       responses:
         '201':
           description: Published revision.
@@ -55,6 +55,7 @@ paths:
         its own request-key space. The management Bearer uses the administrator's own resources.
         A replay with the same key, Worker, definition and input returns the original receipt.
         The latest published revision is bound when dispatch starts.
+        Public submissions always run unattended.
       requestBody:
         required: true
         content:
@@ -84,12 +85,16 @@ paths:
     get:
       tags: [agent-runs]
       operationId: getAgentRun
-      description: Return the account's current Run status, bound version, and terminal report or reason.
+      description: Return the account's Run status, bound revision, text, source, and registered reports.
       parameters:
         - in: path
           name: runId
           required: true
           schema: { type: string, format: uuid }
+        - in: query
+          name: refreshArtifacts
+          schema: { type: boolean }
+          description: Recover missing index entries from the same Worker's original PVC. Does not change the Run outcome.
       responses:
         '200':
           description: Current Run observation.
@@ -101,7 +106,203 @@ paths:
           content:
             application/json:
               schema: { $ref: '#/components/schemas/ErrorResponse' }
+        '410': { $ref: '#/components/responses/ReportUnavailable' }
+        '503': { $ref: '#/components/responses/ReportWorkerOffline' }
         default: { $ref: '#/components/responses/Internal' }
+  /v1/agent-runs/{runId}/artifacts/{artifactId}:
+    get:
+      tags: [agent-runs]
+      operationId: downloadAgentRunArtifact
+      parameters:
+        - { in: path, name: runId, required: true, schema: { type: string, format: uuid } }
+        - { in: path, name: artifactId, required: true, schema: { type: string } }
+      responses:
+        '200':
+          description: Original Markdown bytes from the bound Worker's retained volume.
+          headers:
+            Content-Disposition: { schema: { type: string }, description: attachment with encoded display filename }
+          content:
+            text/markdown:
+              schema: { type: string, format: binary }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '410': { $ref: '#/components/responses/ReportUnavailable' }
+        '503': { $ref: '#/components/responses/ReportWorkerOffline' }
+        default: { $ref: '#/components/responses/Internal' }
+  /v1/agent-event-rules:
+    get:
+      tags: [agent-runs]
+      operationId: listAgentEventRules
+      responses:
+        '200':
+          description: Owned rules.
+          content:
+            application/json:
+              schema: { type: array, items: { $ref: '#/components/schemas/AgentEventRule' } }
+    post:
+      tags: [agent-runs]
+      operationId: createAgentEventRule
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/AgentEventRuleInput' }
+      responses:
+        '201':
+          description: Rule and derived Secret reference. Set the key through cluster Secret operations.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/AgentEventRule' }
+        '404': { $ref: '#/components/responses/NotFound' }
+  /v1/agent-event-rules/{id}:
+    parameters:
+      - { in: path, name: id, required: true, schema: { type: string, format: uuid } }
+    get:
+      tags: [agent-runs]
+      operationId: getAgentEventRule
+      responses:
+        '200':
+          description: Owned rule.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/AgentEventRule' }
+        '404': { $ref: '#/components/responses/NotFound' }
+    put:
+      tags: [agent-runs]
+      operationId: updateAgentEventRule
+      description: >
+        Replace configuration, including enabled. The source is immutable.
+        Create a new rule for a different source. Existing delivery receipts are retained.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/AgentEventRuleInput' }
+      responses:
+        '200':
+          description: Saved rule.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/AgentEventRule' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409':
+          description: The request tries to change the rule's source.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorResponse' }
+  /v1/agent-webhooks/{id}:
+    post:
+      tags: [agent-runs]
+      operationId: deliverAgentWebhook
+      security: []
+      description: >
+        Authenticate with hexadecimal HMAC-SHA256 over UTF-8 v1, rule ID,
+        canonical Unix seconds, and event ID, each terminated by LF, followed
+        by the exact raw request bytes. A valid timestamp is within five minutes.
+        Retries retain event ID and exact body; a new signature may be used.
+      parameters:
+        - { in: path, name: id, required: true, schema: { type: string, format: uuid } }
+        - { in: header, name: X-AP-Timestamp, required: true, schema: { type: string } }
+        - { in: header, name: X-AP-Event-ID, required: true, schema: { type: string, maxLength: 128 } }
+        - { in: header, name: X-AP-Signature, required: true, schema: { type: string, pattern: '^[a-fA-F0-9]{64}$' } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [type]
+              properties:
+                type: { type: string }
+            description: Maximum 256 KiB. Other scalar fields can be selected by the rule template.
+      responses:
+        '202':
+          description: Durable original/new receipt, or a queryable reason why the delivery did not start a Run.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/AgentTrigger' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '409':
+          description: The event ID was already used with different bytes.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorResponse' }
+        '413': { description: Body exceeds 256 KiB. }
+        '503': { description: The webhook Secret service is temporarily unavailable. }
+  /v1/agent-schedules:
+    get:
+      tags: [agent-runs]
+      operationId: listAgentSchedules
+      responses:
+        '200':
+          description: Owned plans.
+          content:
+            application/json:
+              schema: { type: array, items: { $ref: '#/components/schemas/AgentSchedule' } }
+    post:
+      tags: [agent-runs]
+      operationId: createAgentSchedule
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/AgentScheduleInput' }
+      responses:
+        '201':
+          description: Saved schedule.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/AgentSchedule' }
+        '404': { $ref: '#/components/responses/NotFound' }
+  /v1/agent-schedules/{id}:
+    parameters:
+      - { in: path, name: id, required: true, schema: { type: string, format: uuid } }
+    get:
+      tags: [agent-runs]
+      operationId: getAgentSchedule
+      responses:
+        '200':
+          description: Owned schedule.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/AgentSchedule' }
+        '404': { $ref: '#/components/responses/NotFound' }
+    put:
+      tags: [agent-runs]
+      operationId: updateAgentSchedule
+      description: Replace configuration. Disabling stops new intake, without cancelling accepted Runs.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/AgentScheduleInput' }
+      responses:
+        '200':
+          description: Saved schedule.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/AgentSchedule' }
+        '404': { $ref: '#/components/responses/NotFound' }
+  /v1/agent-triggers:
+    get:
+      tags: [agent-runs]
+      operationId: listAgentTriggers
+      description: Newest first. Supply exactly one of ruleId and scheduleId.
+      parameters:
+        - { in: query, name: ruleId, schema: { type: string, format: uuid } }
+        - { in: query, name: scheduleId, schema: { type: string, format: uuid } }
+        - { in: query, name: cursor, schema: { type: integer, format: int64, minimum: 1 } }
+      responses:
+        '200':
+          description: An owner's page of receipts or reasons why intake did not start a Run.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [triggers]
+                properties:
+                  triggers: { type: array, maxItems: 32, items: { $ref: '#/components/schemas/AgentTrigger' } }
+                  nextCursor: { type: integer, format: int64 }
+        '404': { $ref: '#/components/responses/NotFound' }
   /v1/public-resources:
     get:
       operationId: listPublicResources
@@ -3320,6 +3521,16 @@ components:
         type: string
         enum: [responses, chat, messages]
   responses:
+    ReportUnavailable:
+      description: The original Worker was deleted, the bound volume was replaced, or the file is missing or damaged.
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/ErrorResponse' }
+    ReportWorkerOffline:
+      description: The Worker is temporarily unavailable. Retry after it becomes available.
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/ErrorResponse' }
     GatewayConfigWriteRejected:
       description: 明确拒绝或已持久化但无法安全发布；错误码为 GATEWAY_CONFIG_WRITE_REJECTED 或 GATEWAY_CONFIG_PUBLISH_FAILED。
       content:
@@ -3419,8 +3630,15 @@ components:
         systemInstructions: { type: string, minLength: 1, description: At most 32768 UTF-8 bytes. }
         tools:
           type: array
-          maxItems: 0
-          items: { type: string }
+          maxItems: 1
+          uniqueItems: true
+          items: { type: string, enum: [save_report] }
+        toolPolicies:
+          description: Required for each selected tool. Entries for unselected tools are invalid.
+          type: object
+          additionalProperties: false
+          properties:
+            save_report: { type: string, enum: [allow, ask, deny] }
     AgentRunDefinitionVersion:
       allOf:
         - $ref: '#/components/schemas/AgentRunDefinition'
@@ -3449,7 +3667,7 @@ components:
       allOf:
         - $ref: '#/components/schemas/AgentRunReceipt'
         - type: object
-          required: [definitionId, workerId, status]
+          required: [definitionId, workerId, status, source, mode, artifacts]
           properties:
             definitionId: { type: string }
             workerId: { type: string }
@@ -3458,6 +3676,84 @@ components:
             contentId: { type: string }
             report: { type: string, description: Final assistant text on success. }
             failure: { type: string, description: Diagnostic code for failed or unknown runs. }
+            source: { type: string, enum: [api, manual, continuation, trigger] }
+            mode: { type: string, enum: [interactive, unattended] }
+            artifacts:
+              type: array
+              maxItems: 8
+              items: { $ref: '#/components/schemas/AgentRunArtifact' }
+            trigger: { $ref: '#/components/schemas/AgentTrigger' }
+    AgentRunArtifact:
+      type: object
+      required: [artifactId, name, size, sha256]
+      properties:
+        artifactId: { type: string, pattern: '^[a-f0-9]{64}$' }
+        name: { type: string, description: Display filename only. Not a filesystem path. }
+        size: { type: integer, minimum: 0, maximum: 1048576 }
+        sha256: { type: string, pattern: '^[a-f0-9]{64}$' }
+    AgentTriggerTarget:
+      type: object
+      required: [workerId, definitionId, enabled, requiresReport]
+      properties:
+        workerId: { type: string, pattern: '^ctr-[a-f0-9]{12}$' }
+        definitionId: { type: string, pattern: '^[a-z][a-z0-9-]{0,62}$' }
+        enabled: { type: boolean }
+        requiresReport: { type: boolean, description: Expect a downloadable original on each accepted Run. }
+    AgentEventRuleInput:
+      allOf:
+        - $ref: '#/components/schemas/AgentTriggerTarget'
+        - type: object
+          required: [source, eventType, inputTemplate]
+          properties:
+            source: { type: string, maxLength: 128 }
+            eventType: { type: string, maxLength: 128 }
+            inputTemplate: { type: string, description: "Literal text and scalar JSON field lookups such as {{payload.summary}}." }
+    AgentEventRule:
+      allOf:
+        - $ref: '#/components/schemas/AgentEventRuleInput'
+        - type: object
+          required: [id, secretRef]
+          properties:
+            id: { type: string, format: uuid }
+            secretRef: { type: string, description: Name of the separately managed Kubernetes Secret. }
+    AgentScheduleInput:
+      allOf:
+        - $ref: '#/components/schemas/AgentTriggerTarget'
+        - type: object
+          required: [input, cron, timezone]
+          properties:
+            input: { type: string, description: At most 65536 UTF-8 bytes. }
+            cron: { type: string, description: Five fields interpreted in timezone. }
+            timezone: { type: string, description: IANA time zone. }
+    AgentSchedule:
+      allOf:
+        - $ref: '#/components/schemas/AgentScheduleInput'
+        - type: object
+          required: [id]
+          properties:
+            id: { type: string, format: uuid }
+            nextDue: { type: string, format: date-time, description: Next UTC instant while enabled. }
+    AgentTrigger:
+      type: object
+      required: [id, source, workerId, definitionId, recordedAt, requiresReport, status]
+      properties:
+        id: { type: string, format: uuid }
+        ruleId: { type: string, format: uuid }
+        scheduleId: { type: string, format: uuid }
+        source: { type: string }
+        eventId: { type: string }
+        workerId: { type: string }
+        definitionId: { type: string }
+        requiresReport: { type: boolean }
+        recordedAt: { type: string, format: date-time }
+        scheduledAt: { type: string, format: date-time }
+        missedUntil: { type: string, format: date-time, description: Exclusive end of the offline interval. }
+        timezone: { type: string }
+        inputSha256: { type: string }
+        status: { type: string, enum: [accepted, not_dispatched] }
+        reason: { type: string }
+        conversationId: { type: string, format: uuid }
+        runId: { type: string, format: uuid }
     ProvidedBindings:
       type: object
       required: [groups, activeAlias]

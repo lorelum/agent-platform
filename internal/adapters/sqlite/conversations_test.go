@@ -174,6 +174,38 @@ func TestAgentConversationPlacementReplayAndFixedSnapshot(t *testing.T) {
 	if replay, err := svc.StartConversation(ctx, a, first.ConversationID, capacityInput); err != nil || replay != capacityAttempt {
 		t.Fatalf("capacity attempt replay = %+v, %v", replay, err)
 	}
+	for _, scenario := range []struct {
+		name, status, failure string
+		bind                  bool
+	}{
+		{"release-before-binding", agentrun.Cancelled, "release", false},
+		{"drain-before-claim", agentrun.Cancelled, "release_before_claim", true},
+		{"report-capability-missing", agentrun.Failed, "worker_save_report_unavailable", true},
+	} {
+		msg := agentrun.ConversationInput{MessageID: scenario.name, Input: "try with original history"}
+		receipt, err := svc.StartConversation(ctx, a, first.ConversationID, msg)
+		if err != nil || receipt.ConversationID != first.ConversationID {
+			t.Fatalf("%s continuation: %+v %v", scenario.name, receipt, err)
+		}
+		jobs, err = store.PendingAgentRuns(ctx)
+		if err != nil || len(jobs) != 1 || jobs[0].RunID != receipt.RunID || jobs[0].PreviousRunID != first.RunID {
+			t.Fatalf("%s predecessor: %+v %v", scenario.name, jobs, err)
+		}
+		job := jobs[0]
+		if scenario.bind {
+			v, bound, err := store.BindAgentRun(ctx, job, a.PodUID)
+			if err != nil || !bound {
+				t.Fatalf("%s binding: %t %v", scenario.name, bound, err)
+			}
+			job.Status, job.Revision = agentrun.Dispatching, v.Revision
+		}
+		if err := store.RecordAgentRun(ctx, job, scenario.status, "", scenario.failure); err != nil {
+			t.Fatal(err)
+		}
+		if replay, err := svc.StartConversation(ctx, a, first.ConversationID, msg); err != nil || replay != receipt {
+			t.Fatalf("%s replay: %+v %v", scenario.name, replay, err)
+		}
+	}
 	dispatch := &lostRunStart{started: make(chan wire.Manifest, 1), mayComplete: make(chan struct{})}
 	svc = agentrun.New(store, dispatch, slog.New(slog.DiscardHandler))
 	third, err := svc.StartConversation(ctx, a, first.ConversationID, agentrun.ConversationInput{MessageID: "third", Input: "resume the original history"})

@@ -17,6 +17,7 @@ import (
 
 	wire "github.com/lorelum/agent-platform/contracts/agent-run/v1"
 	"github.com/lorelum/agent-platform/internal/environment"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
 
 // AgentRunEndpoint uses the resident's private Service and certifies the exact
@@ -56,6 +57,32 @@ func (c *Client) AgentRunEndpoint(ctx context.Context, id string, stored environ
 		return "", "", nil, err
 	}
 	return pod.UID, "https://" + net.JoinHostPort(dns, strconv.Itoa(bridgePort)), c.runTransport(pod.UID, dns, leaf), nil
+}
+
+func (c *Client) AgentRunPods(ctx context.Context, id string, stored environment.K8sRefs) (environment.ResidentObservation, error) {
+	if !stored.Complete || stored.Combination == nil || stored.Deployment == "" {
+		return environment.ResidentObservation{}, environment.ErrInvalidSpec
+	}
+	refs := environment.ObjectRefs{Namespace: c.namespace, ContainerID: id, Deployment: stored.Deployment, Service: stored.Service}
+	return c.observeResident(ctx, id, refs, stored.Combination, nil)
+}
+
+// AgentRunVolumeUID distinguishes retained state from a PVC recreated under the same name.
+func (c *Client) AgentRunVolumeUID(ctx context.Context, id string, refs environment.K8sRefs) (string, error) {
+	name := refs.VolumeClaims["omp-state"]
+	if name == "" {
+		return "", environment.ErrInvalidSpec
+	}
+	pvc, err := c.clientset.CoreV1().PersistentVolumeClaims(c.namespace).Get(ctx, name, metav1.GetOptions{})
+	if err != nil {
+		return "", fmt.Errorf("get Agent Run state PVC: %w", err)
+	}
+	if err := verifyOwnership("pvc", name, pvc.Labels, map[string]string{
+		LabelManagedBy: ManagedByValue, LabelContainerID: id, LabelWorker: refs.Deployment,
+	}); err != nil {
+		return "", err
+	}
+	return string(pvc.UID), nil
 }
 
 func (c *Client) runTransport(uid, dns string, leaf *x509.Certificate) *http.Transport {

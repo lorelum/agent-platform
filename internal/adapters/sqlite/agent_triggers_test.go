@@ -1,0 +1,191 @@
+package sqlite
+
+import (
+	"context"
+	"log/slog"
+	"path/filepath"
+	"testing"
+	"time"
+
+	"github.com/lorelum/agent-platform/internal/agentrun"
+)
+
+func TestAgentScheduleTransactionsFencePauseAndRecordReleasedTarget(t *testing.T) {
+	store := openTestStore(t)
+	ctx := t.Context()
+	const owner = "report-owner"
+	const worker = "ctr-000000000010"
+	if _, err := store.db.ExecContext(ctx, `INSERT INTO accounts(id,username,password_hash,admin,enabled,credential_revision) VALUES (?,?,'',0,1,1)`, owner, owner); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.db.ExecContext(ctx, `INSERT INTO containers(id,name,framework,status,owner_user_id) VALUES (?,'scheduler','omp','running',?)`, worker, owner); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.PublishRunDefinition(ctx, owner, "daily", agentrun.Definition{Model: "offline/demo", SystemInstructions: "Summarize", Tools: []string{}}); err != nil {
+		t.Fatal(err)
+	}
+	firstFold := time.Date(2026, 11, 1, 5, 30, 0, 0, time.UTC)
+	secondFold := firstFold.Add(time.Hour)
+	afterFold := secondFold.Add(24 * time.Hour)
+	cfg := agentrun.Schedule{TriggerTarget: agentrun.TriggerTarget{WorkerID: worker, DefinitionID: "daily", Enabled: true, RequiresReport: true},
+		Input: "daily work", Cron: "30 1 * * *", Timezone: "America/New_York", NextDue: &firstFold}
+	plan, err := store.SaveSchedule(ctx, owner, "", cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	apply := func(row agentrun.Schedule, due, next time.Time, changed bool) {
+		t.Helper()
+		received, err := store.AcceptSchedule(ctx, row, due, nil, next)
+		if err != nil || received != changed {
+			t.Fatalf("scan %s: accepted=%v error=%v", due, received, err)
+		}
+	}
+	apply(plan, firstFold, secondFold, true)
+	apply(plan, firstFold, secondFold, false)
+	apply(plan, secondFold, afterFold, true)
+	p, err := store.Triggers(ctx, owner, "", plan.ID, 0)
+	if err != nil || len(p.Triggers) != 2 || p.Triggers[0].RunID == p.Triggers[1].RunID || p.Triggers[0].ConversationID == p.Triggers[1].ConversationID ||
+		!p.Triggers[0].ScheduledAt.Equal(secondFold) || !p.Triggers[1].ScheduledAt.Equal(firstFold) {
+		t.Fatalf("DST overlap receipts: %+v %v", p, err)
+	}
+	cfg.Enabled, cfg.NextDue = false, nil
+	if _, err := store.SaveSchedule(ctx, owner, plan.ID, cfg); err != nil {
+		t.Fatal(err)
+	}
+	apply(plan, afterFold, afterFold.Add(time.Hour), false)
+	cfg.Enabled, cfg.NextDue = true, &afterFold
+	resumed, err := store.SaveSchedule(ctx, owner, plan.ID, cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if released, err := store.ConditionalRelease(ctx, worker); err != nil || !released {
+		t.Fatalf("release: %t %v", released, err)
+	}
+	apply(resumed, afterFold, afterFold.Add(24*time.Hour), false)
+	p, err = store.Triggers(ctx, owner, "", plan.ID, 0)
+	if err != nil || len(p.Triggers) != 3 || p.Triggers[0].Reason != "worker_released" || p.Triggers[0].RunID != "" {
+		t.Fatalf("released Worker receipt: %+v %v", p, err)
+	}
+	for _, tgr := range p.Triggers[1:] {
+		r, err := store.GetAgentRun(ctx, owner, tgr.RunID)
+		if err != nil || r.Status != agentrun.Cancelled || r.Failure != "release" || r.Revision != 0 {
+			t.Fatalf("unbound released Run: %+v %v", r, err)
+		}
+	}
+}
+
+func TestAgentRunReleaseIntentSurvivesControlPlaneRestart(t *testing.T) {
+	ctx := t.Context()
+	path := filepath.Join(t.TempDir(), "release.db")
+	store := openTestStoreAt(t, path)
+	const owner, worker, originalPod = "report-owner", "ctr-000000000011", "original-pod"
+	if _, err := store.db.ExecContext(ctx, `INSERT INTO accounts(id,username,password_hash,admin,enabled,credential_revision) VALUES (?,?,'',0,1,1)`, owner, owner); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.db.ExecContext(ctx, `INSERT INTO containers(id,name,framework,status,owner_user_id) VALUES (?,'release','omp','running',?)`, worker, owner); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.PublishRunDefinition(ctx, owner, "daily", agentrun.Definition{Model: "offline/demo", SystemInstructions: "Summarize", Tools: []string{}}); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := store.AcceptAgentRun(ctx, owner, agentrun.Submission{DefinitionID: "daily", WorkerID: worker, Input: "daily", RequestKey: "original"}); err != nil {
+		t.Fatal(err)
+	}
+	jobs, err := store.PendingAgentRuns(ctx)
+	if err != nil || len(jobs) != 1 {
+		t.Fatalf("pending accepted Run: %+v %v", jobs, err)
+	}
+	job := jobs[0]
+	v, bound, err := store.BindAgentRun(ctx, job, originalPod)
+	if err != nil || !bound {
+		t.Fatalf("bind before release: %t %v", bound, err)
+	}
+	job.Status, job.Revision, job.PodUID = agentrun.Dispatching, v.Revision, originalPod
+	if released, err := store.ConditionalDisableRelease(ctx, worker, originalPod); err != nil || !released {
+		t.Fatalf("accept release: %t %v", released, err)
+	}
+	if err := store.Close(); err != nil {
+		t.Fatal(err)
+	}
+	restarted, err := Open(ctx, path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer restarted.Close()
+	if pod, found, err := restarted.RunRelease(ctx, worker); err != nil || !found || pod != originalPod {
+		t.Fatalf("persisted drain: pod=%q found=%t error=%v", pod, found, err)
+	}
+	if woke, err := restarted.ConditionalWake(ctx, worker); err != nil || woke {
+		t.Fatalf("wake before drain: %t %v", woke, err)
+	}
+	if err := restarted.RecordAgentRun(ctx, job, agentrun.Failed, "", "late_start_response"); err != nil {
+		t.Fatal(err)
+	}
+	if r, err := restarted.GetAgentRun(ctx, owner, job.RunID); err != nil || r.Status != agentrun.Dispatching {
+		t.Fatalf("late dispatch owned the release transition: %+v %v", r, err)
+	}
+	draining, err := restarted.DrainingRuns(ctx, worker)
+	if err != nil || len(draining) != 1 || draining[0].RunID != job.RunID {
+		t.Fatalf("resumed drain jobs: %+v %v", draining, err)
+	}
+	if err := restarted.RecordAgentRun(ctx, draining[0], agentrun.Cancelled, "", "release"); err != nil {
+		t.Fatal(err)
+	}
+	if r, err := restarted.GetAgentRun(ctx, owner, job.RunID); err != nil || r.Status != agentrun.Cancelled || r.Failure != "release" {
+		t.Fatalf("drain observation not applied: %+v %v", r, err)
+	}
+}
+
+func TestAgentScheduleStartupCoalescesMissedMinutesAndRunsTheCurrentMinute(t *testing.T) {
+	store := openTestStore(t)
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	const owner, worker = "schedule-owner", "ctr-000000000012"
+	if _, err := store.db.ExecContext(ctx, `INSERT INTO accounts(id,username,password_hash,admin,enabled,credential_revision) VALUES (?,?,'',0,1,1)`, owner, owner); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.db.ExecContext(ctx, `INSERT INTO containers(id,name,framework,status,owner_user_id) VALUES (?,'scheduler','omp','running',?)`, worker, owner); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.PublishRunDefinition(ctx, owner, "daily", agentrun.Definition{Model: "offline/demo", SystemInstructions: "Summarize", Tools: []string{}}); err != nil {
+		t.Fatal(err)
+	}
+	started := time.Now().UTC().Truncate(time.Minute)
+	due := started.Add(-4 * time.Minute)
+	cfg := agentrun.Schedule{TriggerTarget: agentrun.TriggerTarget{WorkerID: worker, DefinitionID: "daily", Enabled: true, RequiresReport: true},
+		Input: "nightly work", Cron: "* * * * *", Timezone: "Asia/Shanghai", NextDue: &due}
+	plan, err := store.SaveSchedule(ctx, owner, "", cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Run the production scheduler loop against SQLite. Leave dispatch stopped
+	// so the assertion only concerns durable trigger intake.
+	service := agentrun.New(store, &lostRunStart{}, slog.New(slog.DiscardHandler))
+	done := make(chan struct{})
+	go func() { defer close(done); service.ServeSchedules(ctx) }()
+	defer func() { cancel(); <-done }()
+	tick := time.NewTicker(10 * time.Millisecond)
+	defer tick.Stop()
+	for {
+		history, err := store.Triggers(ctx, owner, "", plan.ID, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(history.Triggers) >= 2 {
+			// Another due minute can legitimately arrive while the test runs.
+			offline := history.Triggers[len(history.Triggers)-1]
+			current := history.Triggers[len(history.Triggers)-2]
+			if offline.Reason != "missed_while_offline" || offline.RunID != "" || !offline.ScheduledAt.Equal(due) ||
+				offline.MissedUntil == nil || offline.MissedUntil.Before(started) ||
+				current.RunID == "" || !current.ScheduledAt.Equal(*offline.MissedUntil) {
+				t.Fatalf("startup receipts: %+v", history.Triggers)
+			}
+			return
+		}
+		select {
+		case <-ctx.Done():
+			t.Fatalf("no current-minute Run: %+v", history.Triggers)
+		case <-tick.C:
+		}
+	}
+}

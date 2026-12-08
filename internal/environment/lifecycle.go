@@ -75,6 +75,7 @@ type Service struct {
 	bridgeResolver   BridgeResolver
 	bridge           workerBridgeOperator
 	postReady        func(context.Context, string)
+	runRelease       RunReleaseCoordinator
 	failureMu        sync.Mutex
 	failureAuditSeen map[string]string
 	paseoStateMu     sync.Mutex
@@ -404,6 +405,9 @@ func (c *Service) Release(ctx context.Context, id string) error {
 		return err
 	}
 	if container.Status == "released" {
+		if _, _, err := c.drainRunRelease(context.WithoutCancel(ctx), container); err != nil {
+			c.logger.Warn("continue Worker drain", "container", id, "err", err)
+		}
 		return c.store.SetContainerStatus(ctx, id, "released")
 	}
 	if c.operator == nil {
@@ -415,9 +419,10 @@ func (c *Service) Release(ctx context.Context, id string) error {
 	if err != nil {
 		return err
 	}
+	originalPod := c.releasePod(context.WithoutCancel(ctx), container)
 	// CAS（先）：creating 等不可释状态在此被拒，DB 期望态先切换
 	releaseCtx, releaseCancel := context.WithTimeout(context.Background(), writeTimeout)
-	ok, err := c.store.ConditionalRelease(releaseCtx, id)
+	ok, err := c.store.ConditionalRelease(releaseCtx, id, originalPod)
 	releaseCancel()
 	if err != nil {
 		return err
@@ -427,10 +432,7 @@ func (c *Service) Release(ctx context.Context, id string) error {
 	}
 	c.notifyPaseoStateChange()
 	c.AuditFor(ctx, "container.transition", "container:"+id, map[string]any{"from": container.Status, "to": "released"})
-	refs := refsFromStoredOrID(container, c.namespace())
-	scaleCtx, scaleCancel := context.WithTimeout(context.Background(), activateOpTimeout)
-	err = c.operator.Scale(scaleCtx, refs, 0)
-	scaleCancel()
+	_, err = c.stopReleased(context.WithoutCancel(ctx), container)
 	if err != nil {
 		// 期望态已 released，失败不回滚——reconcile 下一轮按 released⇒0 收敛
 		c.logger.Error("release scale 0 失败（reconcile 将收敛）", "container", id, "err", err)
@@ -493,6 +495,11 @@ func (c *Service) Purge(ctx context.Context, id string) error {
 		// 幂等重入（ADR 0013）：deleting 仅在 DeleteWithPVCs 成功后写入，
 		// 对象已删净，补完 DB 收尾即完成
 		return c.finishPurge(ctx, id)
+	}
+	if container.Status == StatusReleased {
+		if _, _, err := c.drainRunRelease(ctx, container); err != nil {
+			return fmt.Errorf("Worker release has not settled: %w", err)
+		}
 	}
 	if container.Status != "released" {
 		return fmt.Errorf("%w: %w: 容器状态 %q，需先 release（真删除仅接受 released）", apperr.ErrConflict, ErrInvalidState, container.Status)

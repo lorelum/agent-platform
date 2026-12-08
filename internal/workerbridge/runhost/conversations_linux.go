@@ -3,6 +3,7 @@
 package runhost
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -27,6 +28,13 @@ type activeRun struct {
 	record
 	commands chan wire.Control
 	pending  *pendingControl
+	cancel    context.CancelFunc
+	done      chan struct{}
+	policy, mode string
+	calls     map[string]*toolCall
+	decisions chan wire.Control
+	reserved  int
+	stopping, releasing bool
 }
 
 func (r *activeRun) finishControl(status int) {
@@ -114,6 +122,10 @@ func (h *Host) appendEvent(dir string, run *activeRun, event wire.Event) error {
 	}
 	h.mu.Lock()
 	defer h.mu.Unlock()
+	return h.appendEventLocked(dir, run, event)
+}
+
+func (h *Host) appendEventLocked(dir string, run *activeRun, event wire.Event) error {
 	event.RunID = run.RunID
 	event.Seq = run.EventCursor + 1
 	data, err := json.Marshal(event)
@@ -188,6 +200,9 @@ func (h *Host) control(id string, req wire.Control) (*pendingControl, int) {
 	if err != nil || rec.ConversationID != req.ConversationID {
 		return nil, http.StatusConflict
 	}
+	if req.Action == "permission" {
+		return nil, h.reportPermission(rec, req)
+	}
 	body, _ := json.Marshal(req)
 	hash := sha256.Sum256(body)
 	fingerprint := hex.EncodeToString(hash[:])
@@ -202,7 +217,7 @@ func (h *Host) control(id string, req wire.Control) (*pendingControl, int) {
 		return nil, http.StatusConflict
 	}
 	run := h.active[id]
-	if run == nil || run.commands == nil {
+	if run == nil || run.commands == nil || run.stopping || h.draining {
 		return nil, http.StatusConflict
 	}
 	if p := run.pending; p != nil {
@@ -210,6 +225,13 @@ func (h *Host) control(id string, req wire.Control) (*pendingControl, int) {
 			return p, 0
 		}
 		return nil, http.StatusConflict
+	}
+	if req.Action == "cancel" && run.policy != "" {
+		run.stopping = true
+		if err := h.revokeReports(run, "cancelled"); err != nil {
+			run.cancel()
+			return nil, http.StatusConflict
+		}
 	}
 	p := &pendingControl{request: req, fingerprint: fingerprint, done: make(chan struct{})}
 	run.pending = p

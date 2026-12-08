@@ -520,40 +520,21 @@ func (s *Store) ConditionalRecover(ctx context.Context, id string) (bool, error)
 // ——必须先于 Scale 0 执行（顺序硬约束）：CAS 前的 60s reconcile 窗口会按
 // 旧状态的 replicas 期望（1）把 0 副本修回。影响行数 0 = 状态已变（creating
 // 不可释 / 已 released），由调用方决定幂等或冲突。
-func (s *Store) ConditionalDisableRelease(ctx context.Context, id string) (bool, error) {
-	result, err := s.db.ExecContext(ctx, `UPDATE containers SET disabled_release=CASE WHEN status='running' THEN 1 ELSE disabled_release END,status='released',failure_reason=NULL,updated_at=datetime('now') WHERE id=? AND status IN ('running','failed')`, id)
-	if err != nil {
-		return false, fmt.Errorf("accept disabled release: %w", err)
-	}
-	n, err := result.RowsAffected()
-	if err != nil {
-		return false, fmt.Errorf("disable release affected rows: %w", err)
-	}
-	return n == 1, nil
+func (s *Store) ConditionalDisableRelease(ctx context.Context, id string, podUID ...string) (bool, error) {
+	return s.releaseWorker(ctx, id, true, podUID)
 }
 
-func (s *Store) ConditionalRelease(ctx context.Context, id string) (bool, error) {
-	res, err := s.db.ExecContext(ctx, `UPDATE containers
-        SET status = '`+environment.StatusReleased+`', disabled_release=0, failure_reason = NULL, updated_at = datetime('now')
-        WHERE id = ? AND status IN ('`+environment.StatusRunning+`', '`+environment.StatusFailed+`')`,
-		id)
-	if err != nil {
-		return false, fmt.Errorf("conditional release: %w", err)
-	}
-	n, err := res.RowsAffected()
-	if err != nil {
-		return false, fmt.Errorf("conditional release rows affected: %w", err)
-	}
-	return n == 1, nil
+func (s *Store) ConditionalRelease(ctx context.Context, id string, podUID ...string) (bool, error) {
+	return s.releaseWorker(ctx, id, false, podUID)
 }
-
 // ConditionalWake 唤醒条件迁移（#117）：仅 released → creating。CAS 语义——
 // 先于 Scale 1（同 ConditionalRelease 的 drift 防序，方向相反）。影响行数 0 =
 // 状态已变（并发唤醒/已 running/被 deleting），调用方按冲突处理。
 func (s *Store) ConditionalWake(ctx context.Context, id string) (bool, error) {
 	res, err := s.db.ExecContext(ctx, `UPDATE containers
         SET status = '`+environment.StatusCreating+`', failure_reason = NULL, updated_at = datetime('now')
-        WHERE id = ? AND status = '`+environment.StatusReleased+`'`,
+        WHERE id = ? AND status = '`+environment.StatusReleased+`'
+        AND NOT EXISTS(SELECT 1 FROM agent_run_releases WHERE worker_id=containers.id)`,
 		id)
 	if err != nil {
 		return false, fmt.Errorf("conditional wake: %w", err)

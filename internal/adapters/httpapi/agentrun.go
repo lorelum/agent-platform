@@ -2,6 +2,7 @@ package httpapi
 
 import (
 	"errors"
+	"mime"
 	"net/http"
 
 	"github.com/lorelum/agent-platform/internal/agentrun"
@@ -13,6 +14,8 @@ func (s *Server) agentRunRoutes() {
 	s.mux.Handle("/v1/agent-definitions/{definitionId}/versions", s.requireUser(methodHandler(http.MethodPost, s.publishAgentDefinition)))
 	s.mux.Handle("/v1/agent-runs", s.requireUser(methodHandler(http.MethodPost, s.submitAgentRun)))
 	s.mux.Handle("/v1/agent-runs/{runId}", s.requireUser(methodHandler(http.MethodGet, s.getAgentRun)))
+	s.mux.Handle("/v1/agent-runs/{runId}/artifacts/{artifactId}", s.requireUser(methodHandler(http.MethodGet, s.downloadAgentArtifact)))
+	s.agentTriggerRoutes()
 }
 
 func (s *Server) publishAgentDefinition(w http.ResponseWriter, r *http.Request) {
@@ -50,10 +53,38 @@ func (s *Server) submitAgentRun(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) getAgentRun(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
-	run, err := s.agentRuns.Get(r.Context(), currentAccount(r).ID, r.PathValue("runId"))
+	read := s.agentRuns.Get
+	if r.URL.Query().Get("refreshArtifacts") == "true" {
+		read = s.agentRuns.RefreshArtifacts
+	}
+	run, err := read(r.Context(), currentAccount(r).ID, r.PathValue("runId"))
 	if err != nil {
-		writeMappedAPIError(w, err)
+		writeAgentArtifactError(w, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, run)
+}
+
+func (s *Server) downloadAgentArtifact(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
+	a, contents, err := s.agentRuns.DownloadArtifact(r.Context(), currentAccount(r).ID, r.PathValue("runId"), r.PathValue("artifactId"))
+	if err != nil {
+		writeAgentArtifactError(w, err)
+		return
+	}
+	w.Header().Set("Content-Disposition", mime.FormatMediaType("attachment", map[string]string{"filename": a.Name}))
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	w.Header().Set("Content-Type", "text/markdown; charset=utf-8")
+	_, _ = w.Write(contents)
+}
+
+func writeAgentArtifactError(w http.ResponseWriter, err error) {
+	switch {
+	case errors.Is(err, agentrun.ErrUnavailable):
+		writeAPIError(w, http.StatusServiceUnavailable, "WORKER_UNAVAILABLE", "report Worker is temporarily unavailable")
+	case errors.Is(err, agentrun.ErrArtifactUnavailable):
+		writeAPIError(w, http.StatusGone, "ARTIFACT_UNAVAILABLE", err.Error())
+	default:
+		writeMappedAPIError(w, err)
+	}
 }

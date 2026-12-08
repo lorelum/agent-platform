@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"strconv"
 
 	wire "github.com/lorelum/agent-platform/contracts/agent-run/v1"
@@ -23,6 +24,8 @@ type workerStore interface {
 
 type workerCluster interface {
 	AgentRunEndpoint(context.Context, string, environment.K8sRefs, string) (string, string, http.RoundTripper, error)
+	AgentRunVolumeUID(context.Context, string, environment.K8sRefs) (string, error)
+	AgentRunPods(context.Context, string, environment.K8sRefs) (environment.ResidentObservation, error)
 }
 
 type Workers struct {
@@ -59,8 +62,13 @@ func (w *Workers) Target(ctx context.Context, job agentrun.Job) (agentrun.Target
 func (w *Workers) target(ctx context.Context, job agentrun.Job) (*target, error) {
 	worker, err := w.store.GetContainer(ctx, job.WorkerID)
 	if err != nil {
-		if job.PodUID != "" && errors.Is(err, apperr.ErrNotFound) {
-			return nil, agentrun.ErrPodReplaced
+		if errors.Is(err, apperr.ErrNotFound) {
+			if job.PodUID != "" {
+				return nil, agentrun.ErrPodReplaced
+			}
+			if job.VolumeUID != "" {
+				return nil, fmt.Errorf("original Worker was deleted: %w", agentrun.ErrArtifactUnavailable)
+			}
 		}
 		return nil, err
 	}
@@ -82,10 +90,21 @@ func (w *Workers) target(ctx context.Context, job agentrun.Job) (*target, error)
 		return nil, err
 	}
 	t := &target{uid: uid, url: url + wire.Path, conn: conn}
-	if job.PodUID == "" {
-		// Check the authenticated Run route before CP binds a revision and dispatches.
-		if _, err := t.request(ctx, http.MethodHead, job.RunID, nil); err != nil {
+	if job.Status == agentrun.Accepted || (job.PodUID == "" && job.VolumeUID != "") {
+		// Probe the actual combined bridge and OMP asset, not the configured tag.
+		resp, err := t.exchange(ctx, http.MethodHead, job.RunID, nil)
+		if err != nil {
 			return nil, err
+		}
+		resp.Body.Close()
+		if resp.StatusCode != http.StatusNoContent {
+			return nil, agentrun.ErrUnavailable
+		}
+		if resp.Header.Get(wire.ReportCapability) == "1" {
+			t.volumeUID, err = w.cluster.AgentRunVolumeUID(ctx, worker.ID, refs)
+			if err != nil {
+				return nil, err
+			}
 		}
 	}
 	return t, nil
@@ -93,10 +112,55 @@ func (w *Workers) target(ctx context.Context, job agentrun.Job) (*target, error)
 
 type target struct {
 	uid, url string
+	volumeUID string
 	conn     http.RoundTripper
 }
 
 func (t *target) PodUID() string { return t.uid }
+
+func (t *target) ReportVolumeUID() string { return t.volumeUID }
+
+func (t *target) reportResponse(ctx context.Context, path string, q wire.ArtifactQuery) (io.ReadCloser, error) {
+	query := url.Values{"conversationId": {q.ConversationID}, "volumeUid": {q.VolumeUID}}
+	resp, err := t.exchange(ctx, http.MethodGet, path+"?"+query.Encode(), nil)
+	if err != nil {
+		return nil, fmt.Errorf("read report from Worker: %w", agentrun.ErrUnavailable)
+	}
+	if resp.StatusCode == http.StatusOK {
+		return resp.Body, nil
+	}
+	resp.Body.Close()
+	if resp.StatusCode == http.StatusNotFound || resp.StatusCode == http.StatusGone || resp.StatusCode == http.StatusConflict {
+		return nil, agentrun.ErrArtifactUnavailable
+	}
+	return nil, agentrun.ErrUnavailable
+}
+
+func (t *target) Artifacts(ctx context.Context, id string, q wire.ArtifactQuery) ([]wire.Artifact, error) {
+	body, err := t.reportResponse(ctx, id+"/artifacts", q)
+	if err != nil {
+		return nil, err
+	}
+	defer body.Close()
+	var artifacts []wire.Artifact
+	if err := json.NewDecoder(io.LimitReader(body, 32<<10)).Decode(&artifacts); err != nil {
+		return nil, fmt.Errorf("decode Worker artifact index: %w", agentrun.ErrArtifactUnavailable)
+	}
+	return artifacts, nil
+}
+
+func (t *target) Artifact(ctx context.Context, id, artifactID string, q wire.ArtifactQuery) ([]byte, error) {
+	body, err := t.reportResponse(ctx, id+"/artifacts/"+artifactID, q)
+	if err != nil {
+		return nil, err
+	}
+	defer body.Close()
+	contents, err := io.ReadAll(io.LimitReader(body, wire.MaxArtifactSize+1))
+	if err != nil {
+		return nil, fmt.Errorf("read Worker artifact: %w", agentrun.ErrUnavailable)
+	}
+	return contents, nil
+}
 
 func (t *target) Start(ctx context.Context, manifest wire.Manifest) (wire.Observation, error) {
 	body, err := json.Marshal(manifest)
@@ -139,6 +203,9 @@ func (t *target) request(ctx context.Context, method, id string, body io.Reader)
 	if method == http.MethodHead && resp.StatusCode == http.StatusNoContent {
 		return obs, nil
 	}
+	if method == http.MethodGet && resp.StatusCode == http.StatusNotFound {
+		return obs, agentrun.ErrUnclaimed
+	}
 	if method == http.MethodPost && resp.StatusCode == http.StatusTooManyRequests && resp.Header.Get(wire.UnclaimedHeader) == "1" {
 		return obs, agentrun.ErrStartUnclaimed
 	}
@@ -148,7 +215,7 @@ func (t *target) request(ctx context.Context, method, id string, body io.Reader)
 	if resp.StatusCode != http.StatusOK && resp.StatusCode != http.StatusAccepted {
 		return obs, fmt.Errorf("Agent Run Worker HTTP status %d", resp.StatusCode)
 	}
-	if err := json.NewDecoder(io.LimitReader(resp.Body, wire.MaxReport*6+wire.EventPageBytes+4096)).Decode(&obs); err != nil {
+	if err := json.NewDecoder(io.LimitReader(resp.Body, wire.MaxReport*6+wire.EventPageBytes+(16<<10))).Decode(&obs); err != nil {
 		return obs, fmt.Errorf("decode Agent Run observation: %w", err)
 	}
 	return obs, nil

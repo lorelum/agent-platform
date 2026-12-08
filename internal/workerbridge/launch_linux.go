@@ -96,9 +96,9 @@ func namespaceArgs() []string {
 	return []string{"--unshare-user", "--unshare-pid", "--die-with-parent"}
 }
 
-// A zero-tool Run has only its own writable directories, the OMP assets and
-// model projection. The container root and credential mounts are absent.
-func isolatedRunCommand(ctx context.Context, dir string) *exec.Cmd {
+// The sandbox sees its own writable directories, not the container root or
+// credential mounts. Only report-capable Runs get a dedicated result mount.
+func isolatedRunCommand(ctx context.Context, dir, result string) *exec.Cmd {
 	args := append(namespaceArgs(),
 		"--dev", "/dev", "--proc", "/proc", "--tmpfs", "/tmp",
 		"--ro-bind", "/usr", "/usr",
@@ -113,7 +113,11 @@ func isolatedRunCommand(ctx context.Context, dir string) *exec.Cmd {
 		"--bind", filepath.Join(dir, "work"), "/run/agent/work",
 		"--bind", filepath.Join(dir, "home"), "/run/agent/home",
 		"--bind", filepath.Join(dir, "history"), "/run/agent/history",
-		"--chdir", "/run/agent/work", "--",
+	)
+	if result != "" {
+		args = append(args, "--bind", result, "/run/agent/result")
+	}
+	args = append(args, "--chdir", "/run/agent/work", "--",
 		"/opt/agents/omp/bin/bun", "run", "--no-env-file", "/opt/agents/omp/runner/run.ts", "/run/agent/history",
 	)
 	cmd := exec.CommandContext(ctx, bridgeBwrap, args...)

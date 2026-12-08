@@ -6,7 +6,7 @@
 
 Dependabot dependency graph 和 alerts 用于发现漏洞；普通版本由维护者手动更新，`.github/dependabot.yml` 禁用普通版本更新 PR。security updates 当前暂停，待现有修复完成后由维护者手动开启；npm 安全更新按目录分组。常驻基座、Codex 和 OMP 资产使用标准 npm 清单和锁文件，供 Dependabot 识别。安全更新需检查 PR 和 CI，禁止自动合并。Pi 镜像冒烟将实际 CLI 版本与 `agents/pi/execution/package-lock.json` 比较，并执行工具调用及会话恢复；更新锁文件后无需另改冒烟版本，但行为不兼容仍须修复。无法自动修复的告警由维护者跟进。
 
-Pi 的 musl 负向冒烟默认从 `mirror.gcr.io` 拉取固定 digest；镜像源不可用时可通过 `MUSL_IMAGE` 指定同一 digest 的可达镜像源，不能跳过该检查。PR 的常驻组合和身份镜像冒烟并行执行，任一失败均阻止 CI 通过。组合脚本在同一 runner 内并行执行两条独立容器路径：Plugin 安装/恢复后执行 GitHub 验收，worker 验收后执行新容器恢复；程序资产只读共享，可变卷和端口隔离。两条路径全部结束后才清理资源，任何失败均禁止产出候选；日志分别记录两条路径耗时。Codex 与 OMP 的共享 daemon 验收仍顺序执行，分页夹具仍使用 201 个真实会话、每批最多四个并发启动。
+Pi 的 musl 负向冒烟默认从 `mirror.gcr.io` 拉取固定 digest；镜像源不可用时可通过 `MUSL_IMAGE` 指定同一 digest 的可达镜像源，不能跳过该检查。PR 的 `--pr-smoke` 验证真实 ap-omp 模型调用和工具投影、常驻镜像布局、Codex/OMP bridge、Agent Run 与身份。main 完整冒烟另验插件市场安装和更新、同卷恢复、原生协议及连接器，并在成功后生成发布证明。全量复跑使用 `image-smoke.py` 的默认入口。
 
 CI 的 verify 阶段先判定变更输入：纯前端或 Pi 更新不安装 Go，也不执行无关 Go build/vet/race、Go 边界检查与 TS runtime 测试；Go 或未知输入继续执行 Go 与 TS runtime 检查。Web 安装、类型生成、三项漂移检查、测试和构建，与 Go/TS 检查在同一 runner 的两条路径并行执行，任一路径失败均使步骤失败；Go race 必须等待 TS runtime 的 `npm test` 构建 dist 后执行。并行会增加同时内存占用。tag/手动入口保留原有 Web 执行边界，没有路径过滤结果时不跳过 Go 检查。镜像 job 仍按实际冒烟需求安装 Go。PR 不上传 `.dockerbuild` 构建记录，保留构建日志、摘要及缓存；main 发布仍保留构建记录。不增加 Actions npm 缓存，自托管 runner 继续复用本地下载缓存。
 
@@ -17,7 +17,7 @@ SQLite 执行存储测试和 Kubernetes 执行集成测试各自复用已迁移�
 
 main 可按 digest 复用直接前驱的不变镜像，但每次发布仍对实际发布的常驻组合执行完整冒烟；成功 CI 记录不能证明可变标签当前指向的 digest 已验收。tag 发布仍完整验收。
 
-常驻 PR 分开判定镜像重建与组合冒烟：只改离线夹具或冒烟脚本仍跑完整组合与身份验收，不将其视为发布镜像内容变化。未变镜像只从 PR 在 `main` 上的完整 base SHA 所对应的成功 push CI 获取 `sha-*` 标签，按 digest 拉取。查不到成功记录或某镜像的 digest 则从当前 checkout 构建。已解析 digest 拉取失败直接报错。
+常驻 PR 分开判定镜像重建与组合冒烟：只改离线夹具或冒烟脚本仍触发 PR 组合与身份验收。未变镜像只从 PR 在 `main` 上的完整 base SHA 所对应的成功 push CI 获取 `sha-*` 标签，按 digest 拉取。查不到成功记录或某镜像的 digest 则从当前 checkout 构建。已解析 digest 拉取失败直接报错。
 
 漏洞跟踪保留 Dependabot，不再运行额外的源码或镜像漏洞扫描工作流。
 
@@ -260,7 +260,16 @@ Central 和 CP 原生探测叶子都使用 `clientAuth` 和 URI `spiffe://agent-
 
 自定义 Run 使用同一私网 Service。CP 在内存用已有 `paseo-worker-ca` 签发最长一小时的 `run-control-plane` 叶子，复用现有 Secret RBAC 和 CP 到 Worker `4601` 的网络通路。Worker 信任 `worker.pem` 链中已核验的公开根。切换组合时先部署支持该链的 CP，再用正常组合升级更换 OMP Worker Pod，确认新 Pod 已签发包含公开根的链。单叶 Pod 仍可接原生连接。回切到只接受单叶的 CP 前，结束在途 Run，并按维护窗口用回切版本重签 Worker 叶子及核验原生连通。候选环境验收见 [#475 复跑步骤](../acceptance/agent-run-475.md)。
 
-Release 撤下目标并停止旧 Pod。只有 AP Wake 恢复算力，之后重新核验并发布新 Pod UID。AP 的运行版本状态等到当前 Pod 的目标发布成功才显示完成。每次新连接需要 CP 准入。密码、账号或归属变更可能要到客户端重连时才对已有连接生效。
+Release 撤下目标，持久化原 Pod 的排空意图，再请求 Worker 撤销待审批调用并停止活动 Run。若拿不到回执，缩容后必须查证旧 Pod 已退出。已绑定且缺少结果的 Run 记为 `unknown/release`，可证明未派发的记为 `cancelled`。Wake 等待排空收敛，恢复算力后核验并发布新 Pod UID。每次新连接需要 CP 准入。密码、账号或归属变更可能要到客户端重连时才对已有连接生效。
+
+#### 无人值守 Run 与 Markdown 原件
+
+1. 部署兼容旧记录的 CP 和常驻 Worker。更新该 Worker 的 OMP 资产，确认私网能力 HEAD 返回 `X-AP-Save-Report: 1`，再发布 `tools: ["save_report"]` 和 `toolPolicies: {save_report: "allow"}` 的定义。旧定义仍可用 `tools: []`。公开 Run 和自动触发固定为无人值守，`ask` 当场拒绝。人工首发和显式续轮的 `ask` 由 Desktop 卡片审批，截止时间为 Worker 发出的 60 秒绝对时间。
+2. 规则和计划按账号通过 HTTP API 创建和启停。事件规则创建后 `source` 不可修改，换来源需创建新规则。规则回复 `secretRef`。在 Worker 命名空间创建同名 Secret，将至少 32 字节的 HMAC 密钥写入 `hmac-key`，标签为 `app.kubernetes.io/managed-by=agent-platform`、`agentplatform.io/event-rule=<ruleId>`、`agentplatform.io/owner=<账号 ID>`。轮换只更新 Secret。投递用 `X-AP-Timestamp`、`X-AP-Event-ID`、`X-AP-Signature`，签名原文为 `v1\n<ruleId>\n<unixSeconds>\n<eventId>\n` 紧接原始正文。重传使用同一业务事件 ID 和正文，可刷新签名时间。[HTTP 契约](../../contracts/http/control-plane.yaml)
+3. 调度器随拥有 Run 派发权的 CP 启动，即现有 Kubernetes 和 Paseo exposure 装配可用时。以五字段 cron 和 IANA 时区计算下一 UTC 时刻。停机恢复将当前分钟之前的未处理时刻合并为 `missed_while_offline`，在线慢扫描仍处理各到期时刻。暂停期间不补单。Worker 已释放或账号已禁用时，合法触发写入 `not_dispatched` 及原因。
+4. 控制台「运行与交付」可用 Run ID 或触发记录进入详情。文本与原件索引仍保存在 CP。原件随原 OMP PVC 保留，Worker 暂离线下载返回 `503`，Worker 已删除、原卷更换或文件缺失、损坏返回 `410`。如果 Pod 在落盘与上报之间替换，原卷挂回后可从详情主动刷新原件索引，原 Run 终态保留。需要报表的触发在终态没有登记附件时显示「未交付」。
+
+降级前停用规则和计划，结束在途 Run，再从升级前 SQLite 备份恢复。数据库回退会丢失备份后的受理、报告索引和触发记录。保留需追溯的 OMP PVC，以便核对升级前后证据。
 
 将 CP 和 Central 作为一对升级或回切，并为新连接预留维护窗口。使用带版本的状态快照、准入和 Purge 响应。新 Central 请求 `mode: online-v2`；不带 `mode` 或仍请求 `online` 的 Central 不能通过新 CP 准入。旧 CP 也不支持 `online-v2`，不能用混部代替配对升级。旧 Central 中已签发的授权遵循原客户端到期逻辑，调用已移除的续期路径返回 `404`。保留旧 CP 所需的 `lease.key` 至回滚窗口结束。升级后用原 Host 和密码新连，确认返回正确的 `serverId` 和当前 Pod，再验证交互可以持续超过 60 秒。
 
@@ -460,6 +469,8 @@ python workers/resident/test/image-smoke.py <base-image> <codex-assets-image> <o
 ```
 
 脚本创建并清理独立角色卷，以锁版原生程序、Paseo 和离线协议模型夹具验证原生来源登记与安装、已有安装拒绝覆盖、真实新会话 Hook/Skill/MCP 采用、插件停用后不采用及重新启用、OMP 禁用状态更新、Codex 所选市场两个插件更新且保留启用选择/另一市场不变/新内容不自动信任、保存失败、断连互斥、审阅/撤销/过期 hash、独立新容器恢复及卸载后 Hook/Skill/MCP 不再采用。模型夹具遵循原生发现：Codex 按 Skill roots 表展开短路径，OMP 通过 `read` 读取已公布的 `skill://plugin-skill`；不从安装清单强制读取缓存文件。采用证据断言真实工具返回内容，共享与插件 MCP 工具分别命名，避免将共享工具调用误判为插件采用。`--http-test` 额外验证实际鉴权 HTTP→已保存条目安装→TCP IPC→原生落盘、删除最后一个库条目后安装保留，以及 Hook 审阅/信任；公共 GitHub 元数据读取另验。上述新增路径未执行前不得宣称原生采用已通过；它不证明真实 LLM 推理、Kubernetes PVC 替换或私有仓库认证。
+
+`ap-omp` 冒烟通过 Bun 读取原生 OMP 模型目录并发起离线模型调用。目录冷启动超过 25 秒会报 `OMP model catalog lookup timed out`，该阶段失败会停止组合冒烟。
 
 Codex 普通配置持久化保留可供原生命令增量编辑的 TOML 表；新增市场或插件不得覆盖已有项，更新不得重置停用选择。
 

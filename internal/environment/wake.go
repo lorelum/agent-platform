@@ -82,6 +82,9 @@ func (c *Service) RequestWake(ctx context.Context, id string) (Container, error)
 	if !refsComplete(container.K8sRefsJSON) {
 		return Container{}, fmt.Errorf("%w: wake requires complete retained resource references", ErrInvalidState)
 	}
+	if _, _, err := c.drainRunRelease(ctx, container); err != nil {
+		return Container{}, fmt.Errorf("Worker release has not settled: %w", errors.Join(apperr.ErrConflict, err))
+	}
 	wakeCtx, cancel := context.WithTimeout(ctx, writeTimeout)
 	defer cancel()
 	changed, err := c.store.ConditionalWake(wakeCtx, id)

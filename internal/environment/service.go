@@ -16,8 +16,8 @@ type Store interface {
 	SetContainerStatus(context.Context, string, string) error
 	SetContainerFailure(context.Context, string, string) error
 	ConditionalRecover(context.Context, string) (bool, error)
-	ConditionalRelease(context.Context, string) (bool, error)
-	ConditionalDisableRelease(context.Context, string) (bool, error)
+	ConditionalRelease(context.Context, string, ...string) (bool, error)
+	ConditionalDisableRelease(context.Context, string, ...string) (bool, error)
 	ConditionalWake(context.Context, string) (bool, error)
 	RetryFailedContainer(context.Context, string) (bool, error)
 	DeleteContainer(context.Context, string) error
@@ -153,6 +153,11 @@ func (c *Service) prepareProjection(ctx context.Context, container Container, ag
 func (c *Service) Reconcile(ctx context.Context, container Container) error {
 	if c.operator == nil {
 		return ErrOperatorUnavailable
+	}
+	if container.Status == StatusReleased {
+		if _, _, err := c.drainRunRelease(ctx, container); err != nil {
+			return err
+		}
 	}
 	spec, err := c.workerSpec(ctx, container)
 	if err != nil {
