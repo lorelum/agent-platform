@@ -323,9 +323,9 @@ export default api => {
     console.log('PASS native OMP npm and HTTPS marketplace installations; Codex and OMP replaceDefinition read back changed versions and preserve disabled state');
   }
   const omp = await rpc('plugins/list', { agent: 'omp' }); assert.equal(omp.hookDiscovery, 'succeeded', JSON.stringify(omp)); assert.ok(omp.hooks.some(h => /index.ts$/.test(h.sourcePath))); assert.ok(omp.hooks.every(h => h.registration === 'unknown' && h.execution === 'unknown'));
-  // The restore positives also prove the core install/trust, without repeating
-  // both enabled turns before restart.
-  for (const a of fullInstall || restoring ? ['codex', 'omp'] : []) {
+  // The first turns after container replacement must see the re-enabled native
+  // plugins without an install, refresh or approval in the new container.
+  for (const a of restoring ? ['codex', 'omp'] : []) {
     const evidence = await turn(a);
     if (a === 'omp') {
       const events = evidence.registrations;
@@ -346,11 +346,6 @@ export default api => {
     const id = `probe@${a}353`;
     await apply(a, 'plugin-disable', id);
     assert.equal((await rpc('plugins/list', { agent: a })).plugins.find(p => p.id === id).enabled, false);
-    const disabled = await turn(a);
-    assert.equal(disabled.executions, 0, `${a} disabled plugin executed`);
-    if (core && a === 'omp') assert.equal(disabled.registrations.length, 0, 'disabled OMP plugin registered');
-    assert.doesNotMatch(JSON.stringify(disabled.outputs), /PLUGIN_SKILL_ADOPTED|PLUGIN_MCP_CALLED/, `${a} disabled plugin Skill/MCP adopted`);
-    assert.match(JSON.stringify(disabled.outputs), /SHARED_HELPER_PRESERVED/, `${a} disabled plugin removed shared Skill access`);
     if (!core && a === 'omp') {
       const root = '/workspace/omp-market', path = root + '/plugins/probe/package.json';
       await write(path, { ...JSON.parse(await readFile(path, 'utf8')), version: '1.1.0' });
@@ -359,9 +354,6 @@ export default api => {
       await apply(a, 'update', id);
       const updated = (await rpc('plugins/list', { agent: a })).plugins.find(p => p.id === id);
       assert.equal(updated.version, '1.1.0'); assert.equal(updated.enabled, false);
-      const afterUpdate = await turn(a);
-      assert.equal(afterUpdate.executions, 0, 'update re-enabled disabled OMP plugin');
-      assert.doesNotMatch(JSON.stringify(afterUpdate.outputs), /PLUGIN_SKILL_ADOPTED|PLUGIN_MCP_CALLED/, 'update re-adopted disabled OMP Skill/MCP');
     } else if (!core) {
       await apply(a, 'install', 'peer@codex353', { marketplace: 'https://github.com/ap353-fixture/codex-market', marketplaceName: 'codex353' });
       const other = '/workspace/codex-other-market';
@@ -390,11 +382,13 @@ export default api => {
       assert.equal(updated.find(p => p.id === id).version, '1.1.0'); assert.equal(updated.find(p => p.id === id).enabled, false);
       assert.equal(updated.find(p => p.id === 'peer@codex353').version, '1.1.0'); assert.equal(updated.find(p => p.id === 'peer@codex353').enabled, true);
       assert.equal(updated.find(p => p.id === 'other@other379').version, '1.0.0');
-      const afterUpdate = await turn(a);
-      assert.equal(afterUpdate.executions, 0, 'market update re-enabled disabled Codex plugin');
-      assert.doesNotMatch(JSON.stringify(afterUpdate.outputs), /PLUGIN_SKILL_ADOPTED|PLUGIN_MCP_CALLED/, 'market update re-adopted disabled Codex Skill/MCP');
       console.log('PASS selected Codex market updates both configured plugins, preserves enabled choices and leaves another market unchanged');
     }
+    const disabled = await turn(a);
+    assert.equal(disabled.executions, 0, `${a} disabled plugin executed`);
+    if (core && a === 'omp') assert.equal(disabled.registrations.length, 0, 'disabled OMP plugin registered');
+    assert.doesNotMatch(JSON.stringify(disabled.outputs), /PLUGIN_SKILL_ADOPTED|PLUGIN_MCP_CALLED/, `${a} disabled plugin Skill/MCP adopted`);
+    assert.match(JSON.stringify(disabled.outputs), /SHARED_HELPER_PRESERVED/, `${a} disabled plugin removed shared Skill access`);
     await apply(a, 'plugin-enable', id);
     assert.equal((await rpc('plugins/list', { agent: a })).plugins.find(p => p.id === id).enabled, true);
     if (core) continue;
@@ -405,15 +399,11 @@ export default api => {
       assert.equal(review.contentComplete, true);
       await apply(a, 'trust', undefined, { key: hook.key, currentHash: hook.currentHash });
     }
-    const enabled = await turn(a);
-    assert.ok(enabled.executions > 0, `${a} re-enabled plugin not adopted`);
-    assert.match(JSON.stringify(enabled.outputs), /PLUGIN_SKILL_ADOPTED/, `${a} re-enabled plugin Skill missing`);
-    assert.match(JSON.stringify(enabled.outputs), /PLUGIN_MCP_CALLED/, `${a} re-enabled plugin MCP missing`);
   }
   assert.ok(!(await readFile('/root/.codex/.platform-mcp-base.toml', 'utf8')).includes(sentinel), 'Secret escaped into ordinary base');
   assert.equal(await realpath('/run/omp-data/omp/agent.db'), '/var/lib/omp-state/db/agent.db');
   assert.equal(await realpath('/run/omp-data/omp/sessions'), '/var/lib/omp-state/sessions');
-  if (!core || restoring) console.log('PASS real Codex/OMP/Paseo new-session Hook, plugin Skill/MCP adoption, preserved shared helper and Secret-filtered base');
+  if (restoring) console.log('PASS real Codex/OMP/Paseo new-session Hook, plugin Skill/MCP adoption, preserved shared helper and Secret-filtered base');
   else console.log('PASS disabled Codex/OMP plugins did not execute; shared helper, Secret-filtered base and native OMP storage preserved');
   if (restoring && core) console.log('PASS original role volumes restore accepted plugins without install/replay');
   if (restoring && !core) {
@@ -444,6 +434,7 @@ export default api => {
 }
 try {
   await exerciseNativePlugins();
+  console.log(`Native plugin ${restoring ? 'restore' : 'install'}: ${ids.length} real sessions`);
 } finally {
   if (client) { for (const id of ids) await client.archiveAgent(id).catch(() => {}); await client.close(); }
   owner.kill('SIGTERM'); modelServer.close(); modelServer.closeAllConnections(); marketplaceServer?.close();

@@ -62,10 +62,12 @@ SH
 chmod +x "$fixture/codex"
 volume=$(docker volume create)
 programs="type=volume,src=$volume,dst=/opt/agents"
+asset_start=$SECONDS
 docker run --rm --pull=never --network none --read-only \
   --mount "$programs" "$codex_assets" /opt/agents/codex
 docker run --rm --pull=never --network none --read-only \
   --mount "$programs" "$omp_assets" /opt/agents/omp
+echo "Bridge private program volume: $((SECONDS - asset_start))s"
 docker run --rm --pull=never --network none --read-only --entrypoint sh \
   --mount "$programs" --mount "type=bind,src=$fixture,dst=/fixture,readonly" "$image" -ec '
     cd /opt/agents/codex/node_modules/.bin

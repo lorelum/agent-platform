@@ -73,7 +73,9 @@ func TestIdentityImage(t *testing.T) {
 		}
 	})
 	programMount := "type=volume,src=" + programs + ",dst=/opt/agents/codex"
+	started := time.Now()
 	docker(t, nil, "run", "--rm", "--network=none", "--read-only", "--mount", programMount, assets, "/opt/agents/codex")
+	t.Logf("identity read-only Codex asset preparation: %s", time.Since(started).Round(time.Millisecond))
 	native := `import {loadOrCreateDaemonKeyPair} from '/opt/worker-deps/node_modules/@getpaseo/server/dist/server/server/daemon-keypair.js';`
 	for _, legacy := range []bool{false, true} {
 		t.Run(map[bool]string{false: "new_identity", true: "legacy_import"}[legacy], func(t *testing.T) {

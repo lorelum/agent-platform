@@ -36,7 +36,7 @@ def main():
         run("go", "test", "-c", "-o", str(scratch / "http.test"), "./internal/adapters/httpapi",
             env={**os.environ, "GOOS": "linux", "GOARCH": architecture})
         run(*docker, "build", "--builder", "default", "--build-arg", f"RESIDENT_IMAGE={args.base}",
-            "-f", "workers/resident/test/paseo-fixture/Dockerfile", "-t", fixture, "--label", label, ".")
+            "-t", fixture, "--label", label, "workers/resident/test/paseo-fixture")
         (scratch / "Dockerfile").write_text(
             f"FROM {args.codex} AS codex\nFROM {args.omp} AS omp\nFROM {fixture}\n"
             "COPY --from=codex /opt/agent-assets/codex /opt/agents/codex\n"

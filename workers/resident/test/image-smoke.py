@@ -77,9 +77,11 @@ def smoke(base, fixture, codex, omp, plugins_only, http_test, identity, pr_smoke
                 print("Failed asset init blocked main startup", flush=True)
             else:
                 raise AssertionError("read-only asset delivery unexpectedly succeeded")
+        asset_start = monotonic()
         for agent, image in (("codex", codex), ("omp", omp)):
             run("docker", "run", "--rm", "--network", "none", "--read-only",
                 "--mount", program_mount, image, "/opt/agents/" + agent)
+        print(f"Initial program volume: {monotonic() - asset_start:.1f}s", flush=True)
         if plugins_only:
             for command in plugin_phases(fixture, program_mount, name, volumes, containers, http_test):
                 run(*command)
@@ -197,15 +199,40 @@ def smoke(base, fixture, codex, omp, plugins_only, http_test, identity, pr_smoke
             run("docker", "volume", "rm", volume)
 
 
+def prepare_fixture(base, context, cached):
+    build = ("docker", "build", "--builder", "default", "--build-arg", f"RESIDENT_IMAGE={base}")
+    if not cached:
+        fixture = "ap-resident-protocol-fixture:" + uuid.uuid4().hex[:12]
+        run(*build, "-t", fixture, str(context))
+        return fixture
+
+    # The context contains only fixture inputs. Ignore checkout timestamps; include
+    # file names, modes and bytes, the local base image identity and target platform.
+    base_id = run("docker", "image", "inspect", "--format", "{{.Id}}", base, capture_output=True, text=True).stdout.strip()
+    inputs = [(p.relative_to(context).as_posix(), p.stat().st_mode, sha256(p.read_bytes()).hexdigest())
+              for p in sorted(context.rglob("*")) if p.is_file()]
+    key = sha256(json.dumps([base_id, os.environ.get("DOCKER_DEFAULT_PLATFORM"), inputs]).encode()).hexdigest()
+    tag = "ap-resident-protocol-fixture:pr-cache"
+    label = "io.agentplatform.fixture-inputs=" + key
+    hit = run("docker", "image", "ls", "--no-trunc", "-q", "--filter", "label=" + label, tag,
+              capture_output=True, text=True).stdout.strip()
+    if hit:
+        print("Reusing loaded PR protocol fixture", flush=True)
+        return hit
+    run(*build, "--label", label, "-t", tag, str(context))
+    return tag
+
+
 def verify(base, codex, omp, plugins_only, http_test, identity, pr_smoke=False, plugin_matrix=False):
-    root = Path(__file__).resolve().parents[3]
-    fixture = 'ap-resident-protocol-fixture:' + uuid.uuid4().hex[:12]
+    start = monotonic()
+    fixture = prepare_fixture(base, Path(__file__).resolve().parent / "paseo-fixture", pr_smoke)
+    print(f"Resident smoke fixture preparation: {monotonic() - start:.1f}s", flush=True)
     try:
-        run('docker', 'build', '--builder', 'default', '--build-arg', f'RESIDENT_IMAGE={base}',
-            '-f', 'workers/resident/test/paseo-fixture/Dockerfile', '-t', fixture, '.', cwd=root)
         smoke(base, fixture, codex, omp, plugins_only, http_test, identity, pr_smoke, plugin_matrix)
     finally:
-        subprocess.run(['docker', 'image', 'rm', fixture], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=30)
+        # Never consume a PR-local tag as release evidence.
+        if not pr_smoke:
+            subprocess.run(['docker', 'image', 'rm', fixture], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=30)
 
 
 def published_smoke_inputs():
