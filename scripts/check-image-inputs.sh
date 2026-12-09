@@ -59,7 +59,8 @@ for filename, roots in inputs.items():
         for source in sources:
             if filename == "workers/resident/Dockerfile" and stage == "bridge-builder":
                 if source in ("go.mod", "go.sum", "contracts/agent-run/v1/*.go") or source.startswith(
-                    ("cmd/worker-bridge/", "internal/workerbridge/", "internal/workerprotocol/")
+                    ("cmd/worker-bridge/", "internal/workerbridge/", "internal/workerprotocol/",
+                     "internal/assembly/mcp/", "internal/apperr/", "internal/secretpolicy/")
                 ):
                     continue
             if filename == "workers/resident/Dockerfile" and source.startswith("workers/resident/test/"):

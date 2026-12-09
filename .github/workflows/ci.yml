@@ -138,6 +138,9 @@ jobs:
               - cmd/worker-bridge/**
               - internal/workerbridge/**
               - internal/workerprotocol/**
+              - internal/assembly/mcp/**
+              - internal/apperr/**
+              - internal/secretpolicy/**
               - contracts/agent-run/v1/*.go
               - '!**/*_test.go'
               - workers/resident/**
