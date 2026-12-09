@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"testing"
 
+	wire "github.com/lorelum/agent-platform/contracts/agent-run/v1"
 	"github.com/lorelum/agent-platform/internal/agentrun"
 	"github.com/lorelum/agent-platform/internal/environment"
 )
@@ -31,6 +32,18 @@ func TestAgentRunRoutesUseAccountOwner(t *testing.T) {
 		if rec.Code != http.StatusCreated {
 			t.Fatalf("definition publish = %d %s", rec.Code, rec.Body)
 		}
+	}
+	ref := wire.MCPToolRef{SourceID: "mcp-aaaaaaaaaaaaaaaaaaaaaaaa", ToolName: "lookup", Policy: "ask"}
+	definition.MCPTools = []wire.MCPToolRef{ref, ref}
+	if rec := accountRequestTest(s, http.MethodPost, def, aliceCookie, definition); rec.Code != http.StatusUnprocessableEntity {
+		t.Fatalf("duplicate MCP reference published = %d %s", rec.Code, rec.Body)
+	}
+	definition.MCPTools = definition.MCPTools[:1]
+	published := accountRequestTest(s, http.MethodPost, def, aliceCookie, definition)
+	var version agentrun.Version
+	if published.Code != http.StatusCreated || json.Unmarshal(published.Body.Bytes(), &version) != nil ||
+		version.Revision != 2 || len(version.MCPTools) != 1 || version.MCPTools[0] != ref {
+		t.Fatalf("published MCP revision = %d %s", published.Code, published.Body)
 	}
 	const collection = "/v1/agent-runs"
 	submission := agentrun.Submission{DefinitionID: "handoff", WorkerID: worker, RequestKey: "event", Input: "work record"}

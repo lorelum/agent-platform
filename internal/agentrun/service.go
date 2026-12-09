@@ -39,14 +39,14 @@ type Workers interface {
 }
 
 type Service struct {
-	store   Store
-	workers Workers
-	logger  *slog.Logger
-	wake    chan struct{}
+	store        Store
+	workers      Workers
+	logger       *slog.Logger
+	wake         chan struct{}
 	scheduleWake chan struct{}
-	secrets WebhookSecrets
-	releases releaseWorkers
-	changes conversationChanges
+	secrets      WebhookSecrets
+	releases     releaseWorkers
+	changes      conversationChanges
 }
 
 func New(store Store, workers Workers, logger *slog.Logger) *Service {
@@ -182,7 +182,13 @@ func (s *Service) step(parent context.Context, job Job) error {
 		manifest := wire.Manifest{ConversationID: job.ConversationID, RunID: job.RunID,
 			DefinitionID: version.DefinitionID, Revision: version.Revision, ContentID: version.ContentID,
 			Model: version.Model, SystemInstructions: version.SystemInstructions, Tools: version.Tools, Input: job.Input,
-			PreviousRunID: job.PreviousRunID, Skills: version.Skills}
+			PreviousRunID: job.PreviousRunID, Skills: version.Skills, MCPTools: version.MCPTools}
+		if manifest.RequiresRunCommandsV2() && !supportsRunCommandsV2(target) {
+			return s.store.RecordAgentRun(parent, job, Failed, "", FailureRunCommandsUnavailable)
+		}
+		if len(version.MCPTools) != 0 {
+			manifest.Mode = job.Mode
+		}
 		if len(version.Tools) != 0 {
 			if job.VolumeUID == "" {
 				return s.store.RecordAgentRun(parent, job, Failed, "", FailureSaveReportUnavailable)
@@ -191,7 +197,7 @@ func (s *Service) step(parent context.Context, job Job) error {
 		}
 		if manifest.RequiresRunCommands() {
 			capable, ok := target.(interface{ SupportsRunCommands() bool })
-			if !ok || !capable.SupportsRunCommands() {
+			if !supportsRunCommandsV2(target) && (!ok || !capable.SupportsRunCommands()) {
 				return s.store.RecordAgentRun(parent, job, Failed, "", FailureRunCommandsUnavailable)
 			}
 		}
@@ -241,6 +247,11 @@ func (s *Service) step(parent context.Context, job Job) error {
 		}
 	}
 	return s.recordObservation(parent, job, obs)
+}
+
+func supportsRunCommandsV2(target Target) bool {
+	capable, ok := target.(interface{ SupportsRunCommandsV2() bool })
+	return ok && capable.SupportsRunCommandsV2()
 }
 
 func (s *Service) recordObservation(parent context.Context, job Job, obs wire.Observation) error {

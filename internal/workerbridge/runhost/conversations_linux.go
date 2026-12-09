@@ -32,6 +32,8 @@ type activeRun struct {
 	cancel    context.CancelFunc
 	done      chan struct{}
 	policy, mode string
+	mcp *mcpApproval
+	mcpDispatched bool
 	calls     map[string]*toolCall
 	decisions chan wire.Control
 	reserved  int
@@ -206,6 +208,9 @@ func (h *Host) serveControl(w http.ResponseWriter, r *http.Request, id string) {
 }
 
 func (h *Host) control(id string, req wire.Control, revision int64, contentID string) (*pendingControl, int) {
+	if req.Action == "steer" && wire.ReservedRunCommand(req.Input) {
+		return nil, http.StatusConflict
+	}
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	body, _ := json.Marshal(req)
@@ -242,6 +247,9 @@ func (h *Host) control(id string, req wire.Control, revision int64, contentID st
 		return nil, http.StatusConflict
 	}
 	if req.Action == "permission" {
+		if req.CallID == mcpCallID(id) {
+			return nil, h.mcpPermission(rec, req)
+		}
 		return nil, h.reportPermission(rec, req)
 	}
 	data, err := os.ReadFile(receiptPath(filepath.Join(h.root, id), req.MessageID))
@@ -267,7 +275,7 @@ func (h *Host) control(id string, req wire.Control, revision int64, contentID st
 	if run.stopping {
 		return nil, http.StatusConflict
 	}
-	if req.Action == "cancel" && !run.promptAttempted {
+	if req.Action == "cancel" && !run.promptAttempted && !run.mcpDispatched {
 		p := &pendingControl{request: req, fingerprint: fingerprint, done: make(chan struct{})}
 		run.pending, run.prePromptCancel, run.stopping = p, true, true
 		run.cancel()

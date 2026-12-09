@@ -195,6 +195,7 @@ func TestAgentConversationPlacementReplayAndFixedSnapshot(t *testing.T) {
 		{"drain-before-claim", agentrun.Cancelled, "release_before_claim", true},
 		{"cancel-before-prompt", agentrun.Cancelled, wire.CancelledBeforePrompt, true},
 		{"report-capability-missing", agentrun.Failed, "worker_save_report_unavailable", true},
+		{"stdio-mcp-before-prompt", agentrun.Failed, wire.UnsupportedTransport, true},
 	} {
 		msg := agentrun.ConversationInput{MessageID: scenario.name, Input: "try with original history"}
 		receipt, err := svc.StartConversation(ctx, a, first.ConversationID, msg)
@@ -213,8 +214,28 @@ func TestAgentConversationPlacementReplayAndFixedSnapshot(t *testing.T) {
 			}
 			job.Status, job.Revision = agentrun.Dispatching, v.Revision
 		}
+		var after int64
+		if scenario.failure == wire.UnsupportedTransport {
+			snapshot, err := svc.Snapshot(ctx, a, first.ConversationID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			after = snapshot.SnapshotCursor
+		}
 		if err := store.RecordAgentRun(ctx, job, scenario.status, "", scenario.failure); err != nil {
 			t.Fatal(err)
+		}
+		if scenario.failure == wire.UnsupportedTransport {
+			page, err := svc.Events(ctx, a, first.ConversationID, after, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var terminal wire.Event
+			if len(page.Events) == 0 || json.Unmarshal(page.Events[len(page.Events)-1], &terminal) != nil ||
+				terminal.RunID != receipt.RunID || terminal.Status != agentrun.Failed ||
+				terminal.Text == nil || *terminal.Text != wire.UnsupportedTransport {
+				t.Fatalf("terminal command error missing from conversation replay: %+v", terminal)
+			}
 		}
 		if replay, err := svc.StartConversation(ctx, a, first.ConversationID, msg); err != nil || replay != receipt {
 			t.Fatalf("%s replay: %+v %v", scenario.name, replay, err)
@@ -258,8 +279,29 @@ func TestAgentConversationPlacementReplayAndFixedSnapshot(t *testing.T) {
 	if err != nil || len(jobs) != 1 || jobs[0].RunID != fourth.RunID || jobs[0].PreviousRunID != third.RunID {
 		t.Fatalf("a bound failure must remain the history predecessor: %+v, %v", jobs, err)
 	}
-	if err := store.RecordAgentRun(ctx, jobs[0], agentrun.Unknown, "", "fixture_unknown"); err != nil {
+	mcpJob := jobs[0]
+	boundVersion, bound, err := store.BindAgentRun(ctx, mcpJob, a.PodUID)
+	if err != nil || !bound {
+		t.Fatalf("bind MCP Run: %t, %v", bound, err)
+	}
+	mcpJob.Status, mcpJob.Revision = agentrun.Dispatching, boundVersion.Revision
+	beforeMCP, err := svc.Snapshot(ctx, a, first.ConversationID)
+	if err != nil {
 		t.Fatal(err)
+	}
+	completed := wire.Event{Seq: 1, RunID: fourth.RunID, Type: "tool", ID: "lookup-call", Status: "completed"}
+	if err := store.RecordRunObservation(ctx, mcpJob, agentrun.Unknown, "", wire.MCPSummaryUnavailable, []wire.Event{completed}); err != nil {
+		t.Fatal(err)
+	}
+	mcpPage, err := svc.Events(ctx, a, first.ConversationID, beforeMCP.SnapshotCursor, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var tool, terminal wire.Event
+	if len(mcpPage.Events) != 2 || json.Unmarshal(mcpPage.Events[0], &tool) != nil || json.Unmarshal(mcpPage.Events[1], &terminal) != nil ||
+		tool.ID != completed.ID || tool.Status != completed.Status || terminal.RunID != fourth.RunID ||
+		terminal.Status != agentrun.Unknown || terminal.Text == nil || *terminal.Text != wire.MCPSummaryUnavailable {
+		t.Fatalf("completed MCP event and unavailable summary not replayable: tool=%+v terminal=%+v", tool, terminal)
 	}
 	if _, err := svc.StartConversation(ctx, a, first.ConversationID, agentrun.ConversationInput{MessageID: "fifth", Input: "try again"}); !errors.Is(err, apperr.ErrConflict) {
 		t.Fatalf("continuation across unknown attempt = %v", err)
@@ -283,6 +325,7 @@ func TestAgentRunCancelReceiptFencesStaleMissingClaim(t *testing.T) {
 		name, failure string
 	}{
 		{"legacy-replay", agentrun.FailureClaimUnconfirmed},
+		{"v43-replay", agentrun.FailureClaimUnconfirmed},
 		{"missing-before-receipt", agentrun.FailureClaimUnconfirmed},
 		{"missing-after-receipt", agentrun.FailureClaimUnconfirmed},
 		{"cancelled-before-receipt", ""},
@@ -292,11 +335,18 @@ func TestAgentRunCancelReceiptFencesStaleMissingClaim(t *testing.T) {
 		{"fresh-timeout-after-receipt", agentrun.FailureObservationUnavailable},
 	} {
 		order := tc.name
+		var legacySchema int64
+		switch order {
+		case "legacy-replay":
+			legacySchema = 42
+		case "v43-replay":
+			legacySchema = 43
+		}
 		t.Run(order, func(t *testing.T) {
 			ctx := t.Context()
 			path := filepath.Join(t.TempDir(), "agent-runs.db")
 			var store *Store
-			if order == "legacy-replay" {
+			if legacySchema != 0 {
 				legacy, err := sql.Open("sqlite", path)
 				if err != nil {
 					t.Fatal(err)
@@ -306,7 +356,7 @@ func TestAgentRunCancelReceiptFencesStaleMissingClaim(t *testing.T) {
 				if err := goose.SetDialect("sqlite"); err != nil {
 					t.Fatal(err)
 				}
-				if err := goose.UpTo(legacy, "migrations", 42); err != nil {
+				if err := goose.UpTo(legacy, "migrations", legacySchema); err != nil {
 					t.Fatal(err)
 				}
 				store = &Store{db: legacy}
@@ -326,7 +376,22 @@ func TestAgentRunCancelReceiptFencesStaleMissingClaim(t *testing.T) {
 				t.Fatal(err)
 			}
 			svc := agentrun.New(store, &lostRunStart{}, slog.New(slog.DiscardHandler))
-			if _, err := svc.Publish(ctx, scope.Owner, "summary", agentrun.Definition{Model: "offline/summary", SystemInstructions: "summarize", Tools: []string{}}); err != nil {
+			definition := agentrun.Definition{Model: "offline/summary", SystemInstructions: "summarize", Tools: []string{}}
+			if legacySchema == 43 {
+				definition.Tools = []string{wire.ReportTool}
+				definition.ToolPolicies = map[string]string{wire.ReportTool: "ask"}
+				definition.Skills = map[string]string{"brief": "Preserve the accepted skill body."}
+			}
+			if legacySchema != 0 {
+				tools, _ := json.Marshal(definition.Tools)
+				policies, _ := json.Marshal(definition.ToolPolicies)
+				skills, _ := json.Marshal(definition.Skills)
+				if _, err := store.db.Exec(`INSERT INTO agent_run_definitions(owner_user_id,definition_id,revision,model,system_instructions,content_id,tools,tool_policies,skills)
+					VALUES (?,'summary',1,?,?,?,?,?,?)`, scope.Owner, definition.Model, definition.SystemInstructions, definition.ContentID(),
+					string(tools), string(policies), string(skills)); err != nil {
+					t.Fatal(err)
+				}
+			} else if _, err := svc.Publish(ctx, scope.Owner, "summary", definition); err != nil {
 				t.Fatal(err)
 			}
 			first, err := svc.StartConversation(ctx, scope, "", agentrun.ConversationInput{
@@ -336,13 +401,22 @@ func TestAgentRunCancelReceiptFencesStaleMissingClaim(t *testing.T) {
 				t.Fatal(err)
 			}
 			job := agentrun.Job{Owner: scope.Owner, Run: agentrun.Run{Receipt: first, DefinitionID: "summary", Status: agentrun.Accepted}}
-			v, bound, err := store.BindAgentRun(ctx, job, scope.PodUID)
-			if err != nil || !bound {
-				t.Fatalf("bind: %t, %v", bound, err)
+			var v agentrun.Version
+			if legacySchema != 0 {
+				v = agentrun.Version{DefinitionID: "summary", Revision: 1, ContentID: definition.ContentID()}
+				if _, err := store.db.Exec(`UPDATE agent_runs SET revision=1,pod_uid=?,dispatch_at=unixepoch() WHERE id=?`, scope.PodUID, first.RunID); err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				var bound bool
+				v, bound, err = store.BindAgentRun(ctx, job, scope.PodUID)
+				if err != nil || !bound {
+					t.Fatalf("bind: %t, %v", bound, err)
+				}
 			}
 			job.Status, job.Revision, job.PodUID = agentrun.Dispatching, v.Revision, scope.PodUID
 			control := wire.Control{ConversationID: first.ConversationID, Action: "cancel", MessageID: "stop"}
-			if order == "legacy-replay" {
+			if legacySchema != 0 {
 				if _, err := store.db.Exec(`UPDATE agent_runs SET status='unknown',failure=? WHERE id=?`, tc.failure, first.RunID); err != nil {
 					t.Fatal(err)
 				}
@@ -357,6 +431,11 @@ func TestAgentRunCancelReceiptFencesStaleMissingClaim(t *testing.T) {
 					t.Fatal(err)
 				}
 				store.db = upgraded.db
+				scope.RunCapabilities = agentrun.RunCapabilities{Report: true, CommandsV2: true}
+				defs, err := svc.Definitions(ctx, scope)
+				if err != nil || len(defs) != 1 || defs[0].DefinitionID != "summary" || defs[0].Model != definition.Model {
+					t.Fatalf("legacy definition missing after upgrade: %+v, %v", defs, err)
+				}
 				// No Worker implements Control in this fixture: the old receipt
 				// must recover the state without trying to redeliver the cancel.
 				if err := svc.Control(ctx, scope, first.RunID, control); err != nil {
@@ -427,6 +506,15 @@ func TestAgentRunCancelReceiptFencesStaleMissingClaim(t *testing.T) {
 			jobs = pending()
 			if len(jobs) != 1 || jobs[0].RunID != next.RunID || jobs[0].PreviousRunID != wantPrevious {
 				t.Fatalf("continuation predecessor must reflect the observed cancel outcome: %+v", jobs)
+			}
+			if legacySchema == 43 {
+				migrated, bound, err := store.BindAgentRun(ctx, jobs[0], scope.PodUID)
+				if err != nil || !bound || migrated.ContentID != definition.ContentID() || migrated.Revision != 1 ||
+					len(migrated.Tools) != 1 || migrated.Tools[0] != wire.ReportTool || migrated.ToolPolicies[wire.ReportTool] != "ask" ||
+					migrated.Skills["brief"] != definition.Skills["brief"] || len(migrated.MCPTools) != 0 {
+					t.Fatalf("v43 definition changed across upgrade: %+v, bound=%t, err=%v", migrated, bound, err)
+				}
+				return
 			}
 			if err := store.RecordAgentRun(ctx, jobs[0], agentrun.Failed, "", "worker_unavailable_before_start"); err != nil {
 				t.Fatal(err)

@@ -1900,6 +1900,13 @@ export interface components {
             skills?: {
                 [key: string]: string;
             };
+            /** @description Revision-scoped explicit MCP tool references. Each sourceId/toolName pair must be unique. Only the Worker's accepted enabled OMP HTTP sources are usable; stdio is unsupported. These tools are never registered with the model. */
+            mcpTools?: {
+                sourceId: string;
+                toolName: string;
+                /** @enum {string} */
+                policy: "allow" | "ask" | "deny";
+            }[];
         };
         AgentRunDefinitionVersion: components["schemas"]["AgentRunDefinition"] & {
             definitionId: string;
@@ -3567,7 +3574,7 @@ export interface operations {
         };
         requestBody: {
             content: {
-                /** @description Register only save_report with an explicit allow, ask, or deny policy. Omit policies for tools []. */
+                /** @description Register only save_report with an explicit allow, ask, or deny policy. Omit policies for tools []. Use mcpTools for explicit, revision-bound MCP commands, not model tools. */
                 "application/json": components["schemas"]["AgentRunDefinition"];
             };
         };
@@ -3581,6 +3588,8 @@ export interface operations {
                     "application/json": components["schemas"]["AgentRunDefinitionVersion"];
                 };
             };
+            400: components["responses"]["InvalidArgument"];
+            422: components["responses"]["InvalidArgument"];
             default: components["responses"]["Internal"];
         };
     };

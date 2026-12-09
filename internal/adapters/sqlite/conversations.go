@@ -82,7 +82,7 @@ func acceptConversationRunTx(ctx context.Context, tx *sql.Tx, scope agentrun.Sco
 		FROM agent_conversations c LEFT JOIN agent_runs r ON r.rowid=(
 		  SELECT rowid FROM agent_runs WHERE conversation_id=c.id
 		  AND NOT (
-		    (status='failed' AND ((revision IS NULL AND dispatch_at IS NULL) OR failure IN (?,?,?)))
+		    (status='failed' AND ((revision IS NULL AND dispatch_at IS NULL) OR failure IN (?,?,?,?,?,?,?,?,?,?,?,?,?,?)))
 		    OR (status='cancelled' AND ((revision IS NULL AND dispatch_at IS NULL AND failure='release') OR failure IN (?,?)))
 		  )
 		  ORDER BY rowid DESC LIMIT 1
@@ -94,6 +94,9 @@ func acceptConversationRunTx(ctx context.Context, tx *sql.Tx, scope agentrun.Sco
 		AND NOT EXISTS (SELECT 1 FROM agent_runs WHERE conversation_id=c.id AND source='continuation' AND request_key=?)
 		RETURNING id`, r.RunID, input.MessageID, input.Input, scope.PodUID,
 			agentrun.FailureStartUnclaimed, agentrun.FailureSaveReportUnavailable, agentrun.FailureRunCommandsUnavailable,
+			wire.RunCommandInvalid, wire.RunCommandNotSelected, wire.UnsupportedTransport, wire.MCPSourceUnavailable,
+			wire.MCPToolNotSelected, wire.MCPPolicyDenied, wire.MCPApprovalDenied, wire.MCPConnectionFailed,
+			wire.MCPToolUnavailable, wire.MCPCallFailed, wire.MCPEventUnavailable,
 			agentrun.FailureReleaseUnclaimed, wire.CancelledBeforePrompt,
 			cid, scope.Owner, scope.WorkerID, enabled, input.Input, input.MessageID).Scan(&created)
 		if errors.Is(err, sql.ErrNoRows) {
@@ -201,7 +204,23 @@ func conversation(ctx context.Context, db conversationReader, scope agentrun.Sco
 }
 
 func (s *Store) RunDefinitions(ctx context.Context, scope agentrun.Scope) ([]agentrun.DefinitionSummary, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT definition_id,model,tools,(SELECT json_group_array(key) FROM json_each(d.skills) WHERE key IS NOT NULL) FROM agent_run_definitions d
+	var httpSources map[string]bool
+	if scope.RunCapabilities.CommandsV2 {
+		state, err := s.GetMCPState(ctx, scope.WorkerID)
+		if err != nil {
+			return nil, err
+		}
+		if state.Revision > 0 && state.Digest != "" {
+			httpSources = make(map[string]bool)
+			for _, source := range state.Snapshot.Agents["omp"] {
+				if source.Enabled && source.Transport == "http" {
+					httpSources[source.ID] = true
+				}
+			}
+		}
+	}
+	rows, err := s.db.QueryContext(ctx, `SELECT definition_id,model,tools,tool_policies,
+	(SELECT json_group_array(key) FROM json_each(d.skills) WHERE key IS NOT NULL),mcp_tools FROM agent_run_definitions d
 	WHERE owner_user_id=? AND revision=(SELECT MAX(revision) FROM agent_run_definitions
 	WHERE owner_user_id=d.owner_user_id AND definition_id=d.definition_id) ORDER BY definition_id`, scope.Owner)
 	if err != nil {
@@ -211,8 +230,8 @@ func (s *Store) RunDefinitions(ctx context.Context, scope agentrun.Scope) ([]age
 	out := []agentrun.DefinitionSummary{}
 	for rows.Next() {
 		var d agentrun.DefinitionSummary
-		var tools, skills []byte
-		if err := rows.Scan(&d.DefinitionID, &d.Model, &tools, &skills); err != nil {
+		var tools, policies, skills, mcpTools []byte
+		if err := rows.Scan(&d.DefinitionID, &d.Model, &tools, &policies, &skills, &mcpTools); err != nil {
 			return nil, fmt.Errorf("read Run definition: %w", err)
 		}
 		var toolNames, skillNames []string
@@ -222,13 +241,40 @@ func (s *Store) RunDefinitions(ctx context.Context, scope agentrun.Scope) ([]age
 		if err := json.Unmarshal(skills, &skillNames); err != nil {
 			return nil, fmt.Errorf("read definition skill names: %w", err)
 		}
-		d.Commands = []agentrun.Command{{Name: "compact", Kind: "command"}}
+		var toolPolicies map[string]string
+		if err := json.Unmarshal(policies, &toolPolicies); err != nil {
+			return nil, fmt.Errorf("read definition tool policies: %w", err)
+		}
+		var refs []wire.MCPToolRef
+		if err := json.Unmarshal(mcpTools, &refs); err != nil {
+			return nil, fmt.Errorf("read definition MCP tools: %w", err)
+		}
+		d.NeedsReport, d.NeedsSkills, d.NeedsMCP = len(toolNames) != 0, len(skillNames) != 0, len(refs) != 0
+		d.Commands = []agentrun.Command{{Name: "compact", Kind: "command", Description: "Compact the conversation history."}}
 		for _, name := range toolNames {
-			d.Commands = append(d.Commands, agentrun.Command{Name: "tool:" + name, Kind: "command"})
+			if toolPolicies[name] == "deny" {
+				continue
+			}
+			d.Commands = append(d.Commands, agentrun.Command{
+				Name: "tool:" + name, Kind: "command",
+				Description: "Write and save a Markdown report.", ArgumentHint: "<instructions>",
+			})
 		}
 		sort.Strings(skillNames)
 		for _, name := range skillNames {
-			d.Commands = append(d.Commands, agentrun.Command{Name: "skill:" + name, Kind: "skill"})
+			d.Commands = append(d.Commands, agentrun.Command{
+				Name: "skill:" + name, Kind: "skill",
+				Description: "Apply the " + name + " skill.", ArgumentHint: "[input]",
+			})
+		}
+		for _, ref := range refs {
+			if ref.Policy == "deny" || !httpSources[ref.SourceID] {
+				continue
+			}
+			d.Commands = append(d.Commands, agentrun.Command{
+				Name: "mcp:" + ref.SourceID + ":" + ref.ToolName, Kind: "command",
+				Description: "Invoke the " + ref.ToolName + " MCP tool.", ArgumentHint: "[JSON object]",
+			})
 		}
 		out = append(out, d)
 	}

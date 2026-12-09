@@ -23,22 +23,26 @@ const FailureObservationUnavailable = "worker_observation_unavailable"
 // Scope is derived by CP from the currently authorized Worker generation.
 type Scope struct {
 	Owner, WorkerID, PodUID string
-	RunCapabilities        RunCapabilities
+	RunCapabilities         RunCapabilities
 }
 
 type RunCapabilities struct {
 	Report, Commands bool
+	CommandsV2       bool
 }
 
 type DefinitionSummary struct {
-	DefinitionID string `json:"definitionId"`
-	Model        string `json:"model"`
-	Commands []Command `json:"commands,omitempty"`
+	DefinitionID                       string    `json:"definitionId"`
+	Model                              string    `json:"model"`
+	Commands                           []Command `json:"commands,omitempty"`
+	NeedsReport, NeedsSkills, NeedsMCP bool      `json:"-"`
 }
 
 type Command struct {
-	Name string `json:"name"`
-	Kind string `json:"kind"`
+	Name         string `json:"name"`
+	Kind         string `json:"kind"`
+	Description  string `json:"description,omitempty"`
+	ArgumentHint string `json:"argumentHint,omitempty"`
 }
 
 type Conversation struct {
@@ -119,19 +123,18 @@ func (s *Service) ConversationCapabilities(ctx context.Context, scope Scope) (Ru
 
 func (s *Service) Definitions(ctx context.Context, scope Scope) ([]DefinitionSummary, error) {
 	definitions, err := s.store.RunDefinitions(ctx, scope)
-	if err != nil || scope.RunCapabilities.Report && scope.RunCapabilities.Commands {
+	if err != nil {
 		return definitions, err
 	}
 	compatible := definitions[:0]
-definition:
+	capabilities := scope.RunCapabilities
 	for _, d := range definitions {
-		for _, command := range d.Commands {
-			if !scope.RunCapabilities.Report && strings.HasPrefix(command.Name, "tool:") ||
-				!scope.RunCapabilities.Commands && command.Kind == "skill" {
-				continue definition
-			}
+		if d.NeedsReport && !capabilities.Report ||
+			d.NeedsSkills && !capabilities.Commands && !capabilities.CommandsV2 ||
+			d.NeedsMCP && !capabilities.CommandsV2 {
+			continue
 		}
-		if !scope.RunCapabilities.Commands {
+		if !capabilities.CommandsV2 {
 			d.Commands = nil
 		}
 		compatible = append(compatible, d)
@@ -148,6 +151,25 @@ func (s *Service) ConversationRevisions(ctx context.Context) (map[string]int64, 
 }
 
 func (s *Service) StartConversation(ctx context.Context, scope Scope, cid string, input ConversationInput) (Receipt, error) {
+	return s.startConversation(ctx, scope, cid, input, s.Enabled())
+}
+
+var ErrRunCommandsUnavailable = errors.New(FailureRunCommandsUnavailable)
+
+func (s *Service) StartCommandConversation(ctx context.Context, scope Scope, cid string, input ConversationInput) (Receipt, error) {
+	cmd, err := wire.ParseRunCommand(input.Input)
+	if err != nil || cmd.Kind != "mcp" {
+		return Receipt{}, apperr.ErrInvalid
+	}
+	// Disabled admission still resolves existing receipts, without inserting a turn.
+	r, err := s.startConversation(ctx, scope, cid, input, s.Enabled() && scope.RunCapabilities.CommandsV2)
+	if !scope.RunCapabilities.CommandsV2 && errors.Is(err, ErrUnavailable) {
+		return Receipt{}, ErrRunCommandsUnavailable
+	}
+	return r, err
+}
+
+func (s *Service) startConversation(ctx context.Context, scope Scope, cid string, input ConversationInput, enabled bool) (Receipt, error) {
 	if cid != "" && !wire.ValidID(cid) {
 		return Receipt{}, apperr.ErrNotFound
 	}
@@ -157,7 +179,7 @@ func (s *Service) StartConversation(ctx context.Context, scope Scope, cid string
 	if cid == "" && (!definitionID.MatchString(input.DefinitionID) || !requestKey.MatchString(input.WorkspaceID)) {
 		return Receipt{}, apperr.ErrInvalid
 	}
-	r, fresh, err := s.store.AcceptConversationRun(ctx, scope, cid, input, s.Enabled())
+	r, fresh, err := s.store.AcceptConversationRun(ctx, scope, cid, input, enabled)
 	if err == nil {
 		if fresh && cid == "" {
 			s.notifyConversation()
@@ -203,6 +225,10 @@ func (s *Service) Control(ctx context.Context, scope Scope, rid string, c wire.C
 			return fmt.Errorf("control target no longer proven: %w", errors.Join(apperr.ErrConflict, err))
 		}
 		if target.PodUID() != job.PodUID {
+			return apperr.ErrConflict
+		}
+		// Explicit commands need a separately bound Run; steering is only text.
+		if c.Action == "steer" && wire.ReservedRunCommand(c.Input) {
 			return apperr.ErrConflict
 		}
 		controller, ok := target.(interface {
