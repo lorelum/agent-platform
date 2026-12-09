@@ -4,7 +4,7 @@ import { Link } from 'react-router-dom';
 import type { Schemas } from '../../api/client';
 import { Dialog, EmptyState, ErrorBanner, Field, Icon, Loading, SelectMenu, useEditorDismiss } from '../../shared/ui';
 import { deleteLarkConfig, getWorkerLark, injectWorkerLark, listLarkConfigs, saveLarkConfig } from './lark-api';
-import { injectionTargets } from './injection-targets';
+import { injectionTargets } from '../environments/api';
 import { LarkAuthorizationDialog } from './LarkAuthorizationDialog';
 import { WorkerReferences } from './WorkerReferences';
 

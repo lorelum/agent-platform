@@ -3,8 +3,8 @@ import { Link, useSearchParams } from 'react-router-dom';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import type { Schemas } from '../../api/client';
 import { authedFetch, expectNoContent, readJson } from '../../api/client';
-import { injectionTargets } from './injection-targets';
-import { listSkillTemplates } from './skills-api';
+import { injectionTargets } from '../environments/api';
+import { listSkills, listSkillTemplates } from './skills-api';
 import { Dialog, EmptyState, ErrorBanner, Icon, Loading, SelectMenu, useEditorDismiss } from '../../shared/ui';
 import { SkillsPanel } from './SkillsPanel';
 import { GithubLogo, FolderOpen } from '@phosphor-icons/react';
@@ -19,7 +19,7 @@ type Template = Schemas['SkillTemplate'];
 
 export default function Skills() {
   const client = useQueryClient();
-  const skills = useQuery({ queryKey: ['skills'], queryFn: async () => readJson<Schemas['SkillList']>(await authedFetch('/v1/skills')) });
+  const skills = useQuery({ queryKey: ['skills'], queryFn: listSkills });
   const templates = useQuery({ queryKey: ['skill-templates'], queryFn: listSkillTemplates });
   const [params] = useSearchParams();
   const tab = params.get('tab') === 'content' ? 'content' : 'templates';

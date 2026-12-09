@@ -3,7 +3,7 @@ import type { FormEvent } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import type { Schemas } from '../../api/client';
 import { authedFetch, readJson } from '../../api/client';
-import { injectionTargets } from './injection-targets';
+import { injectionTargets } from '../environments/api';
 import { InstructionsPanel } from './InstructionsPanel';
 import { listInstructions } from './instructions-api';
 import { PublicCopyUpdate, ResourceWorkspace } from './ResourceLibrary'

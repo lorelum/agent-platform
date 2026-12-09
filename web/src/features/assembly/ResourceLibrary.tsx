@@ -14,8 +14,11 @@ import {
   SelectMenu,
   StatusBadge,
 } from '../../shared/ui';
-import { injectionTargets } from './injection-targets';
-import { listNativePlugins } from './plugins-api';
+import { injectionTargets } from '../environments/api';
+import { listNativePlugins, listPluginSources } from './plugins-api';
+import { listMCPSources } from './mcp-api';
+import { listInstructions } from './instructions-api';
+import { listSkills } from './skills-api';
 import { InstructionDialog, MCPAgentChoices, MCPSourceDialog, mcpAgents, PluginDetailDialog, type MCPAgent } from './ResourceDialogs';
 import { FolderOpen, GithubLogo, Info } from '@phosphor-icons/react';
 import { SkillIcon } from './SkillIcon';
@@ -36,7 +39,7 @@ import './config-pages.css';
 import './skills.css';
 
 type Binding = Schemas['MCPBinding'];
-export function PublicBindings({
+function PublicBindings({
   source,
   value,
   onChange,
@@ -222,11 +225,7 @@ function PublishDialog({
     queryKey: ['public-publish-choices', kind],
     queryFn: async (): Promise<Choice[]> => {
       if (kind === 'plugin') {
-        const sources = await Promise.all(
-          (['codex', 'omp'] as const).map(async (agent) =>
-            readJson<{ items: Schemas['PluginSource'][] }>(await authedFetch(`/v1/plugin-sources?agent=${agent}`)),
-          ),
-        );
+        const sources = await Promise.all([listPluginSources('codex'), listPluginSources('omp')]);
         return sources.flatMap((list) =>
           list.items.flatMap((source) =>
             source.plugins.map((plugin) => ({
@@ -240,19 +239,11 @@ function PublishDialog({
         );
       }
       if (kind === 'mcp')
-        return (await readJson<{ items: Schemas['MCPSource'][] }>(await authedFetch('/v1/mcp-sources'))).items
-          .filter((item) => !!item.id)
-          .map((item) => ({ key: item.id!, sourceId: item.id!, name: item.name, revision: item.revision ?? 0 }));
-      if (kind === 'skill')
-        return (await readJson<Schemas['SkillList']>(await authedFetch('/v1/skills'))).items.map((item) => ({
-          key: item.id,
-          sourceId: item.id,
-          name: item.name,
-          revision: item.revision,
-        }));
-      return (await readJson<{ items: Schemas['Instruction'][] }>(await authedFetch('/v1/instructions'))).items.map(
-        (item) => ({ key: item.id, sourceId: item.id, name: item.name, revision: item.revision }),
-      );
+        return (await listMCPSources()).items.flatMap(item => item.id
+          ? [{ key: item.id, sourceId: item.id, name: item.name, revision: item.revision ?? 0 }]
+          : []);
+      const { items } = kind === 'skill' ? await listSkills() : await listInstructions();
+      return items.map(item => ({ key: item.id, sourceId: item.id, name: item.name, revision: item.revision }));
     },
   });
   const source = choices.data?.find((choice) => choice.key === selected);

@@ -422,11 +422,7 @@ textarea:disabled {
   flex-direction: column;
   gap: 14px;
 }
-.mt {
-  margin-top: 16px;
-}
-.muted,
-.text-secondary {
+.muted {
   color: var(--muted);
 }
 .strong {
@@ -443,21 +439,12 @@ textarea:disabled {
   white-space: nowrap;
   border: 0;
 }
-.eyebrow {
-  display: none;
-}
 .back-link {
   display: inline-flex;
   gap: 6px;
   align-items: center;
   color: var(--muted);
   font-size: 12px;
-}
-.detail-head-back {
-  margin-bottom: 16px;
-}
-.break-all {
-  overflow-wrap: anywhere;
 }
 .btn {
   display: inline-flex;
@@ -542,32 +529,16 @@ textarea:disabled {
     0 0 12px color-mix(in srgb, var(--feedback-color) 10%, transparent);
   opacity: 1;
 }
-.btn-icon-only,
-.icon-button {
+.btn-icon-only {
   padding: 6px;
   min-height: 30px;
   min-width: 30px;
   flex-shrink: 0;
 }
-.icon-button {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  border: 0;
-  background: transparent;
-  border-radius: 6px;
-}
-.icon-button:hover {
-  background: var(--hover);
-}
 .segmented-control { display: inline-flex; padding: 3px; background: var(--surface); border-radius: 9px; }
 .segmented-control button { background: none; color: var(--muted); border: 0; border-radius: 6px; padding: 5px 14px; font-size: 13px; font-weight: 550; }
 .segmented-control button:hover { color: var(--text); }
 .segmented-control button[aria-pressed='true'] { color: var(--text); background: var(--elevated); box-shadow: 0 1px 3px #0002; }
-.btn-group {
-  display: flex;
-  gap: 8px;
-}
 .card {
   background: var(--elevated);
   border: 1px solid var(--border);
@@ -649,9 +620,6 @@ textarea:disabled {
 .toolbar > .btn-refresh {
   margin-left: auto;
 }
-.filter-field {
-  min-width: 130px;
-}
 .table-scroll {
   position: relative;
   overflow-x: auto;
@@ -720,14 +688,6 @@ textarea:disabled {
   border-radius: 9px;
   flex-shrink: 0;
 }
-.pagination {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  color: var(--muted);
-  font-size: 12px;
-}
 .badge {
   display: inline-flex;
   align-items: center;
@@ -757,15 +717,6 @@ textarea:disabled {
 .badge-warn {
   color: var(--warning);
   border-color: color-mix(in srgb, var(--warning) 20%, var(--border));
-}
-.framework-chip,
-.chip {
-  display: inline-flex;
-  border-radius: 6px;
-  background: var(--surface);
-  padding: 2px 7px;
-  font-size: 12px;
-  margin-right: 4px;
 }
 .empty-state {
   display: flex;
@@ -925,8 +876,7 @@ textarea:disabled {
   line-height: 20px;
 }
 .form-field small,
-.form-hint,
-.help-text {
+.form-hint {
   color: var(--muted);
   font-size: 12px;
 }
@@ -1017,7 +967,6 @@ button.selection-option:hover:not(:disabled) {
 .span-2 {
   grid-column: 1/-1;
 }
-.form-actions,
 .dialog-actions {
   display: flex;
   justify-content: flex-end;
@@ -1117,7 +1066,6 @@ button.selection-option:hover:not(:disabled) {
 }
 .tabs,
 .config-tabs,
-.detail-tabs,
 .omp-tabs {
   display: flex;
   gap: 24px;
@@ -1127,7 +1075,6 @@ button.selection-option:hover:not(:disabled) {
 }
 .tab,
 .config-tab,
-.detail-tab,
 .omp-tab {
   border: 0;
   border-bottom: 2px solid transparent;
@@ -1142,7 +1089,6 @@ button.selection-option:hover:not(:disabled) {
 }
 .tab.active,
 .config-tab.active,
-.detail-tab.active,
 .omp-tab.active,
 [role='tab'][aria-selected='true'] {
   border-bottom-color: var(--primary);
@@ -1152,7 +1098,6 @@ button.selection-option:hover:not(:disabled) {
 }
 .tab:hover,
 .config-tab:hover,
-.detail-tab:hover,
 .omp-tab:hover {
   text-decoration: none;
   color: var(--text);
@@ -1171,12 +1116,6 @@ details[open] > summary {
 }
 summary::marker {
   color: var(--muted);
-}
-.danger-zone {
-  border-color: color-mix(in srgb, var(--danger) 30%, var(--border));
-}
-.danger-zone h3 {
-  color: var(--danger);
 }
 .dialog-overlay {
   position: fixed;
@@ -1635,8 +1574,7 @@ dl.candidate-capabilities {
     flex-basis: 100%;
   }
   .tabs,
-  .config-tabs,
-  .detail-tabs {
+  .config-tabs {
     gap: 22px;
   }
   .dialog {
@@ -1654,9 +1592,6 @@ dl.candidate-capabilities {
   }
   .yaml-editor:not(.yaml-editor-compact) .cm-editor {
     min-height: 300px;
-  }
-  .pagination {
-    flex-wrap: wrap;
   }
 }
 @media (prefers-reduced-motion: reduce) {

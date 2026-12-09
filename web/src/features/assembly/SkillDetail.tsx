@@ -33,7 +33,7 @@ function SkillContent({ id }: { id: string }) {
   </div>;
 }
 
-export function SkillFiles({ files }: { files: SkillFile[] }) {
+function SkillFiles({ files }: { files: SkillFile[] }) {
   const [selected, setSelected] = useState('SKILL.md');
   const file = files.find((item) => item.path === selected);
   return <div className="skill-file-browser">

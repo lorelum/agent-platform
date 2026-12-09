@@ -2,7 +2,7 @@ import { useRef, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { useQueries, useQuery } from '@tanstack/react-query';
 import { Dialog, EmptyState, ErrorBanner, Field, Icon, Loading, SelectMenu } from '../../shared/ui';
-import { injectionTargets } from './injection-targets';
+import { injectionTargets } from '../environments/api';
 import { addPluginSource, deletePluginEntry, listPluginSources } from './plugins-api';
 import type { Agent, PluginEntry, PluginSource } from './plugins-api';
 import { PluginApplyDialog, PluginPanel } from './PluginPanel';

@@ -5,7 +5,7 @@ import { useQuery } from '@tanstack/react-query';
 import type { Schemas } from '../../api/client';
 import { isRecord, withNetworkGuard } from '../../api/client';
 import { activateProfile } from './catalog/api';
-import { injectionTargets } from './injection-targets';
+import { injectionTargets } from '../environments/api';
 import { providedModels as listUpstreamModels } from './provided-models';
 import { Dialog, ErrorBanner, Icon, Loading, SelectMenu, StatusBadge, statusLabel } from '../../shared/ui';
 import { entriesOf } from './catalog-model';

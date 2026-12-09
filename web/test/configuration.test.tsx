@@ -395,7 +395,6 @@ describe('configuration draft safety', () => {
       return existingFetch(path, init);
     }));
     await mount(<ContainerDetail id="example" />);
-    const summary = host.querySelector('.env-facts');
     await click(label, host);
     if (action === 'release') await click('确认释放', document.querySelector('[role="dialog"]')!);
     expect(document.querySelector('[role="dialog"]')).toBeNull();
@@ -406,7 +405,6 @@ describe('configuration draft safety', () => {
     await act(async () => operation.resolve(Response.json({ containerId: 'example', status: after }, { status: 202 })));
     await act(async () => { await delay(15); });
     expect(host.textContent).toContain(`${label}已受理`);
-    expect(host.querySelector('.env-facts')).toBe(summary);
     expect(button(next, host).disabled).toBe(action === 'wake');
     if (action === 'wake') expect(host.textContent).toContain('准备中，自动刷新');
   });

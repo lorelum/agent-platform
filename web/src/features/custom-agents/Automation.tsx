@@ -2,7 +2,7 @@ import { useState } from 'react';
 import { Link } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { ApiError, authedFetch, readJson, type Schemas } from '../../api/client';
-import { ReceiptOutcome, RunResultsDialog, useRun, useTriggerHistory } from '../executions/AgentRuns';
+import { ReceiptOutcome, RunResultsDialog, useRun, useTriggerHistory } from './RunResults';
 import { dailyTime, scheduleLabel } from './api';
 import { Dialog, EmptyState, ErrorBanner, Icon, Loading, SelectMenu, useEditorDismiss } from '../../shared/ui';
 

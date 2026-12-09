@@ -5,7 +5,7 @@ import type { Schemas } from '../../api/client';
 import { ApiError, authedFetch, readJson } from '../../api/client';
 import { Dialog, EmptyState, ErrorBanner, Icon, Loading, SelectMenu, useEditorDismiss } from '../../shared/ui';
 import { listMCPSources } from './mcp-api';
-import { injectionTargets } from './injection-targets';
+import { injectionTargets } from '../environments/api';
 import { Link } from 'react-router-dom';
 import { MCPPanel } from './MCPPanel';
 import { PublicCopyUpdate, PublicResult, ResourceWorkspace } from './ResourceLibrary';

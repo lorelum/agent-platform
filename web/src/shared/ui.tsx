@@ -195,7 +195,7 @@ export function StatusBadge({ value }: { value: string }) {
     </span>
   );
 }
-export type SelectOption = {
+type SelectOption = {
   value: string;
   label: ReactNode;
   triggerLabel?: string;

@@ -180,18 +180,6 @@
   padding: 0;
   width: auto;
 }
-.env-receipt {
-  display: flex;
-  flex-direction: column;
-  gap: 14px;
-}
-.env-receipt-id {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  flex-wrap: wrap;
-  font-size: 13px;
-}
 .env-form-error {
   color: var(--danger);
   font-size: 12px;
@@ -648,20 +636,6 @@
   grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
   gap: 16px 24px;
 }
-.env-fact {
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-  min-width: 0;
-}
-.env-fact-label {
-  color: var(--muted);
-  font-size: 12px;
-}
-.env-fact-value {
-  font-size: 13px;
-  overflow-wrap: anywhere;
-}
 .env-actions {
   display: flex;
   flex-wrap: wrap;
@@ -893,12 +867,6 @@
   color: var(--muted);
   font-size: 12px;
 }
-.env-raw-grid {
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
-}
-
 @media (max-width: 720px) {
   .env-col-secondary {
     display: none;

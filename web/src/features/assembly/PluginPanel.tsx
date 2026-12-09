@@ -3,7 +3,7 @@ import { Link } from 'react-router-dom';
 import { useQueries, useQuery, useQueryClient, type UseQueryResult } from '@tanstack/react-query';
 import { ApiError } from '../../api/client';
 import { Dialog, EmptyState, ErrorBanner, Field, Icon, Loading, SelectMenu, ToggleSwitch } from '../../shared/ui';
-import { injectionTargets } from './injection-targets';
+import { injectionTargets } from '../environments/api';
 import { applyNativePlugin, installLibraryPlugin, listNativePlugins, listPluginSources, reviewNativeHook } from './plugins-api';
 import type { Agent, NativeHookReview, NativePluginInventory, NativePluginRequest, NativePluginResult, PluginEntry, PluginSource } from './plugins-api';
 import './config-pages.css';

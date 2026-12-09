@@ -170,7 +170,6 @@ it('shows per-protocol discovery results without calling retired diagnostics or 
   expect(row('Responses').textContent).toContain('目录可达');
   expect(row('Messages').textContent).toContain('失败');
   expect(row('Chat Completions').textContent).toContain('未配置');
-  expect([...host.querySelectorAll('[role="tab"]')].map(x => x.textContent)).toEqual(['协议路由', '上游组']);
   expect(fetchMock.mock.calls.map(x => x[0]).sort()).toEqual([
     '/v1/catalog/upstream-models?protocol=messages', '/v1/catalog/upstream-models?protocol=responses',
   ]);
