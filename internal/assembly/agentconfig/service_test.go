@@ -13,6 +13,7 @@ import (
 	"testing"
 
 	storage "github.com/lorelum/agent-platform/internal/adapters/sqlite"
+	"github.com/lorelum/agent-platform/internal/adapters/sqlite/sqlitetest"
 	"github.com/lorelum/agent-platform/internal/apperr"
 	. "github.com/lorelum/agent-platform/internal/assembly/agentconfig"
 	"github.com/lorelum/agent-platform/internal/native/omp"
@@ -127,11 +128,7 @@ const testModels = `providers:
 
 func newService(t *testing.T) (*Service, *storage.Store, *fakeSecrets) {
 	t.Helper()
-	store, err := storage.Open(context.Background(), t.TempDir()+"/ompconfig.db")
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = store.Close() })
+	store, _ := sqlitetest.New(t)
 	secrets := newFakeSecrets()
 	return New(store, secrets), store, secrets
 }

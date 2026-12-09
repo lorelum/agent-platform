@@ -4,10 +4,10 @@ import (
 	"context"
 	"encoding/json"
 	"github.com/lorelum/agent-platform/internal/adapters/sqlite"
+	"github.com/lorelum/agent-platform/internal/adapters/sqlite/sqlitetest"
 	. "github.com/lorelum/agent-platform/internal/assembly/skills"
 	"github.com/lorelum/agent-platform/internal/controlplane"
 	"github.com/lorelum/agent-platform/internal/environment"
-	"path/filepath"
 	"testing"
 )
 
@@ -24,11 +24,7 @@ func newTestApplication(s *sqlite.Store) (*Application, *runtimeSlot, *environme
 }
 func openLifecycleStore(t *testing.T) *sqlite.Store {
 	t.Helper()
-	s, err := sqlite.Open(context.Background(), filepath.Join(t.TempDir(), "store.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { s.Close() })
+	s, _ := sqlitetest.New(t)
 	if err := s.SetResidentCandidate(context.Background(), fixtureCombination()); err != nil {
 		t.Fatal(err)
 	}

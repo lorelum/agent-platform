@@ -384,14 +384,10 @@ func TestAgentRunCancelReceiptFencesStaleMissingClaim(t *testing.T) {
 					t.Fatal(err)
 				}
 				store = &Store{db: legacy}
+				t.Cleanup(func() { _ = store.Close() })
 			} else {
-				var err error
-				store, err = Open(ctx, path)
-				if err != nil {
-					t.Fatal(err)
-				}
+				store = openTestStoreAt(t, path)
 			}
-			t.Cleanup(func() { _ = store.Close() })
 			scope := agentrun.Scope{Owner: "cancel-owner", WorkerID: "ctr-000000000001", PodUID: "pod-accepted"}
 			if _, err := store.db.Exec(`INSERT INTO accounts(id,username,password_hash,admin,enabled,credential_revision) VALUES (?,?,'',0,1,1)`, scope.Owner, scope.Owner); err != nil {
 				t.Fatal(err)

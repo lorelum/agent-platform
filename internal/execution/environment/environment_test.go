@@ -3,12 +3,12 @@ package environment_test
 import (
 	"context"
 	"errors"
-	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
 
 	"github.com/lorelum/agent-platform/internal/adapters/sqlite"
+	"github.com/lorelum/agent-platform/internal/adapters/sqlite/sqlitetest"
 	taskenv "github.com/lorelum/agent-platform/internal/execution/environment"
 )
 
@@ -26,11 +26,7 @@ func (f probeFunc) ProbeEnvironment(ctx context.Context, ns, image, rt string) e
 
 func admissionStore(t *testing.T) *sqlite.Store {
 	t.Helper()
-	s, err := sqlite.Open(t.Context(), filepath.Join(t.TempDir(), "environments.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { s.Close() })
+	s, _ := sqlitetest.New(t)
 	if err := s.CreateFrameworkImage(t.Context(), &taskenv.FrameworkImage{Framework: "pi", Repository: "ghcr.io/platform/pi-runtime", Tag: "baseline-v3.0"}); err != nil {
 		t.Fatal(err)
 	}
