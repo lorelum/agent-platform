@@ -576,7 +576,8 @@ function ApplyPublic({
           {!version.mcp.enabled ? <p className="muted">将写入停用配置，不会启用此 MCP。</p> : null}
         </>
       ) : null}
-      {!result && plugin ? <p className="muted">安装第三方代码，新会话生效。实际版本以回读为准。</p> : null}
+      {!result && version.instruction && <p className="banner banner-warning">将覆盖 {fixedAgent === 'omp' ? 'OMP' : 'Codex'} 的用户 AGENTS.md，本地修改会丢失。覆盖后请求重载。</p>}
+      {!result && plugin ? <p className="muted">在 {fixedAgent === 'omp' ? 'OMP' : 'Codex'} 安装第三方代码，以 Worker 用户权限执行，不受沙箱隔离。新会话生效，实际版本以回读为准。</p> : null}
       <ErrorBanner error={error ?? native.error ?? environments.error} />
       {result ? (
         <>

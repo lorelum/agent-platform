@@ -34,7 +34,7 @@ export function OwnerBadge({ ownerId, names }: { ownerId?: string | null; names:
       style={{ '--owner-hue': (hash >>> 0) % 360 } as CSSProperties}
       title={ownerId ? `账号 ID：${ownerId}` : '尚未关联所有者账号'}
     >
-      {username ?? (ownerId ? '未知用户' : '待迁移')}
+      {username ?? (ownerId ? '姓名未确认' : '待迁移')}
     </span>
   );
 }

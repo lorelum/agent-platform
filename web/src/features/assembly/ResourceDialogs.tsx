@@ -39,19 +39,21 @@ export function InstructionDialog({ value, onChange, onSubmit, onClose, busy = f
   error?: unknown;
   protection?: ReactNode;
 }) {
-  const readOnly = !onSubmit;
+  if (!onSubmit) return <Dialog title={value.name} onDismiss={onClose} wide className="instruction-editor">
+    <div className="stack"><span className="resource-meta">{mcpAgentLabels[value.agent]} · 用户 AGENTS.md</span><pre className="skill-file-text">{value.content}</pre><ErrorBanner error={error} /></div>
+  </Dialog>;
   const fields = <>
     <div className="form-row">
-      <label className="form-field"><span>平台显示名</span><input required maxLength={256} value={value.name} disabled={busy} readOnly={readOnly} onChange={(event) => onChange?.({ ...value, name: event.target.value })} /></label>
-      <div className="form-field"><span>适用 Agent</span><SelectMenu ariaLabel="适用 Agent" popupClassName="choice-picker" value={value.agent} disabled={busy || readOnly} options={[{ value: 'codex', label: 'Codex' }, { value: 'omp', label: 'OMP' }]} onChange={(agent) => { if (agent === 'codex' || agent === 'omp') onChange?.({ ...value, agent }); }} /></div>
+      <label className="form-field"><span>平台显示名</span><input required maxLength={256} value={value.name} disabled={busy} onChange={(event) => onChange?.({ ...value, name: event.target.value })} /></label>
+      <div className="form-field"><span>适用 Agent</span><SelectMenu ariaLabel="适用 Agent" popupClassName="choice-picker" value={value.agent} disabled={busy} options={[{ value: 'codex', label: 'Codex' }, { value: 'omp', label: 'OMP' }]} onChange={(agent) => { if (agent === 'codex' || agent === 'omp') onChange?.({ ...value, agent }); }} /></div>
     </div>
-    <label className="form-field"><span>AGENTS.md</span><textarea aria-label="AGENTS.md" className="mono" rows={16} value={value.content} disabled={busy} readOnly={readOnly} onChange={(event) => onChange?.({ ...value, content: event.target.value })} /></label>
+    <label className="form-field"><span>AGENTS.md</span><textarea aria-label="AGENTS.md" className="mono" rows={16} value={value.content} disabled={busy} onChange={(event) => onChange?.({ ...value, content: event.target.value })} /></label>
     <ErrorBanner error={error} />
-    {!readOnly ? <div className="dialog-actions"><button type="button" className="btn" disabled={busy} onClick={onClose}>取消</button><button type="submit" className="btn btn-primary" disabled={busy || !value.name.trim()}>{busy ? '保存中…' : '保存'}</button></div> : null}
+    <div className="dialog-actions"><button type="button" className="btn" disabled={busy} onClick={onClose}>取消</button><button type="submit" className="btn btn-primary" disabled={busy || !value.name.trim()}>{busy ? '保存中…' : '保存'}</button></div>
   </>;
-  return <Dialog title={readOnly ? value.name : value.id ? '编辑用户指令' : '新建用户指令'} onDismiss={onClose} dismissDisabled={busy} wide className="instruction-editor">
+  return <Dialog title={value.id ? '编辑用户指令' : '新建用户指令'} onDismiss={onClose} dismissDisabled={busy} wide className="instruction-editor">
     {protection}
-    {onSubmit ? <form className="stack" onSubmit={onSubmit}>{fields}</form> : <div className="stack">{fields}</div>}
+    <form className="stack" onSubmit={onSubmit}>{fields}</form>
   </Dialog>;
 }
 

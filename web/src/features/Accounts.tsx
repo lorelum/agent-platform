@@ -25,7 +25,7 @@ export function AccountSettings() {
   return <div className="page account-page">
     <div className="page-head"><h1>个人账号</h1></div>
     <div className="account-settings">
-      {user.mustChangePassword ? <InfoBanner title="请修改临时密码，随后重新登录。" /> : null}
+      {user.mustChangePassword ? <div className="banner banner-warning" role="status"><Icon name="alert" />请修改临时密码，随后重新登录。</div> : null}
       <section className="settings-section">
         <h3>基本信息</h3>
         <div className="account-group">
@@ -37,7 +37,7 @@ export function AccountSettings() {
       <section className="settings-section">
         <h3>安全</h3>
         <div className="account-group">
-          <div className="settings-row"><span>登录密码</span><div className="account-value">{user.mustChangePassword ? <span className="muted">待修改</span> : null}<button className="btn btn-small" onClick={() => setEditing('password')}>修改密码</button></div></div>
+          <div className="settings-row"><span>登录密码</span><div className="account-value">{user.mustChangePassword ? <span className="muted">待修改</span> : null}<button className={`btn btn-small${user.mustChangePassword ? ' btn-primary' : ''}`} onClick={() => setEditing('password')}>修改密码</button></div></div>
         </div>
       </section>
     </div>
@@ -50,6 +50,7 @@ function AccountDialog({ mode, user, onClose, onRenamed }: { mode: 'username' | 
   const [username, setUsername] = useState(user.username);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<unknown>(null);
+  const [invalid, setInvalid] = useState<{ field: string; message: string } | null>(null);
   return <Dialog title={mode === 'username' ? '修改用户名' : '修改密码'} onDismiss={onClose} dismissDisabled={busy}>
     <form className="stack" onSubmit={async (event) => {
       event.preventDefault(); if (busy) return;
@@ -61,9 +62,15 @@ function AccountDialog({ mode, user, onClose, onRenamed }: { mode: 'username' | 
         const message = !validPassword(password) ? '新密码需为 12–72 个 UTF-8 字节。'
           : password !== confirmation ? '两次输入的密码不一致。'
           : user.mustChangePassword && password === currentPassword ? '新密码不能与临时密码相同。' : '';
-        if (message) { setError(message); return; }
+        if (message) {
+          const field = validPassword(password) && password !== confirmation ? 'confirmPassword' : 'newPassword';
+          setInvalid({ field, message }); setError(null);
+          const input = event.currentTarget.elements.namedItem(field);
+          if (input instanceof HTMLInputElement) input.focus();
+          return;
+        }
       }
-      setBusy(true); setError(null);
+      setBusy(true); setError(null); setInvalid(null);
       try {
         if (mode === 'username') {
           onRenamed(await readJson<Account>(await send('/v1/account', 'PATCH', { username } satisfies Schemas['RenameAccountRequest'])));
@@ -81,8 +88,8 @@ function AccountDialog({ mode, user, onClose, onRenamed }: { mode: 'username' | 
           <label className="form-field"><span>当前账号</span><input name="username" autoComplete="username" value={user.username} readOnly /></label>
           <p className="form-hint">修改后，所有浏览器会话需重新登录。</p>
           <label className="form-field"><span>{user.mustChangePassword ? '当前临时密码' : '当前密码'}</span><PasswordInput name="currentPassword" autoComplete="current-password" required /></label>
-          <label className="form-field"><span>新密码</span><PasswordInput name="newPassword" autoComplete="new-password" required /></label>
-          <label className="form-field"><span>确认新密码</span><PasswordInput name="confirmPassword" autoComplete="new-password" required /></label>
+          <label className="form-field"><span>新密码</span><PasswordInput name="newPassword" autoComplete="new-password" required aria-invalid={invalid?.field === 'newPassword'} onChange={() => setInvalid(null)} />{invalid?.field === 'newPassword' && <small role="alert">{invalid.message}</small>}</label>
+          <label className="form-field"><span>确认新密码</span><PasswordInput name="confirmPassword" autoComplete="new-password" required aria-invalid={invalid?.field === 'confirmPassword'} onChange={() => setInvalid(null)} />{invalid?.field === 'confirmPassword' && <small role="alert">{invalid.message}</small>}</label>
           <p className="form-hint">12–72 个 UTF-8 字节。{user.mustChangePassword ? '新密码不能与临时密码相同。' : ''}</p>
         </>}
         <ErrorBanner error={error} />
@@ -126,7 +133,7 @@ function UserDialog({ action, onClose, onSaved }: { action: UserAction; onClose:
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<unknown>(null);
   const title = action.mode === 'create' ? '创建用户' : action.mode === 'reset' ? '重置密码' : action.user.enabled ? '禁用用户' : '启用用户';
-  return <Dialog title={title} onDismiss={onClose} dismissDisabled={busy}>
+  return <Dialog title={action.mode === 'create' ? title : `${title} · ${action.user.username}`} onDismiss={onClose} dismissDisabled={busy} wide={!!effects?.workers.length}>
     {effects ? <div className="stack">
       <InfoBanner title={effects.user.enabled ? '账号已启用' : '账号已禁用'}>请查看各环境的处理结果。</InfoBanner>
       {effects.error ? <p role="alert">{effects.error}</p> : null}
@@ -139,7 +146,7 @@ function UserDialog({ action, onClose, onSaved }: { action: UserAction; onClose:
       <div className="dialog-actions"><button className="btn btn-primary" onClick={onClose}>关闭</button></div>
     </div> : issued ? <div className="stack">
       <div className="banner banner-hint" role="status"><Info size={16} aria-hidden="true" /><span><strong>{issued.user.username}</strong> 的临时密码已生成，首次登录后必须设置个人密码。</span></div>
-      <label className="form-field"><span>临时密码（仅此次显示）</span><div className="account-password-copy"><input readOnly autoComplete="off" value={issued.temporaryPassword} /><CopyButton value={issued.temporaryPassword} /></div></label>
+      <div className="form-field"><span>临时密码（仅此次显示）</span><div className="account-password-copy"><PasswordInput aria-label="临时密码" readOnly autoComplete="off" value={issued.temporaryPassword} /><CopyButton label="复制临时密码" value={issued.temporaryPassword} /></div></div>
       <div className="banner banner-warning" role="status"><Icon name="alert" /><span>请安全转交给用户。关闭后不能再次查看，遗失时重新重置。</span></div>
       <div className="dialog-actions"><button className="btn btn-primary" onClick={onClose}>完成</button></div>
     </div> : <form className="stack" onSubmit={async (event) => {

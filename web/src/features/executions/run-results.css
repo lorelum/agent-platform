@@ -1,3 +1,5 @@
+.table .automation-current { background: var(--surface); }
+.automation-current td:first-child { box-shadow: inset 2px 0 var(--muted); }
 .run-latest { padding-block: 14px; border-block-start: 1px solid var(--border); }
 .run-latest-row, .run-receipt-outcome, .run-result-actions, .run-files, .run-receipt-list li { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 12px; }
 .run-latest h3 { margin: 0; font-size: 14px; }

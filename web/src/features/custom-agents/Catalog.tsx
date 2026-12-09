@@ -18,16 +18,16 @@ export default function Catalog() {
   const profiles = needle ? list.data?.filter(p => `${p.name} ${p.id} ${p.model}`.toLowerCase().includes(needle)) : list.data;
 
   return <div className="page ca-catalog">
-    <header className="ca-titlebar">
+    <header className="page-head">
       <h2>自定义 Agent</h2>
-      <div className="ca-title-actions"><button type="button" className="btn btn-ghost" aria-label={railOpen ? '收起 Custom 资源' : '展开 Custom 资源'}
+      <div className="row"><button type="button" className="btn btn-ghost" aria-label={railOpen ? '收起 Custom 资源' : '展开 Custom 资源'}
         title={railOpen ? '收起 Custom 资源' : '展开 Custom 资源'} aria-expanded={railOpen} aria-controls="agent-resource-rail" onClick={() => setRailOpen(open => !open)}>
         <Icon name="sidebar-right" size={18} weight={railOpen ? 'duotone' : 'regular'} /></button>
         <Link className="btn btn-primary" to="/custom-agents/new"><Icon name="plus" size={15} />新建配置</Link></div>
     </header>
     <div className={`ca-workspace${railOpen ? ' with-rail' : ''}`}><div className="ca-library">
-    <div className="ca-filterbar">
-      <nav className="ca-filters" aria-label="配置来源">
+    <div className="section-head ca-filterbar">
+      <nav className="segmented-control" aria-label="配置来源">
         <button type="button" aria-pressed={!official} onClick={() => setParams({})}>全部</button>
         <button type="button" aria-pressed={official} onClick={() => setParams({ source: 'official' })}>官方</button>
       </nav>

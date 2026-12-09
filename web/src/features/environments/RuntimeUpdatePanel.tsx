@@ -120,8 +120,7 @@ export function RuntimeUpdatePanel({ detail }: {
     <div className="env-runtime-images" aria-label="运行镜像">
       {showSavedTarget ? <div className="env-runtime-entry">
         <div className="env-runtime-identity">
-          <span className="mono">{actual?.pods.length === 1 ? actual.pods[0].name : '目标镜像'}</span>
-          {actual?.pods.length === 1 ? <span className="resource-meta">目标镜像</span> : null}
+          <span>目标镜像</span>
         </div>
         {combination ? <dl className="env-runtime-image-list">{savedImages.map(([name, image]) => image ? <div key={name}><dt>{name}</dt><dd className="mono">{image.repository}:{image.tag}</dd></div> : null)}</dl> : <span className="muted">旧布局，无拆分目标</span>}
       </div> : null}

@@ -16,6 +16,8 @@ export function NativeApplyEvidence({ result }: {
   result: Pick<Schemas['CatalogActivationResult'], 'file' | 'discovery' | 'directories' | 'sessions'>;
 }) {
   const nextStart = result.sessions.filter((session) => session.status === 'skipped' && session.reason === 'next-start').length;
+  const directoryFailures = result.directories.filter(d => d.status !== 'succeeded').length;
+  const sessionExceptions = result.sessions.filter(s => s.status !== 'succeeded').length - nextStart;
   return (
     <div className="env-apply-result">
       <div className="env-stage-grid">
@@ -31,6 +33,7 @@ export function NativeApplyEvidence({ result }: {
         </div>
       </div>
       {nextStart > 0 ? <p className="muted">{nextStart} 个已停止的会话等待下次启动。</p> : null}
+      {directoryFailures + sessionExceptions > 0 && <p className="banner banner-warning">需核实：{[directoryFailures > 0 && `${directoryFailures} 个目录`, sessionExceptions > 0 && `${sessionExceptions} 个会话`].filter(Boolean).join('、')}，详见下方证据。</p>}
       <details className="env-disclosure">
         <summary>目录模型可见性与会话刷新证据</summary>
         <div className="env-disclosure-body">

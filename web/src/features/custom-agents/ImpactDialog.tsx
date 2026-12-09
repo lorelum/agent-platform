@@ -1,7 +1,7 @@
 import { useQuery } from '@tanstack/react-query';
 import { authedFetch, readJson, type Schemas } from '../../api/client';
 import { Dialog, ErrorBanner, Loading } from '../../shared/ui';
-import type { Assignment } from './api';
+import { scheduleLabel, type Assignment } from './api';
 
 export function ImpactDialog({ target, busy, error, onConfirm, onCancel }: {
   target: Assignment; busy: boolean; error: unknown; onConfirm: () => void; onCancel: () => void;
@@ -20,8 +20,8 @@ export function ImpactDialog({ target, busy, error, onConfirm, onCancel }: {
       <ErrorBanner error={schedules.error || rules.error || error} />
       {loading ? <Loading label="正在读取自动化…" /> : ready ? <>
         {scheduleList.length + eventList.length ? <section><h4>将无法派发的自动化</h4><ul className="ca-impact-list">
-          {scheduleList.map(s => <li key={s.id}><span>定时计划</span><strong>{s.cron} · {s.timezone}</strong><small>{s.id}</small></li>)}
-          {eventList.map(r => <li key={r.id}><span>事件规则</span><strong>{r.source} / {r.eventType}</strong><small>{r.id}</small></li>)}
+          {scheduleList.map(s => <li key={s.id} title={s.id}><span>定时计划</span><strong>{scheduleLabel(s.cron)} · {s.timezone}</strong></li>)}
+          {eventList.map(r => <li key={r.id} title={r.id}><span>事件规则</span><strong>{r.source} / {r.eventType}</strong></li>)}
         </ul></section> : <p className="ca-meta">没有受影响的已启用自动化。</p>}</> : <button className="btn" onClick={() => { void schedules.refetch(); void rules.refetch(); }}>重新读取影响范围</button>}
       <div className="dialog-actions"><button className="btn" disabled={busy} onClick={onCancel}>取消</button>
         <button className="btn btn-danger" disabled={!ready || busy} onClick={onConfirm}>{busy ? '移除中…' : '确认移除'}</button></div>

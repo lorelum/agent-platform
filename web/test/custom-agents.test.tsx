@@ -127,7 +127,7 @@ it('retains disabled assignments, but only offers owned enabled Workers for addi
   await click('移除 Worker C', document);
   const dialog = [...document.querySelectorAll('[role="dialog"]')].find(el => el.textContent?.includes('确认移除'))!;
   expect(assigned.has('C')).toBe(true);
-  expect(dialog.textContent).toContain('needs-retargeting'); expect(dialog.textContent).not.toMatch(/other-profile|paused-rule/);
+  expect([...dialog.querySelectorAll('.ca-impact-list li')].map(el => el.textContent)).toEqual(['事件规则fixture / report']);
   await click('确认移除', dialog); expect(choices().map(el => el.getAttribute('aria-label'))).toEqual(['移除 Worker B', '添加 Worker A']);
   await act(async () => { await router.navigate('/custom-agents/p/daily?tab=automation'); }); await flush();
   expect(button('添加定时计划').disabled).toBe(false);

@@ -11,6 +11,7 @@ import { RuntimeUpdatePanel } from '../src/features/environments/RuntimeUpdatePa
 import Gateway from '../src/features/gateway/Gateway';
 import OmpConfigEditor from '../src/features/assembly/OmpConfigEditor';
 import MCP from '../src/features/assembly/MCP';
+import { PluginPanel } from '../src/features/assembly/PluginPanel';
 import YamlEditor from '../src/shared/YamlEditor';
 import { EditorView } from '@codemirror/view';
 import { gatewayKeys, PROTOCOLS } from '../src/features/gateway/gateway-helpers';
@@ -121,6 +122,30 @@ async function input(element: HTMLInputElement | HTMLTextAreaElement, value: str
     element.dispatchEvent(new Event('input', { bubbles: true }));
   });
 }
+
+it.each(['codex', 'omp'] as const)('uninstalls only the selected %s copy of a plugin present on both Agents', async agent => {
+  const inventory = { plugins: [{ id: 'shared-id', name: '同名插件', enabled: true }], hooks: [], sources: [] };
+  for (const a of ['codex', 'omp']) {
+    client.setQueryData(['native-plugins', 'example', a], inventory);
+    client.setQueryData(['plugin-sources', a], { items: [] });
+  }
+  const calls: Array<[string, unknown]> = [];
+  vi.stubGlobal('fetch', async (path: string, init?: RequestInit) => {
+    calls.push([path, init?.body ? JSON.parse(String(init.body)) : null]);
+    return Response.json(init?.method === 'POST' ? { status: 'completed', native: 'succeeded', persistence: 'succeeded' } : { ...inventory, plugins: [] });
+  });
+  await mount(<PluginPanel id="example" running agents={['codex', 'omp']} />);
+  const row = [...host.querySelectorAll<HTMLTableRowElement>('tbody tr')].find(r => r.cells[1]?.textContent === (agent === 'codex' ? 'Codex' : 'OMP'))!;
+  await click('管理', row);
+  const dialog = document.querySelector('[role="dialog"]')!;
+  expect(dialog.querySelector('[role="switch"], [role="combobox"]')).toBeNull();
+  await click('卸载', dialog);
+  expect(calls).toEqual([]);
+  await click('确认卸载', dialog);
+  const path = `/v1/containers/example/plugins/${agent}`;
+  expect(calls).toEqual([[path, { action: 'uninstall', target: 'shared-id', confirmed: true }], [path, null]]);
+  await vi.waitFor(() => expect(dialog.textContent).toContain('未安装'));
+});
 
 function editor() {
   const field = host.querySelector('textarea');

@@ -58,7 +58,11 @@ it('shows the newest non-dispatch instead of presenting an older successful Run,
   const { host, runReads } = await mount([{ status: 'not_dispatched', reason: 'profile_not_assigned' }, { runId: 'old-run', status: 'accepted' }], false);
   await visible(host, '未派发：此配置已从 Worker 移除');
   expect(runReads()).toBe(0);
-  expect(host.textContent).not.toContain('查看本次结果');
+  await click('查看结果', host);
+  const history = document.querySelector<HTMLElement>('[role="dialog"]')!;
+  await visible(history, '未派发：此配置已从 Worker 移除');
+  expect(history.textContent).not.toContain('文本已交付');
+  await click('关闭', history);
   const nextDue = new Intl.DateTimeFormat('zh-CN', { timeZone: schedule.timezone, dateStyle: 'medium', timeStyle: 'short' }).format(new Date(schedule.nextDue));
   expect(host.textContent).toContain(nextDue);
   const pause = Array.from(host.querySelectorAll('button')).find(b => b.textContent === '暂停');
@@ -75,7 +79,7 @@ it('keeps the actual bound revision and missing required original distinct from 
   expect(latest.querySelector('time')?.textContent).toBe(expectedTime);
   expect(latest.textContent).not.toContain(schedule.input);
   expect(latest.textContent).not.toContain('r1');
-  await click('查看本次结果', host);
+  await click('查看结果', host);
   const dialog = document.querySelector<HTMLElement>('[role="dialog"]')!;
   await visible(dialog, '文本已交付');
   expect(dialog.querySelector('details')?.open).toBe(false);
@@ -85,11 +89,26 @@ it('keeps the actual bound revision and missing required original distinct from 
   expect(dialog.textContent).toContain('未登记要求的原件');
 });
 
+it('opens the clicked schedule even when another Worker has a cached report at the same time', async () => {
+  const { host } = await mount([{ status: 'accepted', runId: 'old-run' }], true, url => {
+    if (url === '/v1/agent-schedules') return Response.json([schedule, { ...schedule, id: 'other', workerId: 'worker-b' }]);
+    if (url === '/v1/agent-triggers?scheduleId=other') return Response.json({ triggers: [] });
+  });
+  await visible(host, '已完成');
+  const other = Array.from(host.querySelectorAll('tbody tr')).find(row => row.textContent?.includes('worker-b'))!;
+  await click('查看结果', other);
+  await vi.waitFor(async () => {
+    await act(async () => { await delay(0); });
+    expect(document.querySelector('[role="dialog"]')?.textContent).toContain('暂无触发记录');
+  });
+  expect(document.querySelector('[role="dialog"]')?.textContent).not.toContain('文本已交付');
+});
+
 it('keeps an unknown Run distinct from both a dispatch refusal and a success', async () => {
   const { host } = await mount([{ status: 'accepted', runId: 'uncertain', requiresReport: true }], true, url =>
     url === '/v1/agent-runs/uncertain' ? Response.json({ status: 'unknown', revision: 1, artifacts: [], failure: 'worker_pod_replaced' }) : undefined);
   await visible(host, '结果未知 · 缺少原件');
-  await click('查看本次结果', host);
+  await click('查看结果', host);
   const dialog = document.querySelector<HTMLElement>('[role="dialog"]')!;
   await visible(dialog, '结果未知');
   expect(dialog.querySelector('details:not([open])')?.textContent).toContain('worker_pod_replaced');

@@ -380,7 +380,7 @@ export default function OmpConfigEditor({ id }: { id: string }) {
                   >
                     {entry.file}
                     {(entry.key === 'config' ? config : models).doc === null ? (
-                      <span className="config-dot" aria-hidden="true" />
+                      <span className="env-form-error"> · 格式错误</span>
                     ) : null}
                   </button>
                 ))}
@@ -414,12 +414,12 @@ export default function OmpConfigEditor({ id }: { id: string }) {
               ariaLabel={`${tab}.yml`}
               readOnly={readOnly}
             />
-            {config.doc === null ? (
+            {tab === 'config' && config.doc === null ? (
               <div className="banner banner-error" role="alert">
                 config.yml：{config.error}
               </div>
             ) : null}
-            {models.doc === null ? (
+            {tab === 'models' && models.doc === null ? (
               <div className="banner banner-error" role="alert">
                 models.yml：{models.error}
               </div>

@@ -185,18 +185,8 @@ select {
   min-height: 36px;
   padding: 7px 10px;
 }
-.account-password-copy {
-  position: relative;
-}
-.form-field .account-password-copy > input {
-  padding-right: 44px;
-}
-.account-password-copy > button {
-  position: absolute;
-  right: 4px;
-  top: 50%;
-  transform: translateY(-50%);
-}
+.account-password-copy { display: flex; align-items: center; gap: 6px; }
+.account-password-copy .password-input { flex: 1; min-width: 0; }
 .password-input {
   position: relative;
 }
@@ -574,6 +564,10 @@ textarea:disabled {
 .icon-button:hover {
   background: var(--hover);
 }
+.segmented-control { display: inline-flex; padding: 3px; background: var(--surface); border-radius: 9px; }
+.segmented-control button { background: none; color: var(--muted); border: 0; border-radius: 6px; padding: 5px 14px; font-size: 13px; font-weight: 550; }
+.segmented-control button:hover { color: var(--text); }
+.segmented-control button[aria-pressed='true'] { color: var(--text); background: var(--elevated); box-shadow: 0 1px 3px #0002; }
 .btn-group {
   display: flex;
   gap: 8px;
@@ -816,6 +810,11 @@ textarea:disabled {
   min-height: 38px;
   padding-inline: 16px;
 }
+.empty-state.empty-search { min-height: 140px; padding: 18px; gap: 6px; background: transparent; box-shadow: none; }
+.empty-search > .empty-state-icon { height: 24px; margin: 0; }
+.empty-search > .btn { margin-top: 2px; }
+:is(.card, .dialog) .table-scroll { box-shadow: none; }
+.table tr[aria-current='true'] { background: var(--surface); box-shadow: inset 2px 0 var(--text); }
 .banner {
   display: flex;
   align-items: flex-start;
@@ -1062,10 +1061,6 @@ button.selection-option:hover:not(:disabled) {
 }
 .account-page h1 {
   font-size: 28px;
-  font-weight: 600;
-}
-.account-page h3 {
-  font-size: 16px;
   font-weight: 600;
 }
 .account-settings {
@@ -1683,7 +1678,6 @@ dl.candidate-capabilities {
 
 .yaml-editor-compact .cm-editor { min-height: 100px; max-height: 300px; font-size: 14px; }
 .yaml-editor-compact .cm-scroller { max-height: 300px; }
-.section-head h3 { font-size: 16px; font-weight: 500; }
 
 .env-advanced-config > summary { color: var(--muted); font-size: 14px; padding: 4px 0; }
 .env-advanced-config[open] > summary { margin-bottom: 12px; }

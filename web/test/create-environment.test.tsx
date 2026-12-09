@@ -131,13 +131,14 @@ it.each([false, true])('creates an OMP Worker with AP Custom only when opted in 
 });
 
 
-it.each([null, 502])('replays the original snapshot after an unknown result (%s) despite changed dependencies and form edits', async (responseStatus) => {
+it.each([null, 502])('shows the original request read-only and replays it despite changed dependencies (%s)', async (responseStatus) => {
   uncertainStatus = responseStatus;
   await fillValidRequest();
   expect(submitButton().disabled).toBe(false);
   await act(async () => submitButton().click()); await flush();
   await changeDependencies();
-  await changeName('Edited after submission');
+  expect(host.querySelector('[aria-label="原创建请求"]')?.textContent).toContain('Original environment');
+  expect(host.querySelector('input:not([type=hidden])')).toBeNull();
   expect(submitButton().disabled).toBe(false);
   await act(async () => submitButton().click()); await flush();
   expect(submissions).toHaveLength(2);

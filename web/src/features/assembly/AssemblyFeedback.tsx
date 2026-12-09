@@ -67,7 +67,7 @@ export function AssemblyFeedback({ scope, pageClient, children }: { scope: Scope
         const success = outcome.status === 'succeeded';
         const search = new URLSearchParams({ tab: kind === 'skills' ? 'resources' : 'agents' });
         if (item.scope === 'management') search.set('scope', 'management');
-        return <div className={success ? 'banner banner-info' : 'banner banner-error assembly-notice-error'} role={success ? 'status' : 'alert'} key={operationId}>
+        return <div className={success ? 'banner banner-info' : outcome.status === 'failed' ? 'banner banner-error assembly-notice-error' : 'banner banner-warning'} role={success ? 'status' : 'alert'} key={operationId}>
           <Icon name={success ? 'check' : 'alert'} />
           <div>
             <div>{title}：{message}</div>

@@ -39,7 +39,7 @@ export default function LarkCLI({ renderHeader }: { renderHeader: (action: React
             <td>{config.name}<div className="mono muted">{config.id}</div></td>
             <td>{config.appId}<div className="muted">{config.brand === 'feishu' ? '飞书' : 'Lark'}</div></td>
             <td>{config.secretSaved ? 'Secret 已保存' : 'Secret 缺失'}</td>
-            <td>{config.workers.length ? config.workers.map((id) => <div key={id}><Link to={`/environments/${encodeURIComponent(id)}`}>{id}</Link></div>) : '无'}</td>
+            <td>{config.workers.length ? <details><summary>{config.workers.length} 台环境</summary>{config.workers.map(id => <div key={id}><Link to={`/environments/${encodeURIComponent(id)}`}>{id}</Link></div>)}</details> : '无'}</td>
             <td className="table-actions"><div className="row">
               <button className="btn btn-small" disabled={busy} onClick={() => setInjecting(config)}><Icon name="upload" size={14} />注入</button>
               <button className="btn btn-small" disabled={busy || !config.workers.length} onClick={() => setAuthorizing(config.id)}><Icon name="external" size={14} />用户授权</button>
@@ -81,6 +81,7 @@ function ConfigDialog({ config, onClose, onSaved }: { config: Schemas['LarkConfi
     </div>
     <label className="form-field"><span>App ID</span><input value={appId} onChange={(event) => setAppId(event.target.value)} required disabled={busy || Boolean(current)} /></label>
     <label className="form-field"><span>{current ? '更新共享 App Secret（影响引用环境）' : 'App Secret'}</span><input type="password" value={appSecret} onChange={(event) => setAppSecret(event.target.value)} required={!current} maxLength={4096} autoComplete="new-password" disabled={busy} /></label>
+    {current && <small className="muted">留空保留原 Secret。</small>}
     <ErrorBanner error={error} /><div className="dialog-actions"><button type="button" className="btn" disabled={busy} onClick={dismiss}>取消</button><button className="btn btn-primary" disabled={busy} type="submit">保存</button></div>
   </form></Dialog>{protection}</>;
 }

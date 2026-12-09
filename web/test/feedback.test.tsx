@@ -167,7 +167,7 @@ it('shows per-protocol discovery results without calling retired diagnostics or 
   vi.stubGlobal('fetch', fetchMock);
   await mount(<Gateway />); await flush();
   const row = (protocol: string) => [...host.querySelectorAll('tbody tr')].find(x => x.textContent?.startsWith(protocol))!;
-  expect(row('Responses').textContent).toContain('正常');
+  expect(row('Responses').textContent).toContain('目录可达');
   expect(row('Messages').textContent).toContain('失败');
   expect(row('Chat Completions').textContent).toContain('未配置');
   expect([...host.querySelectorAll('[role="tab"]')].map(x => x.textContent)).toEqual(['协议路由', '上游组']);

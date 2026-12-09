@@ -42,11 +42,12 @@ function Choice({ to, name, meta, selected = false, disabled, onSelect }: {
 }) {
   const action = `${selected ? '移除' : '添加'} ${name}`;
   return <li className="assignment-choice" data-selected={selected}>
-    <button type="button" aria-label={action} aria-pressed={selected} title={action} disabled={disabled} onClick={onSelect}>
-      <span className="assignment-mark"><Icon name={selected ? 'check' : 'plus'} size={14} /></span>
+    <Link to={to} className="assignment-open" aria-label={`查看 ${name}`}>
       <span className="assignment-identity"><strong>{name}</strong><small>{meta}</small></span>
+    </Link>
+    <button type="button" className="assignment-toggle" aria-label={action} aria-pressed={selected} title={action} disabled={disabled} onClick={onSelect}>
+      <span className="assignment-mark"><Icon name={selected ? 'check' : 'plus'} size={14} /></span>
     </button>
-    <Link to={to} className="assignment-open" aria-label={`查看 ${name}`} title={`查看 ${name}`}><Icon name="arrow-right" size={14} /></Link>
   </li>;
 }
 
@@ -101,11 +102,11 @@ export function WorkerAgents({ workerId }: { workerId: string }) {
   }
 
   return <><section className="card stack ca-worker">
-    <header className="ca-section-head">
-      <div className="ca-heading"><h3>自定义助手</h3>
+    <header className="section-head">
+      <div className="row"><h3>自定义助手</h3>
         {runtime.data && <span className={`ca-state ca-state-${runtime.data.state}`}>{runtimeLabels[runtime.data.state]}</span>}
       </div>
-      <Link className="ca-text-link" to="/custom-agents">配置库<Icon name="arrow-right" size={14} /></Link>
+      <Link className="btn btn-ghost btn-small" to="/custom-agents">配置库<Icon name="arrow-right" size={14} /></Link>
     </header>
     <ErrorBanner error={runtime.error ?? assigned.error ?? list.error ?? edit.error} />
     {runtime.data?.state === 'incompatible' && runtime.data.reason && <p className="ca-meta">{runtime.data.reason}</p>}

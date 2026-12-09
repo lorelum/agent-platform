@@ -136,11 +136,6 @@ export default function RuntimeAssets() {
       <section className="settings-section">
         <div className="section-head">
           <h3>临时执行镜像</h3>
-          {executionImages.length !== 0 ? (
-            <button className="btn" onClick={() => setEditingImage('new')}>
-              <Icon name="plus" /> 登记镜像
-            </button>
-          ) : null}
         </div>
         <ErrorBanner error={images.error} />
         {images.isPending ? (

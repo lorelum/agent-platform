@@ -47,8 +47,8 @@ export default function Skills() {
       <label className="search-field"><Icon name="search" size={15} /><input aria-label="搜索 skill" placeholder={tab === 'templates' ? '搜索模板' : '搜索 skill'} value={keyword} onChange={(event) => setKeyword(event.target.value)} /></label>
       <button className="btn btn-ghost btn-icon-only btn-refresh" aria-label="刷新 skill" onClick={() => { void skills.refetch(); void templates.refetch(); }} disabled={skills.isFetching || templates.isFetching}><Icon name="refresh" size={14} className={skills.isFetching || templates.isFetching ? 'spin' : undefined} /></button>
     </div>
-    <ErrorBanner error={error ?? skills.error ?? templates.error} />
-    {skills.isPending || templates.isPending ? <Loading /> : !activeQuery.data ? null : tab === 'templates' ? (
+    <ErrorBanner error={error ?? activeQuery.error ?? (tab === 'templates' && templates.data?.items.length ? skills.error : null)} />
+    {activeQuery.isPending ? <Loading /> : !activeQuery.data ? null : tab === 'templates' ? (
       visibleTemplates.length ? <div className="table-scroll"><table className="table skill-template-table"><thead><tr><th>模板</th><th>skill</th><th>操作</th></tr></thead><tbody>
         {visibleTemplates.map((template) => <tr key={template.id}>
           <td><button className="config-name" onClick={() => setEditing(template)}><span className="resource-name">{template.name}</span></button></td>

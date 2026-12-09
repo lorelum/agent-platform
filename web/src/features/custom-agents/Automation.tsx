@@ -2,7 +2,8 @@ import { useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { ApiError, authedFetch, readJson, type Schemas } from '../../api/client';
 import { ReceiptOutcome, RunResultsDialog, useRun, useTriggerHistory } from '../executions/AgentRuns';
-import { Dialog, EmptyState, ErrorBanner, Icon, Loading, useEditorDismiss } from '../../shared/ui';
+import { dailyTime, scheduleLabel } from './api';
+import { Dialog, EmptyState, ErrorBanner, Icon, Loading, SelectMenu, useEditorDismiss } from '../../shared/ui';
 
 type Schedule = Schemas['AgentSchedule'];
 type Rule = Schemas['AgentEventRule'];
@@ -13,10 +14,6 @@ const endpoint = { schedule: '/v1/agent-schedules', event: '/v1/agent-event-rule
 const key = { schedule: ['agent-schedules'], event: ['agent-event-rules'] };
 const selection = (kind: Kind, id: string) => new URLSearchParams({ [kind === 'schedule' ? 'scheduleId' : 'ruleId']: id }).toString();
 
-function dailyTime(cron: string) {
-  const match = /^(\d{1,2}) (\d{1,2}) \* \* \*$/.exec(cron);
-  return match && Number(match[1]) < 60 && Number(match[2]) < 24 ? `${match[2].padStart(2, '0')}:${match[1].padStart(2, '0')}` : '';
-}
 function instant(value: string, timezone: string) {
   return new Intl.DateTimeFormat('zh-CN', { timeZone: timezone, dateStyle: 'medium', timeStyle: 'short' }).format(new Date(value));
 }
@@ -34,6 +31,7 @@ export default function Automation({ profileId, workers }: { profileId: string; 
   const [kind, setKind] = useState<Kind>('schedule');
   const [editor, setEditor] = useState<{ kind: Kind; config?: Config } | null>(null);
   const [current, setCurrent] = useState('');
+  const [result, setResult] = useState<{ source: string; view: 'latest' | 'history' } | null>(null);
   const client = useQueryClient();
   const query = useQuery({ queryKey: key[kind], queryFn: async ({ signal }) => readJson<Config[]>(await authedFetch(endpoint[kind], { signal, scope: 'owned' })), refetchInterval: kind === 'schedule' ? 30_000 : false });
   const configs = (query.data ?? []).filter(c => c.definitionId === profileId);
@@ -42,28 +40,31 @@ export default function Automation({ profileId, workers }: { profileId: string; 
   const toggle = useMutation({ mutationFn: ({ c, type }: { c: Config; type: Kind }) => save(type, c.id, inputOf(c, !c.enabled)),
     onSettled: (_data, _error, vars) => client.invalidateQueries({ queryKey: key[vars.type] }),
   });
+  const selectedSource = selected && selection(kind, selected.id);
   return <section className="stack" aria-label="自动化">
-    <div className="profile-rule-toolbar">
-      <div className="profile-switch" aria-label="触发类型">{(['schedule', 'event'] as const).map(type => <button key={type} type="button" aria-pressed={kind === type} onClick={() => { setKind(type); setCurrent(''); toggle.reset(); }}>{type === 'schedule' ? '定时计划' : '事件规则'}</button>)}</div>
+    <div className="section-head">
+      <div className="segmented-control" aria-label="触发类型">{(['schedule', 'event'] as const).map(type => <button key={type} type="button" aria-pressed={kind === type} onClick={() => { setKind(type); setCurrent(''); setResult(null); toggle.reset(); }}>{type === 'schedule' ? '定时计划' : '事件规则'}</button>)}</div>
       <button type="button" className="btn btn-primary" disabled={!workers.length} title={!workers.length ? '尚未分配 Worker' : undefined} onClick={() => setEditor({ kind })}><Icon name="plus" size={15} />添加{title}</button>
     </div>
     <ErrorBanner error={query.error ?? toggle.error} />
     {query.isPending ? <Loading /> : query.data && (configs.length ? <div className="table-scroll"><table className="table">
       <thead><tr><th>{kind === 'schedule' ? '运行时间' : '事件'}</th><th>Worker</th><th>规则状态</th><th>{kind === 'schedule' ? '下次触发' : '来源'}</th><th>操作</th></tr></thead>
-      <tbody>{configs.map(c => <tr key={c.id}><td>{'cron' in c ? <><strong>{dailyTime(c.cron) ? `每天 ${dailyTime(c.cron)}` : c.cron}</strong><div className="resource-meta">{c.timezone}</div></> : c.eventType}</td>
+      <tbody>{configs.map(c => <tr key={c.id} className={configs.length > 1 && c.id === selected?.id ? 'automation-current' : undefined}><td>{'cron' in c ? <><strong>{scheduleLabel(c.cron)}</strong><div className="resource-meta">{c.timezone}</div></> : c.eventType}</td>
         <td>{workers.find(w => w.workerId === c.workerId)?.workerName ?? c.workerId}</td><td>{c.enabled ? '已启用' : '已暂停'}</td><td>{'cron' in c ? c.nextDue ? instant(c.nextDue, c.timezone) : '—' : c.source}</td>
-        <td className="table-actions"><div className="row"><button className="btn btn-ghost btn-small" onClick={() => setCurrent(c.id)}>查看结果</button><button className="btn btn-ghost btn-small" onClick={() => setEditor({ kind, config: c })}>编辑</button><button className="btn btn-small" disabled={toggle.isPending} onClick={() => toggle.mutate({ c, type: kind })}>{c.enabled ? '暂停' : '恢复'}</button></div></td></tr>)}</tbody>
+        <td className="table-actions"><div className="row"><button className="btn btn-ghost btn-small" onClick={() => { setCurrent(c.id); setResult({ source: selection(kind, c.id), view: 'latest' }); }}>查看结果</button><button className="btn btn-ghost btn-small" onClick={() => setEditor({ kind, config: c })}>编辑</button><button className="btn btn-small" disabled={toggle.isPending} onClick={() => toggle.mutate({ c, type: kind })}>{c.enabled ? '暂停' : '恢复'}</button></div></td></tr>)}</tbody>
     </table></div> : <EmptyState icon="terminal"><strong>暂无{title}</strong></EmptyState>)}
-    {selected && <LastResult key={`${kind}:${selected.id}`} kind={kind} config={selected} />}
+    {selectedSource && <LastResult key={selectedSource} source={selectedSource}
+      view={result?.source === selectedSource ? result.view : undefined}
+      openHistory={() => setResult({ source: selectedSource, view: 'history' })} close={() => setResult(null)} />}
     {editor && <ConfigEditor kind={editor.kind} config={editor.config} profileId={profileId} workers={workers} onClose={() => setEditor(null)} onSaved={async c => {
       setCurrent(c.id); setEditor(null); await client.invalidateQueries({ queryKey: key[editor.kind] });
     }} />}
   </section>;
 }
 
-function LastResult({ kind, config }: { kind: Kind; config: Config }) {
-  const source = selection(kind, config.id);
-  const [dialog, setDialog] = useState<{ receipt?: Schemas['AgentTrigger'] } | null>(null);
+function LastResult({ source, view, openHistory, close }: {
+  source: string; view?: 'latest' | 'history'; openHistory: () => void; close: () => void;
+}) {
   const history = useTriggerHistory(source, null, true);
   const t = history.data?.triggers[0];
   const runId = t?.runId;
@@ -73,12 +74,13 @@ function LastResult({ kind, config }: { kind: Kind; config: Config }) {
       <h3>上次触发</h3>
       {t ? <ReceiptOutcome trigger={t} run={run.data} /> : history.isPending ? <Loading /> : history.data && <span className="muted">暂无回执</span>}
       <div className="run-result-actions">
-        {runId && <button type="button" className="btn btn-small" onClick={() => setDialog({ receipt: t })}>查看本次结果</button>}
-        <button type="button" className="btn btn-ghost btn-small" onClick={() => setDialog({})}>全部触发记录</button>
+        <button type="button" className="btn btn-ghost btn-small" onClick={openHistory}>全部触发记录</button>
       </div>
     </div>
     <ErrorBanner error={history.error ?? run.error} />
-    {dialog && <RunResultsDialog source={source} initialReceipt={dialog.receipt} onClose={() => setDialog(null)} />}
+    {view && (view === 'latest' && !history.data
+      ? <Dialog title="运行结果" onDismiss={close}>{history.isPending ? <Loading /> : <ErrorBanner error={history.error} />}</Dialog>
+      : <RunResultsDialog source={source} initialReceipt={view === 'latest' && t?.runId ? t : undefined} onClose={close} />)}
   </section>;
 }
 
@@ -106,8 +108,9 @@ function ConfigEditor({ kind, config, workers, profileId, onClose, onSaved }: { 
   const { dismiss, protection } = useEditorDismiss(dirty && !uncertain, submit.isPending, onClose);
   return <Dialog title={`${config ? '编辑' : '添加'}${kind === 'schedule' ? '定时计划' : '事件规则'}`} onDismiss={dismiss} dismissDisabled={submit.isPending}>
     {protection}<form className="stack" onChange={() => setDirty(true)} onSubmit={e => { e.preventDefault(); if (!submit.isPending && !uncertain) submit.mutate(); }}>
-      <label className="form-field">Worker<select required value={workerId} onChange={e => setWorker(e.target.value)}>{!workers.some(w => w.workerId === workerId) && <option value={workerId}>{workerId ? `${workerId}（已移除）` : '尚未分配'}</option>}{workers.map(w => <option key={w.workerId} value={w.workerId}>{w.workerName} · {w.workerId}</option>)}</select></label>
-      {kind === 'schedule' ? <><div className="form-grid"><label className="form-field">运行频率<select value={daily ? 'daily' : 'cron'} onChange={e => setDaily(e.target.value === 'daily')}><option value="daily">每天</option><option value="cron">自定义 cron</option></select></label>
+      <div className="form-field"><span>Worker</span><SelectMenu ariaLabel="Worker" value={workerId} placeholder="尚未分配" disabled={submit.isPending} onChange={value => { setWorker(value); setDirty(true); }}
+        options={[...(workerId && !workers.some(w => w.workerId === workerId) ? [{ value: workerId, label: `${workerId}（已移除）` }] : []), ...workers.map(w => ({ value: w.workerId, label: w.workerName || w.workerId, note: w.workerId }))]} /></div>
+      {kind === 'schedule' ? <><div className="form-grid"><div className="form-field"><span>运行频率</span><SelectMenu ariaLabel="运行频率" value={daily ? 'daily' : 'cron'} options={[{ value: 'daily', label: '每天' }, { value: 'cron', label: '自定义 cron' }]} onChange={value => { setDaily(value === 'daily'); setDirty(true); }} /></div>
       {daily ? <label className="form-field">运行时间<input type="time" required value={clock} onChange={e => setClock(e.target.value)} /></label> : <label className="form-field">五段 cron<input required value={cron} onChange={e => setCron(e.target.value)} /></label>}</div>
       <label className="form-field">IANA 时区<input required value={timezone} onChange={e => setZone(e.target.value)} placeholder="Asia/Shanghai" /></label></> : <div className="form-grid">
         <label className="form-field">来源<input required disabled={!!rule} value={source} onChange={e => setSource(e.target.value)} /></label><label className="form-field">事件类型<input required value={eventType} onChange={e => setType(e.target.value)} /></label></div>}

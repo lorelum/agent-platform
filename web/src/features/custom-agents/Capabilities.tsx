@@ -18,8 +18,8 @@ export function Capabilities({ workerId }: { workerId?: string }) {
   const unresolved = workerId ? records?.filter(c => c.status !== 'installed' && c.status !== 'configured') : undefined;
   const title = workerId ? 'Worker 实测能力' : 'Custom 资源';
   return <section className={workerId ? 'card stack ca-worker' : 'ca-capabilities'} aria-label={title}>
-    <header className="ca-section-head"><h3>{title}</h3>
-      <button className="ca-icon-button" aria-label={`刷新 ${title}`} title="刷新" disabled={result.isFetching} onClick={() => void result.refetch()}><Icon name="refresh" size={15} /></button>
+    <header className="section-head"><h3>{title}</h3>
+      <button className="btn btn-ghost btn-icon-only btn-small" aria-label={`刷新 ${title}`} title="刷新" disabled={result.isFetching} onClick={() => void result.refetch()}><Icon name="refresh" size={15} /></button>
     </header>
     <ErrorBanner error={result.error} />
     {result.isPending ? <Loading /> : records && <>

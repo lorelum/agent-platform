@@ -57,7 +57,7 @@ async function clearSession(client: QueryClient) {
 }
 const navigation: { path: string; label: string; icon: IconName; group?: string }[] = [
   { path: '/environments', label: '常驻环境', icon: 'server', group: '工作环境' },
-  { path: '/agent-config/codex', label: 'Agent 配置', icon: 'settings', group: '配置与接入' },
+  { path: '/agent-config/codex', label: '原生 Agent 配置', icon: 'settings', group: '配置与接入' },
   { path: '/custom-agents', label: '自定义 Agent', icon: 'agent' },
   { path: '/gateway', label: '模型网关', icon: 'network' },
   { path: '/skills', label: 'Skill', icon: 'skill', group: '环境装配' },

@@ -220,7 +220,8 @@ function GroupForm({
   const [baseURL, setBaseURL] = useState(group?.baseURL ?? '');
   const [apiKey, setApiKey] = useState('');
   const [formError, setFormError] = useState<string | null>(null);
-  const renaming = mode === 'edit' && group !== undefined && alias.trim() !== group.alias;
+  const renaming = mode === 'edit' && alias.trim() !== group?.alias;
+  const editingConnection = mode === 'edit' && (baseURL !== group?.baseURL || apiKey !== '');
   const renameTarget = renaming
     ? (groups.find((item) => item.alias === alias.trim() && item.alias !== group?.alias) ?? null)
     : null;
@@ -304,7 +305,7 @@ function GroupForm({
 
   return (
     <Dialog
-      title={mode === 'create' ? '新建预置组' : `编辑「${group?.alias ?? ''}」`}
+      title={mode === 'create' ? '新建预置组' : `编辑 · ${group?.alias}`}
       onDismiss={dismiss}
       dismissDisabled={mutation.isPending}
     >
@@ -314,7 +315,7 @@ function GroupForm({
           <div className="banner banner-info" role="note">
             <Icon name="arrow-right" />
             <div>
-              改名不改值；引用该组的 profile 会重绑。
+              只修改标识，不更换生效连接。引用旧标识的模型目录将重新绑定。
               {refsQuery.isError
                 ? ' 引用数读取失败。'
                 : refsQuery.isPending
@@ -332,6 +333,7 @@ function GroupForm({
             <input
               className="mono"
               value={alias}
+              disabled={editingConnection}
               onChange={(event) => {
                 setAlias(event.target.value);
                 setFormError(null);
@@ -340,7 +342,7 @@ function GroupForm({
               spellCheck={false}
             />
           </label>
-          <label className="form-field">
+          {!renaming && <><label className="form-field">
             <span>上游地址</span>
             <input
               className="mono"
@@ -349,7 +351,6 @@ function GroupForm({
                 setBaseURL(event.target.value);
                 setFormError(null);
               }}
-              disabled={renaming}
               autoComplete="off"
               spellCheck={false}
             />
@@ -363,11 +364,10 @@ function GroupForm({
                 setApiKey(event.target.value);
                 setFormError(null);
               }}
-              disabled={renaming}
               autoComplete="new-password"
             />
-            {!renaming ? <small>{mode === 'create' ? '只写不回显。' : '留空则保持原 key。'}</small> : null}
-          </label>
+            <small>{mode === 'create' ? '只写不回显。' : '留空则保持原 key。'}</small>
+          </label></>}
         </div>
         {formError !== null ? (
           <div className="banner banner-error" role="alert">
@@ -379,7 +379,7 @@ function GroupForm({
           <button type="button" className="btn" onClick={dismiss} disabled={mutation.isPending}>
             取消
           </button>
-          <button type="button" className="btn btn-primary" onClick={submit} disabled={mutation.isPending}>
+          <button type="button" className="btn btn-primary" onClick={submit} disabled={mutation.isPending || !dirty || (renaming && alias.trim() === group?.alias)}>
             {saveLabel}
           </button>
         </div>

@@ -477,6 +477,7 @@
 }
 .env-title-row h2 {
   font-size: 26px;
+  overflow-wrap: anywhere;
 }
 .env-identity-meta {
   display: flex;
@@ -844,7 +845,7 @@
   box-shadow: none;
 }
 .env-log-toolbar .btn { min-height: 36px; }
-.env-log-refresh { margin-left: auto; }
+.env-log-refresh { min-width: 0; }
 .env-log-empty {
   display: flex;
   align-items: center;
@@ -866,14 +867,9 @@
 .env-native-address .mono { min-width: 0; }
 .env-native-address .btn { flex-shrink: 0; }
 .env-facts > .field:has(.env-native-address) { grid-column: 1 / -1; }
-.omp-snapshot-facts {
-  display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 16px;
-}
-@media (max-width: 640px) {
-  .omp-snapshot-facts { grid-template-columns: minmax(0, 1fr); }
-}
+.omp-snapshot-summary { display: flex; align-items: baseline; gap: 16px; flex-wrap: wrap; }
+.omp-snapshot-identity { display: flex; align-items: baseline; gap: 8px; min-width: 0; }
+.omp-snapshot-identity strong { font-size: 14px; overflow-wrap: anywhere; }
 .env-apply {
   display: flex;
   flex-direction: column;

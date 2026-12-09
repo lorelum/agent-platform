@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom';
-import { Dialog, ErrorBanner, Icon, Loading, useUnsavedChanges } from '../../shared/ui';
+import { Dialog, ErrorBanner, Icon, Loading, SelectMenu, useUnsavedChanges } from '../../shared/ui';
 import { getSession } from '../../shared/auth';
 import { ApiError } from '../../api/client';
 import { adoptVersion, createProfile, profileDetail, profileRoute, publishVersion, revisionLabel, sourceLabel, versions, type Profile } from './api';
@@ -10,12 +10,8 @@ import '../assembly/config-pages.css';
 import './profile-editor.css';
 
 const tabs = [{ key: 'config', label: '配置' }, { key: 'automation', label: '自动化' }] as const;
-const levels = {
-  auto: '自动', off: '关闭', minimal: '极低', low: '低', medium: '中', high: '高', xhigh: '极高', max: '最高',
-} satisfies Record<NonNullable<Profile['thinkingLevel']>, string>;
-function isThinkingLevel(value: string): value is keyof typeof levels {
-  return Object.hasOwn(levels, value);
-}
+const levels = ['auto', 'off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'] as const satisfies readonly NonNullable<Profile['thinkingLevel']>[];
+const thinkingOptions = [{ value: '', label: 'default' }, ...levels.map(value => ({ value, label: value }))];
 export default function ProfileEditor() {
   const { id } = useParams();
   const [params, setParams] = useSearchParams();
@@ -33,7 +29,7 @@ export default function ProfileEditor() {
   return <div className="page profile-editor"><div><Link className="back-link" to="/custom-agents"><Icon name="arrow-left" size={14} /> 自定义 Agent</Link></div>
     <ErrorBanner error={detail.error || account.error} />
     {sourceId && !detail.data ? detail.isPending ? <Loading label="正在读取配置…" /> : <button className="btn" onClick={() => void detail.refetch()}>重试</button> : <>
-      <header className="profile-heading"><div className="profile-identity">
+      <header className="section-head"><div className="profile-identity">
         <span className="profile-emblem"><Icon name={id && detail.data?.source === 'official' ? 'official-agent' : 'agent'} size={23} weight="duotone" /></span>
         <div><div className="profile-title"><h2>{id ? detail.data?.name : from ? '派生个人配置' : '新建个人配置'}</h2>
           {id && detail.data && <span className="profile-tag">{sourceLabel[detail.data.source]}</span>}</div>
@@ -42,7 +38,7 @@ export default function ProfileEditor() {
         {id && detail.data && <div className="profile-actions">
           <button type="button" className="btn btn-ghost" onClick={() => setPanel('history')}><Icon name="history" size={15} />版本记录</button>
           <button type="button" className="btn" aria-label="使用环境" onClick={() => setPanel('workers')}><Icon name="server" size={15} />使用环境 <span className="profile-count">{detail.data.workerCount}</span></button>
-          {detail.data.source !== 'mine' && <Link className="btn btn-primary" to={`/custom-agents/new?from=${encodeURIComponent(id)}`}><Icon name="derive" size={15} /> 派生为个人配置</Link>}
+          {detail.data.source !== 'mine' && <Link className={tab === 'config' ? 'btn btn-primary' : 'btn btn-ghost'} to={`/custom-agents/new?from=${encodeURIComponent(id)}`}><Icon name="derive" size={15} /> 派生为个人配置</Link>}
         </div>}
       </header>
       {id && <nav className="config-tabs" aria-label="配置详情">{tabs.map(t =>
@@ -96,7 +92,7 @@ function ProfileForm({ profile, creating }: { profile?: Profile; creating: boole
     e.preventDefault(); if (!canPublish) return;
     save.mutate(undefined, { onSuccess: () => setDraft(null) });
   }}>
-    {!readOnly && <div className="profile-form-meta"><div className="profile-origin" role="status">
+    {!readOnly && <div className="section-head"><div className="profile-origin" role="status">
       {creating && profile ? `源自 ${profile.name} · ${revisionLabel(profile)}` : save.isSuccess && !dirty && save.data.revision === profile?.revision ? `已发布 r${profile.revision}` : null}
     </div><div className="profile-actions">
       {dirty && <button type="button" className="btn btn-ghost" disabled={save.isPending} onClick={() => { setDraft(null); save.reset(); }}>放弃更改</button>}
@@ -112,10 +108,10 @@ function ProfileForm({ profile, creating }: { profile?: Profile; creating: boole
     <div className="profile-body">
       {readOnly ? <section className="profile-prompt"><h3><Icon name="instructions" size={18} />系统指令</h3><p>{values.systemInstructions}</p></section> :
         <label className="form-field profile-write"><span>系统指令</span><textarea required rows={8} value={values.systemInstructions} disabled={save.isPending} onChange={e => change('systemInstructions', e.target.value)} /></label>}
-      {readOnly ? <dl className="profile-specs"><div><dt>模型</dt><dd className="mono">{values.model}</dd></div><div><dt>思考强度</dt><dd>{values.thinkingLevel ? levels[values.thinkingLevel] : '模型默认'}</dd></div></dl> :
+      {readOnly ? <dl className="profile-specs"><div><dt>模型</dt><dd className="mono">{values.model}</dd></div><div><dt>思考强度</dt><dd>{values.thinkingLevel ?? 'default'}</dd></div></dl> :
         <div className="profile-settings"><label className="form-field"><span>模型</span><input className="mono" required placeholder="provider/model" value={values.model} disabled={save.isPending} onChange={e => change('model', e.target.value)} /></label>
-          <label className="form-field"><span>思考强度</span><select value={values.thinkingLevel ?? ''} disabled={save.isPending} onChange={({ target: { value } }) => change('thinkingLevel', isThinkingLevel(value) ? value : undefined)}>
-            <option value="">模型默认</option>{Object.entries(levels).map(([level, label]) => <option key={level} value={level}>{label} · {level}</option>)}</select></label></div>}
+          <div className="form-field"><span>思考强度</span><SelectMenu ariaLabel="思考强度" options={thinkingOptions} value={values.thinkingLevel ?? ''} disabled={save.isPending}
+            onChange={value => change('thinkingLevel', levels.find(level => level === value))} /></div></div>}
     </div>
   </form></>;
 }
@@ -125,10 +121,14 @@ function RevisionHistory({ id, onClose }: { id: string; onClose: () => void }) {
   const [snapshot, setSnapshot] = useState<Profile | null>(null);
   return <Dialog title={snapshot ? `版本快照 · r${snapshot.revision}` : '版本记录'} onDismiss={onClose}>
     {snapshot ? <div className="stack"><button className="back-link" onClick={() => setSnapshot(null)}><Icon name="arrow-left" size={14} /> 版本记录</button>
-      <dl className="profile-specs"><div><dt>模型</dt><dd className="mono">{snapshot.model}</dd></div><div><dt>思考强度</dt><dd>{snapshot.thinkingLevel ? levels[snapshot.thinkingLevel] : '模型默认'}</dd></div></dl>
+      <dl className="profile-specs"><div><dt>模型</dt><dd className="mono">{snapshot.model}</dd></div><div><dt>思考强度</dt><dd>{snapshot.thinkingLevel ?? 'default'}</dd></div></dl>
       <div className="profile-prompt"><h3>{snapshot.name} · 系统指令</h3><p>{snapshot.systemInstructions}</p></div></div> : <>
-      <ErrorBanner error={list.error} />{list.isPending ? <Loading /> : list.data?.length ? <ol className="profile-history">{list.data.map(p => <li key={p.revision}>
-        <button type="button" aria-label={`查看 r${p.revision}`} onClick={() => setSnapshot(p)}><strong>r{p.revision}</strong><span>{p.name}</span><code>{p.model}</code><Icon name="arrow-right" size={15} /></button>
-      </li>)}</ol> : list.isSuccess && <p className="muted">尚无发布记录</p>}</>}
+      <ErrorBanner error={list.error} />{list.isPending ? <Loading /> : list.data?.length ? <ol className="profile-history">{list.data.map((p, i, entries) => {
+        const prev = entries[i + 1];
+        const changes = prev && [p.name !== prev.name && '名称已修改', p.model !== prev.model && `模型：${p.model}`,
+          p.thinkingLevel !== prev.thinkingLevel && `思考强度：${prev.thinkingLevel ?? 'default'} → ${p.thinkingLevel ?? 'default'}`,
+          p.systemInstructions !== prev.systemInstructions && '系统指令已修改'].filter(Boolean).join(' · ');
+        return <li key={p.revision}><button type="button" aria-label={`查看 r${p.revision}`} onClick={() => setSnapshot(p)}><strong>r{p.revision}</strong><span>{p.name}</span><small className="muted">{changes || p.model}</small><Icon name="arrow-right" size={15} /></button></li>;
+      })}</ol> : list.isSuccess && <p className="muted">尚无发布记录</p>}</>}
   </Dialog>;
 }

@@ -469,7 +469,7 @@ GET `/v1/containers/{id}/mcp/native` 只读回读两个已安装 Agent，可用 
 
 GET `/v1/containers/{id}/plugins/{agent}` 回读原生版本、来源和启用事实；没有可证明平台安装身份的回执，因此条目诚实标为 `origin:native`，不从资源库名称推断平台托管。公开 POST 的 `plugin-enable`、`plugin-disable`、OMP `update` 及 Codex `update-marketplace` 与 Hook 的 `enable` / `disable` 分开。插件操作使用精确安装 ID，市场更新使用精确原生市场名，Hook 操作使用 key/currentHash。Codex 插件开关经原生 `plugins[pluginId].enabled` 用户层 CAS；OMP 经原生 enable/disable CLI。OMP 显式更新先刷新对应原生市场，再 upgrade 精确 user-scope ID，保留启用状态；不依赖平台库快照。所有操作都回读原生结果后才报告成功。固定 IPC 仍为 `plugins/list`、`plugins/apply`、`plugins/review`，不暴露任意命令、路径或 RPC。
 
-Codex 0.169.0 显式更新使用 `plugin marketplace upgrade <name> --json`，必须携带一个原生已配置 Git 市场名，不允许省略名称升级全部市场，也不用 add/install 模拟。清单中的 `marketplace` 来自原生插件登记，市场 `configuredPlugins` 来自原生有效配置；确认界面列出所选市场及受影响的全部已配置插件，操作后回读实际版本和启用状态。平台不重写启用选择、不授予新内容 Hook 信任、不更新其他市场；原生升级错误或回读未确认仍为 unknown，不自动重放。刷新平台资源库与此操作独立。原生本地路径市场不提供 Git 升级。
+控制台的插件管理仅操作所点行的 Agent 与原生安装 ID，不提供跨 Agent 选择。OMP 可更新单个插件；Codex 0.169.0 只能更新整个市场，因此单插件管理不提供该动作。市场 API 仍使用 `plugin marketplace upgrade <name> --json`，要求一个已配置的 Git 市场名，不接受升级全部市场或本地路径市场。原生升级错误或回读未确认仍为 unknown，不自动重放；刷新平台资源库不会更新已安装插件。
 
 Codex 使用原生 marketplace/plugin CLI 和 app-server `hooks/list`、`config/read`、`config/batchWrite`；按原生 key/currentHash 审阅并在提交时重验。`enable` / `disable` 独立修改该 Hook 的原生 `enabled`，保留 `trusted_hash`；启用要求原生 `trusted`，受管理项不可写。信任只更新精确原生 hash，撤销只删除该 Hook 的 `trusted_hash`，保留其他状态；写入继续带用户层 `expectedVersion` 与 `reloadUserConfig`。查看和取消零写入，源码读取有界且 best-effort；原生排除的 `.venv`、缓存等运行产物不纳入平台新指纹。Hook 卡片按 Agent/完整 pluginId 聚合、按 key 去重，详情按原生事件和 displayOrder 展示各 handler。OMP 仅使用原生 `getAllPluginHookPaths` 与 Hook capability 发现声明或 conventional Hook 入口；普通 extension 不算 Hook，不 import 插件推测动态事件，注册/执行保持 `unknown`，不提供逐 Hook 信任或启停开关。安装与信任弹窗保留第三方代码、worker 用户权限和新会话边界。
 

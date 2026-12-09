@@ -73,7 +73,8 @@ it('reads the current publication content without writing', async () => {
     expect(buttons).not.toContain('下架');
     expect(buttons).toContain('复制');
     await view.click('Shared fixture');
-    expect(view.host.querySelector('textarea')?.value).toBe('Current publication content');
+    expect(view.host.querySelector('[role="dialog"]')?.textContent).toContain('Current publication content');
+    expect(view.host.querySelector('[role="dialog"] textarea')).toBeNull();
     expect(view.requests.every((request) => request.method === 'GET')).toBe(true);
   } finally { await view.close(); }
 });

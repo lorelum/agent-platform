@@ -81,7 +81,7 @@ function GitHubCLI({ renderHeader }: { renderHeader: (action: ReactNode) => Reac
           <td>{config.name}<div className="mono muted">{config.id}</div></td>
           <td>{config.login || '—'}<div className="muted">{config.accountId ? `ID ${config.accountId}` : '未绑定'}</div></td>
           <td>{config.credentialAvailable ? 'Secret 已保存' : '待授权'}</td>
-          <td>{config.workers.length ? config.workers.map((id) => <div key={id}><Link to={`/environments/${encodeURIComponent(id)}`}>{id}</Link></div>) : '无'}</td>
+          <td>{config.workers.length ? <details><summary>{config.workers.length} 台环境</summary>{config.workers.map(id => <div key={id}><Link to={`/environments/${encodeURIComponent(id)}`}>{id}</Link></div>)}</details> : '无'}</td>
           <td className="table-actions"><div className="row">
             <AccountCheckButton disabled={busy || !config.credentialAvailable} onCheck={async () => {
               setBusy(true); setError(null);

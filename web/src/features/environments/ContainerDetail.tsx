@@ -60,7 +60,7 @@ export default function ContainerDetail({ id }: { id: string }) {
   const rawTab = searchParams.get('tab');
   const tab: Tab = TABS.includes(rawTab as Tab) ? (rawTab as Tab) : 'overview';
   const [accepted, setAccepted] = useState<{ title: string; note: string } | null>(() => creation
-    ? { title: '创建已受理', note: '正在准备环境。' }
+    ? { title: '创建已受理', note: '' }
     : null);
   const [busy, setBusy] = useState<'wake' | 'release' | 'restart' | 'purge' | null>(null);
   const busyRef = useRef(false);
@@ -235,10 +235,8 @@ export default function ContainerDetail({ id }: { id: string }) {
       {pendingLifecycle ? (
         <p className="env-inline-note" role="status"><Icon name="refresh" size={14} className="spin" /> {pendingLifecycle}</p>
       ) : null}
-      {accepted !== null ? (
-        <InfoBanner title={accepted.title}>
-          <div>{accepted.note}</div>
-        </InfoBanner>
+      {accepted && (accepted.note || !detail || detail.status === 'creating') ? (
+        <InfoBanner title={accepted.title}>{accepted.note || '正在准备环境。'}</InfoBanner>
       ) : null}
       {detail?.status === 'failed' && detail.failureReason !== null && detail.failureReason !== undefined ? (
         <div className="banner banner-warn" role="alert">
@@ -349,16 +347,9 @@ function Overview({
     <>
       <section className="card">
         <div className="section-head">
-          <h3>摘要</h3>
+          <h3>连接与授权</h3>
         </div>
         <div className="env-facts">
-          <Field label="生命周期">
-            <StatusBadge value={detail.status} />
-          </Field>
-          <Field label="Agents">
-            {detail.agents && detail.agents.length > 0 ? detail.agents.join(' + ') : '—'}
-          </Field>
-          <Field label="失败原因">{detail.failureReason ? statusLabel(detail.failureReason) : '—'}</Field>
           <Field label="原生入口">
             {login ? (
               <div>
@@ -370,14 +361,13 @@ function Overview({
               </div>
             ) : <span className="muted">未配置入口</span>}
           </Field>
-          <Field label="GitHub 配置">{detail.github?.name ?? '未关联'}</Field>
-          <Field label="GitHub 账号">
+          <Field label="GitHub">
             {detail.github ? (
               <div className="row">
-                <span>{detail.github.login || '未绑定账号'}</span>
+                <strong>{detail.github.name}</strong><span>{detail.github.login || '未绑定账号'}</span>
                 <span className="badge">{detail.github.credentialAvailable ? '凭据已保存' : '待授权'}</span>
               </div>
-            ) : '—'}
+            ) : '未关联'}
           </Field>
           <Field label="Lark 应用">{lark.isError ? '未确认' : lark.isPending ? '读取中…' : lark.data?.supported === false ? '旧交付布局，需显式维护' : lark.data?.selection ? <>{lark.data.selection.name} · <span className="mono">{lark.data.selection.appId}</span></> : '未关联'}</Field>
           <Field label="Lark 用户">{lark.isError ? '未确认' : lark.isPending ? '读取中…' : lark.data?.supported === false ? '需升级/维护后核验' : !lark.data?.selection ? '—' : detail.status !== 'running' ? '未运行' : lark.data.user.userName || lark.data.user.openId || (['missing', 'not_configured'].includes(lark.data.user.status) ? '未授权' : '未确认')}</Field>
@@ -459,11 +449,12 @@ function DiagnosticsTab({ id, detail }: { id: string; detail: Schemas['Container
     const value = Number(tailInput);
     if (!Number.isInteger(value) || value < 1 || value > 10000) {
       setFormError('tail 必须是 1–10000 的整数。');
-      return;
+      return false;
     }
     setFormError(null);
     if (value === tail) void logsQuery.refetch();
     else setTail(value);
+    return true;
   }
 
   return (
@@ -490,7 +481,10 @@ function DiagnosticsTab({ id, detail }: { id: string; detail: Schemas['Container
           </button>
           <div className="env-log-refresh">
             <SelectMenu ariaLabel="日志刷新频率" value={auto ? '30' : 'manual'}
-              onChange={(value) => setAuto(value === '30')}
+              onChange={(value) => {
+                if (value === '30' && tail === null && !loadLogs()) return;
+                setAuto(value === '30');
+              }}
               options={[{ value: 'manual', label: '手动刷新' }, { value: '30', label: '每 30 秒刷新' }]} />
           </div>
           {formError !== null ? <span className="env-form-error">{formError}</span> : null}
@@ -743,7 +737,7 @@ function ConfirmDialog({
   onCancel: () => void;
   onConfirm: () => void;
 }) {
-  const title = action === 'restart' ? '重启环境' : action === 'release' ? '释放环境' : '永久删除环境';
+  const title = `${action === 'restart' ? '重启' : action === 'release' ? '释放' : '永久删除'}「${detail.name}」？`;
   const body =
     action === 'restart'
       ? '滚动重建 Pod，会中断在途会话；非 PVC 临时文件可能丢失。'

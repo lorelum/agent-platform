@@ -234,7 +234,7 @@ function ProtocolRow({
                 <span className="muted">无法唯一确定</span>
               )}
               <div className="gateway-protocol-status" title={health.error instanceof Error ? health.error.message : '模型目录探测结果，不代表推理调用成功'}>
-                <StatusBadge value={!configured ? '未配置' : health.isError ? 'failed' : health.isSuccess ? 'ok' : '探测中'} />
+                {health.isSuccess && configured ? <span>目录可达</span> : <StatusBadge value={!configured ? '未配置' : health.isError ? 'failed' : '探测中'} />}
                 {health.isSuccess ? <small className="muted">{health.data.models.length} 个模型</small> : null}
               </div>
             </td>
@@ -422,7 +422,7 @@ function SlotEditDialog({
           <div className="gateway-unknown">
             <button
               type="button"
-              className="btn btn-soft btn-small"
+              className="btn btn-primary btn-small"
               onClick={() => void readCurrent()}
               disabled={reading}
             >
@@ -451,9 +451,9 @@ function SlotEditDialog({
           </button>
           <button
             type="button"
-            className="btn btn-primary"
+            className={isUnknownWrite(mutation.error) ? 'btn' : 'btn btn-primary'}
             onClick={submit}
-            disabled={mutation.isPending || !dirty}
+            disabled={mutation.isPending || !dirty || (isUnknownWrite(mutation.error) && !compare)}
           >
             {mutation.isPending ? '保存中…' : '保存'}
           </button>
@@ -483,7 +483,7 @@ function ActivateDialog({
   const [alias, setAlias] = useState(
     activeAlias !== null && groups.some((group) => group.alias === activeAlias)
       ? activeAlias
-      : (groups[0]?.alias ?? ''),
+      : '',
   );
   const [compare, setCompare] = useState<{ config: GatewayConfigView; activeAlias: string | null } | null>(
     null,
@@ -532,6 +532,7 @@ function ActivateDialog({
           <SelectMenu
             ariaLabel="选择预置组"
             value={alias}
+            placeholder="选择目标预置组"
             options={groups.map((group) => ({
               value: group.alias,
               label: <span className="mono">{group.alias}</span>,
@@ -564,7 +565,7 @@ function ActivateDialog({
           <div className="gateway-unknown">
             <button
               type="button"
-              className="btn btn-soft btn-small"
+              className="btn btn-primary btn-small"
               onClick={() => void readCurrent()}
               disabled={reading}
             >
@@ -591,9 +592,9 @@ function ActivateDialog({
           </button>
           <button
             type="button"
-            className="btn btn-primary"
+            className={isUnknownWrite(mutation.error) ? 'btn' : 'btn btn-primary'}
             onClick={() => mutation.mutate(alias)}
-            disabled={mutation.isPending || selected === null || alias === activeAlias}
+            disabled={mutation.isPending || selected === null || alias === activeAlias || (isUnknownWrite(mutation.error) && !compare)}
           >
             {mutation.isPending ? '切换中…' : alias === activeAlias ? '当前默认' : '设为默认'}
           </button>

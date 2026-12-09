@@ -34,6 +34,7 @@
 .table-scroll > .table:has(.config-name) {
   min-width: 720px;
 }
+.env-resource-grid .table-scroll > .table:has(.config-name) { min-width: 0; }
 
 /* 参数与名称/值字段共用紧凑行，字段内部沿用 form-row 响应式布局。 */
 .config-field-row {
@@ -226,15 +227,11 @@
 }
 .model-options {
   display: grid;
-  grid-template-columns: minmax(100px, 0.65fr) minmax(0, 2fr) minmax(120px, 0.75fr);
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
   align-items: start;
   gap: 20px;
 }
 .model-options .select-trigger { min-width: 0; width: 100%; }
-@media (max-width: 1100px) {
-  .model-options { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
-  .reasoning-levels { grid-column: 1 / -1; grid-row: 2; }
-}
 @media (max-width: 640px) {
   .model-identity-fields { grid-template-columns: minmax(0, 1fr); gap: 16px; }
   .model-options { gap: 16px; }

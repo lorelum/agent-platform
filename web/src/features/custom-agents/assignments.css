@@ -21,13 +21,13 @@
 .assignment-choice:hover, .assignment-choice:focus-within {
   border-color: color-mix(in srgb, var(--text) 35%, var(--border));
 }
-.assignment-choice > button {
+.assignment-open {
   display: flex;
   align-items: center;
   flex: 1;
-  gap: 12px;
+  text-decoration: none;
   min-width: 0;
-  padding: 11px 0 11px 13px;
+  padding: 10px 12px;
   border: 0;
   border-radius: 8px;
   background: transparent;
@@ -52,18 +52,19 @@
 .assignment-identity { display: grid; gap: 2px; min-width: 0; overflow-wrap: anywhere; }
 .assignment-identity strong { font-size: 14px; font-weight: 550; }
 .assignment-identity small { color: var(--muted); font-size: 12px; }
-.assignment-open {
+.assignment-toggle {
   display: grid;
   place-items: center;
   align-self: center;
   flex: none;
-  margin: 0 6px;
-  width: 28px;
-  height: 28px;
-  border-radius: 5px;
-  color: var(--muted);
+  margin-inline-end: 5px;
+  width: 36px;
+  height: 36px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
 }
-.assignment-open:hover { color: var(--text); background: var(--hover); }
+.assignment-toggle:enabled:hover, .assignment-open:hover { color: var(--text); background: var(--hover); }
 :is(.ca-worker, .ca-assignment-view) .assignment-choice :is(button, a):focus-visible {
   outline: 2px solid var(--text);
   outline-offset: 2px;

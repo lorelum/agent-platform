@@ -25,6 +25,10 @@ export function SkillImportDialog({ skills, onClose, onSaved }: { skills: Skill[
   const input = useRef<HTMLInputElement>(null);
   const remaining = identified?.candidates.filter((item) => !added.includes(item.path)) ?? [];
   const chosen = remaining.filter((item) => selected.includes(item.path));
+  function batchLabel(batch: Candidate[], fallback: string) {
+    const updates = batch.filter(item => targets[item.path]).length;
+    return updates ? [batch.length > updates && `添加 ${batch.length - updates} 项`, `更新 ${updates} 项`].filter(Boolean).join('、') : fallback;
+  }
 
   function reset() {
     setIdentified(null); setSelected([]); setTargets({}); setAdded([]); setError(null);
@@ -114,7 +118,7 @@ export function SkillImportDialog({ skills, onClose, onSaved }: { skills: Skill[
         })}</div>
       </div> : <EmptyState icon="search"><strong>未找到 Skill</strong></EmptyState> : null}
       <div className="skill-dialog-footer"><button className="btn btn-ghost" disabled={busy} onClick={onClose}>{added.length ? '完成' : '取消'}</button><div className="skill-actions">
-        {identified && remaining.length ? <><button className="btn" disabled={busy} onClick={() => add(remaining)}>全部添加</button><button className="btn btn-primary" disabled={busy || !chosen.length} onClick={() => add(chosen)}><Icon name="plus" size={15} />添加所选{chosen.length ? ` (${chosen.length})` : ''}</button></> : null}
+        {identified && remaining.length ? <><button className="btn" disabled={busy} onClick={() => add(remaining)}>{batchLabel(remaining, '全部添加')}</button><button className="btn btn-primary" disabled={busy || !chosen.length} onClick={() => add(chosen)}><Icon name="plus" size={15} />{batchLabel(chosen, `添加所选${chosen.length ? ` (${chosen.length})` : ''}`)}</button></> : null}
       </div></div>
     </div>
     {confirming ? <Dialog title="更新 Skill" onDismiss={() => setConfirming(null)}><div className="stack"><p>将替换平台中的 {confirming.filter((item) => targets[item.path]).map((item) => { const target = skills.find((skill) => skill.id === targets[item.path]); return `${target?.name ?? item.name}（${target?.source.repository ?? target?.source.path ?? '本地'} · ${targets[item.path]}）`; }).join('、')}。已注入的环境不受影响。</p><div className="skill-dialog-footer"><button className="btn" onClick={() => setConfirming(null)}>取消</button><button className="btn btn-primary" onClick={() => void importCandidates(confirming)}>确认更新</button></div></div></Dialog> : null}

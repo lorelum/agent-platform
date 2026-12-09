@@ -63,12 +63,13 @@ export function ErrorBanner({ error }: { error: unknown }) {
   if (error == null) return null;
   const message = error instanceof Error ? error.message : String(error);
   const verbose = message.length > 80 || message.includes('\n');
+  const firstLine = verbose ? message.trim().split('\n', 1)[0] : message;
   const diagnostics = error instanceof ApiError ? [error.code, error.traceId].filter(Boolean).join(' · ') : '';
   return (
     <div className="banner banner-error" role="alert">
       <Icon name="alert" />
       <div>
-        <div>{verbose ? '操作失败' : message}</div>
+        <div>{firstLine.length > 80 ? `${firstLine.slice(0, 80)}…` : firstLine || '操作失败'}</div>
         {verbose || diagnostics ? (
           <details className="error-details">
             <summary>错误详情</summary>
@@ -170,13 +171,13 @@ export function statusLabel(value: string) {
   return STATUS_LABELS[value] ?? value;
 }
 export function StatusBadge({ value }: { value: string }) {
-  const tone = ['running', 'healthy', 'ok', 'synced', 'activated', 'succeeded'].includes(value)
+  const tone = ['running', 'healthy', 'ok', 'synced', 'activated', 'succeeded', 'completed'].includes(value)
     ? 'ok'
     : ['failed', 'upstream-error'].includes(value)
       ? 'error'
       : ['partial', 'unknown', 'unavailable', 'reconnecting'].includes(value)
         ? 'warn'
-        : ['creating', 'connecting', 'applying', 'activating', 'pending', 'accepted'].includes(value)
+        : ['creating', 'connecting', 'applying', 'activating', 'pending', 'accepted', 'dispatched'].includes(value)
           ? 'info'
           : 'neutral';
   const StatusIcon = value === 'running' ? PlayCircle
@@ -388,7 +389,7 @@ export function Field({ label, children }: { label: string; children: ReactNode 
 }
 export function EmptyState({ icon, children }: { icon: IconName; children: ReactNode }) {
   return (
-    <div className="empty-state">
+    <div className={icon === 'search' ? 'empty-state empty-search' : 'empty-state'}>
       <div className="empty-state-icon" aria-hidden="true">
         <Icon name={icon} size={22} />
       </div>
