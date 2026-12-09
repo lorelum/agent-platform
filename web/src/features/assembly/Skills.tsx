@@ -57,7 +57,6 @@ export default function Skills() {
         </tr>)}
       </tbody></table></div> : <EmptyState icon={isEmpty ? 'skill' : 'search'}>
         <strong>{isEmpty ? '暂无组合模板' : '没有匹配的模板'}</strong>
-        {isEmpty ? <p>将常用 Skill 组合成模板，方便一次注入运行环境。</p> : null}
         {isEmpty ? createAction : <button className="btn" onClick={() => setKeyword('')}>清空搜索</button>}
       </EmptyState>
     ) : visibleSkills.length ? <div className="skill-library-grid">
@@ -70,7 +69,6 @@ export default function Skills() {
       </article>)}
     </div> : <EmptyState icon={isEmpty ? 'skill' : 'search'}>
       <strong>{isEmpty ? '暂无 Skill' : '没有匹配的 Skill'}</strong>
-      {isEmpty ? <p>导入 Skill 后，可将它加入组合模板。</p> : null}
       {isEmpty ? createAction : <button className="btn" onClick={() => setKeyword('')}>清空搜索</button>}
     </EmptyState>}
     {importing ? <SkillImportDialog skills={allSkills} onClose={() => setImporting(false)} onSaved={refresh} /> : null}

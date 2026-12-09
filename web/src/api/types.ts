@@ -4,6 +4,216 @@
  */
 
 export interface paths {
+    "/v1/custom-agent-profiles": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** @description Owned personal, legacy and adopted or available official profiles. */
+        get: operations["listCustomAgentProfiles"];
+        put?: never;
+        /** @description Publish first personal revision. Optional preset identifies provenance, not editable assets. */
+        post: operations["createCustomAgentProfile"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/custom-agent-profiles/{profileId}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                profileId: string;
+            };
+            cookie?: never;
+        };
+        /** @description Current revision visible to this account. */
+        get: operations["getCustomAgentProfile"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/custom-agent-profiles/{profileId}/versions": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                profileId: string;
+            };
+            cookie?: never;
+        };
+        /** @description Immutable revisions in descending order. */
+        get: operations["listCustomAgentProfileVersions"];
+        put?: never;
+        /** @description Publish personal revision only when baseRevision is current. */
+        post: operations["publishCustomAgentProfile"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/custom-agent-profiles/{profileId}/versions/{revision}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                profileId: string;
+                revision: number;
+            };
+            cookie?: never;
+        };
+        /** @description Exact immutable revision. */
+        get: operations["getCustomAgentProfileRevision"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/custom-agent-profiles/{profileId}/adopt": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                profileId: string;
+            };
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** @description Explicitly adopt an official release; does not alter an already bound Run. */
+        post: operations["adoptCustomAgentProfile"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/custom-agent-profiles/{profileId}/workers": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                profileId: string;
+            };
+            cookie?: never;
+        };
+        /** @description Worker assignments belonging to the current account. */
+        get: operations["listCustomAgentProfileWorkers"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/custom-agent-runtime/catalog": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** @description Read-only capabilities from the repository release, not a live Worker observation. */
+        get: operations["getCustomAgentCatalog"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/containers/{containerID}/custom-agent-runtime": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                containerID: string;
+            };
+            cookie?: never;
+        };
+        /** @description Creation-time Custom selection (immutable) plus actual Worker evidence where available. */
+        get: operations["getCustomAgentRuntime"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/containers/{containerID}/custom-agent-runtime/capabilities": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                containerID: string;
+            };
+            cookie?: never;
+        };
+        /** @description Worker-specific capability evidence, without testing a side-effecting tool call. */
+        get: operations["getCustomAgentCapabilities"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/containers/{containerID}/custom-agent-profiles": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                containerID: string;
+            };
+            cookie?: never;
+        };
+        /** @description Saved profile entries; not proof that a Desktop window has refreshed. */
+        get: operations["listWorkerCustomAgentProfiles"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/containers/{containerID}/custom-agent-profiles/{profileId}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                containerID: string;
+                profileId: string;
+            };
+            cookie?: never;
+        };
+        get?: never;
+        /** @description Idempotently add a profile to this Worker; no installation or restart. */
+        put: operations["assignCustomAgentProfile"];
+        post?: never;
+        /** @description Remove future admission without deleting historical runs. */
+        delete: operations["unassignCustomAgentProfile"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/agent-definitions/{definitionId}/versions": {
         parameters: {
             query?: never;
@@ -1885,6 +2095,75 @@ export interface paths {
 export type webhooks = Record<string, never>;
 export interface components {
     schemas: {
+        /**
+         * @description Optional OMP thinking level. Omit to use the SDK default. Explicit levels require a compatible Worker and model.
+         * @enum {string}
+         */
+        AgentThinkingLevel: "off" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max" | "auto";
+        CustomAgentProfileSummary: {
+            id: string;
+            name: string;
+            /** @enum {string} */
+            source: "official" | "mine" | "legacy";
+            revision: number;
+            model: string;
+            thinkingLevel?: components["schemas"]["AgentThinkingLevel"];
+            workerCount: number;
+            officialVersion?: string;
+            availableVersion?: string;
+            contentId?: string;
+        };
+        CustomAgentProfile: components["schemas"]["CustomAgentProfileSummary"] & {
+            systemInstructions: string;
+        };
+        CustomAgentProfileInput: {
+            id: string;
+            name: string;
+            model: string;
+            thinkingLevel?: components["schemas"]["AgentThinkingLevel"];
+            systemInstructions: string;
+            fromPresetId?: string;
+        };
+        CustomAgentProfileUpdate: {
+            name: string;
+            model: string;
+            thinkingLevel?: components["schemas"]["AgentThinkingLevel"];
+            systemInstructions: string;
+            baseRevision: number;
+        };
+        CustomAgentProfileAdoption: {
+            officialVersion: string;
+            baseRevision: number;
+        };
+        CustomAgentRuntime: {
+            enabled: boolean;
+            /** @enum {string} */
+            state: "disabled" | "waiting_for_worker" | "ready" | "incompatible";
+            observedVersion?: string;
+            reason?: string;
+        };
+        CustomAgentCapability: {
+            /** @enum {string} */
+            kind: "skill" | "tool" | "mcp";
+            name: string;
+            version: string;
+            /** @enum {string} */
+            policy?: "allow" | "ask" | "deny";
+            status: string;
+            reason?: string;
+        };
+        CustomAgentCatalog: {
+            capabilities: components["schemas"]["CustomAgentCapability"][];
+        };
+        CustomAgentAssignment: {
+            workerId: string;
+            workerName: string;
+            profileId: string;
+            name: string;
+            /** @enum {string} */
+            source: "official" | "mine" | "legacy";
+            revision: number;
+        };
         AgentRunDefinition: {
             /** @description OMP provider/model in the Worker's model projection. */
             model: string;
@@ -1935,6 +2214,10 @@ export interface components {
             /** @description Present once dispatch binds the revision. */
             revision?: number;
             contentId?: string;
+            /** @description Managed runtime version required by the bound revision. */
+            requiredRuntimeVersion?: string;
+            /** @description Version observed from the authenticated target Pod at binding. */
+            observedRuntimeVersion?: string;
             /** @description Final assistant text on success. */
             report?: string;
             /** @description Diagnostic code for failed or unknown runs. */
@@ -2853,6 +3136,8 @@ export interface components {
             } | null;
         };
         ContainerSummary: {
+            /** @description Desired Custom enablement; not an observation of live runtime availability. */
+            customEnabled?: boolean;
             ownerUserId: string;
             /** @description Outstanding disable release attribution; not proof of completed wake. */
             restorePending: boolean;
@@ -2911,6 +3196,8 @@ export interface components {
             next_page_token: string;
         };
         CreateContainerRequest: {
+            /** @description Enable the repository-managed Custom runtime on an OMP Worker. Omitted means disabled. Does not assign any profile. */
+            customEnabled?: boolean;
             name: string;
             /**
              * @description 可选；派生主 framework（含 codex 时为 codex，否则 omp），提供时必须一致。
@@ -3563,6 +3850,345 @@ export interface components {
 }
 export type $defs = Record<string, never>;
 export interface operations {
+    listCustomAgentProfiles: {
+        parameters: {
+            query?: {
+                source?: "all" | "official" | "mine";
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Profile or runtime data scoped to the account. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CustomAgentProfileSummary"][];
+                };
+            };
+            404: components["responses"]["NotFound"];
+        };
+    };
+    createCustomAgentProfile: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CustomAgentProfileInput"];
+            };
+        };
+        responses: {
+            /** @description Profile or runtime data scoped to the account. */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CustomAgentProfile"];
+                };
+            };
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            422: components["responses"]["InvalidArgument"];
+        };
+    };
+    getCustomAgentProfile: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                profileId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Profile or runtime data scoped to the account. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CustomAgentProfile"];
+                };
+            };
+            404: components["responses"]["NotFound"];
+        };
+    };
+    listCustomAgentProfileVersions: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                profileId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Profile or runtime data scoped to the account. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CustomAgentProfile"][];
+                };
+            };
+            404: components["responses"]["NotFound"];
+        };
+    };
+    publishCustomAgentProfile: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                profileId: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CustomAgentProfileUpdate"];
+            };
+        };
+        responses: {
+            /** @description Profile or runtime data scoped to the account. */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CustomAgentProfile"];
+                };
+            };
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            422: components["responses"]["InvalidArgument"];
+        };
+    };
+    getCustomAgentProfileRevision: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                profileId: string;
+                revision: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Profile or runtime data scoped to the account. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CustomAgentProfile"];
+                };
+            };
+            404: components["responses"]["NotFound"];
+        };
+    };
+    adoptCustomAgentProfile: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                profileId: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CustomAgentProfileAdoption"];
+            };
+        };
+        responses: {
+            /** @description Profile or runtime data scoped to the account. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CustomAgentProfile"];
+                };
+            };
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            422: components["responses"]["InvalidArgument"];
+        };
+    };
+    listCustomAgentProfileWorkers: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                profileId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Profile or runtime data scoped to the account. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CustomAgentAssignment"][];
+                };
+            };
+            404: components["responses"]["NotFound"];
+        };
+    };
+    getCustomAgentCatalog: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Profile or runtime data scoped to the account. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CustomAgentCatalog"];
+                };
+            };
+            404: components["responses"]["NotFound"];
+        };
+    };
+    getCustomAgentRuntime: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                containerID: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Profile or runtime data scoped to the account. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CustomAgentRuntime"];
+                };
+            };
+            404: components["responses"]["NotFound"];
+        };
+    };
+    getCustomAgentCapabilities: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                containerID: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Profile or runtime data scoped to the account. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CustomAgentCatalog"];
+                };
+            };
+            404: components["responses"]["NotFound"];
+        };
+    };
+    listWorkerCustomAgentProfiles: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                containerID: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Profile or runtime data scoped to the account. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CustomAgentAssignment"][];
+                };
+            };
+            404: components["responses"]["NotFound"];
+        };
+    };
+    assignCustomAgentProfile: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                containerID: string;
+                profileId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Assignment saved. */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            422: components["responses"]["InvalidArgument"];
+        };
+    };
+    unassignCustomAgentProfile: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                containerID: string;
+                profileId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Assignment saved. */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            422: components["responses"]["InvalidArgument"];
+        };
+    };
     publishAgentRunDefinition: {
         parameters: {
             query?: never;

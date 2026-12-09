@@ -138,6 +138,7 @@ jobs:
               - cmd/worker-bridge/**
               - internal/workerbridge/**
               - internal/workerprotocol/**
+              - internal/customruntime/**
               - internal/assembly/mcp/**
               - internal/apperr/**
               - internal/secretpolicy/**

@@ -118,7 +118,7 @@ func bridgePodWiringMatches(dep *appsv1.Deployment, id string, target *environme
 		found := false
 		for _, v := range pod.Volumes {
 			if v.Name == volume.Name {
-				found = sameBridgeVolume(v, volume)
+				found = sameBridgeVolume(v, volume) || legacyBridgeCredentials(v, volume)
 				break
 			}
 		}
@@ -139,7 +139,22 @@ func bridgePodWiringMatches(dep *appsv1.Deployment, id string, target *environme
 	return true
 }
 
+// A retained TLS-only Pod still serves legacy Runs. Its missing optional
+// source is not evidence for MCP; only the authenticated Worker can report it.
+func legacyBridgeCredentials(live, want corev1.Volume) bool {
+	if live.Secret == nil || want.Name != bridgeVolume || want.Projected == nil || len(want.Projected.Sources) != 2 {
+		return false
+	}
+	tls := want.Projected.Sources[0].Secret
+	return tls != nil && sameBridgeVolume(live, corev1.Volume{VolumeSource: corev1.VolumeSource{Secret: &corev1.SecretVolumeSource{
+		SecretName: tls.Name, Items: tls.Items, DefaultMode: want.Projected.DefaultMode,
+	}}})
+}
+
 func sameBridgeVolume(live, want corev1.Volume) bool {
+	if want.Projected != nil {
+		return reflect.DeepEqual(live.Projected, want.Projected)
+	}
 	if want.Secret != nil {
 		return live.Secret != nil && live.Secret.SecretName == want.Secret.SecretName &&
 			reflect.DeepEqual(live.Secret.DefaultMode, want.Secret.DefaultMode) &&

@@ -27,8 +27,11 @@ type Scope struct {
 }
 
 type RunCapabilities struct {
-	Report, Commands bool
-	CommandsV2       bool
+	Report, Commands     bool
+	CommandsV2           bool
+	ThinkingLevel        bool
+	CustomRuntimeVersion string
+	CustomMCPConfigured  bool
 }
 
 type DefinitionSummary struct {
@@ -36,6 +39,7 @@ type DefinitionSummary struct {
 	Model                              string    `json:"model"`
 	Commands                           []Command `json:"commands,omitempty"`
 	NeedsReport, NeedsSkills, NeedsMCP bool      `json:"-"`
+	RuntimeVersion                     string    `json:"-"`
 }
 
 type Command struct {
@@ -129,7 +133,8 @@ func (s *Service) Definitions(ctx context.Context, scope Scope) ([]DefinitionSum
 	compatible := definitions[:0]
 	capabilities := scope.RunCapabilities
 	for _, d := range definitions {
-		if d.NeedsReport && !capabilities.Report ||
+		if d.RuntimeVersion != "" && d.RuntimeVersion != capabilities.CustomRuntimeVersion ||
+			d.NeedsReport && !capabilities.Report ||
 			d.NeedsSkills && !capabilities.Commands && !capabilities.CommandsV2 ||
 			d.NeedsMCP && !capabilities.CommandsV2 {
 			continue

@@ -168,7 +168,6 @@ function SharedResources({ kind, canManage }: { kind: PublicKind; canManage: boo
     {versions.isPending ? <Loading /> : versions.isError && !versions.data ? null : !items.length ? (
       <EmptyState icon={published.length ? 'search' : resourceIcons[kind]}>
         <strong>{published.length ? '没有匹配的资源' : `暂无共享${publicLabels[kind]}`}</strong>
-        <p>{published.length ? '试试其他名称。' : '团队发布的资源会显示在这里。'}</p>
       </EmptyState>
     ) : kind === 'skill' ? <div className="skill-library-grid">{items.map(entry)}</div> : <div className="table-scroll"><table className="table">
       <thead><tr><th>名称</th>{kind === 'mcp' ? <><th>连接方式</th><th>状态</th></> : kind === 'plugin' ? <><th>Agent</th><th>来源</th><th>库快照版本</th></> : <th>Agent</th>}<th>发布</th><th aria-label="操作" /></tr></thead>

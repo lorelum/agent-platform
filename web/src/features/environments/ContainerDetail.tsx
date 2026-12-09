@@ -36,6 +36,7 @@ import { RuntimeUpdatePanel } from './RuntimeUpdatePanel';
 import { ConnectionInfo } from './ConnectionInfo';
 import { OwnerBadge, useOwnerNames } from './OwnerBadge';
 import { formatNativeLogin } from './native-login';
+import { WorkerAgents } from '../custom-agents/Assignments';
 
 const TABS = ['overview', 'agents', 'resources', 'diagnostics'] as const;
 type Tab = (typeof TABS)[number];
@@ -287,6 +288,8 @@ export default function ContainerDetail({ id }: { id: string }) {
             </>
           ) : null}
           {tab === 'agents' ? <AgentsTab detail={detail} /> : null}
+          {tab === 'agents' && searchParams.get('scope') !== 'management' && ownerNames.has(detail.ownerUserId)
+            && (detail.framework === 'omp' || detail.agents?.includes('omp')) ? <WorkerAgents workerId={id} /> : null}
           {tab === 'resources' ? <ResourcesTab detail={detail} /> : null}
           {tab === 'diagnostics' ? <DiagnosticsTab id={id} detail={detail} /> : null}
         </div>

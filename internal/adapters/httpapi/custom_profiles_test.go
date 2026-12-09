@@ -1,0 +1,154 @@
+package httpapi
+
+import (
+	"encoding/json"
+	"log/slog"
+	"net/http"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/lorelum/agent-platform/internal/agentrun"
+	"github.com/lorelum/agent-platform/internal/customruntime"
+	"github.com/lorelum/agent-platform/internal/environment"
+)
+
+func TestCustomProfileHTTPRevisionAssignmentAndProbe(t *testing.T) {
+	s := newTestServer(t, "")
+	store := fixtureStore(s)
+	ctx := t.Context()
+	owner := createSessionFixtureUser(t, s, ctx, "operator492")
+	stranger := createSessionFixtureUser(t, s, ctx, "outside492")
+	cookie, other := authenticatedFixtureCookie(t, s, owner), authenticatedFixtureCookie(t, s, stranger)
+	const worker = "ctr-000000000492"
+	const disabled = "ctr-000000000493"
+	const disabledPath = "/v1/containers/" + disabled
+	if err := store.RegisterEnvironment(ctx, &environment.Container{ID: disabled, Name: "disabled", Framework: "omp", Status: "running", OwnerUserID: owner.ID}); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.RegisterEnvironment(ctx, &environment.Container{ID: worker, Name: "my-worker", Framework: "omp", Status: "running", OwnerUserID: owner.ID, CustomEnabled: true}); err != nil {
+		t.Fatal(err)
+	}
+	pods := &fixtureConversationPods{uids: map[string]string{worker: "unavailable-pod"}}
+	s.SetAgentRuns(agentrun.New(store, pods, slog.New(slog.DiscardHandler)))
+	request := func(who *http.Cookie, method, path string, body any, status int) []byte {
+		t.Helper()
+		rec := accountRequestTest(s, method, path, who, body)
+		if rec.Code != status {
+			t.Fatalf("%s %s: got %d %s, want %d", method, path, rec.Code, rec.Body, status)
+		}
+		return rec.Body.Bytes()
+	}
+	const profiles = "/v1/custom-agent-profiles"
+	const id = "on-call"
+	const profile = profiles + "/" + id
+	const runtime = "/v1/containers/" + worker + "/custom-agent-runtime"
+	const assigned = "/v1/containers/" + worker + "/custom-agent-profiles"
+	request(nil, "GET", profiles, nil, 401)
+	input := map[string]any{"id": id, "fromPresetId": "ap-daily-report", "name": "值班", "model": "offline/duty", "systemInstructions": "original instructions"}
+	for _, invalid := range []any{"", nil, "inherit", "HIGH", 1} {
+		input["thinkingLevel"] = invalid
+		request(cookie, "POST", profiles, input, 422)
+	}
+	input["thinkingLevel"] = "high"
+	var original agentrun.Profile
+	if err := json.Unmarshal(request(cookie, "POST", profiles, input, 201), &original); err != nil || original.Source != "mine" || original.Revision != 1 || original.ContentID == "" || original.ThinkingLevel != "high" {
+		t.Fatalf("create from preset: %+v, %v", original, err)
+	}
+	list := string(request(cookie, "GET", profiles+"?source=mine", nil, 200))
+	if !strings.Contains(list, original.ContentID) || !strings.Contains(list, `"thinkingLevel":"high"`) || strings.Contains(list, "systemInstructions") || strings.Contains(list, "ap-daily-report") {
+		t.Fatalf("profile summaries exposed full instructions or wrong source: %s", list)
+	}
+	request(other, "GET", profile, nil, 404)
+	request(other, "GET", runtime, nil, 404)
+	request(cookie, "PUT", disabledPath+"/custom-agent-runtime", map[string]bool{"enabled": true}, 404)
+	request(cookie, "PUT", disabledPath+"/custom-agent-profiles/"+id, nil, 409)
+	var state agentrun.CustomRuntimeState
+	if err := json.Unmarshal(request(cookie, "GET", runtime, nil, 200), &state); err != nil || !state.Enabled || state.State != "waiting_for_worker" || state.ObservedVersion != "" {
+		t.Fatalf("unreachable Worker reported ready: %+v, %v", state, err)
+	}
+	for range 2 {
+		request(cookie, "PUT", assigned+"/"+id, nil, 204)
+	}
+	var fromWorker, fromProfile []agentrun.Assignment
+	if err := json.Unmarshal(request(cookie, "GET", assigned, nil, 200), &fromWorker); err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal(request(cookie, "GET", profile+"/workers", nil, 200), &fromProfile); err != nil || len(fromWorker) != 1 || len(fromProfile) != 1 || fromWorker[0] != fromProfile[0] || fromProfile[0].ProfileID != id || fromProfile[0].WorkerID != worker {
+		t.Fatalf("inconsistent add/read: %+v, %+v, %v", fromWorker, fromProfile, err)
+	}
+	// Omitting an override on the next revision restores the SDK default.
+	update := map[string]any{"baseRevision": 1, "name": original.Name, "model": original.Model, "systemInstructions": original.SystemInstructions}
+	request(cookie, "POST", profile+"/versions", update, 201)
+	request(cookie, "POST", profile+"/versions", update, 409)
+	raw := agentrun.Definition{Model: "offline/raw", Tools: []string{}, SystemInstructions: "replace using raw API"}
+	request(cookie, "POST", "/v1/agent-definitions/"+id+"/versions", raw, 409)
+	request(cookie, "POST", "/v1/agent-definitions/ap-daily-report/versions", raw, 409)
+	var historical agentrun.Profile
+	if err := json.Unmarshal(request(cookie, "GET", profile+"/versions/1", nil, 200), &historical); err != nil || historical.ContentID != original.ContentID || historical.SystemInstructions != original.SystemInstructions || historical.Name != original.Name || historical.ThinkingLevel != "high" {
+		t.Fatalf("revision overwritten: %+v, %v", historical, err)
+	}
+	var history []agentrun.Profile
+	if err := json.Unmarshal(request(cookie, "GET", profile+"/versions", nil, 200), &history); err != nil || len(history) != 2 || history[0].Revision != 2 || history[0].ThinkingLevel != "" || history[0].ContentID == historical.ContentID || history[1] != historical {
+		t.Fatalf("revision history: %+v, %v", history, err)
+	}
+	pods.uids[worker] = ""
+	pods.runtimeVersion = "different-runtime"
+	if err := json.Unmarshal(request(cookie, "GET", runtime, nil, 200), &state); err != nil || state.State != "incompatible" || state.ObservedVersion != pods.runtimeVersion {
+		t.Fatalf("mismatched observed version: %+v, %v", state, err)
+	}
+	capability := func(path, kind string) customruntime.Capability {
+		t.Helper()
+		var catalog customruntime.ResourceCatalog
+		if err := json.Unmarshal(request(cookie, "GET", path, nil, 200), &catalog); err != nil {
+			t.Fatal(err)
+		}
+		for _, c := range catalog.Capabilities {
+			if c.Kind == kind {
+				return c
+			}
+		}
+		t.Fatalf("missing %s entry for %s", kind, path)
+		return customruntime.Capability{}
+	}
+	if tool := capability(runtime+"/capabilities", "tool"); tool.Status != "unconfirmed" {
+		t.Fatalf("unverified tool: %+v", tool)
+	}
+	pods.uids[worker] = "unavailable-pod"
+	if tool := capability(runtime+"/capabilities", "tool"); tool.Status != "unconfirmed" {
+		t.Fatalf("unreachable Worker confirmed tool: %+v", tool)
+	}
+	pods.uids[worker] = ""
+	pods.runtimeVersion = customruntime.Version
+	if err := json.Unmarshal(request(cookie, "GET", runtime, nil, 200), &state); err != nil || state.State != "ready" || state.ObservedVersion != customruntime.Version {
+		t.Fatalf("matching observed version: %+v, %v", state, err)
+	}
+	tool := capability(runtime+"/capabilities", "tool")
+	if tool.Status != "installed" || tool.Policy != "allow" || capability(runtime+"/capabilities", "mcp").Status != "unconfigured" {
+		t.Fatal("installed report tool and unverified MCP config must remain distinct")
+	}
+	var declared customruntime.ResourceCatalog
+	if err := json.Unmarshal(request(cookie, "GET", "/v1/custom-agent-runtime/catalog", nil, 200), &declared); err != nil {
+		t.Fatal(err)
+	}
+	for name, version := range map[string]string{"daily-report": "daily-report/v1", "save_report": "save_report/v1", "lookup": "2025-03-26"} {
+		if !slices.ContainsFunc(declared.Capabilities, func(c customruntime.Capability) bool {
+			return c.Name == name && c.Version == version && c.Status == "declared"
+		}) {
+			t.Fatalf("catalog missing declared %s version %s: %+v", name, version, declared.Capabilities)
+		}
+	}
+	request(cookie, "PUT", runtime, map[string]bool{"enabled": false}, 404)
+	if tool := capability(disabledPath+"/custom-agent-runtime/capabilities", "tool"); tool.Status != "unconfirmed" {
+		t.Fatalf("disabled Worker confirmed tool: %+v", tool)
+	}
+	if got := string(request(cookie, "GET", profile+"/workers", nil, 200)); !strings.Contains(got, worker) {
+		t.Fatalf("rejected runtime change discarded assignment: %s", got)
+	}
+	for range 2 {
+		request(cookie, "DELETE", assigned+"/"+id, nil, 204)
+	}
+	if got := strings.TrimSpace(string(request(cookie, "GET", profile+"/workers", nil, 200))); got != "[]" {
+		t.Fatalf("removed assignment still listed: %s", got)
+	}
+}

@@ -35,10 +35,7 @@ export default function ExecutionEnvironments() {
   return (
     <div className="page">
       <div className="page-head">
-        <div>
-          <h1>任务环境</h1>
-          <p>临时执行使用的环境镜像。</p>
-        </div>
+        <h1>任务环境</h1>
         {environments.data?.items.length !== 0 ? (
           <button className="btn btn-primary" onClick={() => setEditor('new')}>
             <Icon name="plus" /> 登记环境
@@ -71,7 +68,6 @@ export default function ExecutionEnvironments() {
       {environments.isPending ? (
         <Loading />
       ) : items?.length ? (
-        <>
           <div className="table-scroll">
             <table className="table">
               <thead>
@@ -105,14 +101,9 @@ export default function ExecutionEnvironments() {
               </tbody>
             </table>
           </div>
-          <p className="list-summary">本页 {items.length} 个任务环境</p>
-        </>
       ) : !environments.error ? (
         <EmptyState icon={search ? 'search' : 'terminal'}>
           <strong>{search ? '没有匹配的环境' : '尚未登记任务环境'}</strong>
-          <p>
-            {search ? '试试其他关键词，或清空搜索查看全部环境。' : '登记任务环境后，可在这里查看环境信息与准入状态。'}
-          </p>
           {search ? (
             <button className="btn btn-small" onClick={() => setSearch('')}>
               清空搜索

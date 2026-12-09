@@ -218,9 +218,6 @@ export default function Containers() {
       ) : items.length === 0 ? (
         <EmptyState icon={hasFilters ? 'search' : 'server'}>
           <strong>{hasFilters ? '没有匹配的环境' : '还没有环境'}</strong>
-          <p>
-            {hasFilters ? '调整搜索条件或清空筛选，查看其他环境。' : '创建独立的运行空间，为 Agent 准备就绪。'}
-          </p>
           {hasFilters ? (
             <button type="button" className="btn btn-small" onClick={clearFilters}>
               清空筛选

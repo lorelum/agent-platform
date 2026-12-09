@@ -25,12 +25,13 @@ import (
 
 	wire "github.com/lorelum/agent-platform/contracts/agent-run/v1"
 	"github.com/lorelum/agent-platform/internal/assembly/mcp"
+	"github.com/lorelum/agent-platform/internal/customruntime"
 )
 
 const (
 	mcpProjection = "/etc/platform-mcp"
 	mcpDescriptor = "/etc/codex-config/mcp-digest"
-	mcpProtocol = "2025-03-26"
+	mcpProtocol = customruntime.MCPProtocolVersion
 	maxMCPResponse = 256 << 10
 	maxMCPResult = 32 << 10
 	mcpCloseTimeout = time.Second

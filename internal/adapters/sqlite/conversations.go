@@ -12,7 +12,16 @@ import (
 	wire "github.com/lorelum/agent-platform/contracts/agent-run/v1"
 	"github.com/lorelum/agent-platform/internal/agentrun"
 	"github.com/lorelum/agent-platform/internal/apperr"
+	"github.com/lorelum/agent-platform/internal/customruntime"
 )
+
+// New work follows the latest owner-scoped revision; receipts and bound history
+// deliberately do not use this join.
+const assignedDefinitionFrom = ` FROM containers w
+	JOIN custom_agent_assignments a ON a.worker_id=w.id
+	JOIN agent_run_definitions d ON d.owner_user_id=w.owner_user_id AND d.definition_id=a.definition_id
+	WHERE w.custom_enabled=1 AND d.revision=(SELECT MAX(revision) FROM agent_run_definitions
+		WHERE owner_user_id=w.owner_user_id AND definition_id=a.definition_id)`
 
 func (s *Store) AcceptConversationRun(ctx context.Context, scope agentrun.Scope, cid string, input agentrun.ConversationInput, enabled bool) (agentrun.Receipt, bool, error) {
 	if cid == "" && !enabled {
@@ -56,11 +65,13 @@ func acceptConversationRunTx(ctx context.Context, tx *sql.Tx, scope agentrun.Sco
 		var created string
 		err = tx.QueryRowContext(ctx, `INSERT INTO agent_conversations (id,owner_user_id,worker_id,definition_id,workspace_id,discovery_revision)
 		SELECT ?,?,?,?,?,(SELECT COALESCE(MAX(discovery_revision),0)+1 FROM agent_conversations)
-		WHERE EXISTS (SELECT 1 FROM containers WHERE id=? AND owner_user_id=? AND status NOT IN ('released','deleting'))
-		AND EXISTS (SELECT 1 FROM agent_run_definitions WHERE owner_user_id=? AND definition_id=?)
+		WHERE EXISTS (SELECT 1`+assignedDefinitionFrom+` AND w.id=? AND w.owner_user_id=? AND d.definition_id=?
+			AND w.status NOT IN ('released','deleting') AND (? <> 'manual' OR
+			  ((d.runtime_version='' OR d.runtime_version=?) AND (d.thinking_level='' OR ?))))
 		AND NOT EXISTS (SELECT 1 FROM agent_runs WHERE source=? AND owner_user_id=? AND request_key=? AND (?='api' OR worker_id=?))
 		RETURNING id`, r.ConversationID, scope.Owner, scope.WorkerID, input.DefinitionID, input.WorkspaceID,
-			scope.WorkerID, scope.Owner, scope.Owner, input.DefinitionID, source, scope.Owner, input.MessageID, source, scope.WorkerID).Scan(&created)
+			scope.WorkerID, scope.Owner, input.DefinitionID, source, scope.RunCapabilities.CustomRuntimeVersion, scope.RunCapabilities.ThinkingLevel,
+			source, scope.Owner, input.MessageID, source, scope.WorkerID).Scan(&created)
 		if errors.Is(err, sql.ErrNoRows) {
 			replay, err := replayConversationRun(ctx, tx, scope, cid, input, source)
 			return replay, false, err
@@ -82,23 +93,25 @@ func acceptConversationRunTx(ctx context.Context, tx *sql.Tx, scope agentrun.Sco
 		FROM agent_conversations c LEFT JOIN agent_runs r ON r.rowid=(
 		  SELECT rowid FROM agent_runs WHERE conversation_id=c.id
 		  AND NOT (
-		    (status='failed' AND ((revision IS NULL AND dispatch_at IS NULL) OR failure IN (?,?,?,?,?,?,?,?,?,?,?,?,?,?)))
+		    (status='failed' AND ((revision IS NULL AND dispatch_at IS NULL) OR failure IN (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)))
 		    OR (status='cancelled' AND ((revision IS NULL AND dispatch_at IS NULL AND failure='release') OR failure IN (?,?)))
 		  )
 		  ORDER BY rowid DESC LIMIT 1
 		)
 		WHERE c.id=? AND c.owner_user_id=? AND c.worker_id=? AND ?
-		AND EXISTS (SELECT 1 FROM containers WHERE id=c.worker_id AND owner_user_id=c.owner_user_id AND status NOT IN ('released','deleting'))
+		AND EXISTS (SELECT 1`+assignedDefinitionFrom+` AND w.id=c.worker_id AND w.owner_user_id=c.owner_user_id AND d.definition_id=c.definition_id
+			AND w.status NOT IN ('released','deleting') AND (d.runtime_version='' OR d.runtime_version=?) AND (d.thinking_level='' OR ?))
 		AND (r.id IS NULL OR (r.status IN ('succeeded','cancelled','failed') AND r.revision IS NOT NULL))
 		AND (? <> '/compact' OR r.id IS NOT NULL)
 		AND NOT EXISTS (SELECT 1 FROM agent_runs WHERE conversation_id=c.id AND source='continuation' AND request_key=?)
 		RETURNING id`, r.RunID, input.MessageID, input.Input, scope.PodUID,
-			agentrun.FailureStartUnclaimed, agentrun.FailureSaveReportUnavailable, agentrun.FailureRunCommandsUnavailable,
+			agentrun.FailureStartUnclaimed, agentrun.FailureSaveReportUnavailable, agentrun.FailureRunCommandsUnavailable, agentrun.FailureCustomRuntimeUnavailable,
+			agentrun.FailureThinkingLevelUnavailable, wire.ThinkingLevelUnsupported,
 			wire.RunCommandInvalid, wire.RunCommandNotSelected, wire.UnsupportedTransport, wire.MCPSourceUnavailable,
 			wire.MCPToolNotSelected, wire.MCPPolicyDenied, wire.MCPApprovalDenied, wire.MCPConnectionFailed,
 			wire.MCPToolUnavailable, wire.MCPCallFailed, wire.MCPEventUnavailable,
 			agentrun.FailureReleaseUnclaimed, wire.CancelledBeforePrompt,
-			cid, scope.Owner, scope.WorkerID, enabled, input.Input, input.MessageID).Scan(&created)
+			cid, scope.Owner, scope.WorkerID, enabled, scope.RunCapabilities.CustomRuntimeVersion, scope.RunCapabilities.ThinkingLevel, input.Input, input.MessageID).Scan(&created)
 		if errors.Is(err, sql.ErrNoRows) {
 			replay, err := replayConversationRun(ctx, tx, scope, cid, input, "continuation")
 			if !errors.Is(err, apperr.ErrNotFound) {
@@ -110,7 +123,7 @@ func acceptConversationRunTx(ctx context.Context, tx *sql.Tx, scope agentrun.Sco
 			if !enabled {
 				return agentrun.Receipt{}, false, agentrun.ErrUnavailable
 			}
-			return agentrun.Receipt{}, false, fmt.Errorf("no resumable terminal Run: %w", apperr.ErrConflict)
+			return agentrun.Receipt{}, false, fmt.Errorf("conversation is not eligible for a new turn: %w", apperr.ErrConflict)
 		}
 	}
 	if err != nil {
@@ -204,35 +217,38 @@ func conversation(ctx context.Context, db conversationReader, scope agentrun.Sco
 }
 
 func (s *Store) RunDefinitions(ctx context.Context, scope agentrun.Scope) ([]agentrun.DefinitionSummary, error) {
-	var httpSources map[string]bool
-	if scope.RunCapabilities.CommandsV2 {
-		state, err := s.GetMCPState(ctx, scope.WorkerID)
-		if err != nil {
-			return nil, err
-		}
-		if state.Revision > 0 && state.Digest != "" {
-			httpSources = make(map[string]bool)
-			for _, source := range state.Snapshot.Agents["omp"] {
-				if source.Enabled && source.Transport == "http" {
-					httpSources[source.ID] = true
-				}
-			}
-		}
-	}
-	rows, err := s.db.QueryContext(ctx, `SELECT definition_id,model,tools,tool_policies,
-	(SELECT json_group_array(key) FROM json_each(d.skills) WHERE key IS NOT NULL),mcp_tools FROM agent_run_definitions d
-	WHERE owner_user_id=? AND revision=(SELECT MAX(revision) FROM agent_run_definitions
-	WHERE owner_user_id=d.owner_user_id AND definition_id=d.definition_id) ORDER BY definition_id`, scope.Owner)
+	rows, err := s.db.QueryContext(ctx, `SELECT d.definition_id,d.model,d.runtime_version,d.tools,d.tool_policies,
+	(SELECT json_group_array(key) FROM json_each(d.skills) WHERE key IS NOT NULL),d.mcp_tools`+assignedDefinitionFrom+`
+	AND w.id=? AND w.owner_user_id=? AND (d.thinking_level='' OR ?) ORDER BY d.definition_id`, scope.WorkerID, scope.Owner, scope.RunCapabilities.ThinkingLevel)
 	if err != nil {
 		return nil, fmt.Errorf("list Run definitions: %w", err)
 	}
 	defer rows.Close()
+	var legacyMCP map[int][]wire.MCPToolRef
 	out := []agentrun.DefinitionSummary{}
 	for rows.Next() {
 		var d agentrun.DefinitionSummary
 		var tools, policies, skills, mcpTools []byte
-		if err := rows.Scan(&d.DefinitionID, &d.Model, &tools, &policies, &skills, &mcpTools); err != nil {
+		if err := rows.Scan(&d.DefinitionID, &d.Model, &d.RuntimeVersion, &tools, &policies, &skills, &mcpTools); err != nil {
 			return nil, fmt.Errorf("read Run definition: %w", err)
+		}
+		if d.RuntimeVersion != "" {
+			if d.RuntimeVersion != customruntime.Version || d.RuntimeVersion != scope.RunCapabilities.CustomRuntimeVersion {
+				continue
+			}
+			d.NeedsReport, d.NeedsSkills = true, true
+			d.Commands = []agentrun.Command{
+				{Name: "compact", Kind: "command", Description: "Compact the conversation history."},
+				{Name: "skill:" + customruntime.SkillName, Kind: "skill", Description: "Apply the daily report skill.", ArgumentHint: "[input]"},
+			}
+			if customruntime.ReportPolicy != "deny" {
+				d.Commands = append(d.Commands, agentrun.Command{Name: "tool:" + wire.ReportTool, Kind: "command", Description: "Write and save a Markdown report.", ArgumentHint: "<instructions>"})
+			}
+			if scope.RunCapabilities.CustomMCPConfigured && customruntime.MCPPolicy != "deny" {
+				d.Commands = append(d.Commands, agentrun.Command{Name: "mcp:" + customruntime.MCPSourceID + ":" + customruntime.MCPToolName, Kind: "command", Description: "Invoke the managed lookup tool.", ArgumentHint: "[JSON object]"})
+			}
+			out = append(out, d)
+			continue
 		}
 		var toolNames, skillNames []string
 		if err := json.Unmarshal(tools, &toolNames); err != nil {
@@ -267,18 +283,42 @@ func (s *Store) RunDefinitions(ctx context.Context, scope agentrun.Scope) ([]age
 				Description: "Apply the " + name + " skill.", ArgumentHint: "[input]",
 			})
 		}
-		for _, ref := range refs {
-			if ref.Policy == "deny" || !httpSources[ref.SourceID] {
-				continue
+		if d.NeedsMCP && scope.RunCapabilities.CommandsV2 {
+			if legacyMCP == nil {
+				legacyMCP = make(map[int][]wire.MCPToolRef)
 			}
-			d.Commands = append(d.Commands, agentrun.Command{
-				Name: "mcp:" + ref.SourceID + ":" + ref.ToolName, Kind: "command",
-				Description: "Invoke the " + ref.ToolName + " MCP tool.", ArgumentHint: "[JSON object]",
-			})
+			legacyMCP[len(out)] = refs
 		}
 		out = append(out, d)
 	}
-	return out, rows.Err()
+	if err := rows.Err(); err != nil || len(legacyMCP) == 0 {
+		return out, err
+	}
+	// Only legacy MCP definitions depend on native assembly. Managed discovery
+	// uses the authenticated runtime catalog even on a Worker with no native MCP.
+	state, err := s.GetMCPState(ctx, scope.WorkerID)
+	if err != nil {
+		return nil, err
+	}
+	if state.Revision > 0 && state.Digest != "" {
+		httpSources := make(map[string]bool)
+		for _, source := range state.Snapshot.Agents["omp"] {
+			if source.Enabled && source.Transport == "http" {
+				httpSources[source.ID] = true
+			}
+		}
+		for i, refs := range legacyMCP {
+			for _, ref := range refs {
+				if ref.Policy != "deny" && httpSources[ref.SourceID] {
+					out[i].Commands = append(out[i].Commands, agentrun.Command{
+						Name: "mcp:" + ref.SourceID + ":" + ref.ToolName, Kind: "command",
+						Description: "Invoke the " + ref.ToolName + " MCP tool.", ArgumentHint: "[JSON object]",
+					})
+				}
+			}
+		}
+	}
+	return out, nil
 }
 
 func (s *Store) RunConversations(ctx context.Context, scope agentrun.Scope) ([]agentrun.Conversation, error) {

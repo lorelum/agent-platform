@@ -114,7 +114,6 @@ export function Users() {
       </tr>)}</tbody>
     </table></div> : !users.error ? <EmptyState icon="users">
       <strong>暂无普通用户</strong>
-      <p>创建普通用户，分配独立账号与环境访问权限。</p>
       <button className="btn btn-primary" onClick={() => setAction({ mode: 'create' })}><Icon name="plus" />创建用户</button>
     </EmptyState> : null}
     {action ? <UserDialog action={action} onClose={() => setAction(null)} onSaved={() => { void client.invalidateQueries({ queryKey: ['users'] }); }} /> : null}

@@ -122,7 +122,6 @@ export default function MCP() {
       ) : sources.isError && !sources.data ? null : visible.length === 0 ? (
         <EmptyState icon={items.length === 0 ? 'mcp' : 'search'}>
           <strong>{items.length === 0 ? '暂无 MCP' : '没有匹配的 MCP'}</strong>
-          {!items.length ? <p>保存 MCP 连接配置，再应用到指定的运行环境。</p> : null}
           {!items.length ? createAction : <button type="button" className="btn" onClick={() => setKeyword('')}>清空搜索</button>}
         </EmptyState>
       ) : (

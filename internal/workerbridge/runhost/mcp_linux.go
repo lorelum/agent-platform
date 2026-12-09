@@ -114,11 +114,12 @@ type mcpInvocation struct {
 	source mcp.Source
 	digest string
 	policy string
+	custom bool
 }
 
-func prepareMCP(mode string, command wire.RunCommand, bindings []wire.MCPToolRef) (mcpInvocation, string) {
+func prepareMCP(m wire.Manifest, command wire.RunCommand) (mcpInvocation, string) {
 	policy := ""
-	for _, ref := range bindings {
+	for _, ref := range m.MCPTools {
 		if ref.SourceID == command.SourceID && ref.ToolName == command.Name {
 			policy = ref.Policy
 			break
@@ -128,12 +129,16 @@ func prepareMCP(mode string, command wire.RunCommand, bindings []wire.MCPToolRef
 	case "deny":
 		return mcpInvocation{}, wire.MCPPolicyDenied
 	case "ask":
-		if mode != wire.Interactive {
+		if m.Mode != wire.Interactive {
 			return mcpInvocation{}, wire.MCPApprovalDenied
 		}
 	case "allow":
 	default:
 		return mcpInvocation{}, wire.MCPToolNotSelected
+	}
+	if m.RuntimeVersion != "" {
+		source, digest, failure := customMCPSource(customMCPFile)
+		return mcpInvocation{source: source, digest: digest, policy: policy, custom: true}, failure
 	}
 	source, digest, failure := projectedMCPSource(mcpProjection, mcpDescriptor, command.SourceID)
 	if failure != "" {
@@ -142,13 +147,21 @@ func prepareMCP(mode string, command wire.RunCommand, bindings []wire.MCPToolRef
 	return mcpInvocation{source: source, digest: digest, policy: policy}, ""
 }
 
+func (inv mcpInvocation) current() bool {
+	if inv.custom {
+		_, digest, failure := customMCPSource(customMCPFile)
+		return failure == "" && digest == inv.digest
+	}
+	return activeMCPDigest(mcpDescriptor) == inv.digest
+}
+
 // Explicit MCP invocations are made once by the bridge, not registered as SDK
 // tools. The SDK gets only bounded, filtered result data for this turn.
 func (h *Host) executeMCP(ctx context.Context, dir string, run *activeRun, command wire.RunCommand, invocation mcpInvocation) (string, string, string) {
 	if invocation.policy == "ask" && !h.approveMCP(ctx, dir, run, command) {
 		return "", wire.Failed, wire.MCPApprovalDenied
 	}
-	if ctx.Err() != nil || activeMCPDigest(mcpDescriptor) != invocation.digest {
+	if ctx.Err() != nil || !invocation.current() {
 		return "", wire.Failed, wire.MCPSourceUnavailable
 	}
 
@@ -164,7 +177,7 @@ func (h *Host) executeMCP(ctx context.Context, dir string, run *activeRun, comma
 	}
 
 	h.mu.Lock()
-	if run.stopping || h.draining || callCtx.Err() != nil || activeMCPDigest(mcpDescriptor) != invocation.digest {
+	if run.stopping || h.draining || callCtx.Err() != nil || !invocation.current() {
 		h.mu.Unlock()
 		return "", wire.Failed, wire.MCPSourceUnavailable
 	}

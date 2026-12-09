@@ -54,6 +54,7 @@ type Container struct {
 	OwnerUserID         string `json:"ownerUserId"`
 	CatalogSnapshotJSON string `json:"-"`
 	DisabledRelease     bool   `json:"disabledRelease,omitempty"`
+	CustomEnabled       bool   `json:"customEnabled"`
 	ID                  string `json:"id"`
 	Name                string `json:"name"`
 	Framework           string `json:"framework"`

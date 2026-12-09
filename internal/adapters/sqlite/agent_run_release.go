@@ -76,7 +76,7 @@ func (s *Store) RunRelease(ctx context.Context, id string) (string, bool, error)
 }
 
 func (s *Store) DrainingRuns(ctx context.Context, id string) ([]agentrun.Job, error) {
-	rows, err := s.db.QueryContext(ctx, agentRunSelect+`,r.owner_user_id,r.pod_uid,r.worker_cursor,r.volume_uid,r.dispatch_at`+agentRunFrom+`
+	rows, err := s.db.QueryContext(ctx, agentRunSelect+`,r.owner_user_id,r.pod_uid,r.worker_cursor,r.volume_uid,r.dispatch_at,COALESCE(d.runtime_version,''),r.observed_runtime_version`+agentRunFrom+`
 		WHERE r.worker_id=? AND r.status IN ('dispatching','running') ORDER BY r.id`, id)
 	if err != nil {
 		return nil, fmt.Errorf("read draining Runs: %w", err)
@@ -87,7 +87,7 @@ func (s *Store) DrainingRuns(ctx context.Context, id string) ([]agentrun.Job, er
 		j := agentrun.Job{Draining: true}
 		var dispatch int64
 		if err := rows.Scan(&j.RunID, &j.ConversationID, &j.DefinitionID, &j.WorkerID, &j.Status, &j.Revision, &j.ContentID,
-			&j.Owner, &j.PodUID, &j.WorkerCursor, &j.VolumeUID, &dispatch); err != nil {
+			&j.Owner, &j.PodUID, &j.WorkerCursor, &j.VolumeUID, &dispatch, &j.RequiredRuntimeVersion, &j.ObservedRuntimeVersion); err != nil {
 			return nil, fmt.Errorf("scan draining Run: %w", err)
 		}
 		j.DispatchAt = time.Unix(dispatch, 0)

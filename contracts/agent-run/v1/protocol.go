@@ -12,41 +12,45 @@ import (
 )
 
 const (
-	Path                    = "/v1/agent-runs/"
-	PodHeader               = "X-AP-Pod-UID"
-	UnclaimedHeader         = "X-AP-Run-Unclaimed"
-	ControlRevisionHeader   = "X-AP-Run-Revision"
-	ControlContentHeader    = "X-AP-Run-Content"
-	CancelledBeforePrompt   = "cancelled_before_prompt"
-	IdentityPrefix          = "spiffe://agent-platform/worker-bridge/"
-	RunIdentity             = IdentityPrefix + "run-control-plane"
-	MaxManifest             = 640 << 10 // includes JSON escaping of input and instructions
-	MaxReport               = 128 << 10
-	RunTimeout              = 10 * time.Minute
-	MaxEventBytes           = 800 << 10 // fits a fully escaped report plus metadata
-	EventPageBytes          = 1 << 20
-	EventPageCount          = 64
-	MaxArtifactSize         = 1 << 20
-	MaxArtifacts            = 8
-	ReportTool              = "save_report"
-	ReportCapability        = "X-AP-Save-Report"
-	RunCommandsCapability   = "X-AP-Run-Commands"
-	RunCommandsV2Capability = "X-AP-Run-Commands-V2"
-	RunCommandInvalid       = "run_command_invalid"
-	RunCommandNotSelected   = "run_command_not_selected"
-	UnsupportedTransport    = "unsupported_transport"
-	MCPSourceUnavailable    = "mcp_source_unavailable"
-	MCPToolNotSelected      = "mcp_tool_not_selected"
-	MCPPolicyDenied         = "mcp_policy_denied"
-	MCPApprovalDenied       = "mcp_approval_denied"
-	MCPConnectionFailed     = "mcp_connection_failed"
-	MCPToolUnavailable      = "mcp_tool_unavailable"
-	MCPCallFailed           = "mcp_call_failed"
-	MCPEventUnavailable     = "mcp_event_unavailable"
-	MCPResultUnknown        = "mcp_result_unknown"
-	MCPSummaryUnavailable   = "mcp_summary_unavailable"
-	Interactive             = "interactive"
-	Unattended              = "unattended"
+	Path                     = "/v1/agent-runs/"
+	PodHeader                = "X-AP-Pod-UID"
+	UnclaimedHeader          = "X-AP-Run-Unclaimed"
+	ControlRevisionHeader    = "X-AP-Run-Revision"
+	ControlContentHeader     = "X-AP-Run-Content"
+	CancelledBeforePrompt    = "cancelled_before_prompt"
+	IdentityPrefix           = "spiffe://agent-platform/worker-bridge/"
+	RunIdentity              = IdentityPrefix + "run-control-plane"
+	MaxManifest              = 640 << 10 // includes JSON escaping of input and instructions
+	MaxReport                = 128 << 10
+	RunTimeout               = 10 * time.Minute
+	MaxEventBytes            = 800 << 10 // fits a fully escaped report plus metadata
+	EventPageBytes           = 1 << 20
+	EventPageCount           = 64
+	MaxArtifactSize          = 1 << 20
+	MaxArtifacts             = 8
+	ReportTool               = "save_report"
+	ReportCapability         = "X-AP-Save-Report"
+	RunCommandsCapability    = "X-AP-Run-Commands"
+	RunCommandsV2Capability  = "X-AP-Run-Commands-V2"
+	CustomRuntimeCapability  = "X-AP-Custom-Runtime-Version"
+	CustomMCPCapability      = "X-AP-Custom-MCP-Configured"
+	ThinkingLevelCapability  = "X-AP-Thinking-Level"
+	ThinkingLevelUnsupported = "thinking_level_unsupported"
+	RunCommandInvalid        = "run_command_invalid"
+	RunCommandNotSelected    = "run_command_not_selected"
+	UnsupportedTransport     = "unsupported_transport"
+	MCPSourceUnavailable     = "mcp_source_unavailable"
+	MCPToolNotSelected       = "mcp_tool_not_selected"
+	MCPPolicyDenied          = "mcp_policy_denied"
+	MCPApprovalDenied        = "mcp_approval_denied"
+	MCPConnectionFailed      = "mcp_connection_failed"
+	MCPToolUnavailable       = "mcp_tool_unavailable"
+	MCPCallFailed            = "mcp_call_failed"
+	MCPEventUnavailable      = "mcp_event_unavailable"
+	MCPResultUnknown         = "mcp_result_unknown"
+	MCPSummaryUnavailable    = "mcp_summary_unavailable"
+	Interactive              = "interactive"
+	Unattended               = "unattended"
 )
 
 var identifier = regexp.MustCompile(`^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$`)
@@ -69,6 +73,18 @@ type Manifest struct {
 	MCPTools           []MCPToolRef      `json:"mcpTools,omitempty"`
 	Mode               string            `json:"mode,omitempty"`
 	VolumeUID          string            `json:"volumeUid,omitempty"`
+	RuntimeVersion     string            `json:"runtimeVersion,omitempty"`
+	ThinkingLevel      string            `json:"thinkingLevel,omitempty"`
+}
+
+// Empty keeps the SDK default (including restored history) on legacy Runs.
+func ValidThinkingLevel(level string) bool {
+	switch level {
+	case "", "off", "minimal", "low", "medium", "high", "xhigh", "max", "auto":
+		return true
+	default:
+		return false
+	}
 }
 
 // RequiresRunCommands matches features older runners reject or send as text.
@@ -239,17 +255,18 @@ const (
 )
 
 type Observation struct {
-	RunID       string     `json:"runId"`
-	PodUID      string     `json:"podUid"`
-	Revision    int64      `json:"revision"`
-	ContentID   string     `json:"contentId"`
-	Status      string     `json:"status"`
-	Report      string     `json:"report,omitempty"`
-	Failure     string     `json:"failure,omitempty"`
-	EventCursor int64      `json:"eventCursor,omitempty"`
-	MoreEvents  bool       `json:"moreEvents,omitempty"`
-	Events      []Event    `json:"events,omitempty"`
-	Artifacts   []Artifact `json:"artifacts,omitempty"`
+	RunID          string     `json:"runId"`
+	PodUID         string     `json:"podUid"`
+	Revision       int64      `json:"revision"`
+	ContentID      string     `json:"contentId"`
+	RuntimeVersion string     `json:"runtimeVersion,omitempty"`
+	Status         string     `json:"status"`
+	Report         string     `json:"report,omitempty"`
+	Failure        string     `json:"failure,omitempty"`
+	EventCursor    int64      `json:"eventCursor,omitempty"`
+	MoreEvents     bool       `json:"moreEvents,omitempty"`
+	Events         []Event    `json:"events,omitempty"`
+	Artifacts      []Artifact `json:"artifacts,omitempty"`
 }
 
 type Event struct {

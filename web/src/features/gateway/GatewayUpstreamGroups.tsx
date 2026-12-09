@@ -80,7 +80,6 @@ export function GatewayUpstreamsTab() {
       ) : groupsQuery.data === undefined ? null : groups.length === 0 ? (
         <EmptyState icon="network">
           <strong>暂无预置组</strong>
-          <span>创建后才能在各协议的默认槽间切换。</span>
           <button
             type="button"
             className="btn btn-primary"
@@ -152,7 +151,6 @@ export function GatewayUpstreamsTab() {
           </table>
         </div>
       )}
-      {groups.length > 0 ? <p className="list-summary">本页 {groups.length} 个预置组</p> : null}
 
       {creating ? (
         <GroupForm mode="create" groups={groups} onClose={() => setCreating(false)} onSaved={onSaved} />

@@ -7,6 +7,7 @@ AgentPlatform 是运行在 Kubernetes 上的自托管编码 Agent 平台。你�
 ## 可以用它做什么
 
 - **保留开发环境。** 为常驻 Worker 选择固定的基座和 Agent 镜像，按需应用 Skills、MCP 和配置。释放算力后再唤醒，工作区和受支持的原生状态随持久卷保留。[数据保留范围](docs/acceptance/resident-data-retention.md)
+- **管理自定义 Agent。** 新建 Worker 时在 OMP 旁勾选 Custom；创建后，从「配置与接入 → 自定义 Agent」分配官方预设或个人配置。分配不重装资源，也不启动任务。在配置详情的「自动化」安排任务，按计划或事件规则查看触发记录、文本汇报与 Markdown 原件。
 - **从 API 开始，在 Paseo 续聊。** API 返回会话和 Run 标识，控制面记录每一轮，Worker 执行 OMP 并保存上下文。连接已启用该能力的 Paseo Central 后，可以在对应 Host 查看记录、继续对话。[会话契约](contracts/agent-run/v1/paseo.md)
 - **运行临时任务。** 选择已准入的任务环境和运行时，通过执行 API 创建独立 Pod，交付输入并收集输出。[执行 API](contracts/http/control-plane.yaml)
 

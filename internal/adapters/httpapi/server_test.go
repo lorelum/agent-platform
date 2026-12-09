@@ -888,7 +888,7 @@ func TestCreateContainerRouteAndIdempotency(t *testing.T) {
 	if err != nil || current.Status != "running" {
 		t.Fatalf("status=%+v err=%v", current, err)
 	}
-	req2 := httptest.NewRequest(http.MethodPost, "/v1/containers", strings.NewReader(body))
+	req2 := httptest.NewRequest(http.MethodPost, "/v1/containers", strings.NewReader(strings.TrimSuffix(body, "}")+`,"customEnabled":false}`))
 	req2.Header.Set("Authorization", "Bearer test-token")
 	req2.Header.Set("Content-Type", "application/json")
 	req2.Header.Set("Idempotency-Key", "create-1")
@@ -911,6 +911,17 @@ func TestCreateContainerRouteAndIdempotency(t *testing.T) {
 	s.Handler().ServeHTTP(conflict, changed)
 	if conflict.Code != http.StatusConflict {
 		t.Fatalf("same key with a different initial Lark choice=%d body=%s", conflict.Code, conflict.Body.String())
+	}
+	customBody := strings.TrimSuffix(body, "}") + `,"customEnabled":true}`
+	changed = httptest.NewRequest(http.MethodPost, "/v1/containers", strings.NewReader(customBody))
+	changed.Header = req.Header.Clone()
+	conflict = httptest.NewRecorder()
+	s.Handler().ServeHTTP(conflict, changed)
+	if conflict.Code != http.StatusConflict {
+		t.Fatalf("same key with a different custom runtime choice=%d body=%s", conflict.Code, conflict.Body)
+	}
+	if rejected := doBodyReq(t, s.Handler(), http.MethodPost, "/v1/containers", "test-token", customBody); rejected.Code != http.StatusUnprocessableEntity {
+		t.Fatalf("Codex-only Worker enabled Custom: %d %s", rejected.Code, rejected.Body)
 	}
 	bad := doBodyReq(t, s.Handler(), http.MethodPost, "/v1/containers", "test-token", `{"name":"other","framework":"codex","agents":["pi"]}`)
 	if bad.Code != http.StatusUnprocessableEntity || decodeError(t, bad).Error.Code != "CONFIG_INVALID" {

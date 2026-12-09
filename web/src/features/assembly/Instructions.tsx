@@ -108,7 +108,6 @@ export default function Instructions() {
       ) : query.isError && !query.data ? null : visible.length === 0 ? (
         <EmptyState icon={items.length === 0 ? 'instructions' : 'search'}>
           <strong>{items.length === 0 ? '暂无用户指令' : '没有匹配的配置'}</strong>
-          {!items.length ? <p>保存可重复使用的指令，再注入指定 Agent 的运行环境。</p> : null}
           {!items.length ? createAction : <button type="button" className="btn" onClick={() => setKeyword('')}>清空搜索</button>}
         </EmptyState>
       ) : (

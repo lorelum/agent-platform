@@ -58,7 +58,6 @@ export default function Plugins() {
     {loading ? <Loading /> : sourceError && !rows.length ? null : !visible.length ? (
       <EmptyState icon={rows.length ? 'search' : 'package'}>
         <strong>{rows.length ? '没有匹配的 Plugin' : '暂无 Plugin'}</strong>
-        {!rows.length ? <p>添加 Plugin 来源，选择插件后再应用到运行环境。</p> : null}
         {rows.length ? <button className="btn" onClick={() => { setKeyword(''); setParams((current) => { const next = new URLSearchParams(current); next.delete('agent'); return next; }); }}>清空筛选</button> : addAction}
       </EmptyState>
     ) : <div className="table-scroll">

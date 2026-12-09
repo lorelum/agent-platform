@@ -1,0 +1,222 @@
+// @vitest-environment jsdom
+import { act } from 'react';
+import { createRoot, type Root } from 'react-dom/client';
+import { createMemoryRouter, RouterProvider, type RouterProviderProps } from 'react-router-dom';
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { setTimeout as delay } from 'node:timers/promises';
+import ProfileEditor from '../src/features/custom-agents/ProfileEditor';
+import Catalog from '../src/features/custom-agents/Catalog';
+import { WorkerAgents } from '../src/features/custom-agents/Assignments';
+import { profileDetail, type Profile } from '../src/features/custom-agents/api';
+
+const base = '/v1/custom-agent-profiles';
+const initial: Profile = { id: 'daily', name: '日报', source: 'mine', model: 'example/model', systemInstructions: '整理日报。', revision: 1, workerCount: 0 };
+let profile: Profile, host: HTMLDivElement, root: Root, client: QueryClient, router: RouterProviderProps['router'];
+let request: (path: string, init?: RequestInit) => Response | undefined;
+beforeEach(() => {
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+  host = document.createElement('div'); document.body.append(host); root = createRoot(host);
+  client = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: Infinity } } });
+  client.setQueryData(['session'], { id: 'owner', username: '用户甲' });
+  profile = { ...initial }; request = () => undefined;
+  vi.stubGlobal('fetch', vi.fn(async (path: string, init?: RequestInit) => {
+    const result = request(path, init); if (result) return result;
+    if (init?.method && init.method !== 'GET') throw Error(`Unexpected ${init.method} ${path}`);
+    if (path === `${base}/${profile.id}`) return Response.json(profile);
+    if (path === `${base}/${profile.id}/versions`) return Response.json(profile.revision ? [profile] : []);
+    if (path === `${base}/${profile.id}/workers` || path === '/v1/agent-schedules' || path === '/v1/agent-event-rules') return Response.json([]);
+    if (path === '/v1/containers') return Response.json({ items: [] });
+    throw Error(`Unexpected GET ${path}`);
+  }));
+});
+afterEach(async () => { await act(async () => root.unmount()); router.dispose(); client.clear(); host.remove(); vi.unstubAllGlobals(); });
+async function flush() { await act(async () => { await delay(15); }); }
+async function mount(path: string) {
+  router = createMemoryRouter([
+    { path: '/custom-agents/new', element: <ProfileEditor /> }, { path: '/custom-agents/p/:id', element: <ProfileEditor /> },
+    { path: '/custom-agents', element: <Catalog /> },
+    { path: '/worker', element: <WorkerAgents workerId="A" /> },
+  ], { initialEntries: [path] });
+  await act(async () => root.render(<QueryClientProvider client={client}><RouterProvider router={router} /></QueryClientProvider>)); await flush();
+}
+function button(name: string, parent: ParentNode = host) {
+  const b = [...parent.querySelectorAll('button')].find(el => (el.getAttribute('aria-label') || el.textContent?.trim()) === name);
+  if (!b) throw Error(`Missing button: ${name}`); return b;
+}
+async function click(name: string, parent?: ParentNode) { await act(async () => button(name, parent).click()); await flush(); }
+function input(label: string) {
+  const field = [...host.querySelectorAll('label')].find(el => el.textContent === label)?.querySelector('input');
+  if (!field) throw Error(`Missing field: ${label}`); return field;
+}
+async function fill(label: string, value: string) {
+  const field = input(label);
+  await act(async () => { Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(field, value); field.dispatchEvent(new Event('input', { bubbles: true })); });
+}
+
+it('publishes against the revision actually edited and keeps the draft on conflict', async () => {
+  let submitted: unknown;
+  request = (path, init) => {
+    if (path === `${base}/daily/versions` && init?.method === 'POST') {
+      submitted = JSON.parse(String(init.body));
+      return Response.json({ error: { code: 'CONFLICT', message: '版本已变更' } }, { status: 409 });
+    }
+  };
+  await mount('/custom-agents/p/daily'); await fill('名称', '未发布的草稿');
+  profile = { ...profile, revision: 2, name: '他处已发布' };
+  await act(async () => { await client.refetchQueries({ queryKey: profileDetail(profile.id).queryKey }); }); await flush();
+  await click('发布新版本');
+  expect(submitted).toMatchObject({ baseRevision: 1, name: '未发布的草稿' });
+  expect(host.textContent).toContain('版本已变更'); expect(input('名称').value).toBe('未发布的草稿');
+  await click('放弃更改'); expect(input('名称').value).toBe('他处已发布');
+});
+
+it.each(['legacy', 'official'] as const)('derives a new personal identity from %s without inheriting Worker assignments or raw assets', async source => {
+  profile = { ...profile, source, workerCount: 2 };
+  let created: unknown;
+  request = (path, init) => {
+    if (path === base && init?.method === 'POST') {
+      created = JSON.parse(String(init.body)); profile = { ...initial, id: 'my-daily', name: '个人日报' }; return Response.json(profile, { status: 201 });
+    }
+  };
+  await mount('/custom-agents/new?from=daily');
+  await fill('配置 ID', 'my-daily'); await fill('名称', '个人日报'); await click('创建并发布 r1');
+  expect(created).toEqual({ id: 'my-daily', name: '个人日报', model: initial.model, systemInstructions: initial.systemInstructions, ...(source === 'official' ? { fromPresetId: 'daily' } : {}) });
+  expect(router.state.location.pathname).toBe('/custom-agents/p/my-daily');
+});
+
+it('shows an available official release without fabricating r0; adoption is explicit', async () => {
+  profile = { ...profile, source: 'official', revision: 0, availableVersion: 'v1' };
+  let adopted: unknown;
+  request = (path, init) => {
+    if (path === `${base}/daily/adopt` && init?.method === 'POST') {
+      adopted = JSON.parse(String(init.body)); profile = { ...profile, officialVersion: 'v1', revision: 1 }; return Response.json(profile);
+    }
+  };
+  await mount('/custom-agents/p/daily');
+  expect(host.querySelector('form :is(input, textarea):not([readonly])')).toBeNull();
+  expect(host.textContent).not.toContain('r0'); expect(adopted).toBeUndefined();
+  await click('采用官方版本 v1');
+  expect(adopted).toEqual({ officialVersion: 'v1', baseRevision: 0 });
+  expect(host.textContent).toContain('r1'); expect(host.textContent).not.toContain('采用官方版本 v1');
+});
+
+it('retains disabled assignments, but only offers owned enabled Workers for adding and automation', async () => {
+  const workers = [{ id: 'A', ownerUserId: 'owner', customEnabled: true }, { id: 'B', ownerUserId: 'owner', customEnabled: true },
+    { id: 'C', ownerUserId: 'owner', customEnabled: false }, { id: 'X', ownerUserId: 'another', customEnabled: true }];
+  const assigned = new Set(['C']);
+  request = (path, init) => {
+    if (path === '/v1/containers') return Response.json({ items: workers.map(w => ({ ...w, name: `Worker ${w.id}`, status: 'running' })) });
+    if (path === `${base}/daily/workers`) return Response.json([...assigned].map(id => ({ workerId: id, workerName: `Worker ${id}`, name: profile.name, profileId: profile.id, revision: 1, source: profile.source })));
+    if (path === '/v1/containers/B/custom-agent-profiles/daily' && init?.method === 'PUT') { assigned.add('B'); return new Response(null, { status: 204 }); }
+    if (path === '/v1/containers/C/custom-agent-profiles/daily' && init?.method === 'DELETE') { assigned.delete('C'); return new Response(null, { status: 204 }); }
+    if (path === '/v1/agent-event-rules') return Response.json([
+      { id: 'needs-retargeting', enabled: true, workerId: 'C', definitionId: 'daily', source: 'fixture', eventType: 'report' },
+      { id: 'other-profile', enabled: true, workerId: 'C', definitionId: 'other' },
+      { id: 'paused-rule', enabled: false, workerId: 'C', definitionId: 'daily' },
+    ]);
+  };
+  await mount('/custom-agents/p/daily?tab=automation');
+  await vi.waitFor(async () => { await flush(); expect(button('添加定时计划').disabled).toBe(true); });
+  await act(async () => { await router.navigate('/custom-agents/p/daily?tab=workers'); }); await flush();
+  const choices = () => [...document.querySelectorAll<HTMLButtonElement>('ul[aria-label="使用环境"] button')];
+  expect(choices().map(el => el.getAttribute('aria-label'))).toEqual(['移除 Worker C', '添加 Worker A', '添加 Worker B']);
+  expect(button('移除 Worker C', document).getAttribute('aria-pressed')).toBe('true');
+  await click('添加 Worker B', document);
+  expect(choices().map(el => el.getAttribute('aria-pressed'))).toEqual(['true', 'true', 'false']);
+  await click('移除 Worker C', document);
+  const dialog = [...document.querySelectorAll('[role="dialog"]')].find(el => el.textContent?.includes('确认移除'))!;
+  expect(assigned.has('C')).toBe(true);
+  expect(dialog.textContent).toContain('needs-retargeting'); expect(dialog.textContent).not.toMatch(/other-profile|paused-rule/);
+  await click('确认移除', dialog); expect(choices().map(el => el.getAttribute('aria-label'))).toEqual(['移除 Worker B', '添加 Worker A']);
+  await act(async () => { await router.navigate('/custom-agents/p/daily?tab=automation'); }); await flush();
+  expect(button('添加定时计划').disabled).toBe(false);
+});
+
+it('separates actual Worker evidence from unconfirmed declarations, without offering a setting change', async () => {
+  let configured = false;
+  const weekly = { ...initial, id: 'weekly', name: '周报' };
+  request = (path) => {
+    if (path === '/v1/containers/A/custom-agent-runtime') return Response.json({ enabled: true, state: 'ready', observedVersion: 'runner-v1' });
+    if (path === '/v1/containers/A/custom-agent-runtime/capabilities') return Response.json({ capabilities: [
+      { kind: 'tool', name: 'save_report', version: 'v1', status: 'installed', policy: 'allow' },
+      { kind: 'mcp', name: 'lookup', version: configured ? '2025-03-26' : 'undetermined-protocol', status: configured ? 'configured' : 'unconfigured', policy: 'allow' },
+    ] });
+    if (path === '/v1/containers/A/custom-agent-profiles') return Response.json([{ workerId: 'A', workerName: 'A', profileId: initial.id, name: initial.name, source: initial.source, revision: 1 }]);
+    if (path === `${base}?source=all`) return Response.json([weekly, initial]);
+  };
+  await mount('/worker');
+  const choices = [...host.querySelectorAll('ul[aria-label="此 Worker 的助手"] button')];
+  expect(choices.map(el => [el.getAttribute('aria-label'), el.getAttribute('aria-pressed')])).toEqual([['移除 日报', 'true'], ['添加 周报', 'false']]);
+  const observed = host.querySelector('[aria-label="Worker 实测能力"]')!;
+  expect(observed.querySelector('[aria-label="工具"]')?.textContent).toContain('save_report');
+  expect(observed.querySelector('[aria-label="MCP"]')).toBeNull();
+  expect(observed.querySelector('details')?.textContent).toContain('lookup');
+  expect(host.textContent).not.toMatch(/runner-v1|undetermined-protocol|关闭自定义 Agent|启用自定义 Agent/);
+  configured = true;
+  await click('刷新 Worker 实测能力');
+  expect(observed.querySelector('[aria-label="MCP"]')?.textContent).toContain('lookup');
+  expect(observed.textContent).not.toMatch(/已安装|已配置|允许/);
+  expect(host.querySelector('[role="alert"]')).toBeNull();
+  expect(vi.mocked(fetch).mock.calls.map(([path]) => path)).not.toContain('/v1/custom-agent-runtime/catalog');
+});
+
+it('keeps the official resource rail available across catalog filters and supports collapse and refresh', async () => {
+  let skillVersion = 'v1';
+  const preset = { ...initial, id: 'official-daily', source: 'official', name: '官方日报' };
+  request = (path) => {
+    if (path === `${base}?source=all`) return Response.json([initial, preset]);
+    if (path === `${base}?source=official`) return Response.json([preset]);
+    if (path === '/v1/custom-agent-runtime/catalog') return Response.json({ capabilities: [
+      { kind: 'skill', name: 'daily-report', version: skillVersion, status: 'declared' }, { kind: 'tool', name: 'save_report', version: 'v1', status: 'declared', policy: 'allow' },
+      { kind: 'mcp', name: 'lookup', version: '2025-03-26', status: 'declared', policy: 'allow' },
+    ] });
+  };
+  await mount('/custom-agents');
+  const rail = () => host.querySelector('aside:not([inert]) [aria-label="Custom 资源"]');
+  expect(rail()?.querySelector('[aria-label="Skill"]')?.textContent).toContain('v1');
+  expect(host.querySelector('a[href="/custom-agents/p/daily"]')).not.toBeNull();
+  await click('收起 Custom 资源'); expect(rail()).toBeNull();
+  await click('展开 Custom 资源'); expect(rail()?.querySelector('[aria-label="工具"]')?.textContent).toContain('save_report');
+  await click('官方'); expect(rail()?.querySelector('[aria-label="MCP"]')?.textContent).toContain('协议 2025-03-26');
+  skillVersion = 'v2'; await click('刷新 Custom 资源');
+  expect(rail()?.querySelector('[aria-label="Skill"]')?.textContent).toContain('v2');
+  expect(rail()?.textContent).not.toMatch(/已安装|已配置|允许/);
+  expect(host.querySelector('a[href="/custom-agents/p/daily"]')).toBeNull();
+});
+
+it.each(['disabled', 'failed assignment read'] as const)('never offers additions on a %s Worker view', async mode => {
+  const enabled = mode !== 'disabled';
+  request = path => {
+    if (path === '/v1/containers/A/custom-agent-runtime') return Response.json({ enabled, state: enabled ? 'ready' : 'disabled' });
+    if (path === '/v1/containers/A/custom-agent-profiles') return enabled
+      ? Response.json({ error: { message: '无法读取分配' } }, { status: 503 })
+      : Response.json([{ profileId: initial.id, name: initial.name, workerId: 'A', source: 'mine', revision: 1 }]);
+    if (path === `${base}?source=all`) return Response.json([initial]);
+    if (path === '/v1/containers/A/custom-agent-runtime/capabilities') return Response.json({ capabilities: [] });
+  };
+  await mount('/worker');
+  expect(host.querySelector('button[aria-label^="添加 "]')).toBeNull();
+  if (enabled) expect(host.querySelector('[role="alert"]')?.textContent).toContain('无法读取分配');
+  else expect(button('移除 日报').disabled).toBe(false);
+});
+
+it('publishes r2 without changing the r1 snapshot displayed by history', async () => {
+  const history = [profile];
+  request = (path, init) => {
+    if (path !== `${base}/daily/versions`) return;
+    if (init?.method !== 'POST') return Response.json(history);
+    const change = JSON.parse(String(init.body));
+    if (change.baseRevision !== profile.revision) return new Response(null, { status: 409 });
+    profile = { ...profile, name: change.name, model: change.model, systemInstructions: change.systemInstructions, revision: profile.revision + 1 };
+    history.unshift(profile);
+    return Response.json(profile, { status: 201 });
+  };
+  await mount('/custom-agents/p/daily'); await fill('模型', 'example/next'); await click('发布新版本');
+  expect(input('模型').value).toBe('example/next');
+  await click('版本记录');
+  await click('查看 r1', document);
+  const snapshot = document.querySelector('[role="dialog"]');
+  expect(snapshot?.textContent).toContain('example/model');
+  expect(snapshot?.textContent).not.toContain('example/next');
+});

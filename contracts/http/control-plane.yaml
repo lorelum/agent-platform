@@ -23,6 +23,212 @@ security:
   - bearerAuth: []
   - cookieAuth: []
 paths:
+  /v1/custom-agent-profiles:
+    get:
+      tags: [agent-runs]
+      operationId: listCustomAgentProfiles
+      description: Owned personal, legacy and adopted or available official profiles.
+      parameters:
+        - { in: query, name: source, schema: { type: string, enum: [all, official, mine] } }
+      responses:
+        '200':
+          description: Profile or runtime data scoped to the account.
+          content:
+            application/json:
+              schema: { type: array, items: { $ref: '#/components/schemas/CustomAgentProfileSummary' } }
+        '404': { $ref: '#/components/responses/NotFound' }
+    post:
+      tags: [agent-runs]
+      operationId: createCustomAgentProfile
+      description: Publish first personal revision. Optional preset identifies provenance, not editable assets.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/CustomAgentProfileInput' }
+      responses:
+        '201':
+          description: Profile or runtime data scoped to the account.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/CustomAgentProfile' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '422': { $ref: '#/components/responses/InvalidArgument' }
+  /v1/custom-agent-profiles/{profileId}:
+    parameters:
+      - { in: path, name: profileId, required: true, schema: { type: string } }
+    get:
+      tags: [agent-runs]
+      operationId: getCustomAgentProfile
+      description: Current revision visible to this account.
+      responses:
+        '200':
+          description: Profile or runtime data scoped to the account.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/CustomAgentProfile' }
+        '404': { $ref: '#/components/responses/NotFound' }
+  /v1/custom-agent-profiles/{profileId}/versions:
+    parameters:
+      - { in: path, name: profileId, required: true, schema: { type: string } }
+    get:
+      tags: [agent-runs]
+      operationId: listCustomAgentProfileVersions
+      description: Immutable revisions in descending order.
+      responses:
+        '200':
+          description: Profile or runtime data scoped to the account.
+          content:
+            application/json:
+              schema: { type: array, items: { $ref: '#/components/schemas/CustomAgentProfile' } }
+        '404': { $ref: '#/components/responses/NotFound' }
+    post:
+      tags: [agent-runs]
+      operationId: publishCustomAgentProfile
+      description: Publish personal revision only when baseRevision is current.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/CustomAgentProfileUpdate' }
+      responses:
+        '201':
+          description: Profile or runtime data scoped to the account.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/CustomAgentProfile' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '422': { $ref: '#/components/responses/InvalidArgument' }
+  /v1/custom-agent-profiles/{profileId}/versions/{revision}:
+    parameters:
+      - { in: path, name: profileId, required: true, schema: { type: string } }
+      - { in: path, name: revision, required: true, schema: { type: integer, minimum: 1 } }
+    get:
+      tags: [agent-runs]
+      operationId: getCustomAgentProfileRevision
+      description: Exact immutable revision.
+      responses:
+        '200':
+          description: Profile or runtime data scoped to the account.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/CustomAgentProfile' }
+        '404': { $ref: '#/components/responses/NotFound' }
+  /v1/custom-agent-profiles/{profileId}/adopt:
+    parameters:
+      - { in: path, name: profileId, required: true, schema: { type: string } }
+    post:
+      tags: [agent-runs]
+      operationId: adoptCustomAgentProfile
+      description: Explicitly adopt an official release; does not alter an already bound Run.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/CustomAgentProfileAdoption' }
+      responses:
+        '200':
+          description: Profile or runtime data scoped to the account.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/CustomAgentProfile' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '422': { $ref: '#/components/responses/InvalidArgument' }
+  /v1/custom-agent-profiles/{profileId}/workers:
+    parameters:
+      - { in: path, name: profileId, required: true, schema: { type: string } }
+    get:
+      tags: [agent-runs]
+      operationId: listCustomAgentProfileWorkers
+      description: Worker assignments belonging to the current account.
+      responses:
+        '200':
+          description: Profile or runtime data scoped to the account.
+          content:
+            application/json:
+              schema: { type: array, items: { $ref: '#/components/schemas/CustomAgentAssignment' } }
+        '404': { $ref: '#/components/responses/NotFound' }
+  /v1/custom-agent-runtime/catalog:
+    get:
+      tags: [agent-runs]
+      operationId: getCustomAgentCatalog
+      description: Read-only capabilities from the repository release, not a live Worker observation.
+      responses:
+        '200':
+          description: Profile or runtime data scoped to the account.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/CustomAgentCatalog' }
+        '404': { $ref: '#/components/responses/NotFound' }
+  /v1/containers/{containerID}/custom-agent-runtime:
+    parameters:
+      - { in: path, name: containerID, required: true, schema: { type: string } }
+    get:
+      tags: [agent-runs]
+      operationId: getCustomAgentRuntime
+      description: Creation-time Custom selection (immutable) plus actual Worker evidence where available.
+      responses:
+        '200':
+          description: Profile or runtime data scoped to the account.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/CustomAgentRuntime' }
+        '404': { $ref: '#/components/responses/NotFound' }
+  /v1/containers/{containerID}/custom-agent-runtime/capabilities:
+    parameters:
+      - { in: path, name: containerID, required: true, schema: { type: string } }
+    get:
+      tags: [agent-runs]
+      operationId: getCustomAgentCapabilities
+      description: Worker-specific capability evidence, without testing a side-effecting tool call.
+      responses:
+        '200':
+          description: Profile or runtime data scoped to the account.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/CustomAgentCatalog' }
+        '404': { $ref: '#/components/responses/NotFound' }
+  /v1/containers/{containerID}/custom-agent-profiles:
+    parameters:
+      - { in: path, name: containerID, required: true, schema: { type: string } }
+    get:
+      tags: [agent-runs]
+      operationId: listWorkerCustomAgentProfiles
+      description: Saved profile entries; not proof that a Desktop window has refreshed.
+      responses:
+        '200':
+          description: Profile or runtime data scoped to the account.
+          content:
+            application/json:
+              schema: { type: array, items: { $ref: '#/components/schemas/CustomAgentAssignment' } }
+        '404': { $ref: '#/components/responses/NotFound' }
+  /v1/containers/{containerID}/custom-agent-profiles/{profileId}:
+    parameters:
+      - { in: path, name: containerID, required: true, schema: { type: string } }
+      - { in: path, name: profileId, required: true, schema: { type: string } }
+    put:
+      tags: [agent-runs]
+      operationId: assignCustomAgentProfile
+      description: Idempotently add a profile to this Worker; no installation or restart.
+      responses:
+        '204':
+          description: Assignment saved.
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '422': { $ref: '#/components/responses/InvalidArgument' }
+    delete:
+      tags: [agent-runs]
+      operationId: unassignCustomAgentProfile
+      description: Remove future admission without deleting historical runs.
+      responses:
+        '204':
+          description: Assignment saved.
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '422': { $ref: '#/components/responses/InvalidArgument' }
   /v1/agent-definitions/{definitionId}/versions:
     post:
       tags: [agent-runs]
@@ -3629,6 +3835,92 @@ components:
           schema:
             $ref: '#/components/schemas/ErrorResponse'
   schemas:
+    AgentThinkingLevel:
+      type: string
+      enum: ['off', minimal, low, medium, high, xhigh, max, auto]
+      description: Optional OMP thinking level. Omit to use the SDK default. Explicit levels require a compatible Worker and model.
+    CustomAgentProfileSummary:
+      type: object
+      required: [id, name, source, revision, model, workerCount]
+      properties:
+        id: { type: string }
+        name: { type: string }
+        source: { type: string, enum: [official, mine, legacy] }
+        revision: { type: integer }
+        model: { type: string }
+        thinkingLevel: { $ref: '#/components/schemas/AgentThinkingLevel' }
+        workerCount: { type: integer }
+        officialVersion: { type: string }
+        availableVersion: { type: string }
+        contentId: { type: string }
+    CustomAgentProfile:
+      allOf:
+        - $ref: '#/components/schemas/CustomAgentProfileSummary'
+        - type: object
+          required: [systemInstructions]
+          properties:
+            systemInstructions: { type: string }
+    CustomAgentProfileInput:
+      type: object
+      additionalProperties: false
+      required: [id, name, model, systemInstructions]
+      properties:
+        id: { type: string }
+        name: { type: string }
+        model: { type: string }
+        thinkingLevel: { $ref: '#/components/schemas/AgentThinkingLevel' }
+        systemInstructions: { type: string }
+        fromPresetId: { type: string }
+    CustomAgentProfileUpdate:
+      type: object
+      additionalProperties: false
+      required: [name, model, systemInstructions, baseRevision]
+      properties:
+        name: { type: string }
+        model: { type: string }
+        thinkingLevel: { $ref: '#/components/schemas/AgentThinkingLevel' }
+        systemInstructions: { type: string }
+        baseRevision: { type: integer }
+    CustomAgentProfileAdoption:
+      type: object
+      additionalProperties: false
+      required: [officialVersion, baseRevision]
+      properties:
+        officialVersion: { type: string }
+        baseRevision: { type: integer }
+    CustomAgentRuntime:
+      type: object
+      required: [enabled, state]
+      properties:
+        enabled: { type: boolean }
+        state: { type: string, enum: [disabled, waiting_for_worker, ready, incompatible] }
+        observedVersion: { type: string }
+        reason: { type: string }
+    CustomAgentCapability:
+      type: object
+      required: [kind, name, version, status]
+      properties:
+        kind: { type: string, enum: [skill, tool, mcp] }
+        name: { type: string }
+        version: { type: string }
+        policy: { type: string, enum: [allow, ask, deny] }
+        status: { type: string }
+        reason: { type: string }
+    CustomAgentCatalog:
+      type: object
+      required: [capabilities]
+      properties:
+        capabilities: { type: array, items: { $ref: '#/components/schemas/CustomAgentCapability' } }
+    CustomAgentAssignment:
+      type: object
+      required: [workerId, workerName, profileId, name, source, revision]
+      properties:
+        workerId: { type: string }
+        workerName: { type: string }
+        profileId: { type: string }
+        name: { type: string }
+        source: { type: string, enum: [official, mine, legacy] }
+        revision: { type: integer }
     AgentRunDefinition:
       type: object
       required: [model, systemInstructions, tools]
@@ -3698,6 +3990,8 @@ components:
             status: { type: string, enum: [accepted, dispatching, running, succeeded, failed, unknown, cancelled] }
             revision: { type: integer, minimum: 1, description: Present once dispatch binds the revision. }
             contentId: { type: string }
+            requiredRuntimeVersion: { type: string, description: Managed runtime version required by the bound revision. }
+            observedRuntimeVersion: { type: string, description: Version observed from the authenticated target Pod at binding. }
             report: { type: string, description: Final assistant text on success. }
             failure: { type: string, description: Diagnostic code for failed or unknown runs. }
             source: { type: string, enum: [api, manual, continuation, trigger] }
@@ -4844,6 +5138,7 @@ components:
       type: object
       required: [id, name, framework, status, ownerUserId, restorePending]
       properties:
+        customEnabled: { type: boolean, description: Desired Custom enablement; not an observation of live runtime availability. }
         ownerUserId: { type: string }
         restorePending: { type: boolean, description: Outstanding disable release attribution; not proof of completed wake. }
         id:
@@ -4943,6 +5238,7 @@ components:
       required: [name, githubConfigId]
       additionalProperties: false
       properties:
+        customEnabled: { type: boolean, description: Enable the repository-managed Custom runtime on an OMP Worker. Omitted means disabled. Does not assign any profile. }
         name:
           type: string
         framework:

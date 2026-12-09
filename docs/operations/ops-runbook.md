@@ -275,7 +275,7 @@ Release 撤下目标，持久化原 Pod 的排空意图，再请求 Worker 撤�
 1. 部署兼容旧记录的 CP 和常驻 Worker。更新该 Worker 的 OMP 资产，确认私网能力 HEAD 返回 `X-AP-Save-Report: 1`，再发布 `tools: ["save_report"]` 和 `toolPolicies: {save_report: "allow"}` 的定义。旧定义仍可用 `tools: []`。公开 Run 和自动触发固定为无人值守，`ask` 当场拒绝。人工首发和显式续轮的 `ask` 由 Desktop 卡片审批，截止时间为 Worker 发出的 60 秒绝对时间。
 2. 规则和计划按账号通过 HTTP API 创建和启停。事件规则创建后 `source` 不可修改，换来源需创建新规则。规则回复 `secretRef`。在 Worker 命名空间创建同名 Secret，将至少 32 字节的 HMAC 密钥写入 `hmac-key`，标签为 `app.kubernetes.io/managed-by=agent-platform`、`agentplatform.io/event-rule=<ruleId>`、`agentplatform.io/owner=<账号 ID>`。轮换只更新 Secret。投递用 `X-AP-Timestamp`、`X-AP-Event-ID`、`X-AP-Signature`，签名原文为 `v1\n<ruleId>\n<unixSeconds>\n<eventId>\n` 紧接原始正文。重传使用同一业务事件 ID 和正文，可刷新签名时间。[HTTP 契约](../../contracts/http/control-plane.yaml)
 3. 调度器随拥有 Run 派发权的 CP 启动，即现有 Kubernetes 和 Paseo exposure 装配可用时。以五字段 cron 和 IANA 时区计算下一 UTC 时刻。停机恢复将当前分钟之前的未处理时刻合并为 `missed_while_offline`，在线慢扫描仍处理各到期时刻。暂停期间不补单。Worker 已释放或账号已禁用时，合法触发写入 `not_dispatched` 及原因。
-4. 控制台「运行与交付」可用 Run ID 或触发记录进入详情。文本与原件索引仍保存在 CP。原件随原 OMP PVC 保留，Worker 暂离线下载返回 `503`，Worker 已删除、原卷更换或文件缺失、损坏返回 `410`。如果 Pod 在落盘与上报之间替换，原卷挂回后可从详情主动刷新原件索引，原 Run 终态保留。需要报表的触发在终态没有登记附件时显示「未交付」。
+4. 在自定义 Agent 配置的「自动化」选择计划或事件规则。「上次触发」显示最新回执；已受理时可点「查看本次结果」，未派发时显示原因。「全部触发记录」可翻看更早的回执与对应结果。文本与原件索引保存在 CP。原件随原 OMP PVC 保留，Worker 暂离线下载返回 `503`，Worker 已删除、原卷更换或文件缺失、损坏返回 `410`。如果 Pod 在落盘与上报之间替换，原卷挂回后可从运行结果中刷新原件索引，原 Run 终态保留。需要报表的触发在终态没有登记附件时显示「未交付」。
 
 降级前停用规则和计划，结束在途 Run，再从升级前 SQLite 备份恢复。数据库回退会丢失备份后的受理、报告索引和触发记录。保留需追溯的 OMP PVC，以便核对升级前后证据。
 
@@ -386,6 +386,16 @@ OMP 普通状态仅将数据库及其旁文件、会话、附件和指定普通�
 
 获准测试环境仍须分别取得：不选 Lark 的实际 worker 启动；热注入全程 Pod UID、重启计数及既有 agent 进程不变；两个 worker 的应用切换和共享密钥轮换；用户显式 scopes 授权、部分权限、过期/CLI 自动刷新与本地退出；短期 token 自然到期后的真实调用；Pod 替换及 release/wake 后 bot/user 恢复。缓存 token 成功不能证明新 appSecret 已采用，不能用 WSL 目录复制替代 Pod 验收。测试需获准环境与用户交互，不据本手册擅自轮换或重启生产实例。
 
+
+### AP Custom：运行环境、配置条目与日报
+
+新建 Worker 时，先选 OMP，再勾选 Custom；创建后此选择不可更改。到「Agents」查看实际能力。等待 Worker 确认不表示已装配。版本不兼容时，按常驻镜像组合更新流程处理，重新分配助手不会更新镜像。
+
+「配置与接入 → 自定义 Agent」列出官方预设和本账号的个人配置。添加到 Worker 仅改变对应 Host 的可选条目，不启动任务或重装资源。在官方 Desktop 选择该 Host → AP Custom；已开窗口仍显示旧菜单时刷新 Providers → AP Custom。个人配置在派发时绑定已发布的模型、思考强度和系统指令；保留“模型默认”则沿用 SDK 默认行为。显式选择需要兼容的运行器和模型，不支持的强度不会静默降级。官方新版由账号显式采用。移除条目阻止新轮，不删除已绑定的 Run 和历史。
+
+专属 Skill、工具和 MCP 来自仓库，不使用「环境装配 → Skill／MCP」。专属 MCP 为可选的 HTTP `lookup`；管理员按 [Worker 运行协议](../../contracts/agent-run/v1/protocol.md) 为指定 Worker 配置独立的集群 Secret。未提供连接配置时只影响这个命令；界面上“已配置”不证明远端已经接受调用。使用最小权限凭据，不把原件或凭据复制到配置描述和系统指令里。
+
+在配置详情的「自动化」选已分配的 Worker、任务指令和 IANA 时区。暂停不取消已受理 Run。没有 Run ID 时查看未派发原因；结果未知时查原 Run，不重发可能已产生外部效果的任务。文本和原件索引由 CP 保存，下载仍需能访问原 Worker 卷。要求 Markdown 的计划若只生成文本，会标为未交付原件。
 
 ### Skill 控制台入口
 

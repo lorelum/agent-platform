@@ -170,6 +170,11 @@
   background: var(--accent-soft);
   color: var(--text);
 }
+.env-agent-option:has(input:disabled) {
+  color: var(--muted);
+  opacity: .56;
+  cursor: not-allowed;
+}
 .env-agent-option input {
   min-height: 0;
   padding: 0;

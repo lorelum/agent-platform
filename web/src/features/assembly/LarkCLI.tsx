@@ -28,7 +28,6 @@ export default function LarkCLI({ renderHeader }: { renderHeader: (action: React
       {configs.isPending ? <Loading /> : empty ? (
         <EmptyState icon="code">
           <strong>暂无 Lark 配置</strong>
-          <p>集中管理 Lark 应用配置，选择配置条目后注入目标环境。</p>
           <button type="button" className="btn btn-primary" disabled={busy} onClick={() => setEditing('new')}>
             <Icon name="plus" size={15} />新建 Lark 配置
           </button>

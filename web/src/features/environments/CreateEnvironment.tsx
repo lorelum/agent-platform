@@ -32,9 +32,10 @@ export default function CreateEnvironment() {
   const queryClient = useQueryClient();
   const navigate = useNavigate();
   const [name, setName] = useState('');
-  const [agents, setAgents] = useState<AgentName[]>(['codex', 'omp']);
+  const [agents, setAgents] = useState<AgentName[]>(['codex']);
   const [showMore, setShowMore] = useState(false);
   const [ompConfigId, setOmpConfigId] = useState('');
+  const [customEnabled, setCustomEnabled] = useState(false);
   const githubConfigs = useQuery({ queryKey: ['github-configs'], queryFn: listGitHubConfigs });
   const [larkConfigId, setLarkConfigId] = useState('');
   const larkConfigs = useQuery({ queryKey: ['lark-configs'], queryFn: listLarkConfigs, enabled: showMore || !!larkConfigId });
@@ -92,7 +93,10 @@ export default function CreateEnvironment() {
     setAgents((current) =>
       checked ? [...new Set([...current, agent])] : current.filter((value) => value !== agent),
     );
-    if (!checked && agent === 'omp') setOmpConfigId('');
+    if (!checked && agent === 'omp') {
+      setOmpConfigId('');
+      setCustomEnabled(false);
+    }
     if (!checked && agent === 'codex') setProfileId('');
   }
 
@@ -142,6 +146,7 @@ export default function CreateEnvironment() {
     };
     if (larkConfigId) request.larkConfigId = larkConfigId;
     if (needsOmp) request.ompConfigId = ompConfigId;
+    if (needsOmp && customEnabled) request.customEnabled = true;
     if (hasCodex && profileId !== '') request.catalogProfileId = profileId;
     if (config !== undefined) request.config = config;
     const instructionIds = agents.flatMap((agent) => instructions[agent] || []);
@@ -245,9 +250,14 @@ export default function CreateEnvironment() {
                   disabled={busy}
                   onChange={(event) => toggleAgent(agent, event.target.checked)}
                 />
-                {agent}
+                {agent === 'codex' ? 'Codex' : 'OMP'}
               </label>
             ))}
+            <label className={`env-agent-option${needsOmp && customEnabled ? ' selected' : ''}`} title={!needsOmp ? '需要先选择 OMP' : undefined}>
+              <input type="checkbox" checked={needsOmp && customEnabled} disabled={!needsOmp || busy || !!retryRequest}
+                onChange={event => { setCustomEnabled(event.target.checked); setTouched(true); }} />
+              Custom
+            </label>
           </div>
         </div>
 
@@ -369,7 +379,6 @@ export default function CreateEnvironment() {
             </label>
             <div className="form-field">
               <span>附加配置</span>
-              <small>平台保存并投影的 JSON 对象，不会修改 Codex 或 OMP 原生配置。</small>
               <YamlEditor
                 value={configText}
                 onChange={(value) => {

@@ -77,9 +77,6 @@ export default function OmpConfigs() {
       ) : configsQuery.isError && !configsQuery.data ? null : visible.length === 0 ? (
         <EmptyState icon={configs.length === 0 ? 'settings' : 'search'}>
           <strong>{configs.length === 0 ? '暂无 OMP 配置' : '没有匹配的配置'}</strong>
-          <p>
-            {configs.length === 0 ? '准备 OMP 所需的模型与运行设置，按需应用到环境。' : '试试其他名称或 ID，找到需要的配置。'}
-          </p>
           {configs.length === 0 ? (
             <button type="button" className="btn btn-primary" onClick={() => go(AGENT_CONFIG_PATHS.ompNew)}>
               <Icon name="plus" /> 新建配置
@@ -149,11 +146,6 @@ export default function OmpConfigs() {
           </table>
         </div>
       )}
-      {visible.length > 0 ? (
-        <p className="list-summary">
-          本页 {visible.length} 个配置{needle ? ` · 共 ${configs.length} 个` : ''}
-        </p>
-      ) : null}
 
       {injecting !== null ? (
         <OmpInjectDialog profile={injecting} onCancel={() => setInjecting(null)} />

@@ -22,7 +22,13 @@ func (s *Store) PublishRunDefinition(ctx context.Context, owner, id string, d ag
 	err := s.db.QueryRowContext(ctx, `INSERT INTO agent_run_definitions
   (owner_user_id, definition_id, revision, model, system_instructions, content_id,tools,tool_policies,skills,mcp_tools)
   SELECT ?, ?, COALESCE(MAX(revision), 0)+1, ?, ?, ?, ?, ?, ?, ? FROM agent_run_definitions
-  WHERE owner_user_id=? AND definition_id=? RETURNING revision`, owner, id, d.Model, d.SystemInstructions, v.ContentID, string(tools), string(policies), string(skills), string(mcpTools), owner, id).Scan(&v.Revision)
+  WHERE owner_user_id=? AND definition_id=?
+  HAVING NOT EXISTS (SELECT 1 FROM agent_run_definitions WHERE owner_user_id=? AND definition_id=? AND runtime_version<>'')
+    AND (NOT ? OR COUNT(*)>0)
+  RETURNING revision`, owner, id, d.Model, d.SystemInstructions, v.ContentID, string(tools), string(policies), string(skills), string(mcpTools), owner, id, owner, id, agentrun.IsOfficialProfileID(id)).Scan(&v.Revision)
+	if errors.Is(err, sql.ErrNoRows) {
+		return agentrun.Version{}, fmt.Errorf("managed profile cannot be overwritten through the legacy definition API: %w", apperr.ErrConflict)
+	}
 	if err != nil {
 		return agentrun.Version{}, fmt.Errorf("publish Run definition: %w", err)
 	}
@@ -45,8 +51,8 @@ const agentRunFrom = ` FROM agent_runs r LEFT JOIN agent_run_definitions d
 
 func (s *Store) GetAgentRun(ctx context.Context, owner, id string) (agentrun.Run, error) {
 	var r agentrun.Run
-	err := s.db.QueryRowContext(ctx, agentRunSelect+`,r.report,r.failure,r.mode,r.source,r.volume_uid`+agentRunFrom+` WHERE r.owner_user_id=? AND r.id=?`, owner, id).
-		Scan(&r.RunID, &r.ConversationID, &r.DefinitionID, &r.WorkerID, &r.Status, &r.Revision, &r.ContentID, &r.Report, &r.Failure, &r.Mode, &r.Source, &r.VolumeUID)
+	err := s.db.QueryRowContext(ctx, agentRunSelect+`,r.report,r.failure,r.mode,r.source,r.volume_uid,COALESCE(d.runtime_version,''),r.observed_runtime_version`+agentRunFrom+` WHERE r.owner_user_id=? AND r.id=?`, owner, id).
+		Scan(&r.RunID, &r.ConversationID, &r.DefinitionID, &r.WorkerID, &r.Status, &r.Revision, &r.ContentID, &r.Report, &r.Failure, &r.Mode, &r.Source, &r.VolumeUID, &r.RequiredRuntimeVersion, &r.ObservedRuntimeVersion)
 	if errors.Is(err, sql.ErrNoRows) {
 		return agentrun.Run{}, apperr.ErrNotFound
 	}
@@ -71,7 +77,7 @@ func (s *Store) GetAgentRun(ctx context.Context, owner, id string) (agentrun.Run
 
 func (s *Store) PendingAgentRuns(ctx context.Context) ([]agentrun.Job, error) {
 	rows, err := s.db.QueryContext(ctx, agentRunSelect+`,r.owner_user_id,r.input,r.pod_uid,r.accepted_at,COALESCE(r.dispatch_at,0),
-  r.previous_run_id,r.worker_cursor,r.mode,r.volume_uid,r.cancel_confirmed`+agentRunFrom+`
+  r.previous_run_id,r.worker_cursor,r.mode,r.volume_uid,r.cancel_confirmed,COALESCE(d.runtime_version,''),r.observed_runtime_version`+agentRunFrom+`
   WHERE r.status IN ('accepted','dispatching','running')
   AND NOT EXISTS (SELECT 1 FROM agent_run_releases x WHERE x.worker_id=r.worker_id) ORDER BY r.accepted_at,r.id`)
 	if err != nil {
@@ -83,7 +89,8 @@ func (s *Store) PendingAgentRuns(ctx context.Context) ([]agentrun.Job, error) {
 		var j agentrun.Job
 		var accepted, dispatch int64
 		if err := rows.Scan(&j.RunID, &j.ConversationID, &j.DefinitionID, &j.WorkerID, &j.Status, &j.Revision, &j.ContentID,
-			&j.Owner, &j.Input, &j.PodUID, &accepted, &dispatch, &j.PreviousRunID, &j.WorkerCursor, &j.Mode, &j.VolumeUID, &j.CancelConfirmed); err != nil {
+			&j.Owner, &j.Input, &j.PodUID, &accepted, &dispatch, &j.PreviousRunID, &j.WorkerCursor, &j.Mode, &j.VolumeUID, &j.CancelConfirmed,
+			&j.RequiredRuntimeVersion, &j.ObservedRuntimeVersion); err != nil {
 			return nil, fmt.Errorf("scan pending Agent Run: %w", err)
 		}
 		j.AcceptedAt, j.DispatchAt = time.Unix(accepted, 0), time.Unix(dispatch, 0)
@@ -103,19 +110,31 @@ func (s *Store) BindAgentRun(ctx context.Context, j agentrun.Job, podUID string)
 	err = tx.QueryRowContext(ctx, `UPDATE agent_runs SET status='dispatching',pod_uid=?,dispatch_at=unixepoch(),
   revision=(SELECT MAX(revision) FROM agent_run_definitions WHERE owner_user_id=agent_runs.owner_user_id AND definition_id=agent_runs.definition_id)
   WHERE id=? AND status='accepted' AND EXISTS
-  (SELECT 1 FROM containers WHERE containers.id=agent_runs.worker_id AND containers.owner_user_id=agent_runs.owner_user_id AND containers.status='running')
+  (SELECT 1 FROM containers WHERE containers.id=agent_runs.worker_id AND containers.owner_user_id=agent_runs.owner_user_id AND containers.status='running' AND containers.custom_enabled=1)
+  AND EXISTS (SELECT 1 FROM custom_agent_assignments a WHERE a.worker_id=agent_runs.worker_id AND a.definition_id=agent_runs.definition_id)
   AND EXISTS (SELECT 1 FROM accounts WHERE id=agent_runs.owner_user_id AND enabled=1)
   RETURNING revision`, podUID, j.RunID).Scan(&v.Revision)
 	if errors.Is(err, sql.ErrNoRows) {
+		var revoked bool
+		err = tx.QueryRowContext(ctx, `SELECT EXISTS (
+		  SELECT 1 FROM agent_runs r JOIN containers c ON c.id=r.worker_id AND c.owner_user_id=r.owner_user_id
+		  WHERE r.id=? AND r.status='accepted' AND (c.custom_enabled=0 OR NOT EXISTS
+		    (SELECT 1 FROM custom_agent_assignments a WHERE a.worker_id=r.worker_id AND a.definition_id=r.definition_id)))`, j.RunID).Scan(&revoked)
+		if err != nil {
+			return agentrun.Version{}, false, fmt.Errorf("read unbound Run admission: %w", err)
+		}
+		if revoked {
+			return agentrun.Version{}, false, agentrun.ErrCustomAdmissionRevoked
+		}
 		return agentrun.Version{}, false, nil
 	}
 	if err != nil {
 		return agentrun.Version{}, false, fmt.Errorf("bind Agent Run revision: %w", err)
 	}
 	var tools, policies, skills, mcpTools []byte
-	err = tx.QueryRowContext(ctx, `SELECT model,system_instructions,content_id,tools,tool_policies,skills,mcp_tools FROM agent_run_definitions
+	err = tx.QueryRowContext(ctx, `SELECT model,system_instructions,content_id,tools,tool_policies,skills,mcp_tools,runtime_version,thinking_level FROM agent_run_definitions
   WHERE owner_user_id=? AND definition_id=? AND revision=?`, j.Owner, j.DefinitionID, v.Revision).
-		Scan(&v.Model, &v.SystemInstructions, &v.ContentID, &tools, &policies, &skills, &mcpTools)
+		Scan(&v.Model, &v.SystemInstructions, &v.ContentID, &tools, &policies, &skills, &mcpTools, &v.RuntimeVersion, &v.ThinkingLevel)
 	if err != nil {
 		return agentrun.Version{}, false, fmt.Errorf("load bound Run definition: %w", err)
 	}
@@ -131,9 +150,13 @@ func (s *Store) BindAgentRun(ctx context.Context, j agentrun.Job, podUID string)
 	if err := json.Unmarshal(mcpTools, &v.MCPTools); err != nil {
 		return v, false, fmt.Errorf("decode bound MCP tools: %w", err)
 	}
-	if len(v.Tools) != 0 && j.VolumeUID != "" {
-		if _, err := tx.ExecContext(ctx, `UPDATE agent_runs SET volume_uid=? WHERE id=?`, j.VolumeUID, j.RunID); err != nil {
-			return v, false, fmt.Errorf("bind original report volume: %w", err)
+	if v.RuntimeVersion != "" || len(v.Tools) != 0 && j.VolumeUID != "" {
+		observed := ""
+		if v.RuntimeVersion != "" {
+			observed = j.ObservedRuntimeVersion
+		}
+		if _, err := tx.ExecContext(ctx, `UPDATE agent_runs SET volume_uid=?,observed_runtime_version=? WHERE id=?`, j.VolumeUID, observed, j.RunID); err != nil {
+			return v, false, fmt.Errorf("bind report volume and runtime observation: %w", err)
 		}
 	}
 	if err := appendConversationEvents(ctx, tx, j.ConversationID, runEvent(j.RunID, agentrun.Dispatching, v.Revision)); err != nil {

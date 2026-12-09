@@ -28,7 +28,7 @@ import {
   Power,
   ArrowClockwise,
   MagnifyingGlass,
-  HardDrives,
+  ComputerTower,
   Trash,
   X,
   Copy,
@@ -39,15 +39,23 @@ import {
   Package,
   Code,
   ArrowSquareOut,
-  SlidersHorizontal,
-  PuzzlePiece,
-  FileText,
-  Stack,
+  FadersHorizontal,
+  BookBookmark,
+  Scroll,
+  CubeFocus,
   TerminalWindow,
-  UserCircle,
-  Users,
+  IdentificationBadge,
+  UsersThree,
+  SidebarSimple,
+  Robot,
+  SealCheck,
+  Wrench,
+  Graph,
+  Queue,
+  ClockCounterClockwise,
+  GitFork,
 } from '@phosphor-icons/react';
-import type { IconProps } from '@phosphor-icons/react';
+import type { IconWeight } from '@phosphor-icons/react';
 import type { YamlEditorProps } from './YamlEditor';
 import { ApiError } from '../api/client';
 
@@ -487,16 +495,6 @@ export function useEditorDismiss(dirty: boolean, busy: boolean, onClose: () => v
   }
   return { dismiss: () => { void dismiss(); }, protection: <>{unsavedChanges}{confirmation}</> };
 }
-function CableIcon({ size = 16, className }: IconProps) {
-  return (
-    <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={1.5} strokeLinecap="round" strokeLinejoin="round" className={className} aria-hidden="true">
-      <rect x="3" y="5" width="6" height="5" rx="1" />
-      <rect x="15" y="14" width="6" height="5" rx="1" />
-      <path d="M4 2v3m4-3v3m8 14v3m4-3v3M6 10v8a3 3 0 0 0 6 0V6a3 3 0 0 1 6 0v8" />
-    </svg>
-  );
-}
-
 const ICONS = {
   alert: WarningCircle,
   'arrow-left': ArrowLeft,
@@ -508,46 +506,57 @@ const ICONS = {
   edit: PencilSimple,
   filter: Funnel,
   'log-out': SignOut,
-  network: PlugsConnected,
-  mcp: CableIcon,
+  network: Graph,
+  mcp: PlugsConnected,
   plus: Plus,
   power: Power,
   refresh: ArrowClockwise,
   search: MagnifyingGlass,
-  server: HardDrives,
+  server: ComputerTower,
   trash: Trash,
   x: X,
   copy: Copy,
   menu: List,
+  'sidebar-left': SidebarSimple,
+  'sidebar-right': SidebarSimple,
   sun: Sun,
   moon: Moon,
   desktop: Desktop,
   package: Package,
   code: Code,
   external: ArrowSquareOut,
-  settings: SlidersHorizontal,
-  user: UserCircle,
-  users: Users,
-  skill: PuzzlePiece,
-  instructions: FileText,
-  layers: Stack,
+  settings: FadersHorizontal,
+  user: IdentificationBadge,
+  users: UsersThree,
+  skill: BookBookmark,
+  tool: Wrench,
+  instructions: Scroll,
+  layers: CubeFocus,
   terminal: TerminalWindow,
+  jobs: Queue,
+  agent: Robot,
+  'official-agent': SealCheck,
+  history: ClockCounterClockwise,
+  derive: GitFork,
 };
 export type IconName = keyof typeof ICONS;
 export function Icon({
   name,
   size = 16,
+  weight = 'regular',
   className = '',
 }: {
   name: IconName;
   size?: number;
+  weight?: IconWeight;
   className?: string;
 }) {
   const Component = ICONS[name];
   return (
     <Component
       size={size}
-      weight="regular"
+      weight={weight}
+      mirrored={name === 'sidebar-right'}
       className={`icon ${className}`}
       aria-hidden="true"
     />

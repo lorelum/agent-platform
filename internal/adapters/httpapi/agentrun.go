@@ -15,6 +15,7 @@ func (s *Server) agentRunRoutes() {
 	s.mux.Handle("/v1/agent-runs", s.requireUser(methodHandler(http.MethodPost, s.submitAgentRun)))
 	s.mux.Handle("/v1/agent-runs/{runId}", s.requireUser(methodHandler(http.MethodGet, s.getAgentRun)))
 	s.mux.Handle("/v1/agent-runs/{runId}/artifacts/{artifactId}", s.requireUser(methodHandler(http.MethodGet, s.downloadAgentArtifact)))
+	s.customProfileRoutes()
 	s.agentTriggerRoutes()
 }
 

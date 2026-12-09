@@ -44,7 +44,7 @@ openssl rand -hex 24 | tr -d '\n' > "$fixture/ipc-token"
 mkdir "$fixture/omp-config"
 printf '%s\n' 'ap-plain-text-canary' > "$fixture/omp-config/note.txt"
 printf '%s\n' '{"setupVersion":2,"enabledModels":["offline/smoke"],"modelRoles":{"default":"offline/smoke"}}' > "$fixture/omp-config/config.yml"
-printf '%s\n' '{"providers":{"offline":{"api":"openai-completions","baseUrl":"http://127.0.0.1:18765/v1","apiKey":"smoke-only","models":[{"id":"smoke","name":"Offline smoke","contextWindow":400000,"maxTokens":16384}]}}}' > "$fixture/omp-config/models.yml"
+printf '%s\n' '{"providers":{"offline":{"api":"openai-completions","baseUrl":"http://127.0.0.1:18765/v1","apiKey":"smoke-only","models":[{"id":"smoke","name":"Offline smoke","contextWindow":400000,"maxTokens":16384},{"id":"reasoner","name":"Offline reasoner","reasoning":true,"thinking":{"mode":"effort","efforts":["minimal","high"],"defaultLevel":"minimal"},"compat":{"thinkingFormat":"openrouter","supportsReasoningEffort":true},"contextWindow":400000,"maxTokens":16384},{"id":"always-on","name":"Offline lowest-effort route","reasoning":true,"thinking":{"mode":"effort","efforts":["low"]},"compat":{"supportsReasoningEffort":true},"contextWindow":400000,"maxTokens":16384}]}}}' > "$fixture/omp-config/models.yml"
 # Model fixtures contain no credentials; the nested runner must read them
 # even when the fixture host's file owner differs from the sandbox user.
 chmod a+rx "$fixture/omp-config"
@@ -57,6 +57,8 @@ JSON
 digest=$(sha256sum "$snapshot" | cut -d' ' -f1)
 mv "$snapshot" "$fixture/platform-mcp/$digest.json"
 printf '%s\n' "$digest" > "$fixture/codex-config/mcp-digest"
+mkdir -p "$fixture/custom-mcp"
+printf '%s\n' '{"url":"http://127.0.0.1:18766/custom","headers":{"X-Smoke-Fixture":"custom-only"}}' > "$fixture/custom-mcp/source.json"
 cp workers/resident/test/bridge-image-probe.mjs "$fixture/probe.mjs"
 cp workers/resident/test/agent-run-image-probe.mjs "$fixture/run-probe.mjs"
 cat > "$fixture/codex" <<'SH'
@@ -65,6 +67,7 @@ set -eu
 touch /workspace/native-spawned
 test "$#" -eq 1 && test "$1" = app-server
 test -z "${IPC_TOKEN_FILE:-}${WORKER_BRIDGE_TLS_KEY:-}"
+test ! -e /etc/worker-bridge/custom-mcp/source.json
 test "$(pwd)" = /workspace
 namespace=$(readlink /proc/self/ns/pid)
 test "$namespace" = "$(readlink /proc/1/ns/pid)"
@@ -95,6 +98,7 @@ start_worker() {
     --mount "type=bind,src=$fixture/omp-config,dst=/etc/omp-config,readonly" \
     --mount "type=bind,src=$fixture/codex-config,dst=/etc/codex-config,readonly" \
     --mount "type=bind,src=$fixture/platform-mcp,dst=/etc/platform-mcp,readonly" \
+    --mount "type=bind,src=$fixture/custom-mcp,dst=/etc/worker-bridge/custom-mcp,readonly" \
     --mount "type=bind,src=$fixture,dst=/fixture,readonly" \
     --mount "$programs,readonly" \
     -e IPC_TOKEN_FILE=/fixture/ipc-token \

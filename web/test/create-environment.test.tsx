@@ -84,9 +84,6 @@ async function changeName(value: string) {
 async function fillValidRequest() {
   await act(async () => root.render(<QueryClientProvider client={client}><RouterProvider router={router} /></QueryClientProvider>));
   await changeName('Original environment');
-  const omp = host.querySelector<HTMLInputElement>('.env-agent-option:nth-child(2) input');
-  if (!omp) throw Error('Missing OMP choice');
-  await act(async () => omp.click());
   const advanced = [...host.querySelectorAll('button')].find((button) => button.textContent?.trim() === '资源与高级配置');
   if (!advanced) throw Error('Missing advanced configuration toggle');
   await act(async () => advanced.click());
@@ -104,6 +101,35 @@ async function changeDependencies() {
   });
   await flush();
 }
+it.each([false, true])('creates an OMP Worker with AP Custom only when opted in (%s), without assigning a profile', async optIn => {
+  client.setQueryData(['resident-candidate'], { agents: { omp: { repository: 'omp', tag: 'candidate' } }, ghVersion: '2.97.0' });
+  client.setQueryData(['omp', 'configs'], [{ id: 'omp-settings', name: 'OMP' }]);
+  await act(async () => root.render(<QueryClientProvider client={client}><RouterProvider router={router} /></QueryClientProvider>));
+  await changeName('My Worker');
+  const codex = host.querySelector<HTMLInputElement>('.env-agent-option input')!;
+  await act(async () => codex.click());
+  const enabled = [...host.querySelectorAll('label')].find(el => el.textContent?.trim() === 'Custom')!.querySelector('input')!;
+  const omp = host.querySelector<HTMLInputElement>('.env-agent-option:nth-child(2) input')!;
+  expect(enabled.disabled).toBe(true);
+  await act(async () => omp.click());
+  await act(async () => enabled.click());
+  await act(async () => omp.click());
+  expect(enabled.disabled).toBe(true);
+  expect(enabled.checked).toBe(false);
+  await act(async () => omp.click());
+  expect(enabled.disabled).toBe(false);
+  expect(enabled.checked).toBe(false);
+  if (optIn) await act(async () => enabled.click());
+  const select = host.querySelector<HTMLSelectElement>('select[aria-label="选择 OMP 配置"]')!;
+  await act(async () => { select.value = 'omp-settings'; select.dispatchEvent(new Event('change', { bubbles: true })); });
+  await act(async () => submitButton().click()); await flush();
+  const body = JSON.parse(submissions[0].body);
+  expect(body.customEnabled ?? false).toBe(optIn);
+  expect(body.agents).toEqual(['omp']);
+  expect(body).not.toHaveProperty('profileId');
+  expect(body).not.toHaveProperty('catalogProfileId');
+});
+
 
 it.each([null, 502])('replays the original snapshot after an unknown result (%s) despite changed dependencies and form edits', async (responseStatus) => {
   uncertainStatus = responseStatus;
