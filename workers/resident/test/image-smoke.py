@@ -224,6 +224,11 @@ def prepare_fixture(base, context, cached):
 
 
 def verify(base, codex, omp, plugins_only, http_test, identity, pr_smoke=False, plugin_matrix=False):
+    if not plugins_only:
+        literal_probe = Path(__file__).resolve().with_name("omp-literal-input.mjs")
+        run("docker", "run", "--rm", "--network", "none",
+            "-v", f"{literal_probe}:/tmp/omp-literal-input.mjs:ro", "--entrypoint", "node",
+            omp, "/tmp/omp-literal-input.mjs")
     start = monotonic()
     fixture = prepare_fixture(base, Path(__file__).resolve().parent / "paseo-fixture", pr_smoke)
     print(f"Resident smoke fixture preparation: {monotonic() - start:.1f}s", flush=True)
