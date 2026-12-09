@@ -369,8 +369,10 @@ function Overview({
               </div>
             ) : '未关联'}
           </Field>
-          <Field label="Lark 应用">{lark.isError ? '未确认' : lark.isPending ? '读取中…' : lark.data?.supported === false ? '旧交付布局，需显式维护' : lark.data?.selection ? <>{lark.data.selection.name} · <span className="mono">{lark.data.selection.appId}</span></> : '未关联'}</Field>
-          <Field label="Lark 用户">{lark.isError ? '未确认' : lark.isPending ? '读取中…' : lark.data?.supported === false ? '需升级/维护后核验' : !lark.data?.selection ? '—' : detail.status !== 'running' ? '未运行' : lark.data.user.userName || lark.data.user.openId || (['missing', 'not_configured'].includes(lark.data.user.status) ? '未授权' : '未确认')}</Field>
+          <Field label="Lark">{lark.isError ? '未确认' : lark.isPending ? '读取中…' : lark.data?.supported === false ? '旧交付布局，需显式维护' : lark.data?.selection ? <div className="stack">
+            <div className="row"><strong>{lark.data.selection.name}</strong><code className="muted">{lark.data.selection.appId}</code></div>
+            <span>{detail.status !== 'running' ? '环境未运行' : lark.data.user.userName || lark.data.user.openId || (['missing', 'not_configured'].includes(lark.data.user.status) ? '用户未授权' : '用户未确认')}</span>
+          </div> : '未关联'}</Field>
         </div>
       </section>
 
@@ -492,9 +494,7 @@ function DiagnosticsTab({ id, detail }: { id: string; detail: Schemas['Container
         <ErrorBanner error={logsQuery.error} />
         {logsQuery.data !== undefined ? (
           <pre className="env-log">{logsQuery.data === '' ? '（空日志）' : logsQuery.data}</pre>
-        ) : (
-          <div className="env-log-empty"><Icon name="code" size={20} /><span>读取日志后在此显示</span></div>
-        )}
+        ) : logsQuery.isFetching ? <span className="resource-meta" role="status">正在读取日志…</span> : null}
       </section>
 
       <section className="card">

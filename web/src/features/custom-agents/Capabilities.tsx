@@ -36,8 +36,8 @@ export function Capabilities({ workerId }: { workerId?: string }) {
           </li>)}</ul>
         </section>;
       })}</div>}
-      {!observed?.length && <p className="ca-empty">{workerId ? '尚无已确认的能力' : '暂无 Custom 资源'}</p>}
-      {!!unresolved?.length && <details className="ca-unconfirmed">
+      {!records.length && <p className="ca-empty">{workerId ? '尚无已确认的能力' : '暂无 Custom 资源'}</p>}
+      {!!unresolved?.length && <details className="ca-unconfirmed" open={!observed?.length}>
         <summary>未确认或未配置（{unresolved.length}）</summary>
         <ul>{unresolved.map(c => <li key={`${c.kind}:${c.name}`}><span className="ca-code">{c.name}</span>
           <span>{exceptions[c.status] ?? '未确认'}</span>{c.reason && <small>{c.reason}</small>}</li>)}</ul>

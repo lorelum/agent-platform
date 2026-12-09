@@ -36,14 +36,10 @@ export default function OmpConfigs() {
   return (
     <div className="page">
       <div className="page-head">
-        <div>
-          <h2>Agent 配置</h2>
-        </div>
-        {configs.length > 0 || !configsQuery.isSuccess ? (
-          <button type="button" className="btn btn-primary" onClick={() => go(AGENT_CONFIG_PATHS.ompNew)}>
-            <Icon name="plus" size={15} /> 新建配置
-          </button>
-        ) : null}
+        <h2>原生 Agent 配置</h2>
+        <button type="button" className="btn btn-primary" onClick={() => go(AGENT_CONFIG_PATHS.ompNew)}>
+          <Icon name="plus" size={15} /> 新建配置
+        </button>
       </div>
       <AgentConfigTabs active="omp" />
 
@@ -77,15 +73,7 @@ export default function OmpConfigs() {
       ) : configsQuery.isError && !configsQuery.data ? null : visible.length === 0 ? (
         <EmptyState icon={configs.length === 0 ? 'settings' : 'search'}>
           <strong>{configs.length === 0 ? '暂无 OMP 配置' : '没有匹配的配置'}</strong>
-          {configs.length === 0 ? (
-            <button type="button" className="btn btn-primary" onClick={() => go(AGENT_CONFIG_PATHS.ompNew)}>
-              <Icon name="plus" /> 新建配置
-            </button>
-          ) : (
-            <button type="button" className="btn" onClick={() => setKeyword('')}>
-              清空搜索
-            </button>
-          )}
+          {configs.length > 0 && <button type="button" className="btn" onClick={() => setKeyword('')}>清空搜索</button>}
         </EmptyState>
       ) : (
         <div className="table-scroll">

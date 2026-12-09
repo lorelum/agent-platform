@@ -17,7 +17,7 @@
 .profile-body > .profile-specs dd { font-size: 14px; }
 .profile-settings { display: grid; align-content: start; gap: 16px; padding-left: 24px; }
 .profile-fields, .profile-specs { display: grid; grid-template-columns: minmax(0, 1.5fr) minmax(0, 1fr); gap: 16px; }
-.profile-fields > :only-child { grid-column: 1 / -1; }
+.profile-fields > :only-child { grid-column: 1; }
 .profile-specs { margin: 0; padding-block: 15px; border-block: 1px solid var(--border); }
 .profile-specs dt, .profile-prompt h3 { font-size: 12px; font-weight: 500; color: var(--muted); margin: 0 0 7px; }
 .profile-specs dd { margin: 0; overflow-wrap: anywhere; }

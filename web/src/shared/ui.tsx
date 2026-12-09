@@ -407,18 +407,20 @@ export function CopyButton({ value, label = '复制' }: { value: string; label?:
   return (
     <button
       type="button"
-      className="btn btn-ghost btn-icon-only"
-      aria-label={state === 'copied' ? '已复制' : label}
+      className={`btn btn-ghost ${state === 'failed' ? 'btn-small' : 'btn-icon-only'}`}
+      aria-label={state === 'failed' ? '复制失败，请手动复制' : state === 'copied' ? '已复制' : label}
       title={state === 'failed' ? '复制失败，请手动复制' : state === 'copied' ? '已复制' : label}
-      onClick={() => {
-        void navigator.clipboard.writeText(value).then(
-          () => setState('copied'),
-          () => setState('failed'),
-        );
+      onClick={async () => {
+        try {
+          await navigator.clipboard.writeText(value);
+          setState('copied');
+        } catch {
+          setState('failed');
+        }
       }}
     >
       <Icon name={state === 'copied' ? 'check' : state === 'failed' ? 'alert' : 'copy'} size={14} />
-      <span className="sr-only" role="status">
+      <span className={state === 'failed' ? undefined : 'sr-only'} role="status">
         {state === 'failed' ? '复制失败，请手动复制' : state === 'copied' ? '已复制' : ''}
       </span>
     </button>

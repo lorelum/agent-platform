@@ -280,37 +280,6 @@ export default function OmpConfigEditor({ id }: { id: string }) {
           ) : null}
         </div>
         <div className="row">
-          {!isNew ? (
-            <>
-            <button
-              type="button"
-              className="btn btn-ghost btn-small"
-              disabled={!canTouchSaved}
-              title={dirty ? '先保存或放弃草稿' : undefined}
-              onClick={() => void load(!revealed)}
-            >
-              {revealed ? '隐藏凭据' : '显示凭据'}
-            </button>
-            <button
-              type="button"
-              className="btn btn-ghost btn-small"
-              disabled={!canTouchSaved}
-              title={dirty ? '先保存或放弃草稿' : '导出服务端已保存版本（脱敏）'}
-              onClick={() => void download(false)}
-            >
-              导出
-            </button>
-            <button
-              type="button"
-              className="btn btn-ghost btn-small config-danger"
-              disabled={!canTouchSaved}
-              title={dirty ? '先保存或放弃草稿' : '导出服务端已保存版本（含真实凭据）'}
-              onClick={() => setConfirmExport(true)}
-            >
-              导出含凭据
-            </button>
-            </>
-          ) : null}
           {!isNew && dirty ? <button type="button" className="btn btn-ghost" onClick={discard} disabled={readOnly}>放弃更改</button> : null}
           <button type="button" className="btn btn-primary" onClick={() => void save()} disabled={readOnly || !dirty}>
             {busy ? '保存中…' : isNew ? '创建配置' : '保存更改'}
@@ -426,6 +395,39 @@ export default function OmpConfigEditor({ id }: { id: string }) {
             ) : null}
           </div>
 
+          <div className="row">
+          {!isNew ? (
+            <>
+            <button
+              type="button"
+              className="btn btn-ghost btn-small"
+              disabled={!canTouchSaved}
+              title={dirty ? '先保存或放弃草稿' : undefined}
+              onClick={() => void load(!revealed)}
+            >
+              {revealed ? '隐藏凭据' : '显示凭据'}
+            </button>
+            <button
+              type="button"
+              className="btn btn-ghost btn-small"
+              disabled={!canTouchSaved}
+              title={dirty ? '先保存或放弃草稿' : '导出服务端已保存版本（脱敏）'}
+              onClick={() => void download(false)}
+            >
+              导出
+            </button>
+            <button
+              type="button"
+              className="btn btn-ghost btn-small config-danger"
+              disabled={!canTouchSaved}
+              title={dirty ? '先保存或放弃草稿' : '导出服务端已保存版本（含真实凭据）'}
+              onClick={() => setConfirmExport(true)}
+            >
+              导出含凭据
+            </button>
+            </>
+          ) : null}
+          </div>
           <div className="banner banner-hint" role="status"><Info size={16} aria-hidden="true" /><span>遮罩占位符保留原凭据；清空或删除凭据字段会移除对应 Secret。保存不自动应用。</span></div>
 
         </>

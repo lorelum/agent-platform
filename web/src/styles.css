@@ -199,11 +199,7 @@ select {
   top: 50%;
   right: 4px;
   transform: translateY(-50%);
-  visibility: hidden;
   color: var(--muted);
-}
-.password-input:focus-within .password-input-toggle {
-  visibility: visible;
 }
 .password-input input::-ms-reveal {
   display: none;
@@ -1470,9 +1466,6 @@ dl.candidate-capabilities {
 .login-panel h1 {
   font-size: 22px;
   margin-bottom: 28px;
-}
-.login-panel form {
-  gap: 10px;
 }
 .login-panel .btn-primary {
   margin-top: 12px;

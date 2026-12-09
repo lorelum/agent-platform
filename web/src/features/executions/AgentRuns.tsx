@@ -138,7 +138,7 @@ function RunDetail({ id, receipt }: { id: string; receipt: Trigger }) {
       <ErrorBanner error={run.error} />
       {run.isPending ? <Loading /> : null}
       {data && <>
-        {data.report ? <p className="run-report" aria-label="文本汇报">{data.report}</p>
+        {data.report ? <p className="run-report" aria-label="文本汇报" tabIndex={data.artifacts.length ? 0 : undefined}>{data.report}</p>
           : !data.artifacts.length && <p className="muted">{activeRun[data.status] ? '等待报告' : '暂无文本汇报'}</p>}
         {data.artifacts.length > 0 && <ul className="run-files" aria-label="原件">
           {data.artifacts.map(file => <li key={file.artifactId}>

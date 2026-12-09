@@ -56,8 +56,14 @@ export default function MCP() {
     event.preventDefault();
     if (!editing || busy) return;
     const pairs = editing.transport === 'stdio' ? env : headers;
-    if (pairs.some((pair, index) => !pair.key || pairs.slice(0, index).some((previous) => editing.transport === 'http' ? previous.key.toLowerCase() === pair.key.toLowerCase() : previous.key === pair.key))) {
-      setError(new Error('名称不能为空或重复。'));
+    const seen = new Map<string, number>();
+    for (const [index, pair] of pairs.entries()) {
+      const key = editing.transport === 'http' ? pair.key.toLowerCase() : pair.key;
+      const prior = seen.get(key);
+      if (key && prior === undefined) { seen.set(key, index); continue; }
+      const label = editing.transport === 'http' ? '请求头' : '环境变量';
+      setError(new Error(prior === undefined ? `第 ${index + 1} 行${label}名称为空。` : `第 ${index + 1} 行${label}名称与第 ${prior + 1} 行重复。`));
+      event.currentTarget.querySelector<HTMLInputElement>(`input[aria-label="${label}名称 ${index + 1}"]`)?.focus();
       return;
     }
     setBusy(true);

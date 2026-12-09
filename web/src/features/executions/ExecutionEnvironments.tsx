@@ -3,7 +3,7 @@ import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useSearchParams } from 'react-router-dom';
 import type { Schemas } from '../../api/client';
 import { authedFetch, readJson } from '../../api/client';
-import { CopyButton, Dialog, EmptyState, ErrorBanner, Icon, InfoBanner, Loading, StatusBadge, useEditorDismiss } from '../../shared/ui';
+import { CopyButton, Dialog, EmptyState, ErrorBanner, Icon, InfoBanner, Loading, useEditorDismiss } from '../../shared/ui';
 
 export default function ExecutionEnvironments() {
   const client = useQueryClient();
@@ -159,7 +159,7 @@ export default function ExecutionEnvironments() {
             <Loading />
           ) : detail.data ? (
             <>
-              <div className="table-scroll">
+              {detail.data.admissions.length > 0 ? <div className="table-scroll">
                 <table className="table">
                   <thead>
                     <tr>
@@ -170,26 +170,19 @@ export default function ExecutionEnvironments() {
                     </tr>
                   </thead>
                   <tbody>
-                    {detail.data.admissions.map((admission) => (
+                    {detail.data.admissions.slice().sort((a, b) => Number(a.passed) - Number(b.passed)).map((admission) => (
                       <tr key={admission.runtimeImage}>
                         <td>{admission.runtimeImage}</td>
                         <td>
-                          <StatusBadge value={admission.passed ? 'succeeded' : 'failed'} />
+                          <span className={`badge badge-${admission.passed ? 'ok' : 'error'}`}>{admission.passed ? '通过' : '未通过'}</span>
                         </td>
                         <td>{new Date(admission.checkedAt).toLocaleString()}</td>
                         <td>{admission.reason || '—'}</td>
                       </tr>
                     ))}
-                    {!detail.data.admissions.length ? (
-                      <tr>
-                        <td colSpan={4} className="muted">
-                          暂无准入记录
-                        </td>
-                      </tr>
-                    ) : null}
                   </tbody>
                 </table>
-              </div>
+              </div> : <p className="muted">暂无准入记录</p>}
               {detail.data.dependencies.length ? (
                 <details>
                   <summary>依赖映射</summary>

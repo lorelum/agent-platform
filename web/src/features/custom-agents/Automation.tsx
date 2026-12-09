@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import { Link } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { ApiError, authedFetch, readJson, type Schemas } from '../../api/client';
 import { ReceiptOutcome, RunResultsDialog, useRun, useTriggerHistory } from '../executions/AgentRuns';
@@ -44,7 +45,8 @@ export default function Automation({ profileId, workers }: { profileId: string; 
   return <section className="stack" aria-label="自动化">
     <div className="section-head">
       <div className="segmented-control" aria-label="触发类型">{(['schedule', 'event'] as const).map(type => <button key={type} type="button" aria-pressed={kind === type} onClick={() => { setKind(type); setCurrent(''); setResult(null); toggle.reset(); }}>{type === 'schedule' ? '定时计划' : '事件规则'}</button>)}</div>
-      <button type="button" className="btn btn-primary" disabled={!workers.length} title={!workers.length ? '尚未分配 Worker' : undefined} onClick={() => setEditor({ kind })}><Icon name="plus" size={15} />添加{title}</button>
+      {workers.length ? <button type="button" className="btn btn-primary" onClick={() => setEditor({ kind })}><Icon name="plus" size={15} />添加{title}</button>
+        : <Link className="btn" to="?tab=automation&panel=workers"><Icon name="server" size={15} />选择使用环境</Link>}
     </div>
     <ErrorBanner error={query.error ?? toggle.error} />
     {query.isPending ? <Loading /> : query.data && (configs.length ? <div className="table-scroll"><table className="table">

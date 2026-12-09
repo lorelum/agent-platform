@@ -17,10 +17,11 @@ export default function ProfileEditor() {
   const [params, setParams] = useSearchParams();
   const tab = id ? tabs.find(t => t.key === params.get('tab'))?.key ?? 'config' : 'config';
   const [panel, setPanel] = useState<'workers' | 'history' | null>(null);
-  const usage = panel === 'workers' || params.get('tab') === 'workers';
+  const usage = panel === 'workers' || params.get('tab') === 'workers' || params.get('panel') === 'workers';
   const closePanel = () => {
     setPanel(null);
     if (params.get('tab') === 'workers') setParams({}, { replace: true });
+    else if (params.has('panel')) setParams(prev => { prev.delete('panel'); return prev; }, { replace: true });
   };
   const from = id ? null : params.get('from');
   const sourceId = id ?? from;
@@ -92,17 +93,10 @@ function ProfileForm({ profile, creating }: { profile?: Profile; creating: boole
     e.preventDefault(); if (!canPublish) return;
     save.mutate(undefined, { onSuccess: () => setDraft(null) });
   }}>
-    {!readOnly && <div className="section-head"><div className="profile-origin" role="status">
-      {creating && profile ? `源自 ${profile.name} · ${revisionLabel(profile)}` : save.isSuccess && !dirty && save.data.revision === profile?.revision ? `已发布 r${profile.revision}` : null}
-    </div><div className="profile-actions">
-      {dirty && <button type="button" className="btn btn-ghost" disabled={save.isPending} onClick={() => { setDraft(null); save.reset(); }}>放弃更改</button>}
-      <button className="btn btn-primary" type="submit" disabled={!canPublish}>{save.isPending ? '发布中…' : creating ? '创建并发布 r1' : '发布新版本'}</button>
-    </div></div>}
     {readOnly && profile?.source === 'official' && profile.availableVersion && profile.availableVersion !== profile.officialVersion &&
       <div className="profile-upgrade"><button type="button" className="btn" disabled={adopt.isPending} onClick={() => adopt.mutate(profile)}>{adopt.isPending ? '采用中…' : `采用官方版本 ${profile.availableVersion}`}</button></div>}
     <ErrorBanner error={adopt.error} />
     <ErrorBanner error={save.error} />
-    {dirty && !creating && <p className="resource-meta" role="status">未发布 · 基于 r{values.baseRevision} · {profile?.workerCount} 台 Worker</p>}
     {!readOnly && <div className="profile-fields"><label className="form-field"><span>名称</span><input required value={values.name} disabled={save.isPending} onChange={e => change('name', e.target.value)} /></label>
       {creating && <label className="form-field"><span>配置 ID</span><input className="mono" autoComplete="off" required disabled={save.isPending} value={values.id} onChange={e => change('id', e.target.value)} /></label>}</div>}
     <div className="profile-body">
@@ -113,6 +107,12 @@ function ProfileForm({ profile, creating }: { profile?: Profile; creating: boole
           <div className="form-field"><span>思考强度</span><SelectMenu ariaLabel="思考强度" options={thinkingOptions} value={values.thinkingLevel ?? ''} disabled={save.isPending}
             onChange={value => change('thinkingLevel', levels.find(level => level === value))} /></div></div>}
     </div>
+    {!readOnly && <div className="section-head"><div className="profile-origin" role="status">
+      {dirty && !creating ? `未发布 · 基于 r${values.baseRevision} · ${profile?.workerCount} 台 Worker` : creating && profile ? `源自 ${profile.name} · ${revisionLabel(profile)}` : save.isSuccess && !dirty && save.data.revision === profile?.revision ? `已发布 r${profile.revision}` : null}
+    </div><div className="profile-actions">
+      {dirty && <button type="button" className="btn btn-ghost" disabled={save.isPending} onClick={() => { setDraft(null); save.reset(); }}>放弃更改</button>}
+      <button className="btn btn-primary" type="submit" disabled={!canPublish}>{save.isPending ? '发布中…' : creating ? '创建并发布 r1' : '发布新版本'}</button>
+    </div></div>}
   </form></>;
 }
 

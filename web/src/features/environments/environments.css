@@ -705,6 +705,8 @@
   gap: 16px;
   margin-inline-start: 12px;
 }
+.env-runtime-images[data-compare='true'] { grid-template-columns: repeat(auto-fit, minmax(min(100%, 20rem), 1fr)); }
+.env-runtime-images[data-compare='true'] .env-runtime-entry { grid-template-columns: 1fr; align-content: start; padding-inline-start: 12px; border-inline-start: 2px solid var(--border); }
 .env-runtime-entry {
   display: grid;
   grid-template-columns: minmax(140px, 1fr) minmax(0, 3fr);
@@ -846,18 +848,6 @@
 }
 .env-log-toolbar .btn { min-height: 36px; }
 .env-log-refresh { min-width: 0; }
-.env-log-empty {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  gap: 10px;
-  min-height: 120px;
-  margin-top: 12px;
-  border-radius: 8px;
-  background: var(--surface);
-  color: var(--muted);
-  font-size: 13px;
-}
 .env-native-address {
   display: inline-flex;
   align-items: center;

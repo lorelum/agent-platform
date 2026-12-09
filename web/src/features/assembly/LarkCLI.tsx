@@ -6,6 +6,7 @@ import { Dialog, EmptyState, ErrorBanner, Field, Icon, Loading, SelectMenu, useE
 import { deleteLarkConfig, getWorkerLark, injectWorkerLark, listLarkConfigs, saveLarkConfig } from './lark-api';
 import { injectionTargets } from './injection-targets';
 import { LarkAuthorizationDialog } from './LarkAuthorizationDialog';
+import { WorkerReferences } from './WorkerReferences';
 
 const DELIVERY = { succeeded: '已确认', failed: '失败', unknown: '未确认' };
 
@@ -17,14 +18,14 @@ export default function LarkCLI({ renderHeader }: { renderHeader: (action: React
   const [authorizing, setAuthorizing] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<unknown>(null);
-  const [deliveries, setDeliveries] = useState<Schemas['LarkDelivery'][] | null>(null);
+  const [delivery, setDelivery] = useState<Schemas['LarkConfig'] | null>(null);
   const empty = configs.isSuccess && configs.data.items.length === 0;
   const authorization = configs.data?.items.find((config) => config.id === authorizing);
   return <>
     {renderHeader(!empty ? <button className="btn btn-primary" disabled={busy} onClick={() => setEditing('new')}><Icon name="plus" size={15} />新建 Lark 配置</button> : null)}
     <section className="stack" aria-label="Lark CLI">
       <ErrorBanner error={error ?? configs.error} />
-      {deliveries?.length ? <section className="stack" aria-label="Lark 轮换结果"><strong>源配置已保存</strong><div className="table-scroll"><table className="table"><thead><tr><th>环境</th><th>投影交付</th><th>原生采用</th></tr></thead><tbody>{deliveries.map((item) => <tr key={item.workerId}><td><Link to={`/environments/${encodeURIComponent(item.workerId)}`}>{item.workerId}</Link></td><td>{DELIVERY[item.delivery]}</td><td>{DELIVERY[item.adoption]}</td></tr>)}</tbody></table></div></section> : null}
+      {!!delivery?.deliveries?.length && <section className="stack" aria-label="Lark 轮换结果"><h3>{delivery.name} · 凭据交付结果</h3><div className="table-scroll"><table className="table"><thead><tr><th>环境</th><th>投影交付</th><th>原生采用</th></tr></thead><tbody>{delivery.deliveries.map(item => <tr key={item.workerId}><td><Link to={`/environments/${encodeURIComponent(item.workerId)}`}>{item.workerId}</Link></td><td>{DELIVERY[item.delivery]}</td><td>{DELIVERY[item.adoption]}</td></tr>)}</tbody></table></div></section>}
       {configs.isPending ? <Loading /> : empty ? (
         <EmptyState icon="code">
           <strong>暂无 Lark 配置</strong>
@@ -39,7 +40,7 @@ export default function LarkCLI({ renderHeader }: { renderHeader: (action: React
             <td>{config.name}<div className="mono muted">{config.id}</div></td>
             <td>{config.appId}<div className="muted">{config.brand === 'feishu' ? '飞书' : 'Lark'}</div></td>
             <td>{config.secretSaved ? 'Secret 已保存' : 'Secret 缺失'}</td>
-            <td>{config.workers.length ? <details><summary>{config.workers.length} 台环境</summary>{config.workers.map(id => <div key={id}><Link to={`/environments/${encodeURIComponent(id)}`}>{id}</Link></div>)}</details> : '无'}</td>
+            <td><WorkerReferences workers={config.workers} /></td>
             <td className="table-actions"><div className="row">
               <button className="btn btn-small" disabled={busy} onClick={() => setInjecting(config)}><Icon name="upload" size={14} />注入</button>
               <button className="btn btn-small" disabled={busy || !config.workers.length} onClick={() => setAuthorizing(config.id)}><Icon name="external" size={14} />用户授权</button>
@@ -50,7 +51,7 @@ export default function LarkCLI({ renderHeader }: { renderHeader: (action: React
         </table></div>
       ) : null}
     </section>
-    {editing ? <ConfigDialog config={editing} onSaved={(saved) => setDeliveries(saved.deliveries ?? null)} onClose={() => { setEditing(null); void configs.refetch(); }} /> : null}
+    {editing ? <ConfigDialog config={editing} onSaved={setDelivery} onClose={() => { setEditing(null); void configs.refetch(); }} /> : null}
     {injecting ? <InjectDialog config={injecting} onClose={() => setInjecting(null)} /> : null}
     {authorization ? <LarkAuthorizationDialog config={authorization} onClose={() => setAuthorizing(null)} /> : null}
     {deleting ? <Dialog title="删除 Lark 应用配置" onDismiss={() => setDeleting(null)} dismissDisabled={busy}><div className="stack"><Field label="配置">{deleting.name}</Field><ErrorBanner error={error} /><div className="dialog-actions"><button className="btn" disabled={busy} onClick={() => setDeleting(null)}>取消</button><button className="btn btn-danger" disabled={busy} onClick={async () => {

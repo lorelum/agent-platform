@@ -76,9 +76,9 @@ export function OmpApplyPanel({
   }
 
   return (
-    <section className="card env-apply">
+    <section className={lockedConfigId ? 'stack' : 'card env-apply'}>
       <div className="section-head">
-        <h3>OMP 配置</h3>
+        <h3>{lockedConfigId ? detail.name : 'OMP 配置'}</h3>
         <div className="row">
         <button
           type="button"
@@ -192,7 +192,7 @@ export function OmpApplyPanel({
           <div className="row">
             <button
               type="button"
-              className="btn"
+              className={lockedConfigId ? 'btn btn-primary' : 'btn'}
               onClick={() => void onApply()}
               disabled={busy || processing || !confirmed}
             >

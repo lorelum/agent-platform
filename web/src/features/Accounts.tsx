@@ -5,7 +5,7 @@ import { Info } from '@phosphor-icons/react';
 import type { Schemas } from '../api/client';
 import { authedFetch, expectNoContent, readJson } from '../api/client';
 import { getSession, type Account } from '../shared/auth';
-import { CopyButton, Dialog, EmptyState, ErrorBanner, Icon, InfoBanner, Loading, PasswordInput } from '../shared/ui';
+import { CopyButton, Dialog, EmptyState, ErrorBanner, Icon, Loading, PasswordInput } from '../shared/ui';
 
 const usernamePattern = '[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}';
 function validPassword(password: string) {
@@ -133,16 +133,18 @@ function UserDialog({ action, onClose, onSaved }: { action: UserAction; onClose:
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<unknown>(null);
   const title = action.mode === 'create' ? '创建用户' : action.mode === 'reset' ? '重置密码' : action.user.enabled ? '禁用用户' : '启用用户';
+  const needsAttention = (w: Schemas['WorkerAccountEffect']) => w.outcome === 'manual' || w.outcome === 'busy' || w.outcome === 'failed' || w.scale === 'failed' || !!w.error;
+  const exceptions = effects?.workers.filter(needsAttention) ?? [];
   return <Dialog title={action.mode === 'create' ? title : `${title} · ${action.user.username}`} onDismiss={onClose} dismissDisabled={busy} wide={!!effects?.workers.length}>
     {effects ? <div className="stack">
-      <InfoBanner title={effects.user.enabled ? '账号已启用' : '账号已禁用'}>请查看各环境的处理结果。</InfoBanner>
+      <div className="section-head"><h3>{effects.user.enabled ? '账号已启用' : '账号已禁用'}</h3><span className="resource-meta">{effects.workers.length} 台环境{exceptions.length ? ` · ${exceptions.length} 台需处理` : ''}</span></div>
       {effects.error ? <p role="alert">{effects.error}</p> : null}
-      <div className="table-scroll"><table className="table"><thead><tr><th>环境</th><th>本次结果</th><th>状态 / 缩容</th><th>处理依据</th></tr></thead><tbody>{effects.workers.map((worker) => <tr key={worker.id}>
+      {effects.workers.length > 0 && <div className="table-scroll"><table className="table"><thead><tr><th>环境</th><th>本次结果</th><th>状态 / 缩容</th><th>处理依据</th></tr></thead><tbody>{[...exceptions, ...effects.workers.filter(w => !needsAttention(w))].map((worker) => <tr key={worker.id}>
         <td><Link to={`/environments/${encodeURIComponent(worker.id)}?scope=management`}>{worker.id}</Link></td>
         <td>{{ unchanged: '未改变', accepted: '已受理', busy: '忙碌', failed: '失败', manual: '需人工处理' }[worker.outcome]}</td>
         <td>{worker.accepted ? '操作已受理；' : ''}{worker.status ?? '未确认'}{worker.scale ? ` / ${worker.scale === 'requested' ? '已请求缩到 0，未证明停机' : worker.scale === 'failed' ? '缩容失败，对拍待收敛' : '未请求缩容'}` : ''}</td>
         <td>{worker.restorePending ? '禁用恢复选择保留' : '不属于待恢复选择'}{worker.error ? `；${worker.error}` : ''}</td>
-      </tr>)}</tbody></table></div>
+      </tr>)}</tbody></table></div>}
       <div className="dialog-actions"><button className="btn btn-primary" onClick={onClose}>关闭</button></div>
     </div> : issued ? <div className="stack">
       <div className="banner banner-hint" role="status"><Info size={16} aria-hidden="true" /><span><strong>{issued.user.username}</strong> 的临时密码已生成，首次登录后必须设置个人密码。</span></div>
@@ -162,10 +164,10 @@ function UserDialog({ action, onClose, onSaved }: { action: UserAction; onClose:
       } catch (error) { setError(error); } finally { setBusy(false); }
     }}>
       <fieldset className="form-fields stack" disabled={busy}>
-        {action.mode === 'create' ? <label className="form-field"><span>用户名</span><input autoComplete="off" autoFocus required pattern={usernamePattern} maxLength={64} value={username} onChange={(event) => setUsername(event.target.value)} /></label> : <p>目标账号：<strong>{action.user.username}</strong></p>}
+        {action.mode === 'create' && <label className="form-field"><span>用户名</span><input autoComplete="off" autoFocus required pattern={usernamePattern} maxLength={64} value={username} onChange={(event) => setUsername(event.target.value)} /></label>}
         {action.mode === 'toggle' && action.user.enabled ? <div className="banner banner-warning" role="status"><Icon name="alert" /><span>先禁用账号并撤销全部平台会话，再逐实例尝试释放算力。持久数据保留；任务会中断，内存和非持久文件可能丢失。实际停机后原生连接断开，不承诺瞬时断开所有客户端。</span></div> : action.mode !== 'create' ? <p>{action.mode === 'toggle' ? '先允许重新登录，再仅唤醒因本次禁用释放且此前正常运行的环境；原已释放或失败的不启动。忙碌/失败需管理员后续显式处理。' : '系统将生成独立临时密码，仅在成功后显示。用户须在登录后设置个人密码。重置会撤销该用户全部浏览器会话。'}</p> : null}
         <ErrorBanner error={error} />
-        <div className="dialog-actions"><button className="btn" type="button" onClick={onClose}>取消</button><button className="btn btn-primary">{busy ? '处理中…' : title}</button></div>
+        <div className="dialog-actions"><button className="btn" type="button" onClick={onClose}>取消</button><button className={action.mode === 'reset' || (action.mode === 'toggle' && action.user.enabled) ? 'btn btn-danger' : 'btn btn-primary'}>{busy ? '处理中…' : title}</button></div>
       </fieldset>
     </form>}
   </Dialog>;
