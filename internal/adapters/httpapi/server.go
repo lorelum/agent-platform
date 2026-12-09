@@ -12,10 +12,10 @@ import (
 	"errors"
 	"fmt"
 	"github.com/lorelum/agent-platform/internal/accounts"
-	"github.com/lorelum/agent-platform/internal/agentrun"
 	"github.com/lorelum/agent-platform/internal/adapters/gatewayclient"
 	"github.com/lorelum/agent-platform/internal/adapters/kubernetes"
 	"github.com/lorelum/agent-platform/internal/adapters/workerops"
+	"github.com/lorelum/agent-platform/internal/agentrun"
 	"github.com/lorelum/agent-platform/internal/apperr"
 	"github.com/lorelum/agent-platform/internal/assembly/agentconfig"
 	"github.com/lorelum/agent-platform/internal/assembly/connections"
@@ -274,6 +274,7 @@ type ContainerView struct {
 	ID             string `json:"id"`
 	OwnerUserID    string `json:"ownerUserId"`
 	RestorePending bool   `json:"restorePending"`
+	CustomEnabled  bool   `json:"customEnabled"`
 	Name           string `json:"name"`
 	Framework      string `json:"framework"`
 	Status         string `json:"status"`
@@ -320,7 +321,7 @@ type containerListResponse struct {
 // containerViewOf 复用详情与列表的摘要组装：agents 来自已持久化的固定组合，
 // runtime 来自进程内注册表，均不做额外集群调用。
 func (s *Server) containerViewOf(c environment.Container) ContainerView {
-	view := ContainerView{ID: c.ID, OwnerUserID: c.OwnerUserID, RestorePending: c.DisabledRelease, Name: c.Name, Framework: c.Framework, Status: c.Status, FailureReason: c.FailureReason}
+	view := ContainerView{ID: c.ID, OwnerUserID: c.OwnerUserID, RestorePending: c.DisabledRelease, CustomEnabled: c.CustomEnabled, Name: c.Name, Framework: c.Framework, Status: c.Status, FailureReason: c.FailureReason}
 	if agents := containerAgents(c.K8sRefsJSON); len(agents) > 0 {
 		view.Agents = agents
 	}
@@ -352,6 +353,7 @@ type createContainerRequest struct {
 	Name              string                              `json:"name"`
 	Framework         string                              `json:"framework,omitempty"`
 	Agents            []string                            `json:"agents,omitempty"`
+	CustomEnabled     bool                                `json:"customEnabled,omitempty"`
 	OMPConfigID       string                              `json:"ompConfigId,omitempty"`
 	Resources         json.RawMessage                     `json:"resources,omitempty"`
 	Config            json.RawMessage                     `json:"config,omitempty"`
@@ -385,6 +387,7 @@ func (s *Server) handleCreateContainer(w http.ResponseWriter, r *http.Request) {
 	}
 	container, _, err := s.creator.Submit(r.Context(), controlplane.CreateRequest{
 		Name: req.Name, Framework: req.Framework, Agents: req.Agents, OMPConfigID: req.OMPConfigID,
+		CustomEnabled:   req.CustomEnabled,
 		SkillTemplateID: req.SkillTemplateID, SkillConfirmation: req.SkillConfirmation,
 		GitHubConfigID: req.GitHubConfigID,
 		LarkConfigID:   req.LarkConfigID,
@@ -413,6 +416,9 @@ func hashCreateRequest(req createContainerRequest) (string, error) {
 	}
 	if len(req.Agents) > 0 {
 		value["agents"] = req.Agents
+	}
+	if req.CustomEnabled {
+		value["customEnabled"] = true
 	}
 	if req.OMPConfigID != "" {
 		value["ompConfigId"] = req.OMPConfigID

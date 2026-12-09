@@ -27,7 +27,7 @@ func TestAgentConversationPlacementReplayAndFixedSnapshot(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, scope := range []agentrun.Scope{a, b} {
-		if _, err := store.db.Exec(`INSERT INTO containers(id,name,framework,status,owner_user_id) VALUES (?,?,'omp','running',?)`, scope.WorkerID, scope.WorkerID, owner); err != nil {
+		if _, err := store.db.Exec(`INSERT INTO containers(id,name,framework,status,owner_user_id,custom_enabled) VALUES (?,?,'omp','running',?,1)`, scope.WorkerID, scope.WorkerID, owner); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -36,6 +36,8 @@ func TestAgentConversationPlacementReplayAndFixedSnapshot(t *testing.T) {
 	if _, err := svc.Publish(ctx, owner, "summary", definition); err != nil {
 		t.Fatal(err)
 	}
+	assignTestProfile(t, store, owner, a.WorkerID, "summary")
+	assignTestProfile(t, store, owner, b.WorkerID, "summary")
 	change := svc.ConversationChanges()
 	input := agentrun.ConversationInput{DefinitionID: "summary", WorkspaceID: "work-original", MessageID: "draft-message", Input: "@test.txt"}
 	compact := input
@@ -196,6 +198,9 @@ func TestAgentConversationPlacementReplayAndFixedSnapshot(t *testing.T) {
 		{"cancel-before-prompt", agentrun.Cancelled, wire.CancelledBeforePrompt, true},
 		{"report-capability-missing", agentrun.Failed, "worker_save_report_unavailable", true},
 		{"stdio-mcp-before-prompt", agentrun.Failed, wire.UnsupportedTransport, true},
+		{"custom-runtime-version-mismatch", agentrun.Failed, agentrun.FailureCustomRuntimeUnavailable, true},
+		{"thinking-capability-missing", agentrun.Failed, agentrun.FailureThinkingLevelUnavailable, true},
+		{"thinking-level-unsupported", agentrun.Failed, wire.ThinkingLevelUnsupported, true},
 	} {
 		msg := agentrun.ConversationInput{MessageID: scenario.name, Input: "try with original history"}
 		receipt, err := svc.StartConversation(ctx, a, first.ConversationID, msg)
@@ -310,13 +315,32 @@ func TestAgentConversationPlacementReplayAndFixedSnapshot(t *testing.T) {
 	if _, err := svc.StartConversation(ctx, b, other.ConversationID, compact); !errors.Is(err, apperr.ErrConflict) {
 		t.Fatalf("compact after fenced initial cancellation must not create a first turn: %v", err)
 	}
-	restarted, err := svc.StartConversation(ctx, b, other.ConversationID, agentrun.ConversationInput{MessageID: "after-fenced-cancel", Input: "new turn"})
+	turn := agentrun.ConversationInput{MessageID: "after-fenced-cancel", Input: "new turn"}
+	restarted, err := svc.StartConversation(ctx, b, other.ConversationID, turn)
 	if err != nil || restarted.ConversationID != other.ConversationID || restarted.RunID == other.RunID {
 		t.Fatalf("fresh turn after initial fenced cancel = %+v, %v", restarted, err)
 	}
 	jobs, err = store.PendingAgentRuns(ctx)
 	if err != nil || len(jobs) != 1 || jobs[0].RunID != restarted.RunID || jobs[0].PreviousRunID != "" {
 		t.Fatalf("fresh turn must not adopt nonexistent history: %+v, %v", jobs, err)
+	}
+	if err := store.SetProfileAssignment(ctx, owner, b.WorkerID, "summary", false); err != nil {
+		t.Fatal(err)
+	}
+	if _, bound, err := store.BindAgentRun(ctx, jobs[0], b.PodUID); bound || !errors.Is(err, agentrun.ErrCustomAdmissionRevoked) {
+		t.Fatalf("bound a revoked queued turn: %v, %v", bound, err)
+	}
+	if err := store.RecordAgentRun(ctx, jobs[0], agentrun.Failed, "", "custom_admission_revoked_before_start"); err != nil {
+		t.Fatal(err)
+	}
+	if replay, err := svc.StartConversation(ctx, b, other.ConversationID, turn); err != nil || replay != restarted {
+		t.Fatalf("lost accepted continuation after removal: %+v, %v", replay, err)
+	}
+	if _, err := svc.StartConversation(ctx, b, other.ConversationID, follow); !errors.Is(err, apperr.ErrConflict) {
+		t.Fatalf("detached resumable conversation admitted a fresh turn: %v", err)
+	}
+	if snap, err := svc.Snapshot(ctx, b, other.ConversationID); err != nil || len(snap.Runs) != 1 || snap.Runs[0].RunID != restarted.RunID {
+		t.Fatalf("detached conversation lost history: %+v, %v", snap.Runs, err)
 	}
 }
 
@@ -360,19 +384,19 @@ func TestAgentRunCancelReceiptFencesStaleMissingClaim(t *testing.T) {
 					t.Fatal(err)
 				}
 				store = &Store{db: legacy}
+				t.Cleanup(func() { _ = store.Close() })
 			} else {
-				var err error
-				store, err = Open(ctx, path)
-				if err != nil {
-					t.Fatal(err)
-				}
+				store = openTestStoreAt(t, path)
 			}
-			t.Cleanup(func() { _ = store.Close() })
 			scope := agentrun.Scope{Owner: "cancel-owner", WorkerID: "ctr-000000000001", PodUID: "pod-accepted"}
 			if _, err := store.db.Exec(`INSERT INTO accounts(id,username,password_hash,admin,enabled,credential_revision) VALUES (?,?,'',0,1,1)`, scope.Owner, scope.Owner); err != nil {
 				t.Fatal(err)
 			}
-			if _, err := store.db.Exec(`INSERT INTO containers(id,name,framework,status,owner_user_id) VALUES (?,?,'omp','running',?)`, scope.WorkerID, scope.WorkerID, scope.Owner); err != nil {
+			insertWorker := `INSERT INTO containers(id,name,framework,status,owner_user_id) VALUES (?,?,'omp','running',?)`
+			if legacySchema == 0 {
+				insertWorker = `INSERT INTO containers(id,name,framework,status,owner_user_id,custom_enabled) VALUES (?,?,'omp','running',?,1)`
+			}
+			if _, err := store.db.Exec(insertWorker, scope.WorkerID, scope.WorkerID, scope.Owner); err != nil {
 				t.Fatal(err)
 			}
 			svc := agentrun.New(store, &lostRunStart{}, slog.New(slog.DiscardHandler))
@@ -391,14 +415,32 @@ func TestAgentRunCancelReceiptFencesStaleMissingClaim(t *testing.T) {
 					string(tools), string(policies), string(skills)); err != nil {
 					t.Fatal(err)
 				}
-			} else if _, err := svc.Publish(ctx, scope.Owner, "summary", definition); err != nil {
-				t.Fatal(err)
+			} else {
+				if _, err := svc.Publish(ctx, scope.Owner, "summary", definition); err != nil {
+					t.Fatal(err)
+				}
+				assignTestProfile(t, store, scope.Owner, scope.WorkerID, "summary")
 			}
-			first, err := svc.StartConversation(ctx, scope, "", agentrun.ConversationInput{
-				DefinitionID: "summary", WorkspaceID: "work", MessageID: order, Input: "first turn",
-			})
-			if err != nil {
-				t.Fatal(err)
+			var first agentrun.Receipt
+			var err error
+			if legacySchema != 0 {
+				// Seed the old writer's rows, not today's admission SQL against the old schema.
+				first = agentrun.Receipt{ConversationID: "aaaaaaaa-aaaa-4aaa-aaaa-aaaaaaaaaaaa", RunID: "bbbbbbbb-bbbb-4bbb-bbbb-bbbbbbbbbbbb"}
+				if _, err := store.db.Exec(`INSERT INTO agent_conversations(id,owner_user_id,worker_id,definition_id,workspace_id,discovery_revision)
+					VALUES (?,?,?,'summary','work',1)`, first.ConversationID, scope.Owner, scope.WorkerID); err != nil {
+					t.Fatal(err)
+				}
+				if _, err := store.db.Exec(`INSERT INTO agent_runs(id,conversation_id,owner_user_id,worker_id,definition_id,input,source,mode,request_key)
+					VALUES (?,?,?,?,'summary','first turn','manual','interactive',?)`, first.RunID, first.ConversationID, scope.Owner, scope.WorkerID, order); err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				first, err = svc.StartConversation(ctx, scope, "", agentrun.ConversationInput{
+					DefinitionID: "summary", WorkspaceID: "work", MessageID: order, Input: "first turn",
+				})
+				if err != nil {
+					t.Fatal(err)
+				}
 			}
 			job := agentrun.Job{Owner: scope.Owner, Run: agentrun.Run{Receipt: first, DefinitionID: "summary", Status: agentrun.Accepted}}
 			var v agentrun.Version

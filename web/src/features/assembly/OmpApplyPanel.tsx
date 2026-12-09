@@ -4,7 +4,7 @@ import type { Schemas } from '../../api/client';
 import { withNetworkGuard } from '../../api/client';
 import type { OmpApplyStatus } from './agentconfig/api';
 import { applyContainerOmpConfig, getContainerOmpConfigStatus, listOmpConfigs } from './agentconfig/api';
-import { ErrorBanner, Field, Icon, Loading, SelectMenu, StatusBadge } from '../../shared/ui';
+import { ErrorBanner, Icon, Loading, SelectMenu, StatusBadge } from '../../shared/ui';
 import { NativeApplyEvidence } from './NativeApplyEvidence';
 import { useAssemblyFeedback } from './AssemblyFeedback';
 import '../environments/environments.css';
@@ -28,13 +28,15 @@ export function OmpApplyPanel({
   const [configId, setConfigId] = useState(lockedConfigId ?? '');
   const [operationId, setOperationId] = useState<string>();
   const [confirmed, setConfirmed] = useState(false);
+  const [editing, setEditing] = useState(false);
+  const showForm = !!lockedConfigId || editing;
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<unknown>(null);
 
   const configsQuery = useQuery({
     queryKey: ['omp', 'configs'],
     queryFn: async () => (await withNetworkGuard(listOmpConfigs)).items,
-    enabled: lockedConfigId === undefined,
+    enabled: !lockedConfigId && editing,
     retry: false,
   });
 
@@ -63,6 +65,7 @@ export function OmpApplyPanel({
       feedback.track({ kind: 'omp', workerId: detail.id, workerName: detail.name, operationId: receipt.operationId });
       setOperationId(receipt.operationId);
       setConfirmed(false);
+      setEditing(false);
       onAccepted?.();
     } catch (err) {
       setError(err);
@@ -73,11 +76,10 @@ export function OmpApplyPanel({
   }
 
   return (
-    <section className="card env-apply">
+    <section className={lockedConfigId ? 'stack' : 'card env-apply'}>
       <div className="section-head">
-        <div>
-          <h3>OMP 配置</h3>
-        </div>
+        <h3>{lockedConfigId ? detail.name : 'OMP 配置'}</h3>
+        <div className="row">
         <button
           type="button"
           className="btn btn-ghost btn-small"
@@ -86,24 +88,21 @@ export function OmpApplyPanel({
         >
           <Icon name="refresh" size={14} className={statusQuery.isFetching ? 'spin' : undefined} /> 刷新状态
         </button>
+        {!lockedConfigId && <button type="button" className="btn btn-small" aria-expanded={editing} disabled={busy}
+          onClick={() => { setEditing(!editing); setConfirmed(false); setConfigId(''); }}>
+          {editing ? '收起配置' : '调整配置'}
+        </button>}
+        </div>
       </div>
 
       <ErrorBanner error={error ?? (tracking ? null : statusQuery.error)} />
 
-      {detail.omp !== undefined ? (
-        <div className="omp-snapshot-facts">
-          <Field label="已受理快照">
-            <span className="mono">{detail.omp.configId}</span>
-          </Field>
-          <Field label="快照版本">{detail.omp.version}</Field>
-          <Field label="应用时间">{new Date(detail.omp.appliedAt).toLocaleString()}</Field>
+      <div className="omp-snapshot-summary">
+        <div className="omp-snapshot-identity">
+          <span className="resource-meta">已受理快照</span>
+          {detail.omp ? <strong>{detail.omp.configId} · v{detail.omp.version}</strong> : <span>暂无快照</span>}
         </div>
-      ) : null}
-
-      <div className="env-apply-result">
-        <div className="env-stage-grid">
-          <div className="env-stage">
-            <span className="muted">状态</span>
+        <div className="env-stage">
             {tracking ? (
               <span className="muted">已保存快照，等待文件投影与 Paseo 证据</span>
             ) : statusQuery.isPending ? (
@@ -113,37 +112,31 @@ export function OmpApplyPanel({
             ) : (
               <span className="muted">—</span>
             )}
-            {status?.ompConfigId ? (
+            {status?.ompConfigId && (status.ompConfigId !== detail.omp?.configId || status.version !== detail.omp?.version) ? (
               <span className="mono muted">
                 {status.ompConfigId} · v{status.version}
               </span>
             ) : null}
-          </div>
-          {status?.at ? (
-            <div className="env-stage">
-              <span className="muted">记录时间</span>
-              <span>{status.at}（UTC）</span>
-            </div>
-          ) : null}
-          {status?.operationId ? (
-            <div className="env-stage">
-              <span className="muted">关联操作</span>
-              <span className="mono">{status.operationId}</span>
-            </div>
-          ) : null}
         </div>
+      </div>
+      {(detail.omp || status?.at || status?.operationId) && showForm && <div className="resource-meta">
+        {detail.omp && <>快照应用于 {new Date(detail.omp.appliedAt).toLocaleString()}</>}
+        {status?.at && <> · 状态记录 {status.at}（UTC）</>}
+        {status?.operationId && <> · 操作 <code>{status.operationId}</code></>}
+      </div>}
         {status?.failedReason ? <p className="env-warning-line">{status.failedReason}</p> : null}
         {status?.result ? (
           <NativeApplyEvidence result={status.result} />
         ) : status?.status === 'applying' ? (
           <Loading label="等待文件、目录与逐会话 reload 证据…" />
         ) : null}
-      </div>
 
+      {showForm && <>
       {!lockedConfigId ? (
         <div className="form-field">
           <span>目标配置</span>
           {configsQuery.isPending ? <Loading label="读取 OMP 配置…" /> : null}
+          {configsQuery.isError && <><ErrorBanner error={configsQuery.error} /><button type="button" className="btn btn-small" onClick={() => void configsQuery.refetch()}>重新读取配置</button></>}
           {configsQuery.data ? (
             <SelectMenu
               ariaLabel="选择 OMP 配置"
@@ -199,7 +192,7 @@ export function OmpApplyPanel({
           <div className="row">
             <button
               type="button"
-              className="btn"
+              className={lockedConfigId ? 'btn btn-primary' : 'btn'}
               onClick={() => void onApply()}
               disabled={busy || processing || !confirmed}
             >
@@ -209,6 +202,7 @@ export function OmpApplyPanel({
           </div>
         </>
       ) : null}
+      </>}
     </section>
   );
 }

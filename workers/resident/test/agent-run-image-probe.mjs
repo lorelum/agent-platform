@@ -69,8 +69,8 @@ let pendingPing;
 let pingReplies = 0;
 let sessionDeletes = 0;
 const mcp = createServer(async (req, res) => {
-  if (req.url !== '/mcp') { res.writeHead(404).end(); return; }
-  assert.equal(req.headers['x-smoke-fixture'], 'platform-accepted');
+  if (!['/mcp', '/custom'].includes(req.url)) { res.writeHead(404).end(); return; }
+  assert.equal(req.headers['x-smoke-fixture'], req.url === '/custom' ? 'custom-only' : 'platform-accepted');
   if (req.method === 'DELETE') {
     assert.equal(req.headers['mcp-session-id'], mcpSession);
     sessionDeletes += 1;
@@ -579,6 +579,61 @@ try {
   assert.ok(JSON.stringify(commandPrompts.at(-1).messages.at(-1)).includes(ordinaryAfterRemoval));
   assert.equal(commandPrompts.at(-1).tools?.length ?? 0, 0);
   assert.equal(mcpCalls.length, 5);
+
+  const caps = (await call('HEAD', path(first.runId))).headers;
+  assert.equal(caps['x-ap-custom-runtime-version'], 'ap-custom/v1');
+  assert.equal(caps['x-ap-thinking-level'], '1');
+  assert.equal(caps['x-ap-custom-mcp-configured'], '1');
+  const managedRun = input => ({ ...first, runId: randomUUID(), conversationId: randomUUID(), input,
+    runtimeVersion: 'ap-custom/v1', mode: 'unattended', volumeUid: 'fixture-volume' });
+  const managedSkill = managedRun(`/skill:daily-report ${skillInput}`);
+  for (const override of [{ runtimeVersion: 'absent' }, { skills: { 'daily-report': 'override' } }]) {
+    assert.equal((await call('POST', path(managedSkill.runId), { body: { ...managedSkill, ...override } })).status, 422);
+  }
+  await startMCP(managedSkill);
+  const applied = await terminal(managedSkill);
+  assert.equal(applied.status, 'succeeded', JSON.stringify(applied));
+  assert.equal(applied.runtimeVersion, managedSkill.runtimeVersion);
+  assert.match(JSON.stringify(commandPrompts.at(-1).messages.at(-1)), /Separate completed work, blockers and next actions/);
+  assert.deepEqual(commandPrompts.at(-1).tools.map(t => t.function.name), ['save_report']);
+  const saved = managedRun('/tool:save_report ap-save-report-managed');
+  await startMCP(saved);
+  assertReportTool(await runReports(saved, '# managed\n你好\n'), 'call_managed', 'completed');
+  const lookup = managedRun('/mcp:mcp-000000000000000000000492:lookup {"label":"custom"}');
+  await startMCP(lookup);
+  const lookedUp = await successfulMCP(lookup, 'custom');
+  assert.doesNotMatch(JSON.stringify([lookedUp, mcpPrompts.at(-1)]), /custom-only|18766/);
+  assert.deepEqual(mcpCalls.at(-1), { name: 'lookup', arguments: { label: 'custom' } });
+  // The offline model sees the selected wire effort, not just a CP manifest.
+  // Auto has one eligible tier (high); no second model or credentials are needed.
+  let prior;
+  for (const level of ['high', 'off', 'auto', 'low']) {
+    const m = { ...managedRun(skillInput), model: 'offline/reasoner', thinkingLevel: level,
+      ...(prior && { previousRunId: prior.runId, conversationId: prior.conversationId }) };
+    const callsBefore = commandPrompts.length;
+    await startMCP(m);
+    const done = await terminal(m);
+    if (level === 'low') {
+      assert.equal(done.failure, 'thinking_level_unsupported', JSON.stringify(done));
+      assert.equal(commandPrompts.length, callsBefore, 'clamped level sent a prompt');
+      continue;
+    }
+    assert.equal(done.status, 'succeeded', JSON.stringify(done));
+    assert.equal(commandPrompts.length, callsBefore + 1);
+    const effective = level === 'auto' ? 'high' : level;
+    assert.ok(done.events.some(e => e.usage?.thinkingLevel === effective), JSON.stringify(done.events));
+    const reasoning = commandPrompts.at(-1).reasoning;
+    if (level === 'off') assert.equal(reasoning?.enabled, false, 'provider did not receive an explicit disable');
+    else assert.equal(reasoning?.effort, effective);
+    prior = m;
+  }
+  const alwaysOn = { ...managedRun(skillInput), model: 'offline/always-on', thinkingLevel: 'off' };
+  const callsBefore = commandPrompts.length;
+  await startMCP(alwaysOn);
+  assert.equal((await terminal(alwaysOn)).failure, 'thinking_level_unsupported');
+  assert.equal(commandPrompts.length, callsBefore, 'off was sent as the lowest positive effort');
+  console.log('Bound thinking levels reached the offline model on fresh and restored sessions; off, auto and rejected model-clamping verified.');
+  console.log('Managed runtime: installed version, image-owned skill at model, unattended original and separate HTTP source observed.');
   console.log('Bound revision fixture verified a real skill prompt, removal of selected skill/report/MCP commands, and intact ordinary SDK follow-up.');
 
   const draining = reportRun('drain', 'ask', 'interactive');

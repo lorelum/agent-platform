@@ -3,9 +3,8 @@ import { useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { withNetworkGuard } from '../../api/client';
 import type { OmpConfigProfile } from './agentconfig/api';
-import { getContainer } from '../environments/api';
-import { injectionTargets } from './injection-targets';
-import { Dialog, ErrorBanner, Loading, SelectMenu, StatusBadge, statusLabel } from '../../shared/ui';
+import { getContainer, injectionTargets } from '../environments/api';
+import { Dialog, ErrorBanner, Loading, SelectMenu, StatusBadge } from '../../shared/ui';
 import { OmpApplyPanel } from './OmpApplyPanel';
 import '../environments/environments.css';
 
@@ -30,10 +29,7 @@ export default function OmpInjectDialog({
   return (
     <Dialog title={`应用 OMP 配置 · ${profile.name}`} onDismiss={onCancel} dismissDisabled={busy} wide>
       <div className="stack">
-        <p className="muted">
-          应用 <span className="mono">{profile.id}</span> 在受理时的当前版本（此处展示 v{profile.version}），刷新 provider
-          目录并 reload 目标会话；实际受理版本以回执为准。失败保留现场，不自动重放。
-        </p>
+        <p className="resource-meta">{profile.id} · v{profile.version}（实际应用版本以受理时为准）</p>
         <div className="form-field">
           <span>目标环境</span>
           {containersQuery.isPending ? <Loading label="读取环境…" /> : null}
@@ -61,7 +57,6 @@ export default function OmpInjectDialog({
               }))}
             />
           ) : null}
-          <span className="muted">只有 running 可应用；released 需先唤醒。</span>
         </div>
 
         {selected !== '' ? (
@@ -74,14 +69,6 @@ export default function OmpInjectDialog({
           )
         ) : null}
 
-        <div className="row">
-          <button type="button" className="btn btn-ghost" onClick={onCancel} disabled={busy}>
-            关闭
-          </button>
-          {selected !== '' && detailQuery.data ? (
-            <span className="muted">目标状态 {statusLabel(detailQuery.data.status)}</span>
-          ) : null}
-        </div>
       </div>
     </Dialog>
   );

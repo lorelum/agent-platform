@@ -3,11 +3,15 @@ import { basename, join } from 'node:path';
 import { createInterface } from 'node:readline';
 import { shouldCompact } from '@oh-my-pi/pi-agent-core/compaction';
 import type { AssistantMessage } from '@oh-my-pi/pi-ai';
+import { classifyDifficulty } from '@oh-my-pi/pi-coding-agent/auto-thinking/classifier';
+import { cfgNoJudge } from '@oh-my-pi/pi-coding-agent/config/auxiliary-model-policy';
 import { ModelRegistry } from '@oh-my-pi/pi-coding-agent/config/model-registry';
 import { Settings } from '@oh-my-pi/pi-coding-agent/config/settings';
 import { createAgentSession, discoverAuthStorage } from '@oh-my-pi/pi-coding-agent/sdk';
 import { resolveModelCompactionSettings } from '@oh-my-pi/pi-coding-agent/session/model-compaction-threshold';
 import { SessionManager } from '@oh-my-pi/pi-coding-agent/session/session-manager';
+import { cfgRetryFallbackChains } from '@oh-my-pi/pi-coding-agent/session/settings';
+import { parseCliThinkingLevel, resolveConfiguredThinkingLevel } from '@oh-my-pi/pi-tui/thinking';
 import { reportTool, type ReportTool } from './tools/save-report';
 
 // The real bridge owns stdin and the process. Stdout is reserved for frames.
@@ -90,6 +94,11 @@ try {
       !process.env.HOME || !process.argv[2]) {
     throw new Error('invalid runner bootstrap');
   }
+  const thinking = typeof manifest.thinkingLevel === 'string' ? parseCliThinkingLevel(manifest.thinkingLevel) : undefined;
+  if (manifest.thinkingLevel !== undefined && (!thinking || thinking !== manifest.thinkingLevel)) {
+    failure = 'thinking_level_unsupported';
+    throw new Error('invalid thinking level');
+  }
   const selected = manifest.tools;
   const skills = manifest.skills;
   if (skills !== undefined &&
@@ -128,11 +137,28 @@ try {
     const registry = new ModelRegistry(auth, modelsPath, { settings, cacheDbPath: join(agentDir, 'models.db') });
     const model = registry.find(provider, modelId);
     if (!model || registry.getError()) throw new Error('unavailable model');
+    if (thinking !== undefined) {
+      failure = 'thinking_level_unsupported';
+      const effective = resolveConfiguredThinkingLevel(model, thinking);
+      // On some OpenAI-compatible models the SDK implements "off" by sending
+      // the lowest non-zero effort. That is not the bound profile's choice.
+      const cannotDisable = model.reasoning && (model.thinking?.requiresEffort ||
+        (model.compat && 'reasoningDisableMode' in model.compat && model.compat.reasoningDisableMode === 'lowest-effort'));
+      if (thinking === 'auto' ? !effective : effective !== thinking || (thinking === 'off' && cannotDisable)) {
+        throw new Error('model cannot apply requested thinking level');
+      }
+      if (thinking === 'auto') {
+        settings.overrideModelRoles({ judge: manifest.model });
+        cfgRetryFallbackChains.override(settings, { judge: [] });
+        cfgNoJudge.override(settings, true);
+      }
+    }
     failure = 'history_incompatible';
     const manager = await openHistory(cwd, history, typeof manifest.previousRunId === 'string' ? manifest.previousRunId : '', manifest.model, manifest.legacyHistory === true);
     failure = 'sdk_setup_failed';
     const { session } = await createAgentSession({
       cwd, agentDir, settings, authStorage: auth, modelRegistry: registry, model,
+      thinkingLevel: thinking,
       sessionManager: manager, systemPrompt: manifest.systemInstructions, disableModelFallback: true,
       skills: [], rules: [], contextFiles: [], noContextFiles: true, promptTemplates: [], slashCommands: [],
       preloadedCustomToolPaths: [], disableExtensionDiscovery: true, enableMCP: false, enableLsp: false,
@@ -144,6 +170,10 @@ try {
     });
     let terminal: { type: 'succeeded'; report: string } | { type: 'cancelled' };
     try {
+      if (thinking !== undefined && session.configuredThinkingLevel() !== thinking) {
+        failure = 'thinking_level_unsupported';
+        throw new Error('SDK did not apply the bound thinking level');
+      }
       failure = 'sdk_tools_present';
       const enabled = session.getEnabledToolNames();
       if (enabled.length !== selected.length || enabled.some(name => !selected.includes(name))) throw new Error('SDK tool set differs from manifest');
@@ -287,6 +317,16 @@ try {
           } finally {
             compaction = undefined;
           }
+        }
+        if (thinking === 'auto' && !manualCompact && !interrupted) {
+          // Core prompting keeps @files literal but bypasses AgentSession.prompt's
+          // per-turn classifier. Never send the input to a different model.
+          failure = 'thinking_classification_failed';
+          const effort = await classifyDifficulty({ request: prompt.content[0].text }, {
+            settings, registry, model, sessionId: manager.getSessionId(), signal: AbortSignal.timeout(4000),
+          });
+          if (!effort) throw new Error('no supported automatic effort');
+          session.setThinkingLevel(effort);
         }
         failure = 'model_request_failed';
         if (!manualCompact && !interrupted) {

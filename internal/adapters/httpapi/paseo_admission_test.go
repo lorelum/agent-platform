@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -16,6 +17,7 @@ import (
 	k8s "github.com/lorelum/agent-platform/internal/adapters/kubernetes"
 	"github.com/lorelum/agent-platform/internal/agentrun"
 	"github.com/lorelum/agent-platform/internal/controlplane"
+	"github.com/lorelum/agent-platform/internal/customruntime"
 	"github.com/lorelum/agent-platform/internal/environment"
 )
 
@@ -46,7 +48,7 @@ func TestPaseoWorkerStateStreamPublishesRelease(t *testing.T) {
 	defer cancel()
 	server, store := newCreatorTestServer(t, &httpFakeOperator{}, &httpFakeRegistrar{})
 	owner := createSessionFixtureUser(t, server, ctx, "conversation-stream-owner")
-	worker := &environment.Container{ID: "ctr-0123456789ab", Name: "stream-worker", Framework: "codex", Status: "running", OwnerUserID: owner.ID}
+	worker := &environment.Container{ID: "ctr-0123456789ab", Name: "stream-worker", Framework: "omp", CustomEnabled: true, Status: "running", OwnerUserID: owner.ID}
 	if err := createHTTPFixtureContainer(store, ctx, worker); err != nil {
 		t.Fatal(err)
 	}
@@ -91,6 +93,7 @@ func TestPaseoWorkerStateStreamPublishesRelease(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
+	assignHTTPTestProfile(t, store, owner.ID, worker.ID, "summary")
 	if _, err := runs.Submit(ctx, owner.ID, agentrun.Submission{
 		WorkerID: worker.ID, DefinitionID: "summary", Input: "work record", RequestKey: "background",
 	}); err != nil {
@@ -129,15 +132,16 @@ func TestPaseoAgentConversationRoutesScopeToCurrentWorker(t *testing.T) {
 	owner := createSessionFixtureUser(t, server, ctx, "conversation-route-owner")
 	const a = "ctr-000000000001"
 	const b = "ctr-000000000002"
+	const c = "ctr-000000000003"
 	const refs = `{"complete":true,"service":"worker","combination":{"agents":{"omp":{"repository":"fixture"}}}}`
-	for _, id := range []string{a, b} {
+	for _, id := range []string{a, b, c} {
 		if err := store.RegisterEnvironment(ctx, &environment.Container{
-			ID: id, Name: id, Framework: "omp", Status: "running", OwnerUserID: owner.ID, K8sRefsJSON: refs,
+			ID: id, Name: id, Framework: "omp", CustomEnabled: id != c, Status: "running", OwnerUserID: owner.ID, K8sRefsJSON: refs,
 		}); err != nil {
 			t.Fatal(err)
 		}
 	}
-	pods := &fixtureConversationPods{uids: map[string]string{a: "pod-a", b: "pod-b"}}
+	pods := &fixtureConversationPods{uids: map[string]string{a: "pod-a", b: "pod-b", c: "pod-c"}}
 	admission, err := controlplane.NewPaseoAdmission(ctx, server.lifecycle, store, pods, "example.test", "agents")
 	if err != nil {
 		t.Fatal(err)
@@ -149,6 +153,18 @@ func TestPaseoAgentConversationRoutesScopeToCurrentWorker(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
+	assignHTTPTestProfile(t, store, owner.ID, a, "summary")
+	daily := agentrun.DailyReportProfile().ID
+	for _, worker := range []string{a, b} {
+		assignHTTPTestProfile(t, store, owner.ID, worker, daily)
+	}
+	personal, err := store.CreateProfile(ctx, owner.ID, "on-call", "", agentrun.ProfileContent{
+		Name: "On call", Model: "offline/smoke", ThinkingLevel: "low", SystemInstructions: "Summarize incidents.",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	assignHTTPTestProfile(t, store, owner.ID, b, personal.ID)
 	uri, err := url.Parse(paseoCentralIdentity)
 	if err != nil {
 		t.Fatal(err)
@@ -171,6 +187,70 @@ func TestPaseoAgentConversationRoutesScopeToCurrentWorker(t *testing.T) {
 	}
 	call(http.MethodGet, a, "", "/definitions", "", http.StatusForbidden)
 	call(http.MethodGet, a, "pod-b", "/definitions", "", http.StatusConflict)
+	assertDefinitions := func(id, pod string, want ...string) {
+		t.Helper()
+		res := call(http.MethodGet, id, pod, "/definitions", "", http.StatusOK)
+		var result struct{ Definitions []agentrun.DefinitionSummary }
+		if err := json.Unmarshal(res.Body.Bytes(), &result); err != nil {
+			t.Fatal(err)
+		}
+		var ids []string
+		for _, def := range result.Definitions {
+			ids = append(ids, def.DefinitionID)
+			if def.DefinitionID == daily {
+				hasCommand := func(name string) bool {
+					return slices.ContainsFunc(def.Commands, func(cmd agentrun.Command) bool { return cmd.Name == name })
+				}
+				if !hasCommand("skill:"+customruntime.SkillName) || !hasCommand("tool:save_report") ||
+					hasCommand("mcp:"+customruntime.MCPSourceID+":"+customruntime.MCPToolName) != pods.customMCP {
+					t.Fatalf("managed command discovery without native assembly: %+v", def.Commands)
+				}
+			}
+		}
+		if !slices.Equal(ids, want) {
+			t.Fatalf("%s definitions = %v, want %v", id, ids, want)
+		}
+	}
+	pods.commandsV2 = true
+	assertDefinitions(a, "pod-a", "summary") // Legacy entries do not require the managed runner.
+	const managed = `{"definitionId":"on-call","messageId":"managed","input":"summarize","workspaceId":"work"}`
+	call(http.MethodPost, b, "pod-b", "", managed, http.StatusNotFound)
+	pods.runtimeVersion = customruntime.Version
+	assertDefinitions(a, "pod-a", daily, "summary")
+	pods.customMCP = true
+	assertDefinitions(b, "pod-b", daily)
+	call(http.MethodPost, b, "pod-b", "", managed, http.StatusNotFound)
+	pods.thinkingLevel = true
+	assertDefinitions(b, "pod-b", daily, personal.ID)
+	assertDefinitions(c, "pod-c")
+	call(http.MethodPost, c, "pod-c", "", managed, http.StatusNotFound)
+	accepted := call(http.MethodPost, b, "pod-b", "", managed, http.StatusAccepted)
+	var receiptWithThinking agentrun.Receipt
+	if err := json.Unmarshal(accepted.Body.Bytes(), &receiptWithThinking); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.RecordAgentRun(ctx, agentrun.Job{Run: agentrun.Run{Receipt: receiptWithThinking, Status: agentrun.Accepted}}, agentrun.Failed, "", "fixture_prebind_failure"); err != nil {
+		t.Fatal(err)
+	}
+	pods.thinkingLevel = false
+	call(http.MethodPost, b, "pod-b", "/"+receiptWithThinking.ConversationID+"/runs", `{"messageId":"new","input":"continue"}`, http.StatusConflict)
+	if replay := call(http.MethodPost, b, "pod-b", "", managed, http.StatusAccepted); replay.Body.String() != accepted.Body.String() {
+		t.Fatalf("lost receipt after thinking capability changed: %s", replay.Body)
+	}
+	if err := store.SetProfileAssignment(ctx, owner.ID, b, personal.ID, false); err != nil {
+		t.Fatal(err)
+	}
+	assertDefinitions(b, "pod-b", daily)
+	for worker, want := range map[string]bool{a: true, b: true, c: false} {
+		if offer, err := store.PaseoConversationHost(ctx, owner.ID, worker); err != nil || offer != want {
+			t.Fatalf("Paseo provider eligibility for %s = %t, want %t: %v", worker, offer, want, err)
+		}
+	}
+	pods.runtimeVersion = ""
+	if replay := call(http.MethodPost, b, "pod-b", "", managed, http.StatusAccepted); replay.Body.String() != accepted.Body.String() {
+		t.Fatalf("managed receipt changed after version loss: %s -> %s", accepted.Body, replay.Body)
+	}
+	pods.commandsV2 = false
 	start := call(http.MethodPost, a, "pod-a", "", `{"definitionId":"summary","input":"read @literal","messageId":"draft","workspaceId":"original-workspace"}`, http.StatusAccepted)
 	var receipt agentrun.Receipt
 	if err := json.Unmarshal(start.Body.Bytes(), &receipt); err != nil {
@@ -227,8 +307,11 @@ func TestPaseoAgentConversationRoutesScopeToCurrentWorker(t *testing.T) {
 }
 
 type fixtureConversationPods struct {
-	uids       map[string]string
-	commandsV2 bool
+	uids           map[string]string
+	commandsV2     bool
+	runtimeVersion string
+	customMCP      bool
+	thinkingLevel  bool
 }
 
 func (p *fixtureConversationPods) Target(context.Context, agentrun.Job) (agentrun.Target, error) {
@@ -239,7 +322,7 @@ func (p *fixtureConversationPods) ConversationCapabilities(_ context.Context, sc
 	if p.uids[scope.WorkerID] != scope.PodUID {
 		return agentrun.RunCapabilities{}, agentrun.ErrPodReplaced
 	}
-	return agentrun.RunCapabilities{CommandsV2: p.commandsV2}, nil
+	return agentrun.RunCapabilities{Report: true, CommandsV2: p.commandsV2, CustomRuntimeVersion: p.runtimeVersion, CustomMCPConfigured: p.customMCP, ThinkingLevel: p.thinkingLevel}, nil
 }
 
 func (p *fixtureConversationPods) ReadPaseoPasswordGeneration(_ context.Context, id string) (string, string, error) {

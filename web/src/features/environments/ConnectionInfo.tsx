@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { PasswordVisibilityIcon } from '../../shared/PasswordVisibilityIcon';
 import type { Schemas } from '../../api/client';
 import { authedFetch, readJson } from '../../api/client';
@@ -7,25 +7,35 @@ import { formatNativeLogin } from './native-login';
 
 export function ConnectionInfo({ id }: { id: string }) {
   const [open, setOpen] = useState(false);
+  return <>
+    <button type="button" className="btn btn-small connection-trigger" onClick={() => setOpen(true)}><Icon name="external" size={14} /> 连接信息</button>
+    {open && <ConnectionDialog key={id} id={id} close={() => setOpen(false)} />}
+  </>;
+}
+
+function ConnectionDialog({ id, close }: { id: string; close: () => void }) {
   const [value, setValue] = useState<Schemas['ContainerConnection'] | null>(null);
-  const [busy, setBusy] = useState(false);
+  const [busy, setBusy] = useState(true);
   const [error, setError] = useState<unknown>(null);
   const [visible, setVisible] = useState(false);
   const login = formatNativeLogin(value?.url);
 
-  function close() {
-    setOpen(false);
-    setValue(null);
-    setVisible(false);
-    setError(null);
-  }
-  return <>
-    <button type="button" className="btn btn-small connection-trigger" onClick={async () => {
-      setOpen(true); setBusy(true); setError(null); setValue(null); setVisible(false);
-      try { setValue(await readJson<Schemas['ContainerConnection']>(await authedFetch(`/v1/containers/${encodeURIComponent(id)}/connection`))); }
-      catch (error) { setError(error); } finally { setBusy(false); }
-    }}><Icon name="external" size={14} /> 连接信息</button>
-    {open ? <Dialog title="Paseo 连接信息" dismissDisabled={busy} onDismiss={close}><div className="stack">
+  useEffect(() => {
+    const request = new AbortController();
+    async function load() {
+      try {
+        const next = await readJson<Schemas['ContainerConnection']>(await authedFetch(`/v1/containers/${encodeURIComponent(id)}/connection`, { signal: request.signal }));
+        if (!request.signal.aborted) setValue(next);
+      } catch (err) {
+        if (!request.signal.aborted) setError(err);
+      } finally {
+        if (!request.signal.aborted) setBusy(false);
+      }
+    }
+    void load();
+    return () => request.abort();
+  }, [id]);
+  return <Dialog title="Paseo 连接信息" onDismiss={close}><div className="stack">
       <ErrorBanner error={error} />
       {busy ? <p role="status">读取中…</p> : null}
       {value ? <>
@@ -52,7 +62,6 @@ export function ConnectionInfo({ id }: { id: string }) {
           </div>
         </div>
       </> : null}
-      <div className="dialog-actions"><button className="btn" disabled={busy} onClick={close}>关闭</button></div>
-    </div></Dialog> : null}
-  </>;
+      <div className="dialog-actions"><button className="btn" onClick={close}>关闭</button></div>
+    </div></Dialog>;
 }

@@ -43,12 +43,17 @@ type Definition struct {
 	ToolPolicies       map[string]string `json:"toolPolicies,omitempty"`
 	Skills             map[string]string `json:"skills,omitempty"`
 	MCPTools           []wire.MCPToolRef `json:"mcpTools,omitempty"`
+	RuntimeVersion     string            `json:"runtimeVersion,omitempty"`
+	ThinkingLevel      string            `json:"thinkingLevel,omitempty"`
 }
 
 func (d Definition) Validate(id string) error {
 	if !definitionID.MatchString(id) || len(d.Model) > 256 || !modelID.MatchString(d.Model) ||
 		strings.TrimSpace(d.SystemInstructions) == "" || len(d.SystemInstructions) > MaxInstructions || !wire.ValidTools(d.Tools, d.ToolPolicies) {
 		return fmt.Errorf("definition requires a valid ID, provider/model, systemInstructions, and explicit registered tools with policies: %w", apperr.ErrInvalid)
+	}
+	if d.ThinkingLevel != "" && (d.RuntimeVersion == "" || !wire.ValidThinkingLevel(d.ThinkingLevel)) {
+		return fmt.Errorf("thinkingLevel requires a managed profile and a supported SDK level: %w", apperr.ErrInvalid)
 	}
 	if !wire.ValidMCPTools(d.MCPTools) {
 		return fmt.Errorf("definition requires unique MCP source/tool references with valid policies: %w", apperr.ErrInvalid)
@@ -98,18 +103,20 @@ type Receipt struct {
 
 type Run struct {
 	Receipt
-	DefinitionID string          `json:"definitionId"`
-	WorkerID     string          `json:"workerId"`
-	Status       string          `json:"status"`
-	Revision     int64           `json:"revision,omitempty"`
-	ContentID    string          `json:"contentId,omitempty"`
-	Report       string          `json:"report,omitempty"`
-	Failure      string          `json:"failure,omitempty"`
-	Mode         string          `json:"mode"`
-	Source       string          `json:"source"`
-	Artifacts    []wire.Artifact `json:"artifacts"`
-	Trigger      *Trigger        `json:"trigger,omitempty"`
-	VolumeUID    string          `json:"-"`
+	DefinitionID           string          `json:"definitionId"`
+	WorkerID               string          `json:"workerId"`
+	Status                 string          `json:"status"`
+	Revision               int64           `json:"revision,omitempty"`
+	ContentID              string          `json:"contentId,omitempty"`
+	RequiredRuntimeVersion string          `json:"requiredRuntimeVersion,omitempty"`
+	ObservedRuntimeVersion string          `json:"observedRuntimeVersion,omitempty"`
+	Report                 string          `json:"report,omitempty"`
+	Failure                string          `json:"failure,omitempty"`
+	Mode                   string          `json:"mode"`
+	Source                 string          `json:"source"`
+	Artifacts              []wire.Artifact `json:"artifacts"`
+	Trigger                *Trigger        `json:"trigger,omitempty"`
+	VolumeUID              string          `json:"-"`
 }
 
 type Job struct {

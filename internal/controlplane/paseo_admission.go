@@ -28,6 +28,7 @@ type paseoAuthority interface {
 	GetAccount(context.Context, string) (accounts.User, error)
 	NextPaseoEpoch(context.Context) (uint64, error)
 	AbsentPaseoWorkers(context.Context, []string) ([]string, error)
+	PaseoConversationHost(context.Context, string, string) (bool, error)
 }
 
 type paseoCredentials interface {
@@ -345,8 +346,12 @@ func (s *PaseoAdmission) Admit(ctx context.Context, host, password string, offer
 		return PaseoAdmissionResult{}, err
 	}
 	var conversationsVersion string
-	if s.conversations != nil {
-		if _, hasOMP := refs.Combination.Agents["omp"]; hasOMP {
+	if _, hasOMP := refs.Combination.Agents["omp"]; hasOMP && s.conversations != nil {
+		offer, err := s.accounts.PaseoConversationHost(ctx, principal.Owner, id)
+		if err != nil {
+			// Custom is optional. A failed lookup must not advertise it or deny native access.
+			slog.WarnContext(ctx, "read Custom conversation availability", "worker", id, "err", err)
+		} else if offer {
 			// Capability is optional during a rolling upgrade. Reserve the
 			// admission deadline for the final lifecycle and Pod checks.
 			probeCtx, cancel := context.WithTimeout(ctx, time.Second)

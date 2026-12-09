@@ -14,8 +14,11 @@ import {
   SelectMenu,
   StatusBadge,
 } from '../../shared/ui';
-import { injectionTargets } from './injection-targets';
-import { listNativePlugins } from './plugins-api';
+import { injectionTargets } from '../environments/api';
+import { listNativePlugins, listPluginSources } from './plugins-api';
+import { listMCPSources } from './mcp-api';
+import { listInstructions } from './instructions-api';
+import { listSkills } from './skills-api';
 import { InstructionDialog, MCPAgentChoices, MCPSourceDialog, mcpAgents, PluginDetailDialog, type MCPAgent } from './ResourceDialogs';
 import { FolderOpen, GithubLogo, Info } from '@phosphor-icons/react';
 import { SkillIcon } from './SkillIcon';
@@ -36,7 +39,7 @@ import './config-pages.css';
 import './skills.css';
 
 type Binding = Schemas['MCPBinding'];
-export function PublicBindings({
+function PublicBindings({
   source,
   value,
   onChange,
@@ -168,7 +171,6 @@ function SharedResources({ kind, canManage }: { kind: PublicKind; canManage: boo
     {versions.isPending ? <Loading /> : versions.isError && !versions.data ? null : !items.length ? (
       <EmptyState icon={published.length ? 'search' : resourceIcons[kind]}>
         <strong>{published.length ? '没有匹配的资源' : `暂无共享${publicLabels[kind]}`}</strong>
-        <p>{published.length ? '试试其他名称。' : '团队发布的资源会显示在这里。'}</p>
       </EmptyState>
     ) : kind === 'skill' ? <div className="skill-library-grid">{items.map(entry)}</div> : <div className="table-scroll"><table className="table">
       <thead><tr><th>名称</th>{kind === 'mcp' ? <><th>连接方式</th><th>状态</th></> : kind === 'plugin' ? <><th>Agent</th><th>来源</th><th>库快照版本</th></> : <th>Agent</th>}<th>发布</th><th aria-label="操作" /></tr></thead>
@@ -223,11 +225,7 @@ function PublishDialog({
     queryKey: ['public-publish-choices', kind],
     queryFn: async (): Promise<Choice[]> => {
       if (kind === 'plugin') {
-        const sources = await Promise.all(
-          (['codex', 'omp'] as const).map(async (agent) =>
-            readJson<{ items: Schemas['PluginSource'][] }>(await authedFetch(`/v1/plugin-sources?agent=${agent}`)),
-          ),
-        );
+        const sources = await Promise.all([listPluginSources('codex'), listPluginSources('omp')]);
         return sources.flatMap((list) =>
           list.items.flatMap((source) =>
             source.plugins.map((plugin) => ({
@@ -241,19 +239,11 @@ function PublishDialog({
         );
       }
       if (kind === 'mcp')
-        return (await readJson<{ items: Schemas['MCPSource'][] }>(await authedFetch('/v1/mcp-sources'))).items
-          .filter((item) => !!item.id)
-          .map((item) => ({ key: item.id!, sourceId: item.id!, name: item.name, revision: item.revision ?? 0 }));
-      if (kind === 'skill')
-        return (await readJson<Schemas['SkillList']>(await authedFetch('/v1/skills'))).items.map((item) => ({
-          key: item.id,
-          sourceId: item.id,
-          name: item.name,
-          revision: item.revision,
-        }));
-      return (await readJson<{ items: Schemas['Instruction'][] }>(await authedFetch('/v1/instructions'))).items.map(
-        (item) => ({ key: item.id, sourceId: item.id, name: item.name, revision: item.revision }),
-      );
+        return (await listMCPSources()).items.flatMap(item => item.id
+          ? [{ key: item.id, sourceId: item.id, name: item.name, revision: item.revision ?? 0 }]
+          : []);
+      const { items } = kind === 'skill' ? await listSkills() : await listInstructions();
+      return items.map(item => ({ key: item.id, sourceId: item.id, name: item.name, revision: item.revision }));
     },
   });
   const source = choices.data?.find((choice) => choice.key === selected);
@@ -577,7 +567,8 @@ function ApplyPublic({
           {!version.mcp.enabled ? <p className="muted">将写入停用配置，不会启用此 MCP。</p> : null}
         </>
       ) : null}
-      {!result && plugin ? <p className="muted">安装第三方代码，新会话生效。实际版本以回读为准。</p> : null}
+      {!result && version.instruction && <p className="banner banner-warning">将覆盖 {fixedAgent === 'omp' ? 'OMP' : 'Codex'} 的用户 AGENTS.md，本地修改会丢失。覆盖后请求重载。</p>}
+      {!result && plugin ? <p className="muted">在 {fixedAgent === 'omp' ? 'OMP' : 'Codex'} 安装第三方代码，以 Worker 用户权限执行，不受沙箱隔离。新会话生效，实际版本以回读为准。</p> : null}
       <ErrorBanner error={error ?? native.error ?? environments.error} />
       {result ? (
         <>

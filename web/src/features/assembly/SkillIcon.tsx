@@ -19,7 +19,6 @@ export function skillTone(name: string) {
 }
 
 export function SkillIcon({ name }: { name: string }) {
-  const hash = nameHash(name);
   const drawing = /review|lint|审查/i.test(name) ? drawings.review
     : /github|gitlab|workflow|协作/i.test(name) ? drawings.workflow
     : /writing|document|docs|文档/i.test(name) ? drawings.writing
@@ -28,6 +27,6 @@ export function SkillIcon({ name }: { name: string }) {
     : /browser|web|浏览/i.test(name) ? drawings.browser
     : /automation|deploy|运维/i.test(name) ? drawings.automation
     : /design|设计/i.test(name) ? drawings.design
-    : Object.values(drawings)[hash % Object.keys(drawings).length];
+    : <><path d="M5 6h8a5 5 0 0 1 3 1 5 5 0 0 1 3-1h8v20h-8a5 5 0 0 0-3 1 5 5 0 0 0-3-1H5Z" /><path d="M16 7v20" /></>;
   return <span className="skill-icon-tile" data-tone={skillTone(name)} aria-hidden="true"><svg width="30" height="30" viewBox="0 0 32 32" fill="none" stroke="currentColor" strokeWidth="1.35" strokeLinecap="round" strokeLinejoin="round">{drawing}</svg></span>;
 }

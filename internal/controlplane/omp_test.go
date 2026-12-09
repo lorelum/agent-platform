@@ -240,7 +240,7 @@ func TestCreateOMPWritesAcceptedSecretBeforeProvisionAndReplayNeverRewrites(t *t
 	operator := &completeOMPOperator{fakeOperator: &fakeOperator{}}
 	creator, _, _ := newLifecycleServicesWithConfig(store, operator, fakeWaiter{}, &fakeRegistrar{}, lifecycleConfig(), nil, service, nil, nil)
 	request := controlplane.CreateRequest{
-		Name: "omp-worker", Framework: "codex", Agents: []string{"codex", "omp"},
+		Name: "omp-worker", Framework: "codex", Agents: []string{"codex", "omp"}, CustomEnabled: true,
 		OMPConfigID: profile.ID, IdempotencyKey: "create-omp", RequestHash: "request-hash",
 		GitHubConfigID: fixtureGitHubConfigID, LarkConfigID: fixtureLarkConfigID, CatalogProfileID: fixtureCatalogProfileID,
 	}
@@ -252,7 +252,9 @@ func TestCreateOMPWritesAcceptedSecretBeforeProvisionAndReplayNeverRewrites(t *t
 	if err != nil || replay {
 		t.Fatalf("create=%+v replay=%v err=%v", created, replay, err)
 	}
-	waitForStatus(t, store, created.ID, "running")
+	if !waitForStatus(t, store, created.ID, "running").CustomEnabled {
+		t.Fatal("custom runtime choice was not persisted with the created Worker")
+	}
 	exact, err := service.ReadInstanceModels(ctx, created.ID)
 	if err != nil || !strings.Contains(string(exact), "synthetic-resident-credential") {
 		t.Fatalf("instance secret=%q err=%v", exact, err)

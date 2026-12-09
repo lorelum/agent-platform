@@ -88,14 +88,10 @@ export default function Catalog() {
   return (
     <div className="page">
       <div className="page-head">
-        <div>
-          <h2>Agent 配置</h2>
-        </div>
-        {profiles.length > 0 || !profilesQuery.isSuccess ? (
-          <button type="button" className="btn btn-primary" onClick={() => go(AGENT_CONFIG_PATHS.codexNew)}>
-            <Icon name="plus" size={15} /> 新建目录
-          </button>
-        ) : null}
+        <h2>原生 Agent 配置</h2>
+        <button type="button" className="btn btn-primary" onClick={() => go(AGENT_CONFIG_PATHS.codexNew)}>
+          <Icon name="plus" size={15} /> 新建目录
+        </button>
       </div>
       <AgentConfigTabs active="codex" />
 
@@ -129,18 +125,7 @@ export default function Catalog() {
       ) : profilesQuery.isError && !profilesQuery.data ? null : visible.length === 0 ? (
         <EmptyState icon={profiles.length === 0 ? 'settings' : 'search'}>
           <strong>{profiles.length === 0 ? '暂无模型目录' : '没有匹配的目录'}</strong>
-          <p>
-            {profiles.length === 0 ? '集中管理 Codex 可用的模型，按需应用到环境。' : '试试其他名称或 ID，找到需要的目录。'}
-          </p>
-          {profiles.length === 0 ? (
-            <button type="button" className="btn btn-primary" onClick={() => go(AGENT_CONFIG_PATHS.codexNew)}>
-              <Icon name="plus" /> 新建目录
-            </button>
-          ) : (
-            <button type="button" className="btn" onClick={() => setKeyword('')}>
-              清空搜索
-            </button>
-          )}
+          {profiles.length > 0 && <button type="button" className="btn" onClick={() => setKeyword('')}>清空搜索</button>}
         </EmptyState>
       ) : (
         <div className="table-scroll">
@@ -211,11 +196,6 @@ export default function Catalog() {
           </table>
         </div>
       )}
-      {visible.length > 0 ? (
-        <p className="list-summary">
-          本页 {visible.length} 个模型目录{needle ? ` · 共 ${profiles.length} 个` : ''}
-        </p>
-      ) : null}
 
       {deleting !== null ? (
         <DeleteProfileDialog

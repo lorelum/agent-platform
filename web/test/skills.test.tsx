@@ -151,7 +151,7 @@ it('imports selected GitHub skills using the resolved commit and requires confir
       const target = view.host.querySelector<HTMLSelectElement>('select[aria-label="导入目标 review"]')!;
       target.value = 'existing'; target.dispatchEvent(new Event('change', { bubbles: true }));
     });
-    await view.click('添加所选 (1)');
+    await view.click('更新 1 项');
     expect(requests).toHaveLength(1);
     expect(view.host.querySelector('[aria-label="更新 Skill"]')).not.toBeNull();
     await view.click('确认更新');

@@ -13,10 +13,11 @@ import (
 )
 
 var (
-	ErrUnavailable    = errors.New("Agent Run dispatch unavailable")
-	ErrPodReplaced    = errors.New("Agent Run Worker Pod was replaced")
-	ErrStartRejected  = errors.New("Worker rejected Agent Run start")
-	ErrStartUnclaimed = errors.New("Worker rejected Agent Run before claim")
+	ErrUnavailable            = errors.New("Agent Run dispatch unavailable")
+	ErrPodReplaced            = errors.New("Agent Run Worker Pod was replaced")
+	ErrStartRejected          = errors.New("Worker rejected Agent Run start")
+	ErrStartUnclaimed         = errors.New("Worker rejected Agent Run before claim")
+	ErrCustomAdmissionRevoked = errors.New("Worker Custom admission revoked")
 )
 
 // FailureStartUnclaimed is persisted only for a definitive start refusal.
@@ -27,6 +28,11 @@ const FailureSaveReportUnavailable = "worker_save_report_unavailable"
 
 // FailureRunCommandsUnavailable is recorded by CP before sending Start.
 const FailureRunCommandsUnavailable = "worker_run_commands_unavailable"
+
+// FailureCustomRuntimeUnavailable is a definitive pre-Start incompatibility.
+const FailureCustomRuntimeUnavailable = "worker_custom_runtime_unavailable"
+
+const FailureThinkingLevelUnavailable = "worker_thinking_level_unavailable"
 
 type Target interface {
 	PodUID() string
@@ -55,6 +61,9 @@ func New(store Store, workers Workers, logger *slog.Logger) *Service {
 }
 
 func (s *Service) Publish(ctx context.Context, owner, id string, definition Definition) (Version, error) {
+	if definition.RuntimeVersion != "" {
+		return Version{}, fmt.Errorf("runtimeVersion is reserved for managed profiles: %w", apperr.ErrInvalid)
+	}
 	if err := definition.Validate(id); err != nil {
 		return Version{}, err
 	}
@@ -163,11 +172,17 @@ func (s *Service) step(parent context.Context, job Job) error {
 		if supportsReports {
 			job.VolumeUID = reportTarget.ReportVolumeUID()
 		}
+		if runtime, ok := target.(interface{ CustomRuntimeVersion() string }); ok {
+			job.ObservedRuntimeVersion = runtime.CustomRuntimeVersion()
+		}
 		bindAt := time.Now()
 		ctx, cancel = context.WithTimeout(parent, phaseTimeout)
 		version, bound, bindErr := s.store.BindAgentRun(ctx, job, target.PodUID())
 		cancel()
 		bindElapsed := time.Since(bindAt)
+		if errors.Is(bindErr, ErrCustomAdmissionRevoked) {
+			return s.store.RecordAgentRun(parent, job, Failed, "", "custom_admission_revoked_before_start")
+		}
 		if bindErr != nil {
 			return bindErr
 		}
@@ -179,17 +194,27 @@ func (s *Service) step(parent context.Context, job Job) error {
 		}
 		job.Status, job.PodUID, job.Revision, job.ContentID = Dispatching, target.PodUID(), version.Revision, version.ContentID
 		job.DispatchAt = time.Now()
+		job.RequiredRuntimeVersion = version.RuntimeVersion
+		if version.RuntimeVersion != "" && version.RuntimeVersion != job.ObservedRuntimeVersion {
+			return s.store.RecordAgentRun(parent, job, Failed, "", FailureCustomRuntimeUnavailable)
+		}
+		if version.ThinkingLevel != "" {
+			capable, ok := target.(interface{ SupportsThinkingLevel() bool })
+			if !ok || !capable.SupportsThinkingLevel() {
+				return s.store.RecordAgentRun(parent, job, Failed, "", FailureThinkingLevelUnavailable)
+			}
+		}
 		manifest := wire.Manifest{ConversationID: job.ConversationID, RunID: job.RunID,
 			DefinitionID: version.DefinitionID, Revision: version.Revision, ContentID: version.ContentID,
-			Model: version.Model, SystemInstructions: version.SystemInstructions, Tools: version.Tools, Input: job.Input,
-			PreviousRunID: job.PreviousRunID, Skills: version.Skills, MCPTools: version.MCPTools}
+			Model: version.Model, ThinkingLevel: version.ThinkingLevel, SystemInstructions: version.SystemInstructions, Tools: version.Tools, Input: job.Input,
+			PreviousRunID: job.PreviousRunID, Skills: version.Skills, MCPTools: version.MCPTools, RuntimeVersion: version.RuntimeVersion}
 		if manifest.RequiresRunCommandsV2() && !supportsRunCommandsV2(target) {
 			return s.store.RecordAgentRun(parent, job, Failed, "", FailureRunCommandsUnavailable)
 		}
 		if len(version.MCPTools) != 0 {
 			manifest.Mode = job.Mode
 		}
-		if len(version.Tools) != 0 {
+		if version.RuntimeVersion != "" || len(version.Tools) != 0 {
 			if job.VolumeUID == "" {
 				return s.store.RecordAgentRun(parent, job, Failed, "", FailureSaveReportUnavailable)
 			}
@@ -255,7 +280,7 @@ func supportsRunCommandsV2(target Target) bool {
 }
 
 func (s *Service) recordObservation(parent context.Context, job Job, obs wire.Observation) error {
-	if obs.RunID != job.RunID || obs.PodUID != job.PodUID || obs.Revision != job.Revision || obs.ContentID != job.ContentID {
+	if obs.RunID != job.RunID || obs.PodUID != job.PodUID || obs.Revision != job.Revision || obs.ContentID != job.ContentID || obs.RuntimeVersion != job.RequiredRuntimeVersion {
 		if time.Since(job.DispatchAt) > wire.RunTimeout+time.Minute {
 			return s.store.RecordAgentRun(parent, job, Unknown, "", "worker_observation_identity_mismatch")
 		}
@@ -292,7 +317,7 @@ func (s *Service) recordObservation(parent context.Context, job Job, obs wire.Ob
 		return s.store.RecordRunObservation(parent, job, Succeeded, obs.Report, "", obs.Events, obs.Artifacts...)
 	case wire.Failed, wire.Unknown, wire.Cancelled:
 		switch obs.Failure {
-		case FailureStartUnclaimed, FailureSaveReportUnavailable, FailureRunCommandsUnavailable, FailureReleaseUnclaimed, FailureClaimUnconfirmed, FailureObservationUnavailable:
+		case FailureThinkingLevelUnavailable, FailureCustomRuntimeUnavailable, FailureStartUnclaimed, FailureSaveReportUnavailable, FailureRunCommandsUnavailable, FailureReleaseUnclaimed, FailureClaimUnconfirmed, FailureObservationUnavailable:
 			obs.Failure = "runner_failed"
 		}
 		return s.store.RecordRunObservation(parent, job, obs.Status, "", obs.Failure, obs.Events, obs.Artifacts...)

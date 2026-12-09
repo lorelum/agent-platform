@@ -1,5 +1,6 @@
+import { queryOptions } from '@tanstack/react-query';
 import type { Schemas } from '../../api/client';
-import { authedFetch, readJson, readText } from '../../api/client';
+import { authedFetch, readJson, readText, withNetworkGuard } from '../../api/client';
 
 // ---- containers ----
 
@@ -23,7 +24,7 @@ export async function listContainers(
 }
 
 /** 读取全部容器页。调用方只需要展示选择器时使用，避免静默漏掉后续页。 */
-export async function listAllContainers(): Promise<Schemas['ContainerSummary'][]> {
+async function listAllContainers(): Promise<Schemas['ContainerSummary'][]> {
   const items: Schemas['ContainerSummary'][] = [];
   let pageToken: string | undefined;
   do {
@@ -33,6 +34,11 @@ export async function listAllContainers(): Promise<Schemas['ContainerSummary'][]
   } while (pageToken !== undefined);
   return items;
 }
+
+export const injectionTargets = queryOptions({
+  queryKey: ['containers', 'injection-targets'],
+  queryFn: () => withNetworkGuard(listAllContainers),
+});
 
 export async function getContainer(id: string): Promise<Schemas['ContainerDetail']> {
   const res = await authedFetch(`/v1/containers/${encodeURIComponent(id)}`);

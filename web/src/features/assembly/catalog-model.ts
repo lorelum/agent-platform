@@ -11,10 +11,9 @@ export function entriesOf(data: unknown): unknown[] | null {
 
 export const DEFAULT_CONTEXT_WINDOW = 400000;
 export const DEFAULT_REASONING_LEVELS = ['low', 'medium', 'high', 'xhigh'];
-export const REASONING_LEVEL_OPTIONS = ['low', 'medium', 'high', 'xhigh', 'max', 'ultra'];
 /** 思考等级规范顺序（低→高）：展示与持久化都用它，不受点击先后影响。
  *  含历史档位 none/minimal（旧数据可取消，不再新增）；未知值保持相对次序排在末尾。 */
-const REASONING_LEVEL_ORDER = ['none', 'minimal', ...REASONING_LEVEL_OPTIONS];
+const REASONING_LEVEL_ORDER = ['none', 'minimal', ...DEFAULT_REASONING_LEVELS, 'max', 'ultra'];
 
 export function sortReasoningLevels(levels: string[]): string[] {
   const rankOf = (level: string) => {
@@ -25,7 +24,7 @@ export function sortReasoningLevels(levels: string[]): string[] {
 }
 
 /** 上下文窗口解析：支持纯数字与 k/M 单位（400k / 1M / 1.5M），非法返回 null。 */
-export function parseContextWindow(text: string): number | null {
+function parseContextWindow(text: string): number | null {
   const match = /^(\d+(?:\.\d+)?)([km]?)$/.exec(text.trim().toLowerCase());
   if (match === null) return null;
   const base = Number(match[1]);
@@ -96,7 +95,7 @@ export function modelRowsFromData(data: unknown): ModelEntryRow[] | null {
   });
 }
 
-export function modelEntryToJSON(row: ModelEntryRow): Record<string, unknown> {
+function modelEntryToJSON(row: ModelEntryRow): Record<string, unknown> {
   // 校验（validateModelRows）先行，此处 parse 必成功；进 JSON 前换算回纯数字。
   const entry: Record<string, unknown> = {
     displayName: row.displayName.trim(),

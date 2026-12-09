@@ -14,6 +14,13 @@ import (
 	"github.com/lorelum/agent-platform/internal/apperr"
 )
 
+func assignTestProfile(t *testing.T, store *Store, owner, worker, profile string) {
+	t.Helper()
+	if err := store.SetProfileAssignment(t.Context(), owner, worker, profile, true); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestAgentRunRecoversLostStartFromSQLite(t *testing.T) {
 	store := openTestStore(t)
 	ctx := context.Background()
@@ -23,7 +30,7 @@ func TestAgentRunRecoversLostStartFromSQLite(t *testing.T) {
   VALUES (?,?,'',0,1,1)`, owner, owner); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := store.db.Exec(`INSERT INTO containers(id,name,framework,status,owner_user_id) VALUES (?,'worker','omp','running',?)`, worker, owner); err != nil {
+	if _, err := store.db.Exec(`INSERT INTO containers(id,name,framework,status,owner_user_id,custom_enabled) VALUES (?,'worker','omp','running',?,1)`, worker, owner); err != nil {
 		t.Fatal(err)
 	}
 	target := &lostRunStart{started: make(chan wire.Manifest, 1), mayComplete: make(chan struct{})}
@@ -32,6 +39,7 @@ func TestAgentRunRecoversLostStartFromSQLite(t *testing.T) {
 	if _, err := svc.Publish(ctx, owner, "summary", d); err != nil {
 		t.Fatal(err)
 	}
+	assignTestProfile(t, store, owner, worker, "summary")
 	req := agentrun.Submission{DefinitionID: "summary", WorkerID: worker, Input: "done: verified", RequestKey: "event-1"}
 	// Simulate the submission process exiting before the process-owned dispatcher starts.
 	requestCtx, requestDone := context.WithCancel(ctx)
@@ -60,6 +68,14 @@ func TestAgentRunRecoversLostStartFromSQLite(t *testing.T) {
 	d.SystemInstructions = "summarize v3"
 	if _, err := svc.Publish(ctx, owner, "summary", d); err != nil {
 		t.Fatal(err)
+	}
+	if err := store.SetProfileAssignment(ctx, owner, worker, "summary", false); err != nil {
+		t.Fatal(err)
+	}
+	newReq := req
+	newReq.RequestKey = "after-removal"
+	if _, err := svc.Submit(ctx, owner, newReq); !errors.Is(err, apperr.ErrNotFound) {
+		t.Fatalf("new API work after removal = %v", err)
 	}
 	if replay, err := svc.Submit(ctx, owner, req); err != nil || replay != receipt {
 		t.Fatalf("replay = %+v, %v", replay, err)

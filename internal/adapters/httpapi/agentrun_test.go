@@ -8,9 +8,17 @@ import (
 	"testing"
 
 	wire "github.com/lorelum/agent-platform/contracts/agent-run/v1"
+	"github.com/lorelum/agent-platform/internal/adapters/sqlite"
 	"github.com/lorelum/agent-platform/internal/agentrun"
 	"github.com/lorelum/agent-platform/internal/environment"
 )
+
+func assignHTTPTestProfile(t *testing.T, store *sqlite.Store, owner, worker, profile string) {
+	t.Helper()
+	if err := store.SetProfileAssignment(t.Context(), owner, worker, profile, true); err != nil {
+		t.Fatal(err)
+	}
+}
 
 func TestAgentRunRoutesUseAccountOwner(t *testing.T) {
 	s := newTestServer(t, "test-token")
@@ -22,7 +30,7 @@ func TestAgentRunRoutesUseAccountOwner(t *testing.T) {
 	bob := createSessionFixtureUser(t, s, ctx, "bob")
 	aliceCookie, bobCookie := authenticatedFixtureCookie(t, s, alice), authenticatedFixtureCookie(t, s, bob)
 	const worker = "ctr-000000000001"
-	if err := store.RegisterEnvironment(ctx, &environment.Container{ID: worker, Name: "test worker", Framework: "omp", Status: "running", OwnerUserID: alice.ID}); err != nil {
+	if err := store.RegisterEnvironment(ctx, &environment.Container{ID: worker, Name: "test worker", Framework: "omp", CustomEnabled: true, Status: "running", OwnerUserID: alice.ID}); err != nil {
 		t.Fatal(err)
 	}
 	const def = "/v1/agent-definitions/handoff/versions"
@@ -33,6 +41,7 @@ func TestAgentRunRoutesUseAccountOwner(t *testing.T) {
 			t.Fatalf("definition publish = %d %s", rec.Code, rec.Body)
 		}
 	}
+	assignHTTPTestProfile(t, store, alice.ID, worker, "handoff")
 	ref := wire.MCPToolRef{SourceID: "mcp-aaaaaaaaaaaaaaaaaaaaaaaa", ToolName: "lookup", Policy: "ask"}
 	definition.MCPTools = []wire.MCPToolRef{ref, ref}
 	if rec := accountRequestTest(s, http.MethodPost, def, aliceCookie, definition); rec.Code != http.StatusUnprocessableEntity {

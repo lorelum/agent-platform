@@ -5,7 +5,7 @@ import type { Schemas } from '../../api/client';
 import { ApiError, authedFetch, readJson } from '../../api/client';
 import { Dialog, EmptyState, ErrorBanner, Icon, Loading, SelectMenu, useEditorDismiss } from '../../shared/ui';
 import { listMCPSources } from './mcp-api';
-import { injectionTargets } from './injection-targets';
+import { injectionTargets } from '../environments/api';
 import { Link } from 'react-router-dom';
 import { MCPPanel } from './MCPPanel';
 import { PublicCopyUpdate, PublicResult, ResourceWorkspace } from './ResourceLibrary';
@@ -56,8 +56,14 @@ export default function MCP() {
     event.preventDefault();
     if (!editing || busy) return;
     const pairs = editing.transport === 'stdio' ? env : headers;
-    if (pairs.some((pair, index) => !pair.key || pairs.slice(0, index).some((previous) => editing.transport === 'http' ? previous.key.toLowerCase() === pair.key.toLowerCase() : previous.key === pair.key))) {
-      setError(new Error('名称不能为空或重复。'));
+    const seen = new Map<string, number>();
+    for (const [index, pair] of pairs.entries()) {
+      const key = editing.transport === 'http' ? pair.key.toLowerCase() : pair.key;
+      const prior = seen.get(key);
+      if (key && prior === undefined) { seen.set(key, index); continue; }
+      const label = editing.transport === 'http' ? '请求头' : '环境变量';
+      setError(new Error(prior === undefined ? `第 ${index + 1} 行${label}名称为空。` : `第 ${index + 1} 行${label}名称与第 ${prior + 1} 行重复。`));
+      event.currentTarget.querySelector<HTMLInputElement>(`input[aria-label="${label}名称 ${index + 1}"]`)?.focus();
       return;
     }
     setBusy(true);
@@ -122,7 +128,6 @@ export default function MCP() {
       ) : sources.isError && !sources.data ? null : visible.length === 0 ? (
         <EmptyState icon={items.length === 0 ? 'mcp' : 'search'}>
           <strong>{items.length === 0 ? '暂无 MCP' : '没有匹配的 MCP'}</strong>
-          {!items.length ? <p>保存 MCP 连接配置，再应用到指定的运行环境。</p> : null}
           {!items.length ? createAction : <button type="button" className="btn" onClick={() => setKeyword('')}>清空搜索</button>}
         </EmptyState>
       ) : (

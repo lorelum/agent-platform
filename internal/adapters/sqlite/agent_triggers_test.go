@@ -20,12 +20,13 @@ func TestAgentScheduleTransactionsFencePauseAndRecordReleasedTarget(t *testing.T
 	if _, err := store.db.ExecContext(ctx, `INSERT INTO accounts(id,username,password_hash,admin,enabled,credential_revision) VALUES (?,?,'',0,1,1)`, owner, owner); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := store.db.ExecContext(ctx, `INSERT INTO containers(id,name,framework,status,owner_user_id) VALUES (?,'scheduler','omp','running',?)`, worker, owner); err != nil {
+	if _, err := store.db.ExecContext(ctx, `INSERT INTO containers(id,name,framework,status,owner_user_id,custom_enabled) VALUES (?,'scheduler','omp','running',?,1)`, worker, owner); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := store.PublishRunDefinition(ctx, owner, "daily", agentrun.Definition{Model: "offline/demo", SystemInstructions: "Summarize", Tools: []string{}}); err != nil {
 		t.Fatal(err)
 	}
+	assignTestProfile(t, store, owner, worker, "daily")
 	firstFold := time.Date(2026, 11, 1, 5, 30, 0, 0, time.UTC)
 	secondFold := firstFold.Add(time.Hour)
 	afterFold := secondFold.Add(24 * time.Hour)
@@ -95,12 +96,28 @@ func TestAgentScheduleTransactionsFencePauseAndRecordReleasedTarget(t *testing.T
 		!p.Triggers[0].ScheduledAt.Equal(secondFold) || !p.Triggers[1].ScheduledAt.Equal(firstFold) {
 		t.Fatalf("DST overlap receipts: %+v %v", p, err)
 	}
+	if err := store.SetProfileAssignment(ctx, owner, worker, "daily", false); err != nil {
+		t.Fatal(err)
+	}
+	apply(plan, afterFold, afterFold.Add(time.Hour), false)
+	p, err = store.Triggers(ctx, owner, "", plan.ID, 0)
+	if err != nil || len(p.Triggers) != 3 || p.Triggers[0].Reason != "profile_not_assigned" || p.Triggers[0].RunID != "" {
+		t.Fatalf("removed assignment receipt: %+v %v", p, err)
+	}
 	cfg.Enabled, cfg.NextDue = false, nil
 	if _, err := store.SaveSchedule(ctx, owner, plan.ID, cfg); err != nil {
 		t.Fatal(err)
 	}
 	apply(plan, afterFold, afterFold.Add(time.Hour), false)
 	cfg.Enabled, cfg.NextDue = true, &afterFold
+	if _, err := store.SaveSchedule(ctx, owner, plan.ID, cfg); !errors.Is(err, apperr.ErrNotFound) {
+		t.Fatalf("resumed schedule for removed assignment: %v", err)
+	}
+	if err := store.SetProfileAssignment(ctx, owner, worker, "daily", true); err != nil {
+		t.Fatal(err)
+	}
+	afterFold = afterFold.Add(time.Hour)
+	cfg.NextDue = &afterFold
 	resumed, err := store.SaveSchedule(ctx, owner, plan.ID, cfg)
 	if err != nil {
 		t.Fatal(err)
@@ -110,10 +127,10 @@ func TestAgentScheduleTransactionsFencePauseAndRecordReleasedTarget(t *testing.T
 	}
 	apply(resumed, afterFold, afterFold.Add(24*time.Hour), false)
 	p, err = store.Triggers(ctx, owner, "", plan.ID, 0)
-	if err != nil || len(p.Triggers) != 3 || p.Triggers[0].Reason != "worker_released" || p.Triggers[0].RunID != "" {
+	if err != nil || len(p.Triggers) != 4 || p.Triggers[0].Reason != "worker_released" || p.Triggers[0].RunID != "" {
 		t.Fatalf("released Worker receipt: %+v %v", p, err)
 	}
-	for _, tgr := range p.Triggers[1:] {
+	for _, tgr := range p.Triggers[2:] {
 		r, err := store.GetAgentRun(ctx, owner, tgr.RunID)
 		if err != nil || r.Status != agentrun.Cancelled || r.Failure != "release" || r.Revision != 0 {
 			t.Fatalf("unbound released Run: %+v %v", r, err)
@@ -129,12 +146,13 @@ func TestAgentRunReleaseIntentSurvivesControlPlaneRestart(t *testing.T) {
 	if _, err := store.db.ExecContext(ctx, `INSERT INTO accounts(id,username,password_hash,admin,enabled,credential_revision) VALUES (?,?,'',0,1,1)`, owner, owner); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := store.db.ExecContext(ctx, `INSERT INTO containers(id,name,framework,status,owner_user_id) VALUES (?,'release','omp','running',?)`, worker, owner); err != nil {
+	if _, err := store.db.ExecContext(ctx, `INSERT INTO containers(id,name,framework,status,owner_user_id,custom_enabled) VALUES (?,'release','omp','running',?,1)`, worker, owner); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := store.PublishRunDefinition(ctx, owner, "daily", agentrun.Definition{Model: "offline/demo", SystemInstructions: "Summarize", Tools: []string{}}); err != nil {
 		t.Fatal(err)
 	}
+	assignTestProfile(t, store, owner, worker, "daily")
 	if _, _, err := store.AcceptAgentRun(ctx, owner, agentrun.Submission{DefinitionID: "daily", WorkerID: worker, Input: "daily", RequestKey: "original"}); err != nil {
 		t.Fatal(err)
 	}
@@ -191,12 +209,13 @@ func TestAgentScheduleStartupCoalescesMissedMinutesAndRunsTheCurrentMinute(t *te
 	if _, err := store.db.ExecContext(ctx, `INSERT INTO accounts(id,username,password_hash,admin,enabled,credential_revision) VALUES (?,?,'',0,1,1)`, owner, owner); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := store.db.ExecContext(ctx, `INSERT INTO containers(id,name,framework,status,owner_user_id) VALUES (?,'scheduler','omp','running',?)`, worker, owner); err != nil {
+	if _, err := store.db.ExecContext(ctx, `INSERT INTO containers(id,name,framework,status,owner_user_id,custom_enabled) VALUES (?,'scheduler','omp','running',?,1)`, worker, owner); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := store.PublishRunDefinition(ctx, owner, "daily", agentrun.Definition{Model: "offline/demo", SystemInstructions: "Summarize", Tools: []string{}}); err != nil {
 		t.Fatal(err)
 	}
+	assignTestProfile(t, store, owner, worker, "daily")
 	started := time.Now().UTC().Truncate(time.Minute)
 	due := started.Add(-4 * time.Minute)
 	cfg := agentrun.Schedule{TriggerTarget: agentrun.TriggerTarget{WorkerID: worker, DefinitionID: "daily", Enabled: true, RequiresReport: true},

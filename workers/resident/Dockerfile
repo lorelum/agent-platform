@@ -66,6 +66,7 @@ COPY contracts/agent-run/v1/*.go contracts/agent-run/v1/
 COPY cmd/worker-bridge/ cmd/worker-bridge/
 COPY internal/workerbridge/ internal/workerbridge/
 COPY internal/workerprotocol/ internal/workerprotocol/
+COPY internal/customruntime/ internal/customruntime/
 COPY internal/assembly/mcp/ internal/assembly/mcp/
 COPY internal/apperr/ internal/apperr/
 COPY internal/secretpolicy/ internal/secretpolicy/

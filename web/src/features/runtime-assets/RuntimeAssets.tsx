@@ -92,8 +92,8 @@ export default function RuntimeAssets() {
                 <thead>
                   <tr>
                     <th>组件</th>
-                    <th>镜像</th>
                     <th>版本</th>
+                    <th>镜像仓库</th>
                   </tr>
                 </thead>
                 <tbody>
@@ -102,11 +102,11 @@ export default function RuntimeAssets() {
                       typeof image !== 'string' && image ? (
                         <tr key={String(name)}>
                           <td>{String(name)}</td>
+                          <td className="strong">{image.tag}</td>
                           <td>
-                            {image.repository}
+                            <code>{image.repository}</code>
                             <CopyButton value={`${image.repository}:${image.tag}`} label="复制镜像引用" />
                           </td>
-                          <td>{image.tag}</td>
                         </tr>
                       ) : null,
                   )}
@@ -136,11 +136,6 @@ export default function RuntimeAssets() {
       <section className="settings-section">
         <div className="section-head">
           <h3>临时执行镜像</h3>
-          {executionImages.length !== 0 ? (
-            <button className="btn" onClick={() => setEditingImage('new')}>
-              <Icon name="plus" /> 登记镜像
-            </button>
-          ) : null}
         </div>
         <ErrorBanner error={images.error} />
         {images.isPending ? (
@@ -151,8 +146,8 @@ export default function RuntimeAssets() {
               <thead>
                 <tr>
                   <th>框架</th>
-                  <th>镜像</th>
                   <th>版本</th>
+                  <th>镜像仓库</th>
                   <th aria-label="操作" />
                 </tr>
               </thead>
@@ -160,11 +155,11 @@ export default function RuntimeAssets() {
                 {executionImages.map((image) => (
                   <tr key={image.framework}>
                     <td className="strong">{image.framework}</td>
+                    <td className="strong">{image.tag}</td>
                     <td>
-                      {image.repository}
+                      <code>{image.repository}</code>
                       <CopyButton value={`${image.repository}:${image.tag}`} />
                     </td>
-                    <td>{image.tag}</td>
                     <td className="table-actions">
                       <button className="btn btn-ghost btn-small" onClick={() => setEditingImage(image)}>
                         <Icon name="edit" size={14} /> 编辑

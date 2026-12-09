@@ -110,6 +110,7 @@ type CreateRequest struct {
 	Name              string
 	Framework         string
 	Agents            []string
+	CustomEnabled     bool
 	OMPConfigID       string
 	ResourcesJSON     string
 	ConfigJSON        string
@@ -171,6 +172,9 @@ func (c *Creator) Submit(ctx context.Context, req CreateRequest) (environment.Co
 	agents, framework, err := c.environment.ResolveAgents(req.Agents, req.Framework)
 	if err != nil {
 		return environment.Container{}, false, err
+	}
+	if req.CustomEnabled && !containsAgent(agents, "omp") {
+		return environment.Container{}, false, fmt.Errorf("customEnabled requires the OMP agent: %w", apperr.ErrInvalid)
 	}
 	if strings.TrimSpace(req.GitHubConfigID) == "" {
 		return environment.Container{}, false, fmt.Errorf("githubConfigId is required: %w", apperr.ErrInvalid)
@@ -277,7 +281,7 @@ func (c *Creator) Submit(ctx context.Context, req CreateRequest) (environment.Co
 			}
 			return environment.Container{}, false, initialErr
 		}
-		container := &CreateEnvironmentInput{Container: environment.Container{ID: id, Name: req.Name, Framework: framework, Status: "creating", ResourcesJSON: req.ResourcesJSON, ConfigJSON: req.ConfigJSON, CatalogProfileID: req.CatalogProfileID, DesiredRevision: 0}, ResidentAgents: agents, CentralEnabled: c.paseoExposureEnabled, OMPConfig: ompInput}
+		container := &CreateEnvironmentInput{Container: environment.Container{ID: id, Name: req.Name, Framework: framework, CustomEnabled: req.CustomEnabled, Status: "creating", ResourcesJSON: req.ResourcesJSON, ConfigJSON: req.ConfigJSON, CatalogProfileID: req.CatalogProfileID, DesiredRevision: 0}, ResidentAgents: agents, CentralEnabled: c.paseoExposureEnabled, OMPConfig: ompInput}
 		container.InitialSkills = initialSkills
 		container.GitHubConfigID = req.GitHubConfigID
 		container.LarkConfigID = req.LarkConfigID

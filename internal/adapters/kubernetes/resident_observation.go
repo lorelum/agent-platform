@@ -146,6 +146,7 @@ func (c *Client) observeResident(ctx context.Context, id string, refs environmen
 			return result, fmt.Errorf("%w: resident pod owner differs", environment.ErrConflict)
 		}
 		observed := environment.ResidentPod{UID: string(pod.UID), Name: pod.Name, Images: map[string]string{}, Target: residentImagesMatch(pod.Spec, target), Ready: podIsReady(&pod), Terminating: pod.DeletionTimestamp != nil}
+		observed.Target = observed.Target && customProjectionMatches(pod.Spec, id)
 		if bridge != nil {
 			observed.Target = observed.Target && current && !podSpecDrifts(pod.Spec, dep.Spec.Template.Spec)
 		}

@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
-import { useIsFetching, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import type { GatewayProtocol, Schemas } from '../../api/client';
 import { withNetworkGuard } from '../../api/client';
 import {
@@ -14,7 +14,6 @@ import {
   CopyButton,
   Dialog,
   ErrorBanner,
-  Field,
   Icon,
   InfoBanner,
   SelectMenu,
@@ -93,28 +92,11 @@ function tabFrom(value: string | null): Tab {
 }
 
 function RoutesTab() {
-  const queryClient = useQueryClient();
   const groupsQuery = useGatewayGroups();
-  const fetching = useIsFetching({ queryKey: ['gateway'] }) > 0;
   const [notice, setNotice] = useState<string | null>(null);
 
   return (
     <div className="stack">
-      <div className="gateway-toolbar">
-        <button
-          type="button"
-          className="btn btn-ghost btn-icon-only btn-refresh gateway-toolbar-end"
-          aria-label="刷新网关配置"
-          title="刷新网关配置"
-          onClick={() => {
-            void queryClient.invalidateQueries({ queryKey: ['gateway'] });
-            void queryClient.invalidateQueries({ queryKey: ['provided'] });
-          }}
-          disabled={fetching}
-        >
-          <Icon name="refresh" size={14} className={fetching ? 'spin' : undefined} />
-        </button>
-      </div>
       {notice !== null ? <InfoBanner title={notice} /> : null}
       <ErrorBanner error={groupsQuery.error} />
       <div className="table-scroll">
@@ -234,7 +216,7 @@ function ProtocolRow({
                 <span className="muted">无法唯一确定</span>
               )}
               <div className="gateway-protocol-status" title={health.error instanceof Error ? health.error.message : '模型目录探测结果，不代表推理调用成功'}>
-                <StatusBadge value={!configured ? '未配置' : health.isError ? 'failed' : health.isSuccess ? 'ok' : '探测中'} />
+                {health.isSuccess && configured ? <span>目录可达</span> : <StatusBadge value={!configured ? '未配置' : health.isError ? 'failed' : '探测中'} />}
                 {health.isSuccess ? <small className="muted">{health.data.models.length} 个模型</small> : null}
               </div>
             </td>
@@ -422,7 +404,7 @@ function SlotEditDialog({
           <div className="gateway-unknown">
             <button
               type="button"
-              className="btn btn-soft btn-small"
+              className="btn btn-primary btn-small"
               onClick={() => void readCurrent()}
               disabled={reading}
             >
@@ -451,9 +433,9 @@ function SlotEditDialog({
           </button>
           <button
             type="button"
-            className="btn btn-primary"
+            className={isUnknownWrite(mutation.error) ? 'btn' : 'btn btn-primary'}
             onClick={submit}
-            disabled={mutation.isPending || !dirty}
+            disabled={mutation.isPending || !dirty || (isUnknownWrite(mutation.error) && !compare)}
           >
             {mutation.isPending ? '保存中…' : '保存'}
           </button>
@@ -483,7 +465,7 @@ function ActivateDialog({
   const [alias, setAlias] = useState(
     activeAlias !== null && groups.some((group) => group.alias === activeAlias)
       ? activeAlias
-      : (groups[0]?.alias ?? ''),
+      : '',
   );
   const [compare, setCompare] = useState<{ config: GatewayConfigView; activeAlias: string | null } | null>(
     null,
@@ -532,6 +514,7 @@ function ActivateDialog({
           <SelectMenu
             ariaLabel="选择预置组"
             value={alias}
+            placeholder="选择目标预置组"
             options={groups.map((group) => ({
               value: group.alias,
               label: <span className="mono">{group.alias}</span>,
@@ -541,30 +524,21 @@ function ActivateDialog({
             disabled={mutation.isPending}
           />
         </div>
-        <div className="field-grid">
-          <Field label="当前上游">
-            <span className="mono">{current.upstreamBaseURL || '未配置'}</span>
-          </Field>
-          <Field label="当前 key 指纹">
-            <span className="mono">{current.apiKey.fingerprint ?? '—'}</span>
-          </Field>
-          <Field label="当前生效组">
-            <span className="mono">{activeAlias ?? '无法唯一确定'}</span>
-          </Field>
-          <Field label="切换为">
-            <span className="mono">{selected?.baseURL ?? '—'}</span>
-          </Field>
-          <Field label="新 key 指纹">
-            <span className="mono">{selected?.keyFingerprint ?? '—'}</span>
-          </Field>
-        </div>
+        <div className="table-scroll"><table className="table" aria-label="上游切换对比">
+          <thead><tr><th>配置</th><th>当前</th><th>切换后</th></tr></thead>
+          <tbody>
+            <tr><th scope="row">预置组</th><td>{activeAlias ?? '无法唯一确定'}</td><td>{selected?.alias ?? '待选择'}</td></tr>
+            <tr><th scope="row">上游地址</th><td className="mono">{current.upstreamBaseURL || '未配置'}</td><td className="mono">{selected?.baseURL ?? '—'}</td></tr>
+            <tr><th scope="row">Key 指纹</th><td className="mono">{current.apiKey.fingerprint ?? '—'}</td><td className="mono">{selected?.keyFingerprint ?? '—'}</td></tr>
+          </tbody>
+        </table></div>
         <p className="gateway-note">只影响 {label}；写入后不自动回滚。</p>
         <ErrorBanner error={mutation.error} />
         {isUnknownWrite(mutation.error) ? (
           <div className="gateway-unknown">
             <button
               type="button"
-              className="btn btn-soft btn-small"
+              className="btn btn-primary btn-small"
               onClick={() => void readCurrent()}
               disabled={reading}
             >
@@ -591,9 +565,9 @@ function ActivateDialog({
           </button>
           <button
             type="button"
-            className="btn btn-primary"
+            className={isUnknownWrite(mutation.error) ? 'btn' : 'btn btn-primary'}
             onClick={() => mutation.mutate(alias)}
-            disabled={mutation.isPending || selected === null || alias === activeAlias}
+            disabled={mutation.isPending || selected === null || alias === activeAlias || (isUnknownWrite(mutation.error) && !compare)}
           >
             {mutation.isPending ? '切换中…' : alias === activeAlias ? '当前默认' : '设为默认'}
           </button>

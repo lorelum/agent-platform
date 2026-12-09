@@ -36,7 +36,7 @@ export async function parseErrorResponse(res: Response): Promise<ApiError> {
 }
 
 /** 由已读取的 body 构造 ApiError（body 已消费的响应不得二次读取——body 双读会抛错丢失结构化错误）。 */
-export function errorFromBody(res: Response, body: unknown): ApiError {
+function errorFromBody(res: Response, body: unknown): ApiError {
   let code: string | null = null;
   let message = `HTTP ${res.status} ${res.statusText || '(no status text)'}`;
   let traceId: string | null = null;

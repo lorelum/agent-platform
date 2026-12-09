@@ -117,17 +117,16 @@ export function RuntimeUpdatePanel({ detail }: {
     <ErrorBanner error={updating ? null : error} />
     <ErrorBanner error={observation.error} />
     {observation.isPending ? <Loading /> : null}
-    <div className="env-runtime-images" aria-label="运行镜像">
+    <div className="env-runtime-images" aria-label="运行镜像" data-compare={showSavedTarget && !!actual?.pods.length}>
       {showSavedTarget ? <div className="env-runtime-entry">
         <div className="env-runtime-identity">
-          <span className="mono">{actual?.pods.length === 1 ? actual.pods[0].name : '目标镜像'}</span>
-          {actual?.pods.length === 1 ? <span className="resource-meta">目标镜像</span> : null}
+          <span>目标镜像</span>
         </div>
         {combination ? <dl className="env-runtime-image-list">{savedImages.map(([name, image]) => image ? <div key={name}><dt>{name}</dt><dd className="mono">{image.repository}:{image.tag}</dd></div> : null)}</dl> : <span className="muted">旧布局，无拆分目标</span>}
       </div> : null}
       {actual?.pods.map((pod) => <div className="env-runtime-entry" key={pod.uid}>
         <div className="env-runtime-identity">
-          <span className="mono" title={pod.uid}>{pod.name}</span>
+          <span>实测 Pod</span><code title={pod.uid}>{pod.name}</code>
           {!pod.ready || !pod.target || !pod.initialized || pod.terminating ? <span className="resource-meta">{[!pod.ready && '未就绪', !pod.target && '非目标镜像', !pod.initialized && '初始化中', pod.terminating && '终止中'].filter(Boolean).join(' · ')}</span> : null}
         </div>
         <dl className="env-runtime-image-list">{Object.entries(pod.images).map(([name, image]) => <div key={name}><dt>{name}</dt><dd className="mono">{image}</dd></div>)}</dl>

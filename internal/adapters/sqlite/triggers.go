@@ -13,12 +13,13 @@ import (
 	"github.com/google/uuid"
 	"github.com/lorelum/agent-platform/internal/agentrun"
 	"github.com/lorelum/agent-platform/internal/apperr"
+	"github.com/lorelum/agent-platform/internal/customruntime"
 )
 
 const ruleColumns = `id,owner_user_id,worker_id,definition_id,enabled,requires_report,source,event_type,input_template`
 const scheduleColumns = `id,owner_user_id,worker_id,definition_id,enabled,requires_report,input,cron,timezone,version,next_due`
-const triggerTargetExists = `EXISTS (SELECT 1 FROM containers WHERE id=? AND owner_user_id=?)
-	AND EXISTS (SELECT 1 FROM agent_run_definitions WHERE owner_user_id=? AND definition_id=?)`
+const triggerTargetExists = `EXISTS (SELECT 1` + assignedDefinitionFrom + ` AND w.id=? AND w.owner_user_id=? AND d.definition_id=?
+	AND (NOT ? OR d.runtime_version='' OR (d.runtime_version=? AND ?)))`
 
 type triggerScanner interface{ Scan(...any) error }
 
@@ -59,12 +60,12 @@ func (s *Store) SaveEventRule(ctx context.Context, owner, id string, r agentrun.
 		row = s.db.QueryRowContext(ctx, `INSERT INTO agent_event_rules (`+ruleColumns+`)
 		SELECT ?,?,?,?,?,?,?,?,? WHERE `+triggerTargetExists+` RETURNING `+ruleColumns,
 			uuid.NewString(), owner, r.WorkerID, r.DefinitionID, r.Enabled, r.RequiresReport, r.Source, r.EventType, r.InputTemplate,
-			r.WorkerID, owner, owner, r.DefinitionID)
+			r.WorkerID, owner, r.DefinitionID, r.Enabled && r.RequiresReport, customruntime.Version, customruntime.ReportPolicy == "allow")
 	} else {
 		row = s.db.QueryRowContext(ctx, `UPDATE agent_event_rules SET worker_id=?,definition_id=?,enabled=?,requires_report=?,event_type=?,input_template=?
-		WHERE id=? AND owner_user_id=? AND source=? AND ((worker_id=? AND definition_id=?) OR (`+triggerTargetExists+`)) RETURNING `+ruleColumns,
+		WHERE id=? AND owner_user_id=? AND source=? AND ((NOT ? AND worker_id=? AND definition_id=?) OR `+triggerTargetExists+`) RETURNING `+ruleColumns,
 			r.WorkerID, r.DefinitionID, r.Enabled, r.RequiresReport, r.EventType, r.InputTemplate, id, owner, r.Source,
-			r.WorkerID, r.DefinitionID, r.WorkerID, owner, owner, r.DefinitionID)
+			r.Enabled, r.WorkerID, r.DefinitionID, r.WorkerID, owner, r.DefinitionID, r.Enabled && r.RequiresReport, customruntime.Version, customruntime.ReportPolicy == "allow")
 	}
 	_, result, err := scanRule(row)
 	if id != "" && errors.Is(err, apperr.ErrNotFound) {
@@ -110,14 +111,14 @@ func (s *Store) SaveSchedule(ctx context.Context, owner, id string, r agentrun.S
 		return scanSchedule(s.db.QueryRowContext(ctx, `INSERT INTO agent_schedules (id,owner_user_id,worker_id,definition_id,enabled,requires_report,input,cron,timezone,next_due)
 		SELECT ?,?,?,?,?,?,?,?,?,? WHERE `+triggerTargetExists+` RETURNING `+scheduleColumns,
 			uuid.NewString(), owner, r.WorkerID, r.DefinitionID, r.Enabled, r.RequiresReport, r.Input, r.Cron, r.Timezone, due,
-			r.WorkerID, owner, owner, r.DefinitionID))
+			r.WorkerID, owner, r.DefinitionID, r.Enabled && r.RequiresReport, customruntime.Version, customruntime.ReportPolicy == "allow"))
 	}
 	return scanSchedule(s.db.QueryRowContext(ctx, `UPDATE agent_schedules
 		SET worker_id=?,definition_id=?,enabled=?,requires_report=?,input=?,cron=?,timezone=?,version=version+1,
 		    next_due=CASE WHEN enabled AND ? AND cron=? AND timezone=? THEN next_due ELSE ? END
-		WHERE id=? AND owner_user_id=? AND ((worker_id=? AND definition_id=?) OR (`+triggerTargetExists+`)) RETURNING `+scheduleColumns,
+		WHERE id=? AND owner_user_id=? AND ((NOT ? AND worker_id=? AND definition_id=?) OR `+triggerTargetExists+`) RETURNING `+scheduleColumns,
 		r.WorkerID, r.DefinitionID, r.Enabled, r.RequiresReport, r.Input, r.Cron, r.Timezone, r.Enabled, r.Cron, r.Timezone, due,
-		id, owner, r.WorkerID, r.DefinitionID, r.WorkerID, owner, owner, r.DefinitionID))
+		id, owner, r.Enabled, r.WorkerID, r.DefinitionID, r.WorkerID, owner, r.DefinitionID, r.Enabled && r.RequiresReport, customruntime.Version, customruntime.ReportPolicy == "allow"))
 }
 
 func (s *Store) Schedule(ctx context.Context, owner, id string) (agentrun.Schedule, error) {
@@ -241,8 +242,15 @@ func acceptTriggeredRun(ctx context.Context, tx *sql.Tx, owner string, t *agentr
 	var status string
 	err := tx.QueryRowContext(ctx, `SELECT CASE WHEN a.enabled=0 THEN 'account_disabled' WHEN c.id IS NULL THEN 'worker_unavailable'
 		WHEN c.status='released' THEN 'worker_released' WHEN c.status<>'running' THEN 'worker_unavailable'
-		WHEN NOT EXISTS (SELECT 1 FROM agent_run_definitions WHERE owner_user_id=a.id AND definition_id=?) THEN 'definition_unavailable' ELSE '' END
-		FROM accounts a LEFT JOIN containers c ON c.id=? AND c.owner_user_id=a.id WHERE a.id=?`, t.DefinitionID, t.WorkerID, owner).Scan(&status)
+		WHEN c.custom_enabled=0 THEN 'custom_runtime_disabled'
+		WHEN d.definition_id IS NULL THEN 'definition_unavailable'
+		WHEN assignment.worker_id IS NULL THEN 'profile_not_assigned'
+		WHEN ? AND d.runtime_version<>'' AND (d.runtime_version<>? OR NOT ?) THEN 'report_policy_unavailable' ELSE '' END
+		FROM accounts a LEFT JOIN containers c ON c.id=? AND c.owner_user_id=a.id
+		LEFT JOIN agent_run_definitions d ON d.owner_user_id=a.id AND d.definition_id=?
+			AND d.revision=(SELECT MAX(revision) FROM agent_run_definitions WHERE owner_user_id=a.id AND definition_id=d.definition_id)
+		LEFT JOIN custom_agent_assignments assignment ON assignment.worker_id=c.id AND assignment.definition_id=d.definition_id
+		WHERE a.id=?`, t.RequiresReport, customruntime.Version, customruntime.ReportPolicy == "allow", t.WorkerID, t.DefinitionID, owner).Scan(&status)
 	if err != nil {
 		return fmt.Errorf("check trigger target: %w", err)
 	}

@@ -1,15 +1,15 @@
-.github-config-table {
-  min-width: 880px;
-}
+.github-config-table td { overflow-wrap: anywhere; }
 
-.github-config-table td:nth-child(2) {
-  white-space: nowrap;
+.cli-worker-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  font-size: 12px;
+  line-height: 1.6;
+  max-block-size: 2.5lh;
+  overflow-y: auto;
+  scrollbar-width: none;
 }
-
-.github-config-table .table-actions > .row {
-  flex-wrap: nowrap;
-}
-
 
 .github-auth-details {
   padding: 16px;

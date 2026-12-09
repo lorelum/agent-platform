@@ -27,9 +27,10 @@ const CreateEnvironment = lazy(() => import('./features/environments/CreateEnvir
 const Gateway = lazy(() => import('./features/gateway/Gateway'));
 const OmpConfigs = lazy(() => import('./features/assembly/OmpConfigs'));
 const OmpConfigEditor = lazy(() => import('./features/assembly/OmpConfigEditor'));
+const CustomAgents = lazy(() => import('./features/custom-agents/Catalog'));
+const CustomAgentEditor = lazy(() => import('./features/custom-agents/ProfileEditor'));
 const RuntimeAssets = lazy(() => import('./features/runtime-assets/RuntimeAssets'));
 const ExecutionEnvironments = lazy(() => import('./features/executions/ExecutionEnvironments'));
-const AgentRuns = lazy(() => import('./features/executions/AgentRuns'));
 const Skills = lazy(() => import('./features/assembly/Skills'));
 const SkillDetail = lazy(() => import('./features/assembly/SkillDetail'));
 const ExternalCLI = lazy(() => import('./features/assembly/ExternalCLI'));
@@ -56,16 +57,16 @@ async function clearSession(client: QueryClient) {
 }
 const navigation: { path: string; label: string; icon: IconName; group?: string }[] = [
   { path: '/environments', label: '常驻环境', icon: 'server', group: '工作环境' },
-  { path: '/agent-runs', label: '运行与交付', icon: 'terminal' },
-  { path: '/agent-config/codex', label: 'Agent 配置', icon: 'settings', group: '配置与接入' },
+  { path: '/agent-config/codex', label: '原生 Agent 配置', icon: 'settings', group: '配置与接入' },
+  { path: '/custom-agents', label: '自定义 Agent', icon: 'agent' },
   { path: '/gateway', label: '模型网关', icon: 'network' },
   { path: '/skills', label: 'Skill', icon: 'skill', group: '环境装配' },
   { path: '/instructions', label: '用户指令', icon: 'instructions' },
   { path: '/mcp', label: 'MCP', icon: 'mcp' },
   { path: '/plugins', label: 'Plugin', icon: 'package' },
-  { path: '/external-cli', label: '外部 CLI', icon: 'code' },
+  { path: '/external-cli', label: '外部 CLI', icon: 'terminal' },
   { path: '/runtime-assets', label: '运行资产', icon: 'layers', group: '系统' },
-  { path: '/execution-environments', label: '任务环境', icon: 'terminal' },
+  { path: '/execution-environments', label: '任务环境', icon: 'jobs' },
   { path: '/account', label: '个人账号', icon: 'user', group: '账号' },
   { path: '/users', label: '用户管理', icon: 'users' },
 ];
@@ -177,7 +178,7 @@ function Shell({ user }: { user: Account }) {
               localStorage.setItem('ap-sidebar', collapsed ? 'expanded' : 'collapsed');
             }}
           >
-            <Icon name="menu" />
+            <Icon name="sidebar-left" />
           </button>
         </div>
         <nav>
@@ -191,7 +192,7 @@ function Shell({ user }: { user: Account }) {
                   `nav-link${location.pathname.startsWith(item.path) || (item.path.startsWith('/agent-config') && location.pathname.startsWith('/agent-config')) ? ' active' : ''}`
                 }
               >
-                <Icon name={item.icon} size={18} />
+                <Icon name={item.icon} size={18} weight="duotone" />
                 <span className="sidebar-label">{item.label}</span>
               </NavLink>
             </div>
@@ -270,12 +271,13 @@ const router = createHashRouter([
       { path: '/environments', element: <Containers /> },
       { path: '/environments/new', element: <CreateEnvironment /> },
       { path: '/environments/:id', element: <EnvironmentRoute /> },
-      { path: '/agent-runs', element: <AgentRuns /> },
-      { path: '/agent-runs/:runId', element: <AgentRuns /> },
       { path: '/agent-config/codex', element: <Catalog /> },
       { path: '/agent-config/codex/:id', element: <CodexRoute /> },
       { path: '/agent-config/omp', element: <OmpConfigs /> },
       { path: '/agent-config/omp/:id', element: <OmpRoute /> },
+      { path: '/custom-agents', element: <CustomAgents /> },
+      { path: '/custom-agents/new', element: <CustomAgentEditor /> },
+      { path: '/custom-agents/p/:id', element: <CustomAgentEditor /> },
       { path: '/skills', element: <Skills /> },
       { path: '/skills/:id', element: <SkillDetail /> },
       { path: '/instructions', element: <Instructions /> },

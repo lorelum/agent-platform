@@ -7,7 +7,6 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
-	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -16,6 +15,7 @@ import (
 	k8s "github.com/lorelum/agent-platform/internal/adapters/kubernetes"
 	"github.com/lorelum/agent-platform/internal/adapters/kubernetes/k8stest"
 	storage "github.com/lorelum/agent-platform/internal/adapters/sqlite"
+	"github.com/lorelum/agent-platform/internal/adapters/sqlite/sqlitetest"
 	"github.com/lorelum/agent-platform/internal/apperr"
 	. "github.com/lorelum/agent-platform/internal/assembly/connections"
 )
@@ -72,12 +72,7 @@ type authorizationFixture struct {
 
 func newAuthorizationFixture(t *testing.T, ctx context.Context) authorizationFixture {
 	t.Helper()
-	dbPath := filepath.Join(t.TempDir(), "github.db")
-	store, err := storage.Open(context.Background(), dbPath)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = store.Close() })
+	store, dbPath := sqlitetest.New(t)
 	cluster := k8stest.NewGitHubFixture(t)
 	secrets := cluster.Secrets
 	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

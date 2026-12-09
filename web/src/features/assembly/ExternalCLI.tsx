@@ -1,6 +1,6 @@
 import { useEffect, useState, type ReactNode } from 'react';
 import { useQuery, useQueryClient, type QueryClient } from '@tanstack/react-query';
-import { Link } from 'react-router-dom';
+import { WorkerReferences } from './WorkerReferences';
 import { UserCircleCheck } from '@phosphor-icons/react';
 import { ApiError, isRecord, type Schemas } from '../../api/client';
 import { cancelGitHubAuthorization, checkGitHubConfig, deleteGitHubConfig, getGitHubAuthorization, listGitHubConfigs, startGitHubAuthorization } from './connections/api';
@@ -81,7 +81,7 @@ function GitHubCLI({ renderHeader }: { renderHeader: (action: ReactNode) => Reac
           <td>{config.name}<div className="mono muted">{config.id}</div></td>
           <td>{config.login || '—'}<div className="muted">{config.accountId ? `ID ${config.accountId}` : '未绑定'}</div></td>
           <td>{config.credentialAvailable ? 'Secret 已保存' : '待授权'}</td>
-          <td>{config.workers.length ? config.workers.map((id) => <div key={id}><Link to={`/environments/${encodeURIComponent(id)}`}>{id}</Link></div>) : '无'}</td>
+          <td><WorkerReferences workers={config.workers} /></td>
           <td className="table-actions"><div className="row">
             <AccountCheckButton disabled={busy || !config.credentialAvailable} onCheck={async () => {
               setBusy(true); setError(null);

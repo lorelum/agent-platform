@@ -5,7 +5,7 @@ import { useQuery } from '@tanstack/react-query';
 import type { Schemas } from '../../api/client';
 import { isRecord, withNetworkGuard } from '../../api/client';
 import { activateProfile } from './catalog/api';
-import { injectionTargets } from './injection-targets';
+import { injectionTargets } from '../environments/api';
 import { providedModels as listUpstreamModels } from './provided-models';
 import { Dialog, ErrorBanner, Icon, Loading, SelectMenu, StatusBadge, statusLabel } from '../../shared/ui';
 import { entriesOf } from './catalog-model';
@@ -186,11 +186,9 @@ export function ActivateDialog(props: {
             </div>
           ) : null}
           {modelsQuery.error ? (
-            <p className="muted">
-              无法校验模型名单（
-              {modelsQuery.error instanceof Error ? modelsQuery.error.message : String(modelsQuery.error)}
-              ）；已跳过。
-            </p>
+            <div className="banner banner-warning" role="status"><Icon name="alert" size={15} /><div>模型名单未核实
+              <details><summary>查看原因</summary>{modelsQuery.error instanceof Error ? modelsQuery.error.message : String(modelsQuery.error)}</details>
+            </div></div>
           ) : null}
 
           <label className="confirm-check">

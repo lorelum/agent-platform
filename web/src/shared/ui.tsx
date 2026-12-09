@@ -28,7 +28,7 @@ import {
   Power,
   ArrowClockwise,
   MagnifyingGlass,
-  HardDrives,
+  ComputerTower,
   Trash,
   X,
   Copy,
@@ -39,15 +39,23 @@ import {
   Package,
   Code,
   ArrowSquareOut,
-  SlidersHorizontal,
-  PuzzlePiece,
-  FileText,
-  Stack,
+  FadersHorizontal,
+  BookBookmark,
+  Scroll,
+  CubeFocus,
   TerminalWindow,
-  UserCircle,
-  Users,
+  IdentificationBadge,
+  UsersThree,
+  SidebarSimple,
+  Robot,
+  SealCheck,
+  Wrench,
+  Graph,
+  Queue,
+  ClockCounterClockwise,
+  GitFork,
 } from '@phosphor-icons/react';
-import type { IconProps } from '@phosphor-icons/react';
+import type { IconWeight } from '@phosphor-icons/react';
 import type { YamlEditorProps } from './YamlEditor';
 import { ApiError } from '../api/client';
 
@@ -55,12 +63,13 @@ export function ErrorBanner({ error }: { error: unknown }) {
   if (error == null) return null;
   const message = error instanceof Error ? error.message : String(error);
   const verbose = message.length > 80 || message.includes('\n');
+  const firstLine = verbose ? message.trim().split('\n', 1)[0] : message;
   const diagnostics = error instanceof ApiError ? [error.code, error.traceId].filter(Boolean).join(' · ') : '';
   return (
     <div className="banner banner-error" role="alert">
       <Icon name="alert" />
       <div>
-        <div>{verbose ? '操作失败' : message}</div>
+        <div>{firstLine.length > 80 ? `${firstLine.slice(0, 80)}…` : firstLine || '操作失败'}</div>
         {verbose || diagnostics ? (
           <details className="error-details">
             <summary>错误详情</summary>
@@ -162,13 +171,13 @@ export function statusLabel(value: string) {
   return STATUS_LABELS[value] ?? value;
 }
 export function StatusBadge({ value }: { value: string }) {
-  const tone = ['running', 'healthy', 'ok', 'synced', 'activated', 'succeeded'].includes(value)
+  const tone = ['running', 'healthy', 'ok', 'synced', 'activated', 'succeeded', 'completed'].includes(value)
     ? 'ok'
     : ['failed', 'upstream-error'].includes(value)
       ? 'error'
       : ['partial', 'unknown', 'unavailable', 'reconnecting'].includes(value)
         ? 'warn'
-        : ['creating', 'connecting', 'applying', 'activating', 'pending', 'accepted'].includes(value)
+        : ['creating', 'connecting', 'applying', 'activating', 'pending', 'accepted', 'dispatched'].includes(value)
           ? 'info'
           : 'neutral';
   const StatusIcon = value === 'running' ? PlayCircle
@@ -186,7 +195,7 @@ export function StatusBadge({ value }: { value: string }) {
     </span>
   );
 }
-export type SelectOption = {
+type SelectOption = {
   value: string;
   label: ReactNode;
   triggerLabel?: string;
@@ -380,7 +389,7 @@ export function Field({ label, children }: { label: string; children: ReactNode 
 }
 export function EmptyState({ icon, children }: { icon: IconName; children: ReactNode }) {
   return (
-    <div className="empty-state">
+    <div className={icon === 'search' ? 'empty-state empty-search' : 'empty-state'}>
       <div className="empty-state-icon" aria-hidden="true">
         <Icon name={icon} size={22} />
       </div>
@@ -398,18 +407,20 @@ export function CopyButton({ value, label = '复制' }: { value: string; label?:
   return (
     <button
       type="button"
-      className="btn btn-ghost btn-icon-only"
-      aria-label={state === 'copied' ? '已复制' : label}
+      className={`btn btn-ghost ${state === 'failed' ? 'btn-small' : 'btn-icon-only'}`}
+      aria-label={state === 'failed' ? '复制失败，请手动复制' : state === 'copied' ? '已复制' : label}
       title={state === 'failed' ? '复制失败，请手动复制' : state === 'copied' ? '已复制' : label}
-      onClick={() => {
-        void navigator.clipboard.writeText(value).then(
-          () => setState('copied'),
-          () => setState('failed'),
-        );
+      onClick={async () => {
+        try {
+          await navigator.clipboard.writeText(value);
+          setState('copied');
+        } catch {
+          setState('failed');
+        }
       }}
     >
       <Icon name={state === 'copied' ? 'check' : state === 'failed' ? 'alert' : 'copy'} size={14} />
-      <span className="sr-only" role="status">
+      <span className={state === 'failed' ? undefined : 'sr-only'} role="status">
         {state === 'failed' ? '复制失败，请手动复制' : state === 'copied' ? '已复制' : ''}
       </span>
     </button>
@@ -487,16 +498,6 @@ export function useEditorDismiss(dirty: boolean, busy: boolean, onClose: () => v
   }
   return { dismiss: () => { void dismiss(); }, protection: <>{unsavedChanges}{confirmation}</> };
 }
-function CableIcon({ size = 16, className }: IconProps) {
-  return (
-    <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={1.5} strokeLinecap="round" strokeLinejoin="round" className={className} aria-hidden="true">
-      <rect x="3" y="5" width="6" height="5" rx="1" />
-      <rect x="15" y="14" width="6" height="5" rx="1" />
-      <path d="M4 2v3m4-3v3m8 14v3m4-3v3M6 10v8a3 3 0 0 0 6 0V6a3 3 0 0 1 6 0v8" />
-    </svg>
-  );
-}
-
 const ICONS = {
   alert: WarningCircle,
   'arrow-left': ArrowLeft,
@@ -508,46 +509,57 @@ const ICONS = {
   edit: PencilSimple,
   filter: Funnel,
   'log-out': SignOut,
-  network: PlugsConnected,
-  mcp: CableIcon,
+  network: Graph,
+  mcp: PlugsConnected,
   plus: Plus,
   power: Power,
   refresh: ArrowClockwise,
   search: MagnifyingGlass,
-  server: HardDrives,
+  server: ComputerTower,
   trash: Trash,
   x: X,
   copy: Copy,
   menu: List,
+  'sidebar-left': SidebarSimple,
+  'sidebar-right': SidebarSimple,
   sun: Sun,
   moon: Moon,
   desktop: Desktop,
   package: Package,
   code: Code,
   external: ArrowSquareOut,
-  settings: SlidersHorizontal,
-  user: UserCircle,
-  users: Users,
-  skill: PuzzlePiece,
-  instructions: FileText,
-  layers: Stack,
+  settings: FadersHorizontal,
+  user: IdentificationBadge,
+  users: UsersThree,
+  skill: BookBookmark,
+  tool: Wrench,
+  instructions: Scroll,
+  layers: CubeFocus,
   terminal: TerminalWindow,
+  jobs: Queue,
+  agent: Robot,
+  'official-agent': SealCheck,
+  history: ClockCounterClockwise,
+  derive: GitFork,
 };
 export type IconName = keyof typeof ICONS;
 export function Icon({
   name,
   size = 16,
+  weight = 'regular',
   className = '',
 }: {
   name: IconName;
   size?: number;
+  weight?: IconWeight;
   className?: string;
 }) {
   const Component = ICONS[name];
   return (
     <Component
       size={size}
-      weight="regular"
+      weight={weight}
+      mirrored={name === 'sidebar-right'}
       className={`icon ${className}`}
       aria-hidden="true"
     />

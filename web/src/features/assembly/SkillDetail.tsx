@@ -33,7 +33,7 @@ function SkillContent({ id }: { id: string }) {
   </div>;
 }
 
-export function SkillFiles({ files }: { files: SkillFile[] }) {
+function SkillFiles({ files }: { files: SkillFile[] }) {
   const [selected, setSelected] = useState('SKILL.md');
   const file = files.find((item) => item.path === selected);
   return <div className="skill-file-browser">
@@ -47,7 +47,7 @@ function FileTree({ files, prefix = '', selected, onSelect }: { files: SkillFile
   return <ul className="skill-file-tree">{names.map((name) => {
     const path = prefix + name;
     const file = files.some((item) => item.path === path);
-    return <li key={path}>{file ? <button aria-current={selected === path ? 'true' : undefined} onClick={() => onSelect(path)}><FileText size={16} /><span>{name}</span></button> : <details open><summary><FolderOpen size={16} /><span>{name}</span></summary><FileTree files={files} prefix={`${path}/`} selected={selected} onSelect={onSelect} /></details>}</li>;
+    return <li key={path}>{file ? <button aria-current={selected === path ? 'true' : undefined} onClick={() => onSelect(path)}><FileText size={16} /><span>{name}</span></button> : <details open={selected.startsWith(`${path}/`)}><summary><FolderOpen size={16} /><span>{name}</span></summary><FileTree files={files} prefix={`${path}/`} selected={selected} onSelect={onSelect} /></details>}</li>;
   })}</ul>;
 }
 

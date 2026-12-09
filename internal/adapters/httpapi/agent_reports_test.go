@@ -30,7 +30,7 @@ func TestAgentWebhookReceiptsSurviveRuleEditsAndRejectForgedOrChangedDeliveries(
 	other := createSessionFixtureUser(t, s, ctx, "other-reports")
 	cookie := authenticatedFixtureCookie(t, s, owner)
 	const worker = "ctr-000000000009"
-	if err := store.RegisterEnvironment(ctx, &environment.Container{ID: worker, Name: "reports", Framework: "omp", Status: "running", OwnerUserID: owner.ID}); err != nil {
+	if err := store.RegisterEnvironment(ctx, &environment.Container{ID: worker, Name: "reports", Framework: "omp", CustomEnabled: true, Status: "running", OwnerUserID: owner.ID}); err != nil {
 		t.Fatal(err)
 	}
 	service := agentrun.New(store, unavailableRunTarget{}, slog.New(slog.DiscardHandler))
@@ -43,6 +43,7 @@ func TestAgentWebhookReceiptsSurviveRuleEditsAndRejectForgedOrChangedDeliveries(
 	if _, err := service.Publish(ctx, owner.ID, "daily", agentrun.Definition{Model: "offline/summary", SystemInstructions: "Summarize", Tools: []string{}}); err != nil {
 		t.Fatal(err)
 	}
+	assignHTTPTestProfile(t, store, owner.ID, worker, "daily")
 	rule := agentrun.EventRule{TriggerTarget: agentrun.TriggerTarget{WorkerID: worker, DefinitionID: "daily", Enabled: true, RequiresReport: true},
 		Source: "test-source", EventType: "completed", InputTemplate: "Report {{payload.subject}}"}
 	const rules = "/v1/agent-event-rules"
@@ -92,6 +93,12 @@ func TestAgentWebhookReceiptsSurviveRuleEditsAndRejectForgedOrChangedDeliveries(
 		t.Fatalf("update webhook template: %d %s", updated.Code, updated.Body)
 	}
 	deliver("invalid-first-turn", `{"type":"completed","payload":{"subject":"/compact"}}`, true, http.StatusUnprocessableEntity)
+	if err := store.SetProfileAssignment(ctx, owner.ID, worker, "daily", false); err != nil {
+		t.Fatal(err)
+	}
+	if removed := deliver("removed", body, true, http.StatusAccepted); removed.RunID != "" || removed.Reason != "profile_not_assigned" {
+		t.Fatalf("detached profile received work: %+v", removed)
+	}
 	rule.InputTemplate = "New template {{payload.absent}}"
 	rule.Enabled = false
 	if updated := accountRequestTest(s, http.MethodPut, rules+"/"+rule.ID, cookie, rule); updated.Code != http.StatusOK {
@@ -134,7 +141,7 @@ func TestAgentArtifactDownloadIsRunScopedAndKeepsTextWhenWorkerIsOffline(t *test
 	outside := createSessionFixtureUser(t, s, ctx, "report-stranger")
 	cookie, other := authenticatedFixtureCookie(t, s, owner), authenticatedFixtureCookie(t, s, outside)
 	const worker = "ctr-000000000009"
-	if err := store.RegisterEnvironment(ctx, &environment.Container{ID: worker, Name: "reports", Framework: "omp", Status: "running", OwnerUserID: owner.ID}); err != nil {
+	if err := store.RegisterEnvironment(ctx, &environment.Container{ID: worker, Name: "reports", Framework: "omp", CustomEnabled: true, Status: "running", OwnerUserID: owner.ID}); err != nil {
 		t.Fatal(err)
 	}
 	fixture := &reportReadFixture{contents: []byte("# 原件\n")}
@@ -144,6 +151,7 @@ func TestAgentArtifactDownloadIsRunScopedAndKeepsTextWhenWorkerIsOffline(t *test
 	if _, err := svc.Publish(ctx, owner.ID, "daily", d); err != nil {
 		t.Fatal(err)
 	}
+	assignHTTPTestProfile(t, store, owner.ID, worker, "daily")
 	receipt, err := svc.Submit(ctx, owner.ID, agentrun.Submission{DefinitionID: "daily", WorkerID: worker, Input: "work", RequestKey: "download"})
 	if err != nil {
 		t.Fatal(err)

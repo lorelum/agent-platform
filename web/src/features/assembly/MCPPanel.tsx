@@ -10,7 +10,7 @@ import './config-pages.css';
 
 type Agent = 'codex' | 'omp';
 type Target = Agent | 'both';
-type Draft = { target: Target; ids: string[] };
+type Draft = { target: Target; changes: Record<string, boolean> };
 const AGENT_LABELS: Record<Agent, string> = { codex: 'Codex', omp: 'OMP' };
 const isPublicMCP = (id?: string) => id?.startsWith('public-') === true;
 const nativeSourceLabel = (entry: Schemas['MCPNativeEntry']) =>
@@ -55,10 +55,19 @@ export function MCPPanel({ id, running, agents }: { id: string; running: boolean
   const unconfirmedNativeAgents = targets.filter((agent) => native.data?.agents[agent]?.status !== 'current');
   const privateSources = sources.data?.items ?? [];
   const accepted = targets.flatMap((agent) => state.data?.snapshot.agents[agent] ?? []);
-  const isSelectable = (sourceId: string) => isPublicMCP(sourceId) || privateSources.some((source) => source.id === sourceId);
   const available = [...privateSources, ...accepted.filter((entry, index, entries) => isPublicMCP(entry.id) && entries.findIndex((item) => item.id === entry.id) === index)];
-  const currentIds = [...new Set(accepted.flatMap((entry) => entry.id && isSelectable(entry.id) ? [entry.id] : []))];
-  const selected = draft?.ids ?? currentIds;
+  const currentIds = (agent: Agent) => (state.data?.snapshot.agents[agent] ?? []).flatMap(entry => entry.id ? [entry.id] : []);
+  const initial = targets.map(agent => ({ agent, ids: new Set(currentIds(agent)) }));
+  function choice(sourceId: string) {
+    if (draft && Object.hasOwn(draft.changes, sourceId)) return draft.changes[sourceId]!;
+    const count = initial.filter(item => item.ids.has(sourceId)).length;
+    return count === 0 ? false : count === targets.length ? true : 'mixed';
+  }
+  const orderedIds = new Set([...accepted.flatMap(entry => entry.id ? [entry.id] : []), ...Object.keys(draft?.changes ?? {})]);
+  const availableIds = new Set(available.map(entry => entry.id));
+  const selected = [...orderedIds].filter(id => availableIds.has(id) && choice(id) === true);
+  const mixed = available.some(s => s.id && choice(s.id) === 'mixed');
+  const sourceName = (id: string) => available.find(s => s.id === id)?.name ?? id;
   const needle = keyword.trim().toLowerCase();
   const visible = available.filter((source) => `${source.name} ${source.id}`.toLowerCase().includes(needle));
   const inFlight = state.data?.operation.status === 'accepted' || state.data?.operation.status === 'dispatched';
@@ -67,14 +76,11 @@ export function MCPPanel({ id, running, agents }: { id: string; running: boolean
   const currentOperation = receipt && (operation?.id === receipt.id ? operation : readingReceipt ? receipt : null);
 
   function selectTarget(next: Target) {
-    const nextAgents = next === 'both' ? installed : [next];
-    const entries = nextAgents.flatMap((agent) => state.data?.snapshot.agents[agent] ?? []);
-    const ids = [...new Set(entries.flatMap((entry) => entry.id && isSelectable(entry.id) ? [entry.id] : []))];
-    setDraft({ target: next, ids });
+    setDraft({ target: next, changes: {} });
   }
 
   async function apply() {
-    if (disabled || uncertain || !targets.length || (!selected.length && !accepted.length)) return;
+    if (disabled || uncertain || mixed || !targets.length || (!selected.length && !accepted.length)) return;
     setBusy(true);
     setError(null);
     const path = `/v1/containers/${encodeURIComponent(id)}/mcp`;
@@ -87,7 +93,7 @@ export function MCPPanel({ id, running, agents }: { id: string; running: boolean
       setReceipt(null);
       const receipt = await readJson<Schemas['MCPOperation']>(await authedFetch(path, { ...options, body: JSON.stringify({ ...request, confirmation }) }));
       setReceipt(receipt);
-      setDraft({ target, ids: selected });
+      setDraft({ target, changes: {} });
     } catch (err) {
       setError(err);
       if (submitting) setUncertain(!(err instanceof ApiError && err.status >= 400 && err.status < 500 && err.status !== 408));
@@ -143,25 +149,31 @@ export function MCPPanel({ id, running, agents }: { id: string; running: boolean
           {visible.length > 0 ? (
             <div className="selection-list" role="group" aria-label="选择 MCP">
               {visible.map((source) => {
-                const checked = !!source.id && selected.includes(source.id);
+                const checked = source.id ? choice(source.id) : false;
                 return <button type="button" key={source.id} className="selection-option" aria-label={source.name} aria-pressed={checked} disabled={disabled || !source.id} onClick={() => {
                   if (!source.id) return;
-                  setDraft({ target, ids: checked ? selected.filter((value) => value !== source.id) : [...selected, source.id] });
+                  setDraft({ target, changes: { ...draft?.changes, [source.id]: checked !== true } });
                 }}>
                   <span className="selection-copy"><span className="resource-name">{source.name}</span><span className="resource-meta">{isPublicMCP(source.id) ? '团队共享 · ' : ''}{source.transport === 'stdio' ? 'stdio' : 'Streamable HTTP'} · v{source.revision}{source.enabled ? '' : ' · 停用'}</span></span>
-                  <span className={checked ? 'badge' : 'resource-meta'}>{checked ? <><Icon name="check" size={12} /> 已选择</> : '选择'}</span>
+                  <span className={checked ? 'badge' : 'resource-meta'}>{checked === 'mixed' ? '部分已选' : checked ? <><Icon name="check" size={12} /> 已选择</> : '选择'}</span>
                 </button>;
               })}
             </div>
           ) : available.length > 0 ? (
             <div className="row"><span className="muted">没有匹配的 MCP</span>{needle ? <button type="button" className="btn btn-small" onClick={() => setKeyword('')}>清空搜索</button> : null}</div>
           ) : null}
+          {targets.length > 1 && <div className="stack" aria-label="各 Agent 的变更">
+            {initial.map(({ agent, ids }) => {
+              const add = selected.filter(id => !ids.has(id));
+              const remove = [...ids].filter(id => choice(id) === false || !availableIds.has(id));
+              return add.length || remove.length ? <div className="env-stage" key={agent}><strong>{AGENT_LABELS[agent]}</strong>
+                {add.length > 0 && <span>新增：{add.map(sourceName).join('、')}</span>}{remove.length > 0 && <span>移除：{remove.map(sourceName).join('、')}</span>}</div> : null;
+            })}
+          </div>}
           <div className="mcp-actions">
-            <button type="button" className={selected.length === 0 && accepted.length > 0 ? 'btn btn-danger' : 'btn btn-primary'} disabled={disabled || uncertain || targets.length === 0 || (selected.length === 0 && accepted.length === 0)} onClick={() => void apply()}>{busy ? '提交中…' : readingReceipt || inFlight ? '已受理，处理中…' : selected.length === 0 && accepted.length > 0 ? '清空托管 MCP' : '应用 MCP'}</button>
+            <button type="button" className={selected.length === 0 && accepted.length > 0 && !mixed ? 'btn btn-danger' : 'btn btn-primary'} disabled={disabled || uncertain || mixed || targets.length === 0 || (selected.length === 0 && accepted.length === 0)} onClick={() => void apply()}>{busy ? '提交中…' : readingReceipt || inFlight ? '已受理，处理中…' : !mixed && selected.length === 0 && accepted.length > 0 ? '清空托管 MCP' : '应用 MCP'}</button>
           </div>
-          {selected.length === 0 && accepted.length > 0
-            ? <p className="muted">清空所选 Agent 的平台托管 MCP；非托管配置不变。</p>
-            : available.length > 0 ? <p className="muted">用所选项替换每个目标 Agent 的托管 MCP；停用项不会启用。</p> : null}
+          {!mixed && selected.length === 0 && accepted.length > 0 && <p className="muted">清空所选 Agent 的平台托管 MCP；非托管配置不变。</p>}
           {uncertain || receipt ? (
             <div className="application-feedback" role="status" aria-label="本次应用结果">
               <span className="resource-meta">本次应用</span>
@@ -185,7 +197,7 @@ export function MCPPanel({ id, running, agents }: { id: string; running: boolean
           <Field label="Agent">{AGENT_LABELS[detail.agent]}</Field><Field label="来源">{nativeSourceLabel(detail.entry)}{detail.entry.source === 'native' ? ' · 只读' : ''}</Field>
           <div className="span-2"><Field label="名称"><span className="mono">{detail.entry.name}</span></Field></div>
           <Field label="配置格式">{detail.entry.supported ? detail.entry.config?.transport : '未支持'}</Field><Field label="连接">未知</Field>
-        </div>{detail.entry.config ? <pre className="env-code-block">{JSON.stringify(detail.entry.config, null, 2)}</pre> : null}
+        </div>{detail.entry.config ? <details><summary>原生配置</summary><pre className="env-code-block">{JSON.stringify(detail.entry.config, null, 2)}</pre></details> : null}
         <div className="dialog-actions"><button className="btn" onClick={() => setDetail(null)}>关闭</button></div></div>
       </Dialog> : null}
     </section>

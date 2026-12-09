@@ -416,6 +416,11 @@ func volumesDrift(live, want []corev1.Volume) bool {
 		if live[i].Name != want[i].Name {
 			return true
 		}
+		// Keep a retained TLS-only Pod until another template change actually
+		// replaces it. mergeVolumesInto then installs the new optional projection.
+		if legacyBridgeCredentials(live[i], want[i]) {
+			continue
+		}
 		if !sameVolumeReference(live[i], want[i]) {
 			return true
 		}

@@ -3,8 +3,8 @@ import { Link, useSearchParams } from 'react-router-dom';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import type { Schemas } from '../../api/client';
 import { authedFetch, expectNoContent, readJson } from '../../api/client';
-import { injectionTargets } from './injection-targets';
-import { listSkillTemplates } from './skills-api';
+import { injectionTargets } from '../environments/api';
+import { listSkills, listSkillTemplates } from './skills-api';
 import { Dialog, EmptyState, ErrorBanner, Icon, Loading, SelectMenu, useEditorDismiss } from '../../shared/ui';
 import { SkillsPanel } from './SkillsPanel';
 import { GithubLogo, FolderOpen } from '@phosphor-icons/react';
@@ -19,7 +19,7 @@ type Template = Schemas['SkillTemplate'];
 
 export default function Skills() {
   const client = useQueryClient();
-  const skills = useQuery({ queryKey: ['skills'], queryFn: async () => readJson<Schemas['SkillList']>(await authedFetch('/v1/skills')) });
+  const skills = useQuery({ queryKey: ['skills'], queryFn: listSkills });
   const templates = useQuery({ queryKey: ['skill-templates'], queryFn: listSkillTemplates });
   const [params] = useSearchParams();
   const tab = params.get('tab') === 'content' ? 'content' : 'templates';
@@ -47,8 +47,8 @@ export default function Skills() {
       <label className="search-field"><Icon name="search" size={15} /><input aria-label="搜索 skill" placeholder={tab === 'templates' ? '搜索模板' : '搜索 skill'} value={keyword} onChange={(event) => setKeyword(event.target.value)} /></label>
       <button className="btn btn-ghost btn-icon-only btn-refresh" aria-label="刷新 skill" onClick={() => { void skills.refetch(); void templates.refetch(); }} disabled={skills.isFetching || templates.isFetching}><Icon name="refresh" size={14} className={skills.isFetching || templates.isFetching ? 'spin' : undefined} /></button>
     </div>
-    <ErrorBanner error={error ?? skills.error ?? templates.error} />
-    {skills.isPending || templates.isPending ? <Loading /> : !activeQuery.data ? null : tab === 'templates' ? (
+    <ErrorBanner error={error ?? activeQuery.error ?? (tab === 'templates' && templates.data?.items.length ? skills.error : null)} />
+    {activeQuery.isPending ? <Loading /> : !activeQuery.data ? null : tab === 'templates' ? (
       visibleTemplates.length ? <div className="table-scroll"><table className="table skill-template-table"><thead><tr><th>模板</th><th>skill</th><th>操作</th></tr></thead><tbody>
         {visibleTemplates.map((template) => <tr key={template.id}>
           <td><button className="config-name" onClick={() => setEditing(template)}><span className="resource-name">{template.name}</span></button></td>
@@ -57,7 +57,6 @@ export default function Skills() {
         </tr>)}
       </tbody></table></div> : <EmptyState icon={isEmpty ? 'skill' : 'search'}>
         <strong>{isEmpty ? '暂无组合模板' : '没有匹配的模板'}</strong>
-        {isEmpty ? <p>将常用 Skill 组合成模板，方便一次注入运行环境。</p> : null}
         {isEmpty ? createAction : <button className="btn" onClick={() => setKeyword('')}>清空搜索</button>}
       </EmptyState>
     ) : visibleSkills.length ? <div className="skill-library-grid">
@@ -70,7 +69,6 @@ export default function Skills() {
       </article>)}
     </div> : <EmptyState icon={isEmpty ? 'skill' : 'search'}>
       <strong>{isEmpty ? '暂无 Skill' : '没有匹配的 Skill'}</strong>
-      {isEmpty ? <p>导入 Skill 后，可将它加入组合模板。</p> : null}
       {isEmpty ? createAction : <button className="btn" onClick={() => setKeyword('')}>清空搜索</button>}
     </EmptyState>}
     {importing ? <SkillImportDialog skills={allSkills} onClose={() => setImporting(false)} onSaved={refresh} /> : null}

@@ -1,19 +1,20 @@
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useSearchParams } from 'react-router-dom';
 import type { Schemas } from '../../api/client';
 import { authedFetch, readJson } from '../../api/client';
-import { CopyButton, Dialog, EmptyState, ErrorBanner, Icon, InfoBanner, Loading, StatusBadge, useEditorDismiss } from '../../shared/ui';
+import { CopyButton, Dialog, EmptyState, ErrorBanner, Icon, InfoBanner, Loading, useEditorDismiss } from '../../shared/ui';
 
 export default function ExecutionEnvironments() {
   const client = useQueryClient();
   const [params, setParams] = useSearchParams();
   const selected = params.get('name') ?? '';
+  const panel = useRef<HTMLElement>(null);
+  useEffect(() => { if (selected) panel.current?.scrollIntoView?.({ block: 'nearest' }); }, [selected]);
   const [search, setSearch] = useState('');
   const [editor, setEditor] = useState<Schemas['Environment'] | 'new' | null>(null);
-  const [error, setError] = useState<unknown>(null);
-  const [busy, setBusy] = useState(false);
-  const [notice, setNotice] = useState('');
+  const [feedback, setFeedback] = useState<{ name: string; message?: string; error?: unknown } | null>(null);
+  const [admitting, setAdmitting] = useState<string | null>(null);
   const environments = useQuery({
     queryKey: ['execution-environments'],
     queryFn: async () => readJson<Schemas['EnvironmentList']>(await authedFetch('/v1/environments')),
@@ -35,10 +36,7 @@ export default function ExecutionEnvironments() {
   return (
     <div className="page">
       <div className="page-head">
-        <div>
-          <h1>任务环境</h1>
-          <p>临时执行使用的环境镜像。</p>
-        </div>
+        <h1>任务环境</h1>
         {environments.data?.items.length !== 0 ? (
           <button className="btn btn-primary" onClick={() => setEditor('new')}>
             <Icon name="plus" /> 登记环境
@@ -46,8 +44,6 @@ export default function ExecutionEnvironments() {
         ) : null}
       </div>
       <ErrorBanner error={environments.error} />
-      <ErrorBanner error={error} />
-      {notice ? <InfoBanner title={notice} /> : null}
       <div className="toolbar">
         <div className="search-field">
           <Icon name="search" />
@@ -71,7 +67,6 @@ export default function ExecutionEnvironments() {
       {environments.isPending ? (
         <Loading />
       ) : items?.length ? (
-        <>
           <div className="table-scroll">
             <table className="table">
               <thead>
@@ -84,7 +79,7 @@ export default function ExecutionEnvironments() {
               </thead>
               <tbody>
                 {items.map((item) => (
-                  <tr key={item.name}>
+                  <tr key={item.name} aria-current={selected === item.name || undefined}>
                     <td>
                       <button className="btn btn-ghost" onClick={() => setParams({ name: item.name })}>
                         {item.name}
@@ -105,14 +100,9 @@ export default function ExecutionEnvironments() {
               </tbody>
             </table>
           </div>
-          <p className="list-summary">本页 {items.length} 个任务环境</p>
-        </>
       ) : !environments.error ? (
         <EmptyState icon={search ? 'search' : 'terminal'}>
           <strong>{search ? '没有匹配的环境' : '尚未登记任务环境'}</strong>
-          <p>
-            {search ? '试试其他关键词，或清空搜索查看全部环境。' : '登记任务环境后，可在这里查看环境信息与准入状态。'}
-          </p>
           {search ? (
             <button className="btn btn-small" onClick={() => setSearch('')}>
               清空搜索
@@ -125,17 +115,16 @@ export default function ExecutionEnvironments() {
         </EmptyState>
       ) : null}
       {selected ? (
-        <section className="settings-section">
+        <section className="settings-section" ref={panel}>
           <div className="section-head">
             <h3>{selected} · 准入结果</h3>
             <div className="row">
               <button
                 className="btn"
-                disabled={busy || !detail.data}
+                disabled={admitting !== null || !detail.data}
                 onClick={async () => {
-                  setBusy(true);
-                  setError(null);
-                  setNotice('');
+                  setAdmitting(selected);
+                  setFeedback(null);
                   try {
                     const view = await readJson<Schemas['EnvironmentView']>(
                       await authedFetch(`/v1/environments/${encodeURIComponent(selected)}/admission`, {
@@ -143,17 +132,17 @@ export default function ExecutionEnvironments() {
                       }),
                     );
                     client.setQueryData(['execution-environment', selected], view);
-                    setNotice('准入已完成');
+                    setFeedback({ name: selected, message: '准入已完成' });
                   } catch (error) {
-                    setError(error);
-                    void detail.refetch();
+                    setFeedback({ name: selected, error });
+                    void client.invalidateQueries({ queryKey: ['execution-environment', selected] });
                   } finally {
-                    setBusy(false);
+                    setAdmitting(null);
                   }
                 }}
               >
                 <Icon name="refresh" />
-                {busy ? '准入中…' : '重新准入'}
+                {admitting === selected ? '准入中…' : '重新准入'}
               </button>
               <button
                 className="btn btn-ghost btn-icon-only"
@@ -164,12 +153,13 @@ export default function ExecutionEnvironments() {
               </button>
             </div>
           </div>
+          {feedback?.name === selected && (feedback.message ? <InfoBanner title={feedback.message} /> : <ErrorBanner error={feedback.error} />)}
           <ErrorBanner error={detail.error} />
           {detail.isPending ? (
             <Loading />
           ) : detail.data ? (
             <>
-              <div className="table-scroll">
+              {detail.data.admissions.length > 0 ? <div className="table-scroll">
                 <table className="table">
                   <thead>
                     <tr>
@@ -180,26 +170,19 @@ export default function ExecutionEnvironments() {
                     </tr>
                   </thead>
                   <tbody>
-                    {detail.data.admissions.map((admission) => (
+                    {detail.data.admissions.slice().sort((a, b) => Number(a.passed) - Number(b.passed)).map((admission) => (
                       <tr key={admission.runtimeImage}>
                         <td>{admission.runtimeImage}</td>
                         <td>
-                          <StatusBadge value={admission.passed ? 'succeeded' : 'failed'} />
+                          <span className={`badge badge-${admission.passed ? 'ok' : 'error'}`}>{admission.passed ? '通过' : '未通过'}</span>
                         </td>
                         <td>{new Date(admission.checkedAt).toLocaleString()}</td>
                         <td>{admission.reason || '—'}</td>
                       </tr>
                     ))}
-                    {!detail.data.admissions.length ? (
-                      <tr>
-                        <td colSpan={4} className="muted">
-                          暂无准入记录
-                        </td>
-                      </tr>
-                    ) : null}
                   </tbody>
                 </table>
-              </div>
+              </div> : <p className="muted">暂无准入记录</p>}
               {detail.data.dependencies.length ? (
                 <details>
                   <summary>依赖映射</summary>
@@ -221,7 +204,7 @@ export default function ExecutionEnvironments() {
           onSaved={(view) => {
             setEditor(null);
             setParams({ name: view.name });
-            setNotice('环境已登记并通过准入');
+            setFeedback({ name: view.name, message: '环境已登记并通过准入' });
             client.setQueryData(['execution-environment', view.name], view);
             void client.invalidateQueries({ queryKey: ['execution-environments'] });
           }}

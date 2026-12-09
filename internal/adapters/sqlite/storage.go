@@ -70,6 +70,18 @@ func (s *Store) NextPaseoEpoch(ctx context.Context) (uint64, error) {
 	return epoch, nil
 }
 
+// A disabled Host still needs its conversation provider to open existing history.
+func (s *Store) PaseoConversationHost(ctx context.Context, owner, worker string) (bool, error) {
+	var offer bool
+	err := s.db.QueryRowContext(ctx, `SELECT EXISTS (
+		SELECT 1 FROM containers w WHERE w.id=? AND w.owner_user_id=? AND (w.custom_enabled=1 OR EXISTS (
+			SELECT 1 FROM agent_conversations c WHERE c.worker_id=w.id AND c.owner_user_id=w.owner_user_id)))`, worker, owner).Scan(&offer)
+	if err != nil {
+		return false, fmt.Errorf("read Worker conversation availability: %w", err)
+	}
+	return offer, nil
+}
+
 func (s *Store) AbsentPaseoWorkers(ctx context.Context, ids []string) ([]string, error) {
 	input, err := json.Marshal(ids)
 	if err != nil {
@@ -106,7 +118,7 @@ type queryer interface {
 func scanContainer(row rowScanner) (environment.Container, error) {
 	var c environment.Container
 	var resources, profile, config, refs, idem, hash, failureReason, snapshot sql.NullString
-	if err := row.Scan(&c.ID, &c.Name, &c.Framework, &c.Status, &failureReason, &resources, &profile, &config, &c.DesiredRevision, &refs, &idem, &hash, &c.CreatedAt, &c.UpdatedAt, &snapshot, &c.DisabledRelease, &c.OwnerUserID, &c.PaseoRevision); err != nil {
+	if err := row.Scan(&c.ID, &c.Name, &c.Framework, &c.Status, &failureReason, &resources, &profile, &config, &c.DesiredRevision, &refs, &idem, &hash, &c.CreatedAt, &c.UpdatedAt, &snapshot, &c.DisabledRelease, &c.OwnerUserID, &c.PaseoRevision, &c.CustomEnabled); err != nil {
 		return environment.Container{}, err
 	}
 	c.CatalogSnapshotJSON = snapshot.String
@@ -117,7 +129,7 @@ func scanContainer(row rowScanner) (environment.Container, error) {
 }
 
 const containerSelect = `SELECT id, name, framework, status, failure_reason, resources_json, catalog_profile_id,
-    config_json, desired_revision, k8s_refs_json, idempotency_key, create_request_hash, created_at, updated_at, catalog_snapshot_json, disabled_release, COALESCE(owner_user_id,''), paseo_revision FROM containers`
+    config_json, desired_revision, k8s_refs_json, idempotency_key, create_request_hash, created_at, updated_at, catalog_snapshot_json, disabled_release, COALESCE(owner_user_id,''), paseo_revision, custom_enabled FROM containers`
 
 func nullableString(value string) any {
 	if value == "" {
@@ -201,8 +213,8 @@ func (s *Store) CreateContainerIdempotent(ctx context.Context, input *controlpla
 		}
 	}
 	_, err = tx.ExecContext(ctx, `INSERT INTO containers
-        (id, name, framework, status, failure_reason, resources_json, catalog_profile_id, config_json, desired_revision, k8s_refs_json, idempotency_key, create_request_hash, catalog_snapshot_json, owner_user_id)
-        VALUES (?, ?, ?, '`+environment.StatusCreating+`', NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, c.ID, c.Name, c.Framework, nullableString(c.ResourcesJSON), nullableString(c.CatalogProfileID), nullableString(c.ConfigJSON), c.DesiredRevision, nullableString(c.K8sRefsJSON), nullableString(idempotencyKey), nullableString(requestHash), nullableString(c.CatalogSnapshotJSON), nullableString(accounts.OwnerID(ctx)))
+        (id, name, framework, status, failure_reason, resources_json, catalog_profile_id, config_json, desired_revision, k8s_refs_json, idempotency_key, create_request_hash, catalog_snapshot_json, owner_user_id, custom_enabled)
+        VALUES (?, ?, ?, '`+environment.StatusCreating+`', NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, c.ID, c.Name, c.Framework, nullableString(c.ResourcesJSON), nullableString(c.CatalogProfileID), nullableString(c.ConfigJSON), c.DesiredRevision, nullableString(c.K8sRefsJSON), nullableString(idempotencyKey), nullableString(requestHash), nullableString(c.CatalogSnapshotJSON), nullableString(accounts.OwnerID(ctx)), c.CustomEnabled)
 	if err != nil {
 		_ = tx.Rollback()
 		// 并发请求可能在本次事务检查之后先写入同一 key；
@@ -527,6 +539,7 @@ func (s *Store) ConditionalDisableRelease(ctx context.Context, id string, podUID
 func (s *Store) ConditionalRelease(ctx context.Context, id string, podUID ...string) (bool, error) {
 	return s.releaseWorker(ctx, id, false, podUID)
 }
+
 // ConditionalWake 唤醒条件迁移（#117）：仅 released → creating。CAS 语义——
 // 先于 Scale 1（同 ConditionalRelease 的 drift 防序，方向相反）。影响行数 0 =
 // 状态已变（并发唤醒/已 running/被 deleting），调用方按冲突处理。
@@ -823,8 +836,8 @@ func (s *Store) RegisterEnvironment(ctx context.Context, container *environment.
 	}
 	defer tx.Rollback()
 	_, err = tx.ExecContext(ctx, `INSERT INTO containers
-        (id, name, framework, status, failure_reason, resources_json, catalog_profile_id, config_json, desired_revision, k8s_refs_json, catalog_snapshot_json, owner_user_id)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, c.ID, c.Name, c.Framework, c.Status, nullableString(c.FailureReason), nullableString(c.ResourcesJSON), nullableString(c.CatalogProfileID), nullableString(c.ConfigJSON), c.DesiredRevision, nullableString(c.K8sRefsJSON), nullableString(c.CatalogSnapshotJSON), nullableString(c.OwnerUserID))
+        (id, name, framework, status, failure_reason, resources_json, catalog_profile_id, config_json, desired_revision, k8s_refs_json, catalog_snapshot_json, owner_user_id, custom_enabled)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, c.ID, c.Name, c.Framework, c.Status, nullableString(c.FailureReason), nullableString(c.ResourcesJSON), nullableString(c.CatalogProfileID), nullableString(c.ConfigJSON), c.DesiredRevision, nullableString(c.K8sRefsJSON), nullableString(c.CatalogSnapshotJSON), nullableString(c.OwnerUserID), c.CustomEnabled)
 	if err != nil {
 		return mapStorageError("create container", err)
 	}

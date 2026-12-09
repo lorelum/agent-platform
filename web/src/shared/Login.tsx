@@ -51,17 +51,14 @@ export default function Login() {
             }
           }}
         >
-          <label htmlFor="username">用户名</label>
-          <input id="username" name="username"
-            autoComplete="username" autoFocus required disabled={busy} />
-          <label htmlFor="password">密码</label>
-          <PasswordInput
-            id="password"
-            name="password"
-            autoComplete="current-password"
-            disabled={busy}
-            required
-          />
+          <div className="form-field">
+            <label htmlFor="username">用户名</label>
+            <input id="username" name="username" autoComplete="username" autoFocus required disabled={busy} />
+          </div>
+          <div className="form-field">
+            <label htmlFor="password">密码</label>
+            <PasswordInput id="password" name="password" autoComplete="current-password" disabled={busy} required />
+          </div>
           <ErrorBanner error={error} />
           <button className="btn btn-primary" type="submit" disabled={busy}>
             {busy ? '登录中…' : '登录'}

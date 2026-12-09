@@ -24,6 +24,48 @@ const (
 
 func bridgeSecretName(id string) string { return id + "-bridge-tls" }
 
+func bridgeCredentials(id string, omp bool) corev1.Volume {
+	mode := int32(0400)
+	name := bridgeSecretName(id)
+	items := []corev1.KeyToPath{{Key: bridgeCertKey, Path: bridgeCertKey}, {Key: bridgePrivateKey, Path: bridgePrivateKey}, {Key: bridgeClientCA, Path: bridgeClientCA}}
+	volume := corev1.Volume{Name: bridgeVolume}
+	if !omp {
+		volume.Secret = &corev1.SecretVolumeSource{SecretName: name, DefaultMode: &mode, Items: items}
+		return volume
+	}
+	optional := true
+	volume.Projected = &corev1.ProjectedVolumeSource{DefaultMode: &mode, Sources: []corev1.VolumeProjection{
+		{Secret: &corev1.SecretProjection{LocalObjectReference: corev1.LocalObjectReference{Name: name}, Items: items}},
+		{Secret: &corev1.SecretProjection{LocalObjectReference: corev1.LocalObjectReference{Name: id + "-custom-mcp"}, Optional: &optional,
+			Items: []corev1.KeyToPath{{Key: "source.json", Path: "custom-mcp/source.json"}}}},
+	}}
+	return volume
+}
+
+// Run-role target resolution is independent of Central's wiring check. If a
+// Pod projects a Custom source, verify its identity and private mount there too.
+func customProjectionMatches(spec corev1.PodSpec, id string) bool {
+	for _, v := range spec.Volumes {
+		if v.Name != bridgeVolume || v.Projected == nil {
+			continue
+		}
+		if !sameBridgeVolume(v, bridgeCredentials(id, true)) || len(spec.Containers) != 1 {
+			return false
+		}
+		private := false
+		for _, mount := range spec.Containers[0].VolumeMounts {
+			if mount.Name == v.Name {
+				if mount.MountPath != bridgeTLSDir || !mount.ReadOnly || mount.SubPath != "" || mount.SubPathExpr != "" {
+					return false
+				}
+				private = true
+			}
+		}
+		return private
+	}
+	return true // a legacy Pod need not have the optional source
+}
+
 func renderBridgePod(dep *appsv1.Deployment, spec environment.WorkerSpec) error {
 	endpoint, err := url.Parse(spec.Bridge.WorkerURL)
 	if err != nil || endpoint.Scheme != "wss" || endpoint.User != nil ||
@@ -51,13 +93,9 @@ func renderBridgePod(dep *appsv1.Deployment, spec environment.WorkerSpec) error 
 		ProbeHandler:  corev1.ProbeHandler{TCPSocket: &corev1.TCPSocketAction{Port: intstr.FromInt32(bridgePort)}},
 		PeriodSeconds: 2,
 	}
-	// Required whole-directory projection gives kubelet a startup gate. The
-	// bridge also validates the independently supplied UID before it listens.
-	mode := int32(0400)
-	pod.Volumes = append(pod.Volumes, corev1.Volume{Name: bridgeVolume, VolumeSource: corev1.VolumeSource{
-		Secret: &corev1.SecretVolumeSource{SecretName: bridgeSecretName(spec.ContainerID), DefaultMode: &mode,
-			Items: []corev1.KeyToPath{{Key: bridgeCertKey, Path: bridgeCertKey}, {Key: bridgePrivateKey, Path: bridgePrivateKey}, {Key: bridgeClientCA, Path: bridgeClientCA}}},
-	}})
+	// TLS remains required. Only the independent, per-Worker MCP source is optional.
+	_, omp := spec.AgentImages["omp"]
+	pod.Volumes = append(pod.Volumes, bridgeCredentials(spec.ContainerID, omp))
 	worker.VolumeMounts = append(worker.VolumeMounts, corev1.VolumeMount{Name: bridgeVolume, MountPath: bridgeTLSDir, ReadOnly: true})
 	return nil
 }

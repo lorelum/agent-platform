@@ -42,6 +42,8 @@ type Host struct {
 	reportTool  bool
 	runCommands bool
 	runCommandsV2 bool
+	thinkingLevel bool
+	customBundle *customBundle
 	draining    bool
 }
 
@@ -71,9 +73,14 @@ func Resident(ctx context.Context, uid string, command func(context.Context, str
 	report, _ := os.ReadFile(filepath.Join(assetDir, "save-report-v1"))
 	commands, _ := os.ReadFile(filepath.Join(assetDir, "run-commands-v1"))
 	commandsV2, _ := os.ReadFile(filepath.Join(assetDir, "run-commands-v2"))
+	thinking, _ := os.ReadFile(filepath.Join(assetDir, "thinking-level-v1"))
 	h := &Host{ctx: ctx, uid: uid, root: root, command: command, active: make(map[string]*activeRun),
+		thinkingLevel: string(thinking) == "thinking_level/v1\n",
 		reportTool: string(report) == "save_report/v1\n", runCommands: string(commands) == "run_commands/v1\n",
 		runCommandsV2: string(commandsV2) == "run_commands/v2\n"}
+	if h.reportTool && h.runCommands && h.runCommandsV2 {
+		h.customBundle = installedBundle(assetDir)
+	}
 	if err := h.loadDrain(); err != nil {
 		return nil, fmt.Errorf("read Pod drain marker: %w", err)
 	}
@@ -127,6 +134,15 @@ func (h *Host) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		if h.runCommandsV2 {
 			w.Header().Set(wire.RunCommandsV2Capability, "1")
 		}
+		if h.thinkingLevel {
+			w.Header().Set(wire.ThinkingLevelCapability, "1")
+		}
+		if h.customBundle != nil {
+			w.Header().Set(wire.CustomRuntimeCapability, h.customBundle.Version)
+			if _, _, failure := customMCPSource(customMCPFile); failure == "" {
+				w.Header().Set(wire.CustomMCPCapability, "1")
+			}
+		}
 		w.WriteHeader(http.StatusNoContent)
 		return
 	case http.MethodGet:
@@ -149,6 +165,8 @@ func (h *Host) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			m.RunID != id || !wire.ValidID(m.ConversationID) || m.DefinitionID == "" || m.Revision <= 0 || m.ContentID == "" ||
 			(m.PreviousRunID != "" && (!wire.ValidID(m.PreviousRunID) || m.PreviousRunID == id)) ||
 			m.Model == "" || m.SystemInstructions == "" || m.Input == "" || !wire.ValidTools(m.Tools, m.ToolPolicies) ||
+			(m.ThinkingLevel != "" && (m.RuntimeVersion == "" || !h.thinkingLevel || !wire.ValidThinkingLevel(m.ThinkingLevel))) ||
+			!h.customBundle.apply(&m) ||
 			(!h.runCommands && m.RequiresRunCommands()) ||
 			(!h.runCommandsV2 && m.RequiresRunCommandsV2()) ||
 			!wire.ValidMCPTools(m.MCPTools) ||
@@ -231,6 +249,7 @@ func (h *Host) start(m wire.Manifest) (record, int) {
 	body, _ := json.Marshal(m)
 	fingerprint := sha256.Sum256(body)
 	rec := record{Observation: wire.Observation{RunID: m.RunID, PodUID: h.uid, Revision: m.Revision, ContentID: m.ContentID, Status: wire.Starting}, Fingerprint: hex.EncodeToString(fingerprint[:])}
+	rec.RuntimeVersion = m.RuntimeVersion
 	rec.ConversationID = m.ConversationID
 	rec.VolumeUID = m.VolumeUID
 	h.mu.Lock()
@@ -344,7 +363,7 @@ func (h *Host) execute(ctx context.Context, dir string, m wire.Manifest, run *ac
 	}
 	var invocation mcpInvocation
 	if command.Kind == "mcp" {
-		prepared, failure := prepareMCP(m.Mode, command, m.MCPTools)
+		prepared, failure := prepareMCP(m, command)
 		if failure != "" {
 			return wire.Failed, "", failure
 		}
@@ -416,6 +435,9 @@ func (h *Host) execute(ctx context.Context, dir string, m wire.Manifest, run *ac
 	first, err := readFrame(scan)
 	if err != nil || first.Type != "ready" {
 		if first.Type == "failed" {
+			if first.Failure == wire.ThinkingLevelUnsupported {
+				return wire.Failed, "", first.Failure // only before ready; never a history predecessor
+			}
 			return wire.Failed, "", failureCode(first.Failure)
 		}
 		return wire.Failed, "", "runner_not_ready"
@@ -515,7 +537,7 @@ func (h *Host) execute(ctx context.Context, dir string, m wire.Manifest, run *ac
 
 func failureCode(code string) string {
 	switch code {
-	case "model_not_configured", "sdk_setup_failed", "sdk_tools_present", "model_request_failed", "empty_report", "report_too_large", "history_write_failed", "history_unavailable", "history_incompatible", "report_directory_unavailable", "compaction_failed":
+	case "model_not_configured", "thinking_classification_failed", "sdk_setup_failed", "sdk_tools_present", "model_request_failed", "empty_report", "report_too_large", "history_write_failed", "history_unavailable", "history_incompatible", "report_directory_unavailable", "compaction_failed":
 		return code
 	default:
 		return "runner_failed"

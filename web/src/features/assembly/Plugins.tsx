@@ -2,7 +2,7 @@ import { useRef, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { useQueries, useQuery } from '@tanstack/react-query';
 import { Dialog, EmptyState, ErrorBanner, Field, Icon, Loading, SelectMenu } from '../../shared/ui';
-import { injectionTargets } from './injection-targets';
+import { injectionTargets } from '../environments/api';
 import { addPluginSource, deletePluginEntry, listPluginSources } from './plugins-api';
 import type { Agent, PluginEntry, PluginSource } from './plugins-api';
 import { PluginApplyDialog, PluginPanel } from './PluginPanel';
@@ -58,7 +58,6 @@ export default function Plugins() {
     {loading ? <Loading /> : sourceError && !rows.length ? null : !visible.length ? (
       <EmptyState icon={rows.length ? 'search' : 'package'}>
         <strong>{rows.length ? '没有匹配的 Plugin' : '暂无 Plugin'}</strong>
-        {!rows.length ? <p>添加 Plugin 来源，选择插件后再应用到运行环境。</p> : null}
         {rows.length ? <button className="btn" onClick={() => { setKeyword(''); setParams((current) => { const next = new URLSearchParams(current); next.delete('agent'); return next; }); }}>清空筛选</button> : addAction}
       </EmptyState>
     ) : <div className="table-scroll">

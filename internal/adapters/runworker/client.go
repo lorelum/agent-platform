@@ -121,6 +121,10 @@ func (t *target) SupportsRunCommands() bool { return t.capabilities.Commands }
 
 func (t *target) SupportsRunCommandsV2() bool { return t.capabilities.CommandsV2 }
 
+func (t *target) CustomRuntimeVersion() string { return t.capabilities.CustomRuntimeVersion }
+
+func (t *target) SupportsThinkingLevel() bool { return t.capabilities.ThinkingLevel }
+
 func (t *target) probe(ctx context.Context, id string, interactive bool) error {
 	resp, err := t.exchange(ctx, http.MethodHead, id, nil)
 	if err != nil {
@@ -131,9 +135,12 @@ func (t *target) probe(ctx context.Context, id string, interactive bool) error {
 		return fmt.Errorf("probe Agent Run Worker HTTP status %d: %w", resp.StatusCode, agentrun.ErrUnavailable)
 	}
 	t.capabilities = agentrun.RunCapabilities{
-		Report:     resp.Header.Get(wire.ReportCapability) == "1",
-		Commands:   resp.Header.Get(wire.RunCommandsCapability) == "1",
-		CommandsV2: resp.Header.Get(wire.RunCommandsV2Capability) == "1",
+		Report:               resp.Header.Get(wire.ReportCapability) == "1",
+		Commands:             resp.Header.Get(wire.RunCommandsCapability) == "1",
+		CommandsV2:           resp.Header.Get(wire.RunCommandsV2Capability) == "1",
+		ThinkingLevel:        resp.Header.Get(wire.ThinkingLevelCapability) == "1",
+		CustomRuntimeVersion: resp.Header.Get(wire.CustomRuntimeCapability),
+		CustomMCPConfigured:  resp.Header.Get(wire.CustomMCPCapability) == "1",
 	}
 	return nil
 }

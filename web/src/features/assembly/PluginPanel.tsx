@@ -1,9 +1,9 @@
 import { useEffect, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
-import { useQueries, useQuery, useQueryClient } from '@tanstack/react-query';
+import { useQueries, useQuery, useQueryClient, type UseQueryResult } from '@tanstack/react-query';
 import { ApiError } from '../../api/client';
 import { Dialog, EmptyState, ErrorBanner, Field, Icon, Loading, SelectMenu, ToggleSwitch } from '../../shared/ui';
-import { injectionTargets } from './injection-targets';
+import { injectionTargets } from '../environments/api';
 import { applyNativePlugin, installLibraryPlugin, listNativePlugins, listPluginSources, reviewNativeHook } from './plugins-api';
 import type { Agent, NativeHookReview, NativePluginInventory, NativePluginRequest, NativePluginResult, PluginEntry, PluginSource } from './plugins-api';
 import './config-pages.css';
@@ -97,6 +97,7 @@ function NativeCards({ id, running, agents }: { id: string; running: boolean; ag
   const locked = busy || reviewing || !running || inventories.some((query) => !query.isSuccess || query.isFetching || query.data?.busy);
   const allRows = inventories.flatMap((query, index) => query.data ? [{ agent: installed[index], data: query.data }] : []);
   const rows = allRows.filter(({ agent }) => !filter || agent === filter);
+  const detailInventory = pluginDetail && inventories[installed.indexOf(pluginDetail.agent)];
   const publicLabel = (data: NativePluginInventory | undefined, pluginId: string) => {
     const selection = data?.publicSelections?.[pluginId];
     if (!selection) return null;
@@ -248,7 +249,7 @@ function NativeCards({ id, running, agents }: { id: string; running: boolean; ag
       </div>
     </Dialog> : null}
     {applying ? <PluginApplyDialog source={applying.source} plugin={applying.plugin} worker={id} onClose={() => setApplying(null)} /> : null}
-    {pluginDetail ? <PluginMaintenance key={`${pluginDetail.agent}:${pluginDetail.id}`} worker={id} initial={pluginDetail} inventories={allRows} onClose={() => setPluginDetail(null)} onApplied={refresh} /> : null}
+    {pluginDetail && detailInventory && <PluginMaintenance key={`${pluginDetail.agent}:${pluginDetail.id}`} worker={id} agent={pluginDetail.agent} id={pluginDetail.id} inventory={detailInventory} onClose={() => setPluginDetail(null)} />}
     {draft ? <Dialog title={draft.request.action === 'trust' ? '审阅并信任 Hook' : '撤销 Hook 信任'} onDismiss={dismiss} dismissDisabled={busy} wide={draft.request.action === 'trust'}>
       <div className="stack">
         <div className="row"><span className="badge">{labels[draft.agent]}</span><span className="badge">新会话生效</span></div>
@@ -261,7 +262,7 @@ function NativeCards({ id, running, agents }: { id: string; running: boolean; ag
             <div className="span-2"><Field label="指纹范围">原生 key / currentHash · 不保证覆盖运行时产物</Field></div>
           </div>
           {review.command ? <Field label="命令"><pre className="env-code-block">{review.command}</pre></Field> : null}
-          {review.files.map((file, index) => <details key={`${file.path}:${index}`} open><summary className="mono">{file.path}</summary><pre className="env-code-block">{file.content}</pre></details>)}
+          {review.files.map((file, index) => <details key={`${file.path}:${index}`}><summary className="mono">{file.path}</summary><pre className="env-code-block">{file.content}</pre></details>)}
         </> : null : <>
           <Field label="对象">{selectedHooks?.name ?? draft.request.key}</Field>
         </>}
@@ -277,85 +278,42 @@ function NativeCards({ id, running, agents }: { id: string; running: boolean; ag
 
 type PluginAction = 'plugin-enable' | 'plugin-disable' | 'update' | 'uninstall';
 const actionLabels: Record<PluginAction, string> = { 'plugin-enable': '启用', 'plugin-disable': '停用', update: '更新插件', uninstall: '卸载' };
-function PluginMaintenance({ worker, initial, inventories, onClose, onApplied }: { worker: string; initial: { agent: Agent; id: string }; inventories: { agent: Agent; data: NativePluginInventory }[]; onClose: () => void; onApplied: () => void }) {
-  const [choices, setChoices] = useState<Partial<Record<Agent, string>>>({ [initial.agent]: initial.id });
+function PluginMaintenance({ worker, agent, id, inventory, onClose }: {
+  worker: string; agent: Agent; id: string; inventory: UseQueryResult<NativePluginInventory>; onClose: () => void;
+}) {
   const [action, setAction] = useState<PluginAction | null>(null);
-  const [results, setResults] = useState<Partial<Record<Agent, NativePluginResult>>>({});
-  const [readbacks, setReadbacks] = useState(inventories);
-  const [errors, setErrors] = useState<Partial<Record<Agent, unknown>>>({});
+  const [result, setResult] = useState<NativePluginResult | null>(null);
   const [busy, setBusy] = useState(false);
   const writing = useRef(false);
-  const submitted = Object.keys(results).length > 0;
-  const initialData = inventories.find((row) => row.agent === initial.agent)?.data;
-  const initialMarket = initialData?.sources.find((source) => source.name === initialData.plugins.find((plugin) => plugin.id === initial.id)?.marketplace && source.configuredPlugins !== undefined);
-  async function refresh() {
-    for (const { agent } of inventories) {
-      if (!choices[agent]) continue;
-      try {
-        const data = await listNativePlugins(worker, agent);
-        setReadbacks((previous) => previous.map((row) => row.agent === agent ? { agent, data } : row));
-        setErrors((previous) => ({ ...previous, [agent]: null }));
-      } catch (error) { setErrors((previous) => ({ ...previous, [agent]: error })); }
-    }
-    onApplied();
-  }
+  const plugin = inventory.data?.plugins.find(p => p.id === id);
+  const blocked = busy || inventory.isFetching || !inventory.isSuccess || inventory.data.busy || !plugin;
   async function apply() {
-    if (!action || writing.current || submitted) return;
+    if (!action || result || blocked || writing.current) return;
     writing.current = true; setBusy(true);
-    for (const { agent } of inventories) {
-      const target = choices[agent];
-      if (!target) continue;
-      let value: NativePluginResult;
-      try { value = await applyNativePlugin(worker, agent, { action: action === 'update' && agent === 'codex' ? 'update-marketplace' : action, target, confirmed: true }); }
-      catch (error) { value = uncertain(error); }
-      setResults((previous) => ({ ...previous, [agent]: value }));
+    try {
+      setResult(await applyNativePlugin(worker, agent, { action, target: id, confirmed: true }));
+    } catch (error) {
+      setResult(uncertain(error));
+    } finally {
+      await inventory.refetch();
+      writing.current = false; setBusy(false);
     }
-    await refresh();
-    writing.current = false; setBusy(false);
   }
-  const updatingCodex = action === 'update' && initial.agent === 'codex';
-  return <Dialog title={updatingCodex ? '更新市场' : action ? `${actionLabels[action]}${action === 'update' ? '' : ' Plugin'}` : 'Plugin 详情'} dismissDisabled={busy} onDismiss={() => { if (!writing.current) onClose(); }}>
+  return <Dialog title={`${action ? actionLabels[action] : '管理插件'} · ${plugin?.name ?? id}`} dismissDisabled={busy} onDismiss={onClose}>
     <div className="stack">
-      {readbacks.map(({ agent, data }) => {
-        const selected = choices[agent];
-        const plugin = data.plugins.find((item) => item.id === selected);
-        const updatingMarket = action === 'update' && agent === 'codex';
-        const markets = data.sources.filter((source) => source.configuredPlugins !== undefined);
-        const market = markets.find((source) => source.name === selected);
-        const affected = inventories.find((row) => row.agent === agent)?.data.sources.find((source) => source.name === selected)?.configuredPlugins ?? [];
-        return <section className="settings-section stack" key={agent}>
-          <ToggleSwitch label={labels[agent]} checked={!!selected} disabled={busy || submitted || agent === initial.agent || !action || (updatingMarket ? markets.length === 0 : data.plugins.length === 0)} onCheckedChange={(checked) => setChoices((previous) => ({ ...previous, [agent]: checked ? updatingMarket ? markets[0]?.name : data.plugins[0]?.id : undefined }))} />
-          {selected ? updatingMarket ? <>
-            <label className="form-field"><span>市场</span><SelectMenu ariaLabel="Codex 更新市场" value={selected} disabled={busy || submitted} options={markets.map((source) => ({ value: source.name, label: source.name }))} onChange={(value) => setChoices((previous) => ({ ...previous, codex: value }))} /></label>
-            <Field label="原生来源"><span className="mono">{market?.source || '—'}</span></Field>
-            <div className="table-scroll"><table className="table">
-              <thead><tr><th>受影响的已配置 Plugin</th><th>实际版本</th><th>插件状态</th></tr></thead>
-              <tbody>{affected.map((id) => {
-                const current = data.plugins.find((item) => item.id === id);
-                return <tr key={id}><td className="mono">{id}</td><td>{current?.version || '未知'}</td><td>{current?.enabled === undefined ? '未知' : current.enabled ? '启用' : '停用'}</td></tr>;
-              })}</tbody>
-            </table></div>
-            <Field label="生效">新会话</Field>
-            <Result value={results[agent] ?? null} /><ErrorBanner error={errors[agent]} />
-          </> : <>
-            {agent !== initial.agent ? <SelectMenu ariaLabel={`${labels[agent]} 已安装 Plugin`} value={selected} disabled={busy || submitted} options={data.plugins.map((item) => ({ value: item.id, label: item.name }))} onChange={(value) => setChoices((previous) => ({ ...previous, [agent]: value }))} /> : null}
-            <div className="field-grid">
-              <Field label="Plugin ID">{selected}</Field><Field label="实际安装版本">{plugin?.version || (plugin ? '未知' : '未安装')}</Field>
-              <div className="span-2"><Field label="原生来源"><span className="mono">{plugin?.source || '—'}</span></Field></div>
-              <Field label="插件状态">{!plugin ? '未安装' : plugin.enabled === undefined ? '未知' : plugin.enabled ? '启用' : '停用'}</Field>
-              <Field label="生效">新会话</Field>
-              <Field label="登记">原生清单</Field><Field label="已发现 Hook">{data.hooks.filter((hook) => hook.pluginId === selected).length}</Field>
-            </div>
-            <Result value={results[agent] ?? null} /><ErrorBanner error={errors[agent]} />
-          </> : null}
-        </section>;
-      })}
+      <div className="field-grid">
+        <Field label="Agent">{labels[agent]}</Field><Field label="插件 ID"><code>{id}</code></Field>
+        <Field label="实际版本">{plugin?.version || (inventory.isSuccess && !plugin ? '未安装' : '未知')}</Field>
+        <Field label="插件状态">{!inventory.isSuccess ? '未确认' : !plugin ? '未安装' : plugin.enabled === undefined ? '未知' : plugin.enabled ? '启用' : '停用'}</Field>
+        <Field label="原生来源">{plugin?.source || '—'}</Field><Field label="生效">新会话</Field>
+      </div>
+      <ErrorBanner error={inventory.error} /><Result value={result} />
       <div className="dialog-actions">
-        <button className="btn" disabled={busy} onClick={onClose}>{submitted ? '关闭' : '取消'}</button>
-        {submitted ? <button className="btn" disabled={busy} onClick={() => void refresh()}>刷新原生状态</button> : action ? <button className={action === 'uninstall' ? 'btn btn-danger' : 'btn btn-primary'} disabled={busy} onClick={() => void apply()}>{busy ? '处理中…' : `确认${updatingCodex ? '更新市场' : actionLabels[action]}`}</button> : (['plugin-enable', 'plugin-disable', 'update', 'uninstall'] as const).map((value) => <button className={value === 'uninstall' ? 'btn btn-danger' : 'btn'} key={value} disabled={value === 'update' && initial.agent === 'codex' && !initialMarket} onClick={() => {
-          if (value === 'update' && initial.agent === 'codex') setChoices((previous) => ({ ...previous, codex: initialMarket?.name }));
-          setAction(value);
-        }}>{value === 'update' && initial.agent === 'codex' ? '更新市场' : actionLabels[value]}</button>)}
+        <button type="button" className="btn" disabled={busy} onClick={onClose}>{result ? '关闭' : '取消'}</button>
+        {result ? <button className="btn" disabled={busy || inventory.isFetching} onClick={() => void inventory.refetch()}>刷新原生状态</button>
+          : action ? <button className={action === 'uninstall' ? 'btn btn-danger' : 'btn btn-primary'} disabled={blocked} onClick={() => void apply()}>{busy ? '处理中…' : `确认${actionLabels[action]}`}</button>
+          : (['plugin-enable', 'plugin-disable', 'update', 'uninstall'] as const).filter(a => a !== 'update' || agent === 'omp').map(a =>
+            <button key={a} className={a === 'uninstall' ? 'btn btn-danger' : 'btn'} disabled={blocked} onClick={() => setAction(a)}>{actionLabels[a]}</button>)}
       </div>
     </div>
   </Dialog>;

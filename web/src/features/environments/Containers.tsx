@@ -217,11 +217,8 @@ export default function Containers() {
         </EmptyState>
       ) : items.length === 0 ? (
         <EmptyState icon={hasFilters ? 'search' : 'server'}>
-          <strong>{hasFilters ? '没有匹配的环境' : '还没有环境'}</strong>
-          <p>
-            {hasFilters ? '调整搜索条件或清空筛选，查看其他环境。' : '创建独立的运行空间，为 Agent 准备就绪。'}
-          </p>
-          {hasFilters ? (
+          <strong>{cursorStack.length ? '本页已没有环境' : hasFilters ? '没有匹配的环境' : '还没有环境'}</strong>
+          {cursorStack.length ? <button type="button" className="btn" onClick={previousPage}>上一页</button> : hasFilters ? (
             <button type="button" className="btn btn-small" onClick={clearFilters}>
               清空筛选
             </button>
@@ -252,7 +249,7 @@ export default function Containers() {
               </tbody>
             </table>
           </div>
-          <div className="env-pager">
+          {(cursorStack.length > 0 || pageQuery.data?.next_page_token) && <div className="env-pager">
             <span className="muted">
               本页 {items.length} 个环境 · 第 {pageNumber} 页{pageQuery.isFetching ? ' · 更新中…' : ''}
             </span>
@@ -274,7 +271,7 @@ export default function Containers() {
                 下一页 <Icon name="arrow-right" size={14} />
               </button>
             </div>
-          </div>
+          </div>}
         </>
       )}
     </div>

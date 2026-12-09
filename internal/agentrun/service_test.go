@@ -9,6 +9,8 @@ import (
 	"time"
 
 	wire "github.com/lorelum/agent-platform/contracts/agent-run/v1"
+	"github.com/lorelum/agent-platform/internal/apperr"
+	"github.com/lorelum/agent-platform/internal/customruntime"
 )
 
 // A throttled lookup can finish just before the old shared deadline. Binding
@@ -81,11 +83,21 @@ func (s *dispatchResultStore) RecordAgentRun(_ context.Context, _ Job, status, _
 type missingClaimWorker struct{ starts int }
 
 func (w *missingClaimWorker) Target(context.Context, Job) (Target, error) { return w, nil }
-func (*missingClaimWorker) PodUID() string                            { return "original-pod" }
+func (*missingClaimWorker) PodUID() string                                { return "original-pod" }
 func (w *missingClaimWorker) Start(context.Context, wire.Manifest) (wire.Observation, error) {
 	w.starts++
 	return wire.Observation{}, ErrStartUnclaimed
 }
 func (*missingClaimWorker) Observe(context.Context, string) (wire.Observation, error) {
 	return wire.Observation{}, ErrUnclaimed
+}
+
+func TestLegacyPublishCannotSelectManagedRuntime(t *testing.T) {
+	s := New(nil, nil, nil)
+	_, err := s.Publish(t.Context(), "owner", "mine", Definition{
+		Model: "offline/demo", SystemInstructions: "Report.", Tools: []string{}, RuntimeVersion: customruntime.Version,
+	})
+	if !errors.Is(err, apperr.ErrInvalid) {
+		t.Fatalf("legacy caller selected the managed runtime: %v", err)
+	}
 }

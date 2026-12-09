@@ -24,6 +24,7 @@ import (
 	"github.com/lorelum/agent-platform/internal/agentrun"
 	"github.com/lorelum/agent-platform/internal/assembly/mcp"
 	"github.com/lorelum/agent-platform/internal/controlplane"
+	"github.com/lorelum/agent-platform/internal/customruntime"
 	"github.com/lorelum/agent-platform/internal/environment"
 	settings "github.com/lorelum/agent-platform/internal/settings"
 	appsv1 "k8s.io/api/apps/v1"
@@ -72,6 +73,8 @@ func TestPaseoAgentConversationTwoIdleTabsClientGoRequests(t *testing.T) {
 	var dispatching atomic.Bool
 	var runCommands atomic.Bool
 	var runCommandsV2 atomic.Bool
+	var customVersion atomic.Bool
+	var thinkingLevel atomic.Bool
 	var pauseVolumeRead atomic.Bool
 	var pvcReads, starts atomic.Int64
 	firstVolumeRead := make(chan struct{})
@@ -82,6 +85,12 @@ func TestPaseoAgentConversationTwoIdleTabsClientGoRequests(t *testing.T) {
 			switch r.Method {
 			case http.MethodHead:
 				w.Header().Set(wire.ReportCapability, "1")
+				if customVersion.Load() {
+					w.Header().Set(wire.CustomRuntimeCapability, customruntime.Version)
+				}
+				if thinkingLevel.Load() {
+					w.Header().Set(wire.ThinkingLevelCapability, "1")
+				}
 				if runCommands.Load() {
 					w.Header().Set(wire.RunCommandsCapability, "1")
 				}
@@ -99,7 +108,7 @@ func TestPaseoAgentConversationTwoIdleTabsClientGoRequests(t *testing.T) {
 				started <- manifest
 				w.WriteHeader(http.StatusAccepted)
 				_ = json.NewEncoder(w).Encode(wire.Observation{RunID: manifest.RunID, PodUID: uid,
-					Revision: manifest.Revision, ContentID: manifest.ContentID, Status: wire.Succeeded, Report: "recovered"})
+					Revision: manifest.Revision, ContentID: manifest.ContentID, RuntimeVersion: manifest.RuntimeVersion, Status: wire.Succeeded, Report: "recovered"})
 				return
 			}
 		}
@@ -174,7 +183,7 @@ func TestPaseoAgentConversationTwoIdleTabsClientGoRequests(t *testing.T) {
 	if err := store.CreateAccount(ctx, owner); err != nil {
 		t.Fatal(err)
 	}
-	if err := store.RegisterEnvironment(ctx, &environment.Container{ID: id, Name: id, Framework: "omp", Status: "running", OwnerUserID: owner.ID, K8sRefsJSON: string(bridgeMust(json.Marshal(refs)))}); err != nil {
+	if err := store.RegisterEnvironment(ctx, &environment.Container{ID: id, Name: id, Framework: "omp", Status: "running", CustomEnabled: true, OwnerUserID: owner.ID, K8sRefsJSON: string(bridgeMust(json.Marshal(refs)))}); err != nil {
 		t.Fatal(err)
 	}
 	logger := slog.New(slog.DiscardHandler)
@@ -183,6 +192,13 @@ func TestPaseoAgentConversationTwoIdleTabsClientGoRequests(t *testing.T) {
 	runs := agentrun.New(store, runworker.New(store, operator), logger)
 	admission.SetAgentConversations(runs)
 	bridgeMust(runs.Publish(ctx, owner.ID, "summary", agentrun.Definition{Model: "offline/demo", SystemInstructions: "summarize", Tools: []string{}}))
+	assign := func(profile string) {
+		t.Helper()
+		if err := store.SetProfileAssignment(ctx, owner.ID, id, profile, true); err != nil {
+			t.Fatal(err)
+		}
+	}
+	assign("summary")
 	workerScope := agentrun.Scope{Owner: owner.ID, WorkerID: id, PodUID: uid}
 	const polls = 10
 	var tabs [2]agentrun.Snapshot
@@ -234,6 +250,7 @@ func TestPaseoAgentConversationTwoIdleTabsClientGoRequests(t *testing.T) {
 		Model: "offline/demo", SystemInstructions: "write a report", Tools: []string{wire.ReportTool},
 		ToolPolicies: map[string]string{wire.ReportTool: "allow"},
 	}))
+	assign("report")
 	t.Run("report dispatch recovers from PVC lookup timeout", func(t *testing.T) {
 		pauseVolumeRead.Store(true)
 		defer pauseVolumeRead.Store(false)
@@ -290,6 +307,7 @@ func TestPaseoAgentConversationTwoIdleTabsClientGoRequests(t *testing.T) {
 		skills := plain
 		skills.Skills = map[string]string{"brief": "Be brief."}
 		bridgeMust(runs.Publish(ctx, owner.ID, "with-skills", skills))
+		assign("with-skills")
 		const sourceID = "mcp-aaaaaaaaaaaaaaaaaaaaaaaa"
 		const missingID = "mcp-bbbbbbbbbbbbbbbbbbbbbbbb"
 		ownerCtx := accounts.WithAccess(ctx, accounts.Access{ActorID: owner.ID, OwnerID: owner.ID})
@@ -306,6 +324,7 @@ func TestPaseoAgentConversationTwoIdleTabsClientGoRequests(t *testing.T) {
 			{SourceID: missingID, ToolName: "not_accepted", Policy: "allow"},
 		}
 		bridgeMust(runs.Publish(ctx, owner.ID, "with-mcp", withMCP))
+		assign("with-mcp")
 		mcpRun := func(key string) agentrun.Receipt {
 			return bridgeMust(runs.Submit(ctx, owner.ID, agentrun.Submission{
 				WorkerID: id, DefinitionID: "with-mcp", RequestKey: key, Input: "/mcp:" + sourceID + ":lookup",
@@ -409,6 +428,47 @@ func TestPaseoAgentConversationTwoIdleTabsClientGoRequests(t *testing.T) {
 		if m := <-started; m.RunID != mcpReceipt.RunID || m.Mode != wire.Unattended || m.VolumeUID != "" ||
 			len(m.MCPTools) != len(withMCP.MCPTools) || m.MCPTools[0] != withMCP.MCPTools[0] {
 			t.Fatalf("MCP dispatch lost the bound reference or used report storage: %+v", m)
+		}
+		profile, err := store.CreateProfile(ctx, owner.ID, "managed", "", agentrun.ProfileContent{
+			Name: "Managed", Model: plain.Model, SystemInstructions: "Use the approved runtime.",
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		assign(profile.ID)
+		submit := func(key string) agentrun.Receipt {
+			return bridgeMust(runs.Submit(ctx, owner.ID, agentrun.Submission{
+				WorkerID: id, DefinitionID: profile.ID, RequestKey: key, Input: "Write a report.",
+			}))
+		}
+		before = starts.Load()
+		incompatible := await(submit("missing-bundle"), agentrun.Failed, agentrun.FailureCustomRuntimeUnavailable)
+		if incompatible.RequiredRuntimeVersion != customruntime.Version || incompatible.ObservedRuntimeVersion != "" || starts.Load() != before {
+			t.Fatalf("unavailable runtime received Start or false evidence: %+v", incompatible)
+		}
+		customVersion.Store(true)
+		managed := await(submit("installed-bundle"), agentrun.Succeeded, "")
+		m := <-started
+		if managed.RequiredRuntimeVersion != customruntime.Version || managed.ObservedRuntimeVersion != customruntime.Version ||
+			m.RuntimeVersion != managed.RequiredRuntimeVersion || m.VolumeUID != claimUID || m.Mode != wire.Unattended ||
+			len(m.Tools) != 0 || len(m.Skills) != 0 || len(m.MCPTools) != 0 {
+			t.Fatalf("managed dispatch lost local ownership or actual Pod/volume binding: %+v %+v", managed, m)
+		}
+		_, err = store.PublishProfile(ctx, owner.ID, profile.ID, profile.Revision, agentrun.ProfileContent{
+			Name: "Managed", Model: plain.Model, ThinkingLevel: "high", SystemInstructions: "Use the approved runtime.",
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		before = starts.Load()
+		missing := await(submit("missing-thinking"), agentrun.Failed, agentrun.FailureThinkingLevelUnavailable)
+		if starts.Load() != before || missing.ContentID == managed.ContentID {
+			t.Fatal("explicit thinking was silently ignored or missing from the bound content identity")
+		}
+		thinkingLevel.Store(true)
+		nextManaged := await(submit("with-thinking"), agentrun.Succeeded, "")
+		if m := <-started; m.ThinkingLevel != "high" || m.Revision != nextManaged.Revision || m.ContentID != missing.ContentID {
+			t.Fatalf("did not deliver the revision-bound thinking level: %+v", m)
 		}
 	})
 	withdrawn.Store(true)

@@ -72,8 +72,9 @@ async function save() {
   await act(async () => button.click());
   await flush();
 }
-it('restores the per-model image declaration after saving', async () => {
+it('reopens the saved name and per-model image declaration instead of a stale cached profile', async () => {
   await mount();
+  await changeName('Saved');
   const checkbox = () => [...host.querySelectorAll('label')].find(item => item.textContent?.includes('支持图片输入'))!.querySelector('input')!;
   expect(checkbox().checked).toBe(false);
   await act(async () => checkbox().click());
@@ -81,11 +82,6 @@ it('restores the per-model image declaration after saving', async () => {
   await act(async () => { await router.navigate('/agent-config/codex/example'); });
   await flush();
   expect(checkbox().checked).toBe(true);
-});
-it('reopens the saved detail instead of a fresh but obsolete cached profile', async () => {
-  await mount(); await changeName('Saved'); await save();
-  await act(async () => { await router.navigate('/agent-config/codex/example'); });
-  await flush();
   expect(nameInput().value).toBe('Saved');
 });
 it('retains the dirty draft through a failed background refresh and recovery', async () => {
