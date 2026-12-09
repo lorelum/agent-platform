@@ -54,7 +54,6 @@ try {
       }
       if (requestBodies.length >= 2 && frame.type === 'agent_end') break;
     }
-    assert.ok(requestBodies.some(body => JSON.stringify(body.messages).includes(JSON.stringify(text).slice(1,-1))), 'model did not receive the literal document');
     // Native OMP may normalize a PNG into WebP before inference.
     const user = requestBodies[0].messages.find(message => message.role === 'user' && Array.isArray(message.content) && message.content.some(block => block.text === text));
     assert.match(user?.content.find(block => block.type === 'image_url')?.image_url.url ?? '', /^data:image\/(?:webp|png);base64,[A-Za-z0-9+/]{32,}/);

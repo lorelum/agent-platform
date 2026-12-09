@@ -72,6 +72,16 @@ async function save() {
   await act(async () => button.click());
   await flush();
 }
+it('restores the per-model image declaration after saving', async () => {
+  await mount();
+  const checkbox = () => [...host.querySelectorAll('label')].find(item => item.textContent?.includes('支持图片输入'))!.querySelector('input')!;
+  expect(checkbox().checked).toBe(false);
+  await act(async () => checkbox().click());
+  await save();
+  await act(async () => { await router.navigate('/agent-config/codex/example'); });
+  await flush();
+  expect(checkbox().checked).toBe(true);
+});
 it('reopens the saved detail instead of a fresh but obsolete cached profile', async () => {
   await mount(); await changeName('Saved'); await save();
   await act(async () => { await router.navigate('/agent-config/codex/example'); });

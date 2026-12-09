@@ -27,6 +27,7 @@ func TestRenderModelCatalogFourFieldMapping(t *testing.T) {
 		DisplayName:     "GPT-5.6 Luna",
 		Model:           "gpt-5.6-luna",
 		ContextWindow:   400000,
+		SupportsImages:  true,
 		ReasoningLevels: []string{"low", "medium", "high"},
 	}}
 	out, err := RenderModelCatalog(testBaseCatalog, entries)
@@ -43,6 +44,9 @@ func TestRenderModelCatalogFourFieldMapping(t *testing.T) {
 		t.Fatalf("条目数 = %d", len(doc.Models))
 	}
 	m := doc.Models[0]
+	if got, _ := json.Marshal(m["input_modalities"]); string(got) != `["text","image"]` {
+		t.Fatalf("vision entry modalities = %s", got)
+	}
 	if m["slug"] != "gpt-5.6-luna" || m["display_name"] != "GPT-5.6 Luna" {
 		t.Fatalf("四字段映射错: slug=%v display=%v", m["slug"], m["display_name"])
 	}

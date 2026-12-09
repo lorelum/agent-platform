@@ -660,6 +660,8 @@ function ModelRowsEditor({
                 <input aria-label="上下文窗口" value={row.contextWindow}
                   onChange={(event) => onUpdate(index, { contextWindow: event.target.value })} />
               </label>
+              <label className="row"><input type="checkbox" checked={row.supportsImages} disabled={disabled}
+                onChange={(event) => onUpdate(index, { supportsImages: event.target.checked })} />支持图片输入</label>
               <div className="form-field reasoning-levels">
                 <span>思考等级声明</span>
                 <ReasoningInput value={row.reasoningLevels}

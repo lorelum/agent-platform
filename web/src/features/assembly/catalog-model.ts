@@ -49,6 +49,7 @@ export type ModelEntryRow = {
   displayName: string;
   model: string;
   contextWindow: string;
+  supportsImages: boolean;
   reasoningLevels: string[];
   defaultReasoning: string;
 };
@@ -62,6 +63,7 @@ export function newModelEntryRow(seed: Partial<Omit<ModelEntryRow, 'key'>> = {})
     displayName: seed.displayName ?? '',
     model: seed.model ?? '',
     contextWindow: formatContextWindow(seed.contextWindow ?? String(DEFAULT_CONTEXT_WINDOW)),
+    supportsImages: seed.supportsImages ?? false,
     reasoningLevels: sortReasoningLevels(seed.reasoningLevels ?? [...DEFAULT_REASONING_LEVELS]),
     defaultReasoning: seed.defaultReasoning ?? 'high',
   };
@@ -85,6 +87,7 @@ export function modelRowsFromData(data: unknown): ModelEntryRow[] | null {
     return newModelEntryRow({
       displayName: typeof entry.displayName === 'string' ? entry.displayName : '',
       model: typeof entry.model === 'string' ? entry.model : '',
+      supportsImages: entry.supportsImages === true,
       contextWindow:
         typeof entry.contextWindow === 'number' ? formatContextWindow(String(entry.contextWindow)) : '',
       reasoningLevels,
@@ -101,6 +104,7 @@ export function modelEntryToJSON(row: ModelEntryRow): Record<string, unknown> {
     contextWindow: parseContextWindow(row.contextWindow) ?? 0,
     reasoningLevels: row.reasoningLevels,
   };
+  if (row.supportsImages) entry.supportsImages = true;
   if (row.defaultReasoning !== '') entry.defaultReasoning = row.defaultReasoning;
   return entry;
 }

@@ -3210,7 +3210,7 @@ export interface components {
         CatalogProfileData: {
             entries: components["schemas"]["CatalogProfileEntry"][];
         };
-        /** @description 单个模型条目：渲染为 codex model_catalog_json 条目 （display_name / slug / context_window / max_context_window / supported_reasoning_levels / default_reasoning_level），其余字段继承 baseline 模板；apply_patch_tool_type 恒 null。 */
+        /** @description 单个模型条目：渲染为 codex model_catalog_json 条目 （display_name / slug / context_window / max_context_window / supported_reasoning_levels / default_reasoning_level / input_modalities），其余字段继承 baseline 模板；apply_patch_tool_type 恒 null。 */
         CatalogProfileEntry: {
             /** @description 菜单显示名（codex /model 列表中的 display_name） */
             displayName: string;
@@ -3218,6 +3218,8 @@ export interface components {
             model: string;
             /** @description 上下文窗口（token 数，同时写入 context_window 与 max_context_window） */
             contextWindow: number;
+            /** @description 该上游模型接受图片输入；缺省仅接受文本。 */
+            supportsImages?: boolean;
             /** @description 思考档位（supported_reasoning_levels） */
             reasoningLevels: string[];
             /** @description 默认档位（缺省取 reasoningLevels 首位；必须在列表内） */

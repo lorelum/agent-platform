@@ -9,9 +9,7 @@ import (
 // ErrInvalidSpec identifies malformed native configuration independently of cluster errors.
 var ErrInvalidSpec = errors.New("codex: invalid worker spec")
 
-// CatalogEntry 是 catalog profile data_json 的条目（四字段模型，对齐
-// cc-switch 已验证的模型映射交互：显示名 / 实际请求模型 / 上下文窗口 /
-// 思考档位）。存储侧 data_json 即 {"entries": [CatalogEntry...]}。
+// CatalogEntry describes one provider model in profile data_json.
 type CatalogEntry struct {
 	// DisplayName 菜单显示名（codex /model 列表中的 display_name）。
 	DisplayName string `json:"displayName"`
@@ -25,6 +23,7 @@ type CatalogEntry struct {
 	ReasoningLevels []string `json:"reasoningLevels"`
 	// DefaultReasoning 默认档位（缺省取 ReasoningLevels 首位）。
 	DefaultReasoning string `json:"defaultReasoning,omitempty"`
+	SupportsImages   bool   `json:"supportsImages,omitempty"`
 }
 
 // ParseCatalogEntries 解析 profile data_json（fail-closed：空/坏格式/缺
@@ -102,6 +101,10 @@ func RenderModelCatalog(baseCatalogJSON string, entries []CatalogEntry) (string,
 		item["description"] = e.Model
 		item["context_window"] = e.ContextWindow
 		item["max_context_window"] = e.ContextWindow
+		item["input_modalities"] = []string{"text"}
+		if e.SupportsImages {
+			item["input_modalities"] = []string{"text", "image"}
+		}
 		item["supported_reasoning_levels"] = reasoningLevelObjects(e.ReasoningLevels, levelDescriptions)
 		item["default_reasoning_level"] = def
 		item["apply_patch_tool_type"] = nil
