@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net/http"
 	"strconv"
+	"strings"
 
 	wire "github.com/lorelum/agent-platform/contracts/agent-run/v1"
 	"github.com/lorelum/agent-platform/internal/agentrun"
@@ -64,23 +65,41 @@ func paseoConversationRoutes(mux *http.ServeMux, admission *controlplane.PaseoAd
 		}
 		return s.Events(r.Context(), scope, r.PathValue("conversationId"), after, through)
 	})
-	add("POST "+prefix, func(r *http.Request, w http.ResponseWriter, s *agentrun.Service, scope agentrun.Scope) (any, error) {
-		var input agentrun.ConversationInput
-		if err := decodeLimitedJSON(w, r, &input, wire.MaxManifest); err != nil {
-			return nil, apperr.ErrInvalid
-		}
-		return s.StartConversation(r.Context(), scope, "", input)
-	})
-	add("POST "+prefix+"/{conversationId}/runs", func(r *http.Request, w http.ResponseWriter, s *agentrun.Service, scope agentrun.Scope) (any, error) {
-		var input struct {
-			MessageID string `json:"messageId"`
-			Input     string `json:"input"`
-		}
-		if err := decodeLimitedJSON(w, r, &input, wire.MaxManifest); err != nil {
-			return nil, apperr.ErrInvalid
-		}
-		return s.StartConversation(r.Context(), scope, r.PathValue("conversationId"), agentrun.ConversationInput{MessageID: input.MessageID, Input: input.Input})
-	})
+	for _, route := range []struct {
+		path    string
+		command bool
+	}{
+		{"", false},
+		{"/{conversationId}/runs", false},
+		{"/command-turns", true},
+		{"/{conversationId}/command-turns", true},
+	} {
+		add("POST "+prefix+route.path, func(r *http.Request, w http.ResponseWriter, s *agentrun.Service, scope agentrun.Scope) (any, error) {
+			cid := r.PathValue("conversationId")
+			var input agentrun.ConversationInput
+			if cid == "" {
+				if err := decodeLimitedJSON(w, r, &input, wire.MaxManifest); err != nil {
+					return nil, apperr.ErrInvalid
+				}
+			} else {
+				var followup struct {
+					MessageID string `json:"messageId"`
+					Input     string `json:"input"`
+				}
+				if err := decodeLimitedJSON(w, r, &followup, wire.MaxManifest); err != nil {
+					return nil, apperr.ErrInvalid
+				}
+				input.MessageID, input.Input = followup.MessageID, followup.Input
+			}
+			if route.command {
+				return s.StartCommandConversation(r.Context(), scope, cid, input)
+			}
+			if strings.HasPrefix(input.Input, "/mcp") && wire.ReservedRunCommand(input.Input) {
+				return nil, apperr.ErrInvalid
+			}
+			return s.StartConversation(r.Context(), scope, cid, input)
+		})
+	}
 	for _, route := range []struct{ path, action string }{{"steer", "steer"}, {"cancel", "cancel"}, {"permissions/{callId}", "permission"}} {
 		add("POST "+prefix+"/{conversationId}/runs/{runId}/"+route.path, func(r *http.Request, w http.ResponseWriter, s *agentrun.Service, scope agentrun.Scope) (any, error) {
 			var input struct {
@@ -115,6 +134,8 @@ func writeConversationError(w http.ResponseWriter, err error) {
 		status, code = http.StatusNotFound, "not_found"
 	case errors.Is(err, apperr.ErrConflict), errors.Is(err, agentrun.ErrPodReplaced):
 		status, code = http.StatusConflict, "conflict"
+	case errors.Is(err, agentrun.ErrRunCommandsUnavailable):
+		status, code = http.StatusConflict, agentrun.FailureRunCommandsUnavailable
 	case errors.Is(err, agentrun.ErrUnavailable):
 		status, code = http.StatusServiceUnavailable, "temporarily_unavailable"
 	default:

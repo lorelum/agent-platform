@@ -37,17 +37,21 @@ var requestKey = regexp.MustCompile(`^[!-~]{1,128}$`)
 
 // Definition contains only explicitly selected SDK inputs.
 type Definition struct {
-	Model              string   `json:"model"`
-	SystemInstructions string   `json:"systemInstructions"`
-	Tools              []string `json:"tools"`
+	Model              string            `json:"model"`
+	SystemInstructions string            `json:"systemInstructions"`
+	Tools              []string          `json:"tools"`
 	ToolPolicies       map[string]string `json:"toolPolicies,omitempty"`
 	Skills             map[string]string `json:"skills,omitempty"`
+	MCPTools           []wire.MCPToolRef `json:"mcpTools,omitempty"`
 }
 
 func (d Definition) Validate(id string) error {
 	if !definitionID.MatchString(id) || len(d.Model) > 256 || !modelID.MatchString(d.Model) ||
 		strings.TrimSpace(d.SystemInstructions) == "" || len(d.SystemInstructions) > MaxInstructions || !wire.ValidTools(d.Tools, d.ToolPolicies) {
 		return fmt.Errorf("definition requires a valid ID, provider/model, systemInstructions, and explicit registered tools with policies: %w", apperr.ErrInvalid)
+	}
+	if !wire.ValidMCPTools(d.MCPTools) {
+		return fmt.Errorf("definition requires unique MCP source/tool references with valid policies: %w", apperr.ErrInvalid)
 	}
 	size := 0
 	for name, text := range d.Skills {
@@ -60,7 +64,7 @@ func (d Definition) Validate(id string) error {
 }
 
 func (d Definition) ContentID() string {
-	body, _ := json.Marshal(d) // contains only strings and a string slice
+	body, _ := json.Marshal(d) // Definition contains only JSON-compatible fields.
 	hash := sha256.Sum256(body)
 	return "sha256:" + hex.EncodeToString(hash[:])
 }
@@ -94,13 +98,13 @@ type Receipt struct {
 
 type Run struct {
 	Receipt
-	DefinitionID string `json:"definitionId"`
-	WorkerID     string `json:"workerId"`
-	Status       string `json:"status"`
-	Revision     int64  `json:"revision,omitempty"`
-	ContentID    string `json:"contentId,omitempty"`
-	Report       string `json:"report,omitempty"`
-	Failure      string `json:"failure,omitempty"`
+	DefinitionID string          `json:"definitionId"`
+	WorkerID     string          `json:"workerId"`
+	Status       string          `json:"status"`
+	Revision     int64           `json:"revision,omitempty"`
+	ContentID    string          `json:"contentId,omitempty"`
+	Report       string          `json:"report,omitempty"`
+	Failure      string          `json:"failure,omitempty"`
 	Mode         string          `json:"mode"`
 	Source       string          `json:"source"`
 	Artifacts    []wire.Artifact `json:"artifacts"`

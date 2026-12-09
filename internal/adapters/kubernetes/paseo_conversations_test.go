@@ -22,6 +22,7 @@ import (
 	"github.com/lorelum/agent-platform/internal/adapters/runworker"
 	storage "github.com/lorelum/agent-platform/internal/adapters/sqlite"
 	"github.com/lorelum/agent-platform/internal/agentrun"
+	"github.com/lorelum/agent-platform/internal/assembly/mcp"
 	"github.com/lorelum/agent-platform/internal/controlplane"
 	"github.com/lorelum/agent-platform/internal/environment"
 	settings "github.com/lorelum/agent-platform/internal/settings"
@@ -39,8 +40,9 @@ func TestPaseoAgentConversationTwoIdleTabsClientGoRequests(t *testing.T) {
 	const ns, id, uid = "agents", "ctr-000000000001", "pod-current"
 	dns := id + "." + ns + ".svc.cluster.local"
 	refs := environment.K8sRefs{Deployment: id, Service: id, Complete: true, Combination: &environment.ResidentCombination{
-		Base:   environment.ResidentImage{Repository: "fixture/worker", Tag: "base"},
-		Agents: map[string]environment.ResidentImage{"omp": {Repository: "fixture/omp", Tag: "omp"}},
+		Base:       environment.ResidentImage{Repository: "fixture/worker", Tag: "base"},
+		Agents:     map[string]environment.ResidentImage{"omp": {Repository: "fixture/omp", Tag: "omp"}},
+		MCPVersion: "1",
 	}}
 	const claimName, claimUID = "fixture-omp-state", "original-pvc"
 	refs.VolumeClaims = map[string]string{"omp-state": claimName}
@@ -69,6 +71,7 @@ func TestPaseoAgentConversationTwoIdleTabsClientGoRequests(t *testing.T) {
 	var bridgeProbes atomic.Int64
 	var dispatching atomic.Bool
 	var runCommands atomic.Bool
+	var runCommandsV2 atomic.Bool
 	var pauseVolumeRead atomic.Bool
 	var pvcReads, starts atomic.Int64
 	firstVolumeRead := make(chan struct{})
@@ -81,6 +84,9 @@ func TestPaseoAgentConversationTwoIdleTabsClientGoRequests(t *testing.T) {
 				w.Header().Set(wire.ReportCapability, "1")
 				if runCommands.Load() {
 					w.Header().Set(wire.RunCommandsCapability, "1")
+				}
+				if runCommandsV2.Load() {
+					w.Header().Set(wire.RunCommandsV2Capability, "1")
 				}
 			case http.MethodPost:
 				var manifest wire.Manifest
@@ -284,6 +290,27 @@ func TestPaseoAgentConversationTwoIdleTabsClientGoRequests(t *testing.T) {
 		skills := plain
 		skills.Skills = map[string]string{"brief": "Be brief."}
 		bridgeMust(runs.Publish(ctx, owner.ID, "with-skills", skills))
+		const sourceID = "mcp-aaaaaaaaaaaaaaaaaaaaaaaa"
+		const missingID = "mcp-bbbbbbbbbbbbbbbbbbbbbbbb"
+		ownerCtx := accounts.WithAccess(ctx, accounts.Access{ActorID: owner.ID, OwnerID: owner.ID})
+		source := bridgeMust(store.SaveMCPSource(ownerCtx, mcp.Source{ID: sourceID, Name: "fixture-mcp", Enabled: true, Transport: "http", URL: "https://example.invalid/mcp"}))
+		state := mcp.State{Digest: mcp.Digest([]byte("fixture")), Snapshot: mcp.Snapshot{Agents: map[string][]mcp.Source{"omp": {source}}}}
+		worker := bridgeMust(store.GetContainer(ctx, id))
+		if err := store.AcceptMCP(ownerCtx, id, state, worker.DesiredRevision); err != nil {
+			t.Fatal(err)
+		}
+		withMCP := plain
+		withMCP.MCPTools = []wire.MCPToolRef{
+			{SourceID: sourceID, ToolName: "lookup", Policy: "ask"},
+			{SourceID: sourceID, ToolName: "denied", Policy: "deny"},
+			{SourceID: missingID, ToolName: "not_accepted", Policy: "allow"},
+		}
+		bridgeMust(runs.Publish(ctx, owner.ID, "with-mcp", withMCP))
+		mcpRun := func(key string) agentrun.Receipt {
+			return bridgeMust(runs.Submit(ctx, owner.ID, agentrun.Submission{
+				WorkerID: id, DefinitionID: "with-mcp", RequestKey: key, Input: "/mcp:" + sourceID + ":lookup",
+			}))
+		}
 		catalog := func() []agentrun.DefinitionSummary {
 			t.Helper()
 			_, scope, err := admission.AgentConversations(dispatchCtx, id, uid, false)
@@ -339,14 +366,49 @@ func TestPaseoAgentConversationTwoIdleTabsClientGoRequests(t *testing.T) {
 			t.Fatalf("old runner received a command or skills manifest: %+v, starts %d -> %d", r, before, starts.Load())
 		}
 		runCommands.Store(true)
-		if defs := catalog(); len(defs) != 3 || defs[1].DefinitionID != "summary" || len(defs[1].Commands) != 2 ||
+		runCommandsV2.Store(true)
+		_, commandScope, err := admission.AgentConversations(dispatchCtx, id, uid, false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		// The authorized write probe saw V2, but the bound target probe must
+		// independently refuse the downgrade before Start.
+		runCommandsV2.Store(false)
+		stale := bridgeMust(runs.StartCommandConversation(dispatchCtx, commandScope, first.ConversationID, agentrun.ConversationInput{
+			MessageID: "stale-mcp", Input: "/mcp:" + sourceID + ":lookup",
+		}))
+		await(stale, agentrun.Failed, agentrun.FailureRunCommandsUnavailable)
+		if starts.Load() != before {
+			t.Fatal("stale command was delivered to a V1 Worker")
+		}
+		await(mcpRun("v1-mcp"), agentrun.Failed, agentrun.FailureRunCommandsUnavailable)
+		runCommands.Store(false)
+		runCommandsV2.Store(true)
+		defs := catalog()
+		if len(defs) != 4 || defs[1].DefinitionID != "summary" || len(defs[1].Commands) != 2 ||
+			defs[2].DefinitionID != "with-mcp" || len(defs[2].Commands) != 2 || defs[2].Commands[1].Name != "mcp:"+sourceID+":lookup" ||
 			defs[1].Commands[0].Name != "compact" || defs[1].Commands[1].Name != "skill:brief" {
 			t.Fatalf("upgraded runner catalog = %+v", defs)
+		}
+		if defs[0].DefinitionID != "report" || len(defs[0].Commands) != 2 || defs[0].Commands[1].Name != "tool:save_report" {
+			t.Fatalf("report command missing from upgraded runner catalog: %+v", defs[0])
+		}
+		compact, skill, report, remote := defs[1].Commands[0], defs[1].Commands[1], defs[0].Commands[1], defs[2].Commands[1]
+		if compact.Description == "" || !strings.Contains(skill.Description, "brief") || strings.Contains(skill.Description, skills.Skills["brief"]) ||
+			skill.ArgumentHint != "[input]" || report.Description == "" || report.ArgumentHint != "<instructions>" ||
+			!strings.Contains(remote.Description, "lookup") || strings.Contains(remote.Description, sourceID) || remote.ArgumentHint != "[JSON object]" {
+			t.Fatalf("invalid command metadata: compact=%+v skill=%+v report=%+v MCP=%+v", compact, skill, report, remote)
 		}
 		next := follow("new-assets", "/skill:brief next")
 		await(next, agentrun.Succeeded, "")
 		if m := <-started; m.RunID != next.RunID || m.PreviousRunID != first.RunID || m.Skills["brief"] != "Be brief." {
 			t.Fatalf("new runner received incorrect history or revision: %+v", m)
+		}
+		mcpReceipt := mcpRun("v2-mcp")
+		await(mcpReceipt, agentrun.Succeeded, "")
+		if m := <-started; m.RunID != mcpReceipt.RunID || m.Mode != wire.Unattended || m.VolumeUID != "" ||
+			len(m.MCPTools) != len(withMCP.MCPTools) || m.MCPTools[0] != withMCP.MCPTools[0] {
+			t.Fatalf("MCP dispatch lost the bound reference or used report storage: %+v", m)
 		}
 	})
 	withdrawn.Store(true)

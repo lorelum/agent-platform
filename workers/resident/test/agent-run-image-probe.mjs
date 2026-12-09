@@ -59,12 +59,114 @@ const waitForCancel = 'Hold this run until it is interrupted';
 const interactiveRequests = [];
 const { promise: releaseInteractive, resolve: finishInteractive } = Promise.withResolvers();
 const { promise: releaseCancel, resolve: finishCancel } = Promise.withResolvers();
+const mcpSource = 'mcp-111111111111111111111111';
+const stdioSource = 'mcp-222222222222222222222222';
+const mcpCalls = [];
+const mcpMethods = [];
+const mcpPrompts = [];
+const mcpSession = 'fixture-mcp-session';
+let pendingPing;
+let pingReplies = 0;
+let sessionDeletes = 0;
+const mcp = createServer(async (req, res) => {
+  if (req.url !== '/mcp') { res.writeHead(404).end(); return; }
+  assert.equal(req.headers['x-smoke-fixture'], 'platform-accepted');
+  if (req.method === 'DELETE') {
+    assert.equal(req.headers['mcp-session-id'], mcpSession);
+    sessionDeletes += 1;
+    res.writeHead(405).end();
+    return;
+  }
+  assert.equal(req.method, 'POST');
+  let text = '';
+  for await (const chunk of req) text += chunk;
+  const frame = JSON.parse(text);
+  const { id, method, params } = frame;
+  if (method !== 'initialize') assert.equal(req.headers['mcp-session-id'], mcpSession);
+  if (method === undefined) {
+    assert.ok(pendingPing, 'unsolicited response to MCP server');
+    assert.deepEqual(frame, { jsonrpc: '2.0', id: pendingPing.id, result: {} });
+    pingReplies += 1;
+    res.writeHead(202).end();
+    pendingPing.stream.end(`data: ${JSON.stringify({ jsonrpc: '2.0', id, result: pendingPing.result })}\n\n`);
+    pendingPing = undefined;
+    return;
+  }
+  mcpMethods.push(method);
+  let result;
+  switch (method) {
+    case 'initialize':
+      res.setHeader('mcp-session-id', mcpSession);
+      result = { protocolVersion: params.protocolVersion, capabilities: { tools: {} },
+        serverInfo: { name: 'offline fixture', version: '1' } };
+      break;
+    case 'notifications/initialized':
+      res.writeHead(202).end();
+      return;
+    case 'tools/list':
+      result = { tools: ['lookup', 'disconnect', 'reject'].map(name => ({
+        name, inputSchema: { type: 'object' },
+      })) };
+      break;
+    case 'tools/call':
+      mcpCalls.push(params);
+      if (params.name === 'disconnect') { req.socket.destroy(); return; }
+      if (params.name === 'reject') {
+        result = { isError: true, content: [{ type: 'text', text: 'Fixture rejected the request' }] };
+        break;
+      }
+      result = { content: [{ type: 'text', text: `fixture result: ${params.arguments.label}` },
+        { type: 'text', text: req.headers['x-smoke-fixture'] }] };
+      if (params.arguments.label === 'allow') {
+        pendingPing = { id, result, stream: res };
+        res.writeHead(200, { 'content-type': 'text/event-stream' });
+        res.write(`data: ${JSON.stringify({ jsonrpc: '2.0', id, method: 'ping' })}\n\n`);
+        return; // Send the original call response only after the colliding ping is answered.
+      }
+      break;
+    default:
+      res.writeHead(400).end();
+      throw new Error(`unexpected MCP method ${method}`);
+  }
+  res.writeHead(200, { 'content-type': 'application/json' });
+  res.end(JSON.stringify({ jsonrpc: '2.0', id, result }));
+});
+const mcpFollowups = ['MCP fixture second turn', 'MCP fixture third turn'];
+const skillBody = 'Summarize the incident in exactly two lines.';
+const skillInput = 'Incident note: restored from backup.';
+const ordinaryAfterRemoval = `Discuss /skill:triage, /tool:save_report and /mcp:${mcpSource}:lookup as literal text.`;
+const commandPrompts = [];
+function modelReply(res, model, content) {
+  res.writeHead(200, { 'content-type': 'text/event-stream' });
+  for (const [delta, reason] of [[{ role: 'assistant', content }, null], [{}, 'stop']]) {
+    res.write(`data: ${JSON.stringify({ id: 'fixture-command', object: 'chat.completion.chunk', created: 1,
+      model, choices: [{ index: 0, delta, finish_reason: reason }] })}\n\n`);
+  }
+  res.end('data: [DONE]\n\n');
+}
 const model = createServer(async (req, res) => {
   let text = '';
   for await (const chunk of req) text += chunk;
   const body = JSON.parse(text);
   const messages = JSON.stringify(body.messages);
   const lastUser = body.messages.findLast(message => message.role === 'user');
+  const lastText = JSON.stringify(lastUser);
+  if (/fixture result:|MCP fixture (second|third) turn/.test(lastText)) {
+    mcpPrompts.push(body);
+    assert.equal(body.tools?.length ?? 0, 0, 'MCP result summarization unexpectedly enabled SDK tools');
+    if (lastText.includes('fixture result: no-summary')) {
+      res.writeHead(400, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ error: { message: 'Offline model rejected summary', type: 'invalid_request_error' } }));
+      return;
+    }
+    modelReply(res, body.model, mcpFollowups.find(input => lastText.includes(input)) ?? 'MCP result received');
+    return;
+  }
+  if (lastText.includes(skillInput) || lastText.includes(ordinaryAfterRemoval)) {
+    commandPrompts.push(body);
+    modelReply(res, body.model, lastText.includes(ordinaryAfterRemoval) ? 'Ordinary turn received' : 'Skill received');
+    return;
+  }
   const reportLabel = /ap-save-report-([a-z]+)/.exec(JSON.stringify(lastUser))?.[1];
   if (reportLabel) {
     const callId = `call_${reportLabel}`;
@@ -120,6 +222,8 @@ const model = createServer(async (req, res) => {
 });
 model.listen(18765, '127.0.0.1');
 await once(model, 'listening');
+mcp.listen(18766, '127.0.0.1');
+await once(mcp, 'listening');
 
 async function until(check, { timeout = 20_000, awaiting = 'Agent Run observation' } = {}) {
   const deadline = performance.now() + timeout;
@@ -310,6 +414,173 @@ try {
   }
   console.log('save_report fixture verified the SDK tool set, same-name original bytes, recoverable Worker index and one authoritative approval');
 
+  assert.equal((await call('HEAD', path(first.runId))).headers['x-ap-run-commands-v2'], '1');
+  const mcpRun = (sourceId, toolName, policy, args) => ({
+    ...first, runId: randomUUID(), conversationId: randomUUID(),
+    input: `/mcp:${sourceId}:${toolName}${args === undefined ? '' : ' ' + JSON.stringify(args)}`,
+    mcpTools: [{ sourceId, toolName, policy }], mode: 'interactive',
+  });
+  const startMCP = async m => assert.equal((await call('POST', path(m.runId), { body: m })).status, 202);
+  const successfulMCP = async (m, label) => {
+    const done = await terminal(m);
+    assert.equal(done.status, 'succeeded', JSON.stringify(done));
+    assert.equal(done.report, 'MCP result received');
+    const tool = done.events.filter(event => event.type === 'tool');
+    assert.deepEqual(tool.map(({ id, status, toolName }) => [id, status, toolName]),
+      ['running', 'completed'].map(status => [`mcp:${m.runId}`, status, 'lookup']));
+    assert.ok(JSON.stringify(tool[1].output).includes(`fixture result: ${label}`));
+    assert.doesNotMatch(JSON.stringify(tool[1].output), /platform-accepted/);
+    assert.ok(JSON.stringify(mcpPrompts.at(-1).messages.at(-1)).includes(`fixture result: ${label}`));
+    assert.doesNotMatch(JSON.stringify(mcpPrompts.at(-1).messages), /platform-accepted/);
+    return done;
+  };
+  const mcpAllow = mcpRun(mcpSource, 'lookup', 'allow', { label: 'allow' });
+  await startMCP(mcpAllow);
+  const mcpAllowed = await successfulMCP(mcpAllow, 'allow');
+  const replayedMCP = await call('POST', path(mcpAllow.runId), { body: mcpAllow });
+  assert.equal(replayedMCP.status, 200);
+  assert.equal(replayedMCP.body.contentId, mcpAllowed.contentId);
+  const reconnectedMCP = await observe(mcpAllow);
+  assert.equal(reconnectedMCP.runId, mcpAllowed.runId);
+  assert.deepEqual(reconnectedMCP.events, mcpAllowed.events);
+  let predecessor = mcpAllow;
+  for (const input of mcpFollowups) {
+    const next = { ...predecessor, runId: randomUUID(), previousRunId: predecessor.runId, input };
+    await startMCP(next);
+    const done = await terminal(next);
+    assert.equal(done.status, 'succeeded', JSON.stringify(done));
+    assert.equal(done.report, input);
+    assert.match(JSON.stringify(mcpPrompts.at(-1).messages), /fixture result: allow/);
+    if (input === mcpFollowups[1]) {
+      assert.ok(JSON.stringify(mcpPrompts.at(-1).messages).includes(mcpFollowups[0]));
+    }
+    predecessor = next;
+  }
+  const mcpAsk = mcpRun(mcpSource, 'lookup', 'ask', { label: 'approved' });
+  mcpAsk.definitionId = 'other-definition';
+  mcpAsk.systemInstructions = 'Use the isolated second definition.';
+  mcpAsk.contentId = 'sha256:' + createHash('sha256').update(mcpAsk.systemInstructions).digest('hex');
+  await startMCP(mcpAsk);
+  const permission = await until(async () => (await observe(mcpAsk)).events?.find(event =>
+    event.type === 'permission' && event.status === 'pending'), { awaiting: 'MCP permission request' });
+  assert.equal(permission.id, `mcp:${mcpAsk.runId}`);
+  assert.equal(permission.toolName, 'lookup');
+  assert.equal(permission.input.sourceId, mcpSource);
+  assert.equal(permission.input.argumentsSHA256, createHash('sha256').update('{"label":"approved"}').digest('hex'));
+  assert.deepEqual(mcpCalls, [{ name: 'lookup', arguments: { label: 'allow' } }]);
+  const allowMCP = { action: 'permission', messageId: randomUUID(), callId: permission.id, decision: 'allow' };
+  assert.equal((await control(mcpAsk, allowMCP)).status, 204);
+  assert.equal((await control(mcpAsk, allowMCP)).status, 204);
+  await successfulMCP(mcpAsk, 'approved');
+  assert.match(JSON.stringify(mcpPrompts.at(-1).messages), /Use the isolated second definition/);
+  assert.doesNotMatch(JSON.stringify(mcpPrompts.at(-1).messages), /fixture result: allow/);
+
+  const askDeclined = mcpRun(mcpSource, 'lookup', 'ask', { label: 'declined' });
+  await startMCP(askDeclined);
+  const decline = await until(async () => (await observe(askDeclined)).events?.find(event =>
+    event.type === 'permission' && event.status === 'pending'), { awaiting: 'MCP permission to decline' });
+  assert.equal((await control(askDeclined, { action: 'permission', messageId: randomUUID(),
+    callId: decline.id, decision: 'deny' })).status, 204);
+  assert.equal((await terminal(askDeclined)).failure, 'mcp_approval_denied');
+
+  const policyDenied = mcpRun(mcpSource, 'lookup', 'deny', { label: 'denied' });
+  await startMCP(policyDenied);
+  assert.equal((await terminal(policyDenied)).failure, 'mcp_policy_denied');
+
+  const mcpDisconnected = mcpRun(mcpSource, 'disconnect', 'allow');
+  await startMCP(mcpDisconnected);
+  const lost = await terminal(mcpDisconnected);
+  assert.equal(lost.status, 'unknown', JSON.stringify(lost));
+  assert.equal(lost.failure, 'mcp_result_unknown', JSON.stringify(lost));
+  assert.deepEqual(lost.events.filter(event => event.type === 'tool').map(({ id, status, output }) => [id, status, output]),
+    [[`mcp:${mcpDisconnected.runId}`, 'running', undefined]]);
+  assert.equal((await call('POST', path(mcpDisconnected.runId), { body: mcpDisconnected })).status, 200);
+  const replayedLost = await observe(mcpDisconnected);
+  assert.equal(replayedLost.failure, 'mcp_result_unknown');
+  assert.deepEqual(replayedLost.events, lost.events);
+
+  const mcpRejected = mcpRun(mcpSource, 'reject', 'allow');
+  await startMCP(mcpRejected);
+  const rejected = await terminal(mcpRejected);
+  assert.equal(rejected.status, 'failed', JSON.stringify(rejected));
+  assert.equal(rejected.failure, 'mcp_call_failed');
+  assert.deepEqual(rejected.events.filter(event => event.type === 'tool').map(({ id, status, output }) => [id, status, output]), [
+    [`mcp:${mcpRejected.runId}`, 'running', undefined],
+    [`mcp:${mcpRejected.runId}`, 'failed', { failure: 'mcp_call_failed' }],
+  ]);
+
+  const noSummary = {
+    ...mcpRun(mcpSource, 'lookup', 'allow', { label: 'no-summary' }),
+    tools: ['save_report'], toolPolicies: { save_report: 'allow' }, volumeUid: 'fixture-volume',
+  };
+  await startMCP(noSummary);
+  const unresolvedSummary = await terminal(noSummary);
+  assert.equal(unresolvedSummary.status, 'unknown', JSON.stringify(unresolvedSummary));
+  assert.equal(unresolvedSummary.failure, 'mcp_summary_unavailable');
+  assert.equal((await call('POST', path(noSummary.runId), { body: noSummary })).status, 200);
+  const recoveredSummary = await observe(noSummary);
+  const completed = recoveredSummary.events.find(event =>
+    event.type === 'tool' && event.id === `mcp:${noSummary.runId}` && event.status === 'completed');
+  assert.match(JSON.stringify(completed?.output), /fixture result: no-summary/);
+
+  const mcpStdio = mcpRun(stdioSource, 'lookup', 'allow');
+  await startMCP(mcpStdio);
+  assert.equal((await terminal(mcpStdio)).failure, 'unsupported_transport');
+  assert.deepEqual(mcpCalls, [
+    { name: 'lookup', arguments: { label: 'allow' } },
+    { name: 'lookup', arguments: { label: 'approved' } },
+    { name: 'disconnect', arguments: {} },
+    { name: 'reject', arguments: {} },
+    { name: 'lookup', arguments: { label: 'no-summary' } },
+  ]);
+  assert.deepEqual(mcpMethods, Array.from({ length: 5 },
+    () => ['initialize', 'notifications/initialized', 'tools/list', 'tools/call']).flat());
+  assert.equal(pingReplies, 1);
+  assert.equal(sessionDeletes, mcpCalls.length);
+  console.log('MCP fixture verified isolated same-model definitions, durable follow-ups, allow/deny/ask, unsupported stdio, and single calls when the connection drops or the model cannot summarize a retained result.');
+
+  const skillRun = {
+    ...noSummary, runId: randomUUID(), conversationId: randomUUID(),
+    input: `/skill:triage ${skillInput}`, skills: { triage: skillBody },
+  };
+  await startMCP(skillRun);
+  const skillDone = await terminal(skillRun);
+  assert.equal(skillDone.status, 'succeeded', JSON.stringify(skillDone));
+  assert.equal(skillDone.report, 'Skill received');
+  const skillPrompt = commandPrompts.at(-1).messages.at(-1);
+  assert.ok(JSON.stringify(skillPrompt).includes(`Apply the approved skill triage:\\n\\n${skillBody}\\n\\nUser input:\\n${skillInput}`));
+  assert.doesNotMatch(JSON.stringify(skillPrompt), /\/skill:triage/);
+
+  const revised = {
+    ...skillRun, revision: skillRun.revision + 1,
+    contentId: 'sha256:' + createHash('sha256').update(`${skillRun.contentId}:removed`).digest('hex'),
+    previousRunId: skillRun.runId, skills: undefined, tools: [], toolPolicies: undefined, mcpTools: undefined,
+    mode: undefined, volumeUid: undefined,
+  };
+  for (const [input, reason] of [
+    [skillRun.input, 'run_command_not_selected'],
+    ['/tool:save_report Prepare the report.', 'run_command_not_selected'],
+    [noSummary.input, 'mcp_tool_not_selected'],
+  ]) {
+    const rejected = { ...revised, runId: randomUUID(), input };
+    await startMCP(rejected);
+    const done = await terminal(rejected);
+    assert.equal(done.status, 'failed', JSON.stringify(done));
+    assert.equal(done.failure, reason);
+    assert.equal(done.revision, revised.revision);
+  }
+  const ordinary = { ...revised, runId: randomUUID(), input: ordinaryAfterRemoval };
+  await startMCP(ordinary);
+  const ordinaryDone = await terminal(ordinary);
+  assert.equal(ordinaryDone.status, 'succeeded', JSON.stringify(ordinaryDone));
+  assert.equal(ordinaryDone.report, 'Ordinary turn received');
+  assert.equal(commandPrompts.length, 2);
+  assert.match(JSON.stringify(commandPrompts.at(-1).messages), /Skill received/);
+  assert.ok(JSON.stringify(commandPrompts.at(-1).messages.at(-1)).includes(ordinaryAfterRemoval));
+  assert.equal(commandPrompts.at(-1).tools?.length ?? 0, 0);
+  assert.equal(mcpCalls.length, 5);
+  console.log('Bound revision fixture verified a real skill prompt, removal of selected skill/report/MCP commands, and intact ordinary SDK follow-up.');
+
   const draining = reportRun('drain', 'ask', 'interactive');
   assert.equal((await call('POST', path(draining.runId), { body: draining })).status, 202);
   const drainingCall = await pendingReport(draining);
@@ -333,4 +604,6 @@ try {
   finishCancel();
   model.closeAllConnections();
   model.close();
+  mcp.closeAllConnections();
+  mcp.close();
 }

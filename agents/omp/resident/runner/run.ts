@@ -79,6 +79,7 @@ function textOf(message: AssistantMessage) {
 }
 
 const skillName = /^[a-z0-9][a-z0-9_-]*$/;
+const reservedCommand = /^(?:\/(?:skill|tool|mcp):|\/compact(?:\s|$))/;
 
 let failure = 'sdk_setup_failed';
 try {
@@ -157,6 +158,10 @@ try {
       const forced = reports && /^\/tool:save_report\s+(\S[\s\S]*)$/.exec(input);
       const skill = /^\/skill:([a-z0-9][a-z0-9_-]*)(?:\s+([\s\S]*))?$/.exec(input);
       const body = skill && object(skills) && Object.hasOwn(skills, skill[1]) ? skills[skill[1]] : undefined;
+      if (reservedCommand.test(input) && !manualCompact && !forced && typeof body !== 'string') {
+        failure = 'run_command_not_selected';
+        throw new Error('reserved command was not authorized by the bridge');
+      }
       const prompt = {
         role: 'user' as const,
         content: [{
@@ -244,7 +249,8 @@ try {
             session.agent.abort();
             accepted = true;
           } else if (!interrupted && session.agent.state.isStreaming &&
-                     request.action === 'steer' && typeof request.input === 'string' && request.input.length > 0) {
+                     request.action === 'steer' && typeof request.input === 'string' && request.input.length > 0 &&
+                     !reservedCommand.test(request.input)) {
             // Do not route live steering through any SDK input expansion.
             session.agent.steer({ role: 'user', content: [{ type: 'text', text: request.input }], timestamp: Date.now() });
             accepted = true;

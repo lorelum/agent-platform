@@ -137,7 +137,7 @@ func TestPaseoAgentConversationRoutesScopeToCurrentWorker(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	pods := fixtureConversationPods{a: "pod-a", b: "pod-b"}
+	pods := &fixtureConversationPods{uids: map[string]string{a: "pod-a", b: "pod-b"}}
 	admission, err := controlplane.NewPaseoAdmission(ctx, server.lifecycle, store, pods, "example.test", "agents")
 	if err != nil {
 		t.Fatal(err)
@@ -185,37 +185,75 @@ func TestPaseoAgentConversationRoutesScopeToCurrentWorker(t *testing.T) {
 	if err := json.Unmarshal(w.Body.Bytes(), &snap); err != nil || snap.ActiveRunID != receipt.RunID || snap.Cursor != snap.SnapshotCursor {
 		t.Fatalf("unexpected manual snapshot %+v, %v", snap, err)
 	}
-	pods[a] = "replacement-pod"
+	firstCommand := `{"definitionId":"summary","input":"/mcp:mcp-000000000000000000000001:lookup","messageId":"command-draft","workspaceId":"original-workspace"}`
+	followCommand := `{"messageId":"command-next","input":"/mcp:mcp-000000000000000000000001:lookup"}`
+	for _, turn := range []struct{ commandPath, legacyPath, body string }{
+		{"/command-turns", "", firstCommand},
+		{path + "/command-turns", path + "/runs", followCommand},
+	} {
+		call(http.MethodPost, a, "pod-a", turn.legacyPath, turn.body, http.StatusBadRequest)
+		call(http.MethodPost, a, "pod-a", turn.commandPath, strings.Replace(turn.body, "lookup", "lookup []", 1), http.StatusBadRequest)
+		rejected := call(http.MethodPost, a, "pod-a", turn.commandPath, turn.body, http.StatusConflict)
+		if got := strings.TrimSpace(rejected.Body.String()); got != `{"code":"worker_run_commands_unavailable"}` {
+			t.Fatalf("old Worker error = %s", got)
+		}
+	}
+	call(http.MethodPost, b, "pod-b", path+"/command-turns", followCommand, http.StatusNotFound)
+	// A failed attempt before binding leaves no Worker history to resume.
+	job := agentrun.Job{Run: agentrun.Run{Receipt: receipt, Status: agentrun.Accepted}}
+	if err := store.RecordAgentRun(ctx, job, agentrun.Failed, "", "fixture_prebind_failure"); err != nil {
+		t.Fatal(err)
+	}
+	for _, turn := range []struct{ path, body string }{
+		{"/command-turns", firstCommand},
+		{path + "/command-turns", followCommand},
+	} {
+		pods.commandsV2 = true
+		accepted := call(http.MethodPost, a, "pod-a", turn.path, turn.body, http.StatusAccepted)
+		pods.commandsV2 = false
+		replay := call(http.MethodPost, a, "pod-a", turn.path, turn.body, http.StatusAccepted)
+		if replay.Body.String() != accepted.Body.String() {
+			t.Fatalf("receipt changed across capability loss: %s -> %s", accepted.Body, replay.Body)
+		}
+		mismatch := call(http.MethodPost, a, "pod-a", turn.path, strings.Replace(turn.body, "lookup", "other", 1), http.StatusConflict)
+		if got := strings.TrimSpace(mismatch.Body.String()); got != `{"code":"conflict"}` {
+			t.Fatalf("mismatched replay error = %s", got)
+		}
+	}
+	pods.uids[a] = "replacement-pod"
 	call(http.MethodGet, a, "pod-a", path+"/events?after=0", "", http.StatusConflict)
-	delete(pods, a)
+	delete(pods.uids, a)
 	call(http.MethodGet, a, "replacement-pod", path, "", http.StatusForbidden)
 }
 
-type fixtureConversationPods map[string]string
+type fixtureConversationPods struct {
+	uids       map[string]string
+	commandsV2 bool
+}
 
-func (p fixtureConversationPods) Target(context.Context, agentrun.Job) (agentrun.Target, error) {
+func (p *fixtureConversationPods) Target(context.Context, agentrun.Job) (agentrun.Target, error) {
 	return nil, agentrun.ErrUnavailable
 }
 
-func (p fixtureConversationPods) ConversationCapabilities(_ context.Context, scope agentrun.Scope) (agentrun.RunCapabilities, error) {
-	if p[scope.WorkerID] != scope.PodUID {
+func (p *fixtureConversationPods) ConversationCapabilities(_ context.Context, scope agentrun.Scope) (agentrun.RunCapabilities, error) {
+	if p.uids[scope.WorkerID] != scope.PodUID {
 		return agentrun.RunCapabilities{}, agentrun.ErrPodReplaced
 	}
-	return agentrun.RunCapabilities{}, nil
+	return agentrun.RunCapabilities{CommandsV2: p.commandsV2}, nil
 }
 
-func (p fixtureConversationPods) ReadPaseoPasswordGeneration(_ context.Context, id string) (string, string, error) {
-	if p[id] == "" {
+func (p *fixtureConversationPods) ReadPaseoPasswordGeneration(_ context.Context, id string) (string, string, error) {
+	if p.uids[id] == "" {
 		return "", "", environment.ErrObjectNotFound
 	}
 	return "", "fixture-password-generation", nil
 }
 
-func (p fixtureConversationPods) ReadPaseoServerID(context.Context, string) (string, error) {
+func (p *fixtureConversationPods) ReadPaseoServerID(context.Context, string) (string, error) {
 	return "", environment.ErrObjectNotFound
 }
 
-func (p fixtureConversationPods) VerifyPaseoHistoryTarget(ctx context.Context, id string, _ environment.K8sRefs, pod string) error {
+func (p *fixtureConversationPods) VerifyPaseoHistoryTarget(ctx context.Context, id string, _ environment.K8sRefs, pod string) error {
 	_, err := p.ConversationCapabilities(ctx, agentrun.Scope{WorkerID: id, PodUID: pod})
 	return err
 }

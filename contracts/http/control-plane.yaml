@@ -38,13 +38,15 @@ paths:
         content:
           application/json:
             schema: { $ref: '#/components/schemas/AgentRunDefinition' }
-            description: Register only save_report with an explicit allow, ask, or deny policy. Omit policies for tools [].
+            description: Register only save_report with an explicit allow, ask, or deny policy. Omit policies for tools []. Use mcpTools for explicit, revision-bound MCP commands, not model tools.
       responses:
         '201':
           description: Published revision.
           content:
             application/json:
               schema: { $ref: '#/components/schemas/AgentRunDefinitionVersion' }
+        '400': { $ref: '#/components/responses/InvalidArgument' }
+        '422': { $ref: '#/components/responses/InvalidArgument' }
         default: { $ref: '#/components/responses/Internal' }
   /v1/agent-runs:
     post:
@@ -3649,6 +3651,18 @@ components:
           maxProperties: 32
           additionalProperties: { type: string, minLength: 1 }
           description: Revision-scoped text skills invoked with /skill:<name>. Names follow the definition ID syntax. Names and bodies together may use 32768 UTF-8 bytes.
+        mcpTools:
+          type: array
+          maxItems: 32
+          description: Revision-scoped explicit MCP tool references. Each sourceId/toolName pair must be unique. Only the Worker's accepted enabled OMP HTTP sources are usable; stdio is unsupported. These tools are never registered with the model.
+          items:
+            type: object
+            additionalProperties: false
+            required: [sourceId, toolName, policy]
+            properties:
+              sourceId: { type: string, pattern: '^mcp-[0-9a-f]{24}$' }
+              toolName: { type: string, pattern: '^[A-Za-z0-9_.-]{1,128}$' }
+              policy: { type: string, enum: [allow, ask, deny] }
     AgentRunDefinitionVersion:
       allOf:
         - $ref: '#/components/schemas/AgentRunDefinition'

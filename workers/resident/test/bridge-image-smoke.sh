@@ -45,6 +45,18 @@ mkdir "$fixture/omp-config"
 printf '%s\n' 'ap-plain-text-canary' > "$fixture/omp-config/note.txt"
 printf '%s\n' '{"setupVersion":2,"enabledModels":["offline/smoke"],"modelRoles":{"default":"offline/smoke"}}' > "$fixture/omp-config/config.yml"
 printf '%s\n' '{"providers":{"offline":{"api":"openai-completions","baseUrl":"http://127.0.0.1:18765/v1","apiKey":"smoke-only","models":[{"id":"smoke","name":"Offline smoke","contextWindow":400000,"maxTokens":16384}]}}}' > "$fixture/omp-config/models.yml"
+# Model fixtures contain no credentials; the nested runner must read them
+# even when the fixture host's file owner differs from the sandbox user.
+chmod a+rx "$fixture/omp-config"
+chmod a+r "$fixture/omp-config/"*
+mkdir "$fixture/platform-mcp" "$fixture/codex-config"
+snapshot="$fixture/platform-mcp/snapshot.json"
+cat > "$snapshot" <<'JSON'
+{"agents":{"omp":[{"id":"mcp-111111111111111111111111","enabled":true,"transport":"http","url":"http://127.0.0.1:18766/mcp","headers":{"X-Smoke-Fixture":"platform-accepted"}},{"id":"mcp-222222222222222222222222","enabled":true,"transport":"stdio","command":"/bin/false"}]},"owned":{"omp":["mcp-111111111111111111111111","mcp-222222222222222222222222"]}}
+JSON
+digest=$(sha256sum "$snapshot" | cut -d' ' -f1)
+mv "$snapshot" "$fixture/platform-mcp/$digest.json"
+printf '%s\n' "$digest" > "$fixture/codex-config/mcp-digest"
 cp workers/resident/test/bridge-image-probe.mjs "$fixture/probe.mjs"
 cp workers/resident/test/agent-run-image-probe.mjs "$fixture/run-probe.mjs"
 cat > "$fixture/codex" <<'SH'
@@ -79,7 +91,10 @@ start_worker() {
   docker run --pull=never --network none -d "$@" \
     --tmpfs /workspace --tmpfs /root/.codex --tmpfs /var/lib/worker-content \
     --tmpfs /var/lib/omp-state \
+    --tmpfs /run/platform-mcp \
     --mount "type=bind,src=$fixture/omp-config,dst=/etc/omp-config,readonly" \
+    --mount "type=bind,src=$fixture/codex-config,dst=/etc/codex-config,readonly" \
+    --mount "type=bind,src=$fixture/platform-mcp,dst=/etc/platform-mcp,readonly" \
     --mount "type=bind,src=$fixture,dst=/fixture,readonly" \
     --mount "$programs,readonly" \
     -e IPC_TOKEN_FILE=/fixture/ipc-token \

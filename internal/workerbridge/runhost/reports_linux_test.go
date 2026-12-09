@@ -183,4 +183,15 @@ func TestOldOMPAssetRejectsSkillsBeforeClaim(t *testing.T) {
 	if head := do(http.MethodHead, ""); head.Header().Get(wire.RunCommandsCapability) != "1" {
 		t.Fatalf("capable asset did not advertise command support: %v", head.Header())
 	}
+	reserved := strings.Replace(base, `"input":"hello"`, `"input":"/compact"`, 1) + `}`
+	if post := do(http.MethodPost, reserved); post.Code != http.StatusUnprocessableEntity {
+		t.Fatalf("v1 asset accepted a reserved explicit command: %d", post.Code)
+	}
+	h.runCommandsV2 = true
+	if head := do(http.MethodHead, ""); head.Header().Get(wire.RunCommandsV2Capability) != "1" {
+		t.Fatalf("v2 asset did not advertise explicit command support: %v", head.Header())
+	}
+	if post := do(http.MethodPost, reserved); post.Code != http.StatusTooManyRequests {
+		t.Fatalf("v2 asset did not reach admission for a reserved explicit command: %d", post.Code)
+	}
 }

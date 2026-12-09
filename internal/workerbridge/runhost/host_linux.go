@@ -41,6 +41,7 @@ type Host struct {
 	work      sync.WaitGroup
 	reportTool  bool
 	runCommands bool
+	runCommandsV2 bool
 	draining    bool
 }
 
@@ -69,8 +70,10 @@ func Resident(ctx context.Context, uid string, command func(context.Context, str
 	assetDir := filepath.Dir(residentRunner)
 	report, _ := os.ReadFile(filepath.Join(assetDir, "save-report-v1"))
 	commands, _ := os.ReadFile(filepath.Join(assetDir, "run-commands-v1"))
+	commandsV2, _ := os.ReadFile(filepath.Join(assetDir, "run-commands-v2"))
 	h := &Host{ctx: ctx, uid: uid, root: root, command: command, active: make(map[string]*activeRun),
-		reportTool: string(report) == "save_report/v1\n", runCommands: string(commands) == "run_commands/v1\n"}
+		reportTool: string(report) == "save_report/v1\n", runCommands: string(commands) == "run_commands/v1\n",
+		runCommandsV2: string(commandsV2) == "run_commands/v2\n"}
 	if err := h.loadDrain(); err != nil {
 		return nil, fmt.Errorf("read Pod drain marker: %w", err)
 	}
@@ -121,6 +124,9 @@ func (h *Host) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		if h.runCommands {
 			w.Header().Set(wire.RunCommandsCapability, "1")
 		}
+		if h.runCommandsV2 {
+			w.Header().Set(wire.RunCommandsV2Capability, "1")
+		}
 		w.WriteHeader(http.StatusNoContent)
 		return
 	case http.MethodGet:
@@ -144,6 +150,8 @@ func (h *Host) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			(m.PreviousRunID != "" && (!wire.ValidID(m.PreviousRunID) || m.PreviousRunID == id)) ||
 			m.Model == "" || m.SystemInstructions == "" || m.Input == "" || !wire.ValidTools(m.Tools, m.ToolPolicies) ||
 			(!h.runCommands && m.RequiresRunCommands()) ||
+			(!h.runCommandsV2 && m.RequiresRunCommandsV2()) ||
+			!wire.ValidMCPTools(m.MCPTools) ||
 			(len(m.Tools) > 0 && (!h.reportTool || m.VolumeUID == "" || (m.Mode != wire.Interactive && m.Mode != wire.Unattended))) {
 			http.Error(w, "invalid Agent Run manifest", http.StatusUnprocessableEntity)
 			return
@@ -326,12 +334,28 @@ func (h *Host) run(ctx context.Context, dir string, m wire.Manifest, run *active
 }
 
 func (h *Host) execute(ctx context.Context, dir string, m wire.Manifest, run *activeRun) (status, report, failure string) {
+	command, err := wire.ParseRunCommand(m.Input)
+	if err != nil {
+		return wire.Failed, "", wire.RunCommandInvalid
+	}
+	if command.Kind == "skill" && m.Skills[command.Name] == "" ||
+		command.Kind == "tool" && m.ToolPolicies[command.Name] == "" {
+		return wire.Failed, "", wire.RunCommandNotSelected
+	}
+	var invocation mcpInvocation
+	if command.Kind == "mcp" {
+		prepared, failure := prepareMCP(m.Mode, command, m.MCPTools)
+		if failure != "" {
+			return wire.Failed, "", failure
+		}
+		invocation = prepared
+	}
 	state, legacy, err := h.conversationDirectory(m)
 	if err != nil {
 		return wire.Failed, "", "history_unavailable"
 	}
 	var result string
-	if run.policy != "" {
+	if run.policy != "" && command.Kind != "mcp" {
 		result, err = h.prepareResult(m.ConversationID, m.RunID)
 		if err != nil {
 			return wire.Failed, "", "report_directory_unavailable"
@@ -381,6 +405,11 @@ func (h *Host) execute(ctx context.Context, dir string, m wire.Manifest, run *ac
 		LegacyHistory bool `json:"legacyHistory,omitempty"`
 	}{m, legacy}
 	bootstrap.Input = ""
+	bootstrap.MCPTools = nil // The SDK never sees MCP configuration or tool bindings.
+	if command.Kind == "mcp" {
+		// Untrusted result text must not induce a different tool invocation.
+		bootstrap.Tools, bootstrap.ToolPolicies = []string{}, nil
+	}
 	if err := encoder.Encode(bootstrap); err != nil {
 		return wire.Failed, "", "runner_bootstrap_failed"
 	}
@@ -390,6 +419,18 @@ func (h *Host) execute(ctx context.Context, dir string, m wire.Manifest, run *ac
 			return wire.Failed, "", failureCode(first.Failure)
 		}
 		return wire.Failed, "", "runner_not_ready"
+	}
+	if command.Kind == "mcp" {
+		input, mcpStatus, mcpFailure := h.executeMCP(ctx, dir, run, command, invocation)
+		if mcpFailure != "" {
+			return mcpStatus, "", mcpFailure
+		}
+		m.Input = input
+		defer func() {
+			if status != wire.Succeeded && status != wire.Cancelled {
+				status, report, failure = wire.Unknown, "", wire.MCPSummaryUnavailable
+			}
+		}()
 	}
 	commands := make(chan wire.Control, 1)
 	h.mu.Lock()

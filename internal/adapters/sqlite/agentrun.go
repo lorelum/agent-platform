@@ -18,10 +18,11 @@ func (s *Store) PublishRunDefinition(ctx context.Context, owner, id string, d ag
 	tools, _ := json.Marshal(d.Tools)
 	policies, _ := json.Marshal(d.ToolPolicies)
 	skills, _ := json.Marshal(d.Skills)
+	mcpTools, _ := json.Marshal(d.MCPTools)
 	err := s.db.QueryRowContext(ctx, `INSERT INTO agent_run_definitions
-  (owner_user_id, definition_id, revision, model, system_instructions, content_id,tools,tool_policies,skills)
-  SELECT ?, ?, COALESCE(MAX(revision), 0)+1, ?, ?, ?, ?, ?, ? FROM agent_run_definitions
-  WHERE owner_user_id=? AND definition_id=? RETURNING revision`, owner, id, d.Model, d.SystemInstructions, v.ContentID, string(tools), string(policies), string(skills), owner, id).Scan(&v.Revision)
+  (owner_user_id, definition_id, revision, model, system_instructions, content_id,tools,tool_policies,skills,mcp_tools)
+  SELECT ?, ?, COALESCE(MAX(revision), 0)+1, ?, ?, ?, ?, ?, ?, ? FROM agent_run_definitions
+  WHERE owner_user_id=? AND definition_id=? RETURNING revision`, owner, id, d.Model, d.SystemInstructions, v.ContentID, string(tools), string(policies), string(skills), string(mcpTools), owner, id).Scan(&v.Revision)
 	if err != nil {
 		return agentrun.Version{}, fmt.Errorf("publish Run definition: %w", err)
 	}
@@ -111,10 +112,10 @@ func (s *Store) BindAgentRun(ctx context.Context, j agentrun.Job, podUID string)
 	if err != nil {
 		return agentrun.Version{}, false, fmt.Errorf("bind Agent Run revision: %w", err)
 	}
-	var tools, policies, skills []byte
-	err = tx.QueryRowContext(ctx, `SELECT model,system_instructions,content_id,tools,tool_policies,skills FROM agent_run_definitions
+	var tools, policies, skills, mcpTools []byte
+	err = tx.QueryRowContext(ctx, `SELECT model,system_instructions,content_id,tools,tool_policies,skills,mcp_tools FROM agent_run_definitions
   WHERE owner_user_id=? AND definition_id=? AND revision=?`, j.Owner, j.DefinitionID, v.Revision).
-		Scan(&v.Model, &v.SystemInstructions, &v.ContentID, &tools, &policies, &skills)
+		Scan(&v.Model, &v.SystemInstructions, &v.ContentID, &tools, &policies, &skills, &mcpTools)
 	if err != nil {
 		return agentrun.Version{}, false, fmt.Errorf("load bound Run definition: %w", err)
 	}
@@ -126,6 +127,9 @@ func (s *Store) BindAgentRun(ctx context.Context, j agentrun.Job, podUID string)
 	}
 	if err := json.Unmarshal(skills, &v.Skills); err != nil {
 		return v, false, fmt.Errorf("decode bound skills: %w", err)
+	}
+	if err := json.Unmarshal(mcpTools, &v.MCPTools); err != nil {
+		return v, false, fmt.Errorf("decode bound MCP tools: %w", err)
 	}
 	if len(v.Tools) != 0 && j.VolumeUID != "" {
 		if _, err := tx.ExecContext(ctx, `UPDATE agent_runs SET volume_uid=? WHERE id=?`, j.VolumeUID, j.RunID); err != nil {
@@ -178,7 +182,15 @@ func (s *Store) RecordRunObservation(ctx context.Context, j agentrun.Job, status
 		events = append(events, wire.Event{RunID: j.RunID, Type: "assistant", ID: j.RunID + ":report", Text: &report})
 	}
 	if status != j.Status {
-		events = append(events, runEvent(j.RunID, status, j.Revision))
+		event := runEvent(j.RunID, status, j.Revision)
+		switch failure {
+		case agentrun.FailureRunCommandsUnavailable, wire.RunCommandInvalid, wire.RunCommandNotSelected,
+			wire.UnsupportedTransport, wire.MCPSourceUnavailable, wire.MCPToolNotSelected, wire.MCPPolicyDenied,
+			wire.MCPApprovalDenied, wire.MCPConnectionFailed, wire.MCPToolUnavailable, wire.MCPCallFailed,
+			wire.MCPEventUnavailable, wire.MCPResultUnknown, wire.MCPSummaryUnavailable:
+			event.Text = &failure
+		}
+		events = append(events, event)
 	}
 	if err := appendConversationEvents(ctx, tx, j.ConversationID, events...); err != nil {
 		return err
