@@ -24,12 +24,12 @@ const (
 
 func bridgeSecretName(id string) string { return id + "-bridge-tls" }
 
-func bridgeCredentials(id string, omp bool) corev1.Volume {
+func bridgeCredentials(id string, customEnabled bool) corev1.Volume {
 	mode := int32(0400)
 	name := bridgeSecretName(id)
 	items := []corev1.KeyToPath{{Key: bridgeCertKey, Path: bridgeCertKey}, {Key: bridgePrivateKey, Path: bridgePrivateKey}, {Key: bridgeClientCA, Path: bridgeClientCA}}
 	volume := corev1.Volume{Name: bridgeVolume}
-	if !omp {
+	if !customEnabled {
 		volume.Secret = &corev1.SecretVolumeSource{SecretName: name, DefaultMode: &mode, Items: items}
 		return volume
 	}
@@ -94,8 +94,7 @@ func renderBridgePod(dep *appsv1.Deployment, spec environment.WorkerSpec) error 
 		PeriodSeconds: 2,
 	}
 	// TLS remains required. Only the independent, per-Worker MCP source is optional.
-	_, omp := spec.AgentImages["omp"]
-	pod.Volumes = append(pod.Volumes, bridgeCredentials(spec.ContainerID, omp))
+	pod.Volumes = append(pod.Volumes, bridgeCredentials(spec.ContainerID, spec.CustomEnabled))
 	worker.VolumeMounts = append(worker.VolumeMounts, corev1.VolumeMount{Name: bridgeVolume, MountPath: bridgeTLSDir, ReadOnly: true})
 	return nil
 }

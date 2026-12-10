@@ -77,7 +77,8 @@ func (s *Store) GetAgentRun(ctx context.Context, owner, id string) (agentrun.Run
 
 func (s *Store) PendingAgentRuns(ctx context.Context) ([]agentrun.Job, error) {
 	rows, err := s.db.QueryContext(ctx, agentRunSelect+`,r.owner_user_id,r.input,r.pod_uid,r.accepted_at,COALESCE(r.dispatch_at,0),
-  r.previous_run_id,r.worker_cursor,r.mode,r.volume_uid,r.cancel_confirmed,COALESCE(d.runtime_version,''),r.observed_runtime_version`+agentRunFrom+`
+  r.previous_run_id,r.worker_cursor,r.mode,r.volume_uid,r.cancel_confirmed,COALESCE(d.runtime_version,''),r.observed_runtime_version,
+  COALESCE((SELECT json_extract(t.receipt,'$.requiresReport') FROM agent_triggers t WHERE t.run_id=r.id),0)`+agentRunFrom+`
   WHERE r.status IN ('accepted','dispatching','running')
   AND NOT EXISTS (SELECT 1 FROM agent_run_releases x WHERE x.worker_id=r.worker_id) ORDER BY r.accepted_at,r.id`)
 	if err != nil {
@@ -90,7 +91,7 @@ func (s *Store) PendingAgentRuns(ctx context.Context) ([]agentrun.Job, error) {
 		var accepted, dispatch int64
 		if err := rows.Scan(&j.RunID, &j.ConversationID, &j.DefinitionID, &j.WorkerID, &j.Status, &j.Revision, &j.ContentID,
 			&j.Owner, &j.Input, &j.PodUID, &accepted, &dispatch, &j.PreviousRunID, &j.WorkerCursor, &j.Mode, &j.VolumeUID, &j.CancelConfirmed,
-			&j.RequiredRuntimeVersion, &j.ObservedRuntimeVersion); err != nil {
+			&j.RequiredRuntimeVersion, &j.ObservedRuntimeVersion, &j.RequiresReport); err != nil {
 			return nil, fmt.Errorf("scan pending Agent Run: %w", err)
 		}
 		j.AcceptedAt, j.DispatchAt = time.Unix(accepted, 0), time.Unix(dispatch, 0)
@@ -131,15 +132,18 @@ func (s *Store) BindAgentRun(ctx context.Context, j agentrun.Job, podUID string)
 	if err != nil {
 		return agentrun.Version{}, false, fmt.Errorf("bind Agent Run revision: %w", err)
 	}
-	var tools, policies, skills, mcpTools []byte
-	err = tx.QueryRowContext(ctx, `SELECT model,system_instructions,content_id,tools,tool_policies,skills,mcp_tools,runtime_version,thinking_level FROM agent_run_definitions
+	var tools, nativeTools, policies, skills, mcpTools []byte
+	err = tx.QueryRowContext(ctx, `SELECT model,system_instructions,content_id,tools,native_tools,tool_policies,skills,mcp_tools,runtime_version,thinking_level FROM agent_run_definitions
   WHERE owner_user_id=? AND definition_id=? AND revision=?`, j.Owner, j.DefinitionID, v.Revision).
-		Scan(&v.Model, &v.SystemInstructions, &v.ContentID, &tools, &policies, &skills, &mcpTools, &v.RuntimeVersion, &v.ThinkingLevel)
+		Scan(&v.Model, &v.SystemInstructions, &v.ContentID, &tools, &nativeTools, &policies, &skills, &mcpTools, &v.RuntimeVersion, &v.ThinkingLevel)
 	if err != nil {
 		return agentrun.Version{}, false, fmt.Errorf("load bound Run definition: %w", err)
 	}
 	if err := json.Unmarshal(tools, &v.Tools); err != nil {
 		return v, false, fmt.Errorf("decode bound tool names: %w", err)
+	}
+	if err := json.Unmarshal(nativeTools, &v.NativeTools); err != nil {
+		return v, false, fmt.Errorf("decode bound native tools: %w", err)
 	}
 	if err := json.Unmarshal(policies, &v.ToolPolicies); err != nil {
 		return v, false, fmt.Errorf("decode bound tool policies: %w", err)
@@ -150,10 +154,13 @@ func (s *Store) BindAgentRun(ctx context.Context, j agentrun.Job, podUID string)
 	if err := json.Unmarshal(mcpTools, &v.MCPTools); err != nil {
 		return v, false, fmt.Errorf("decode bound MCP tools: %w", err)
 	}
-	if v.RuntimeVersion != "" || len(v.Tools) != 0 && j.VolumeUID != "" {
+	if v.RuntimeVersion != "" || v.NeedsReportVolume() && j.VolumeUID != "" {
 		observed := ""
 		if v.RuntimeVersion != "" {
 			observed = j.ObservedRuntimeVersion
+		}
+		if !v.NeedsReportVolume() {
+			j.VolumeUID = ""
 		}
 		if _, err := tx.ExecContext(ctx, `UPDATE agent_runs SET volume_uid=?,observed_runtime_version=? WHERE id=?`, j.VolumeUID, observed, j.RunID); err != nil {
 			return v, false, fmt.Errorf("bind report volume and runtime observation: %w", err)

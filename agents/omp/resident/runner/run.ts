@@ -3,6 +3,7 @@ import { basename, join } from 'node:path';
 import { createInterface } from 'node:readline';
 import { shouldCompact } from '@oh-my-pi/pi-agent-core/compaction';
 import type { AssistantMessage } from '@oh-my-pi/pi-ai';
+import type { CustomTool } from '@oh-my-pi/pi-coding-agent/extensibility/custom-tools/types';
 import { classifyDifficulty } from '@oh-my-pi/pi-coding-agent/auto-thinking/classifier';
 import { cfgNoJudge } from '@oh-my-pi/pi-coding-agent/config/auxiliary-model-policy';
 import { ModelRegistry } from '@oh-my-pi/pi-coding-agent/config/model-registry';
@@ -12,14 +13,13 @@ import { resolveModelCompactionSettings } from '@oh-my-pi/pi-coding-agent/sessio
 import { SessionManager } from '@oh-my-pi/pi-coding-agent/session/session-manager';
 import { cfgRetryFallbackChains } from '@oh-my-pi/pi-coding-agent/session/settings';
 import { parseCliThinkingLevel, resolveConfiguredThinkingLevel } from '@oh-my-pi/pi-tui/thinking';
+import { nativeTools as isolatedNativeTools } from './native-tools';
 import { reportTool, type ReportTool } from './tools/save-report';
 
 // The real bridge owns stdin and the process. Stdout is reserved for frames.
 console.log = console.info = console.debug = console.error.bind(console);
 
 const maxReportBytes = 128 * 1024;
-const frames = createInterface({ input: process.stdin, crlfDelay: Infinity });
-const lines = frames[Symbol.asyncIterator]();
 const send = (frame: object) => {
   const { promise, resolve, reject } = Promise.withResolvers<void>();
   process.stdout.write(JSON.stringify(frame) + '\n', err => err ? reject(err) : resolve());
@@ -84,289 +84,420 @@ function textOf(message: AssistantMessage) {
 
 const skillName = /^[a-z0-9][a-z0-9_-]*$/;
 const reservedCommand = /^(?:\/(?:skill|tool|mcp):|\/compact(?:\s|$))/;
+const supportedNativeTools: Readonly<Record<string, true>> = { read: true, write: true, edit: true, bash: true };
+type FactoryContext = { conversationId: string; runId: string; send: typeof send };
+type FactoryTool = { tool: CustomTool; decide?: ReportTool['decide'] };
+type ToolFactory = (context: FactoryContext) => FactoryTool;
+type ToolDecision = { decision: string; reason?: string };
+type MCPReply = { result?: string; error?: string };
 
-let failure = 'sdk_setup_failed';
-try {
-  const first = await lines.next();
-  const manifest: unknown = first.done ? undefined : JSON.parse(first.value);
-  if (!object(manifest) || typeof manifest.model !== 'string' || typeof manifest.systemInstructions !== 'string' ||
-      typeof manifest.runId !== 'string' || !Array.isArray(manifest.tools) ||
-      !process.env.HOME || !process.argv[2]) {
-    throw new Error('invalid runner bootstrap');
-  }
-  const thinking = typeof manifest.thinkingLevel === 'string' ? parseCliThinkingLevel(manifest.thinkingLevel) : undefined;
-  if (manifest.thinkingLevel !== undefined && (!thinking || thinking !== manifest.thinkingLevel)) {
-    failure = 'thinking_level_unsupported';
-    throw new Error('invalid thinking level');
-  }
-  const selected = manifest.tools;
-  const skills = manifest.skills;
-  if (skills !== undefined &&
-      (!object(skills) || Object.entries(skills).some(([name, body]) =>
-        !skillName.test(name) || typeof body !== 'string' || !body.trim()))) {
-    throw new Error('invalid inline skills');
-  }
-  let reports: ReportTool | undefined;
-  if (selected.length !== 0) {
-    if (selected.length !== 1 || selected[0] !== 'save_report' || typeof manifest.conversationId !== 'string' ||
-        !object(manifest.toolPolicies) || Object.keys(manifest.toolPolicies).length !== 1 ||
-        (manifest.toolPolicies.save_report !== 'allow' && manifest.toolPolicies.save_report !== 'deny' &&
-          manifest.toolPolicies.save_report !== 'ask') ||
-        (manifest.mode !== 'interactive' && manifest.mode !== 'unattended')) throw new Error('unknown runner tool selection');
-    reports = reportTool(manifest.conversationId, manifest.runId, send);
-  } else if (manifest.toolPolicies !== undefined) {
-    throw new Error('unexpected zero-tool policy');
-  }
-  const separator = manifest.model.indexOf('/');
-  const provider = manifest.model.slice(0, separator);
-  const modelId = manifest.model.slice(separator + 1);
-  const cwd = process.cwd();
-  const agentDir = join(process.env.HOME, 'agent');
-  const history = process.argv[2];
-  // Realpath pins the projected Kubernetes generation. No credentials are
-  // copied into the work or history directories.
-  failure = 'model_not_configured';
-  const modelsPath = await realpath('/etc/omp-config/models.yml');
-  const projection: unknown = Bun.YAML.parse(await Bun.file(modelsPath).text());
-  if (!object(projection) || !object(projection.providers) || !Object.hasOwn(projection.providers, provider) || hasCommand(projection)) {
-    throw new Error('unusable model projection');
-  }
-  const settings = Settings.isolated();
-  const auth = await discoverAuthStorage(agentDir, { settings, cwd });
-  try {
-    const registry = new ModelRegistry(auth, modelsPath, { settings, cacheDbPath: join(agentDir, 'models.db') });
-    const model = registry.find(provider, modelId);
-    if (!model || registry.getError()) throw new Error('unavailable model');
-    if (thinking !== undefined) {
-      failure = 'thinking_level_unsupported';
-      const effective = resolveConfiguredThinkingLevel(model, thinking);
-      // On some OpenAI-compatible models the SDK implements "off" by sending
-      // the lowest non-zero effort. That is not the bound profile's choice.
-      const cannotDisable = model.reasoning && (model.thinking?.requiresEffort ||
-        (model.compat && 'reasoningDisableMode' in model.compat && model.compat.reasoningDisableMode === 'lowest-effort'));
-      if (thinking === 'auto' ? !effective : effective !== thinking || (thinking === 'off' && cannotDisable)) {
-        throw new Error('model cannot apply requested thinking level');
-      }
-      if (thinking === 'auto') {
-        settings.overrideModelRoles({ judge: manifest.model });
-        cfgRetryFallbackChains.override(settings, { judge: [] });
-        cfgNoJudge.override(settings, true);
-      }
-    }
-    failure = 'history_incompatible';
-    const manager = await openHistory(cwd, history, typeof manifest.previousRunId === 'string' ? manifest.previousRunId : '', manifest.model, manifest.legacyHistory === true);
-    failure = 'sdk_setup_failed';
-    const { session } = await createAgentSession({
-      cwd, agentDir, settings, authStorage: auth, modelRegistry: registry, model,
-      thinkingLevel: thinking,
-      sessionManager: manager, systemPrompt: manifest.systemInstructions, disableModelFallback: true,
-      skills: [], rules: [], contextFiles: [], noContextFiles: true, promptTemplates: [], slashCommands: [],
-      preloadedCustomToolPaths: [], disableExtensionDiscovery: true, enableMCP: false, enableLsp: false,
-      restrictToolNames: true, allowRestrictedCustomTools: reports !== undefined,
-      // The isolated SDK has no second operator channel. The bridge owns the
-      // authorization of the only configured tool at its execution boundary.
-      autoApprove: reports !== undefined,
-      customTools: reports ? [reports.tool] : [], toolNames: reports ? [reports.tool.name] : [],
-    });
-    let terminal: { type: 'succeeded'; report: string } | { type: 'cancelled' };
+export const registeredTools: Readonly<Record<string, ToolFactory>> = {
+  save_report: ({ conversationId, runId, send }) => reportTool(conversationId, runId, send),
+};
+
+class BridgeRequests<Reply> {
+  #pending = new Map<string, (reply: Reply | undefined) => void>();
+
+  async request(callId: string, frame: object, signal?: AbortSignal): Promise<Reply> {
+    if (!/^[!-~]{1,128}$/.test(callId) || this.#pending.has(callId)) throw new Error('invalid tool call identity');
+    signal?.throwIfAborted();
+    const waiting = Promise.withResolvers<Reply | undefined>();
+    const abort = () => waiting.resolve(undefined);
+    this.#pending.set(callId, waiting.resolve);
+    signal?.addEventListener('abort', abort, { once: true });
     try {
-      if (thinking !== undefined && session.configuredThinkingLevel() !== thinking) {
+      await send(frame);
+      const reply = await waiting.promise;
+      signal?.throwIfAborted();
+      if (reply === undefined) throw new Error('missing bridge reply');
+      return reply;
+    } finally {
+      this.#pending.delete(callId);
+      signal?.removeEventListener('abort', abort);
+    }
+  }
+
+  receive(callId: string, reply: Reply) {
+    this.#pending.get(callId)?.(reply);
+  }
+}
+
+function customTool(factory: ToolFactory, context: FactoryContext, name: string, decisions: BridgeRequests<ToolDecision>): FactoryTool {
+  const registration = factory(context);
+  if (registration.tool.name !== name || Boolean(registration.decide) !== (name === 'save_report')) {
+    throw new Error('invalid custom tool registration');
+  }
+  if (registration.decide) return registration;
+  const { tool } = registration;
+  return { tool: {
+    ...tool,
+    async execute(...args) {
+      const [callId, , , , signal] = args;
+      const reply = await decisions.request(callId, { type: 'tool_request', callId, toolName: name }, signal);
+      if (reply.decision !== 'allow') throw new Error(reply.reason || 'tool_policy_denied');
+      return tool.execute(...args);
+    },
+  } };
+}
+
+function managedMCP(selection: unknown) {
+  if (!Array.isArray(selection)) throw new Error('invalid managed MCP selection');
+  const calls = new BridgeRequests<MCPReply>();
+  const tools: CustomTool<Record<string, unknown>>[] = [];
+  for (const binding of selection) {
+    if (!object(binding) || typeof binding.sourceId !== 'string' || !binding.sourceId ||
+        typeof binding.toolName !== 'string' || !binding.toolName ||
+        typeof binding.name !== 'string' || !/^[a-zA-Z0-9_-]{1,64}$/.test(binding.name) ||
+        typeof binding.description !== 'string' || !object(binding.inputSchema) ||
+        binding.inputSchema.type !== 'object') throw new Error('invalid managed MCP tool');
+    const { sourceId, toolName, name, description, inputSchema } = binding;
+    tools.push({
+      name, label: `${sourceId}/${toolName}`, description, parameters: inputSchema, loadMode: 'essential',
+      async execute(callId, args, _update, _context, signal) {
+        if (!object(args)) throw new Error('invalid managed MCP arguments');
+        const reply = await calls.request(callId, { type: 'mcp_call', callId, sourceId, toolName, arguments: args }, signal);
+        if (reply.error !== undefined) throw new Error(reply.error);
+        if (reply.result === undefined) throw new Error('invalid managed MCP reply');
+        return { content: [{ type: 'text', text: reply.result }], details: {} };
+      },
+    });
+  }
+  return { tools, calls };
+}
+
+export async function run(factories = registeredTools) {
+  const frames = createInterface({ input: process.stdin, crlfDelay: Infinity });
+  const lines = frames[Symbol.asyncIterator]();
+  let failure = 'sdk_setup_failed';
+  try {
+    const first = await lines.next();
+    const manifest: unknown = first.done ? undefined : JSON.parse(first.value);
+    if (!object(manifest) || typeof manifest.model !== 'string' || typeof manifest.systemInstructions !== 'string' ||
+        typeof manifest.runId !== 'string' || !Array.isArray(manifest.tools) ||
+        !process.env.HOME || !process.argv[2]) {
+      throw new Error('invalid runner bootstrap');
+    }
+    const thinking = typeof manifest.thinkingLevel === 'string' ? parseCliThinkingLevel(manifest.thinkingLevel) : undefined;
+    if (manifest.thinkingLevel !== undefined && (!thinking || thinking !== manifest.thinkingLevel)) {
+      failure = 'thinking_level_unsupported';
+      throw new Error('invalid thinking level');
+    }
+    const selected = manifest.tools;
+    const capabilitySelection = manifest.nativeTools !== undefined;
+    const skills = manifest.skills;
+    if (skills !== undefined &&
+        (!object(skills) || Object.entries(skills).some(([name, body]) =>
+          !skillName.test(name) || typeof body !== 'string' || !body.trim()))) {
+      throw new Error('invalid inline skills');
+    }
+    let reportDecision: ReportTool['decide'] | undefined;
+    const selectedCustomTools: CustomTool[] = [];
+    const toolDecisions = new BridgeRequests<ToolDecision>();
+    if (selected.length !== 0) {
+      const { conversationId, runId, toolPolicies, mode } = manifest;
+      if (typeof conversationId !== 'string' || !object(toolPolicies) || Object.keys(toolPolicies).length !== selected.length ||
+          (mode !== 'interactive' && mode !== 'unattended')) throw new Error('invalid custom tool policies');
+      for (const name of selected) {
+        if (typeof name !== 'string' || (!capabilitySelection && name !== 'save_report') || !Object.hasOwn(factories, name)) {
+          failure = 'custom_tool_unsupported';
+          throw new Error('unknown runner custom tool');
+        }
+        const policy = Object.hasOwn(toolPolicies, name) ? toolPolicies[name] : undefined;
+        if (policy !== 'allow' && policy !== 'deny' && policy !== 'ask') throw new Error('invalid custom tool policy');
+        const { tool, decide } = customTool(factories[name], { conversationId, runId, send }, name, toolDecisions);
+        selectedCustomTools.push(tool);
+        if (name === 'save_report') reportDecision = decide;
+      }
+    } else if (manifest.toolPolicies !== undefined) {
+      throw new Error('unexpected zero-tool policy');
+    }
+    const nativeTools = capabilitySelection ? manifest.nativeTools : [];
+    if (!Array.isArray(nativeTools) || nativeTools.some(name => typeof name !== 'string' || !Object.hasOwn(supportedNativeTools, name))) {
+      failure = 'native_tool_unsupported';
+      throw new Error('unknown native tool selection');
+    }
+    if (!capabilitySelection && manifest.managedMCPTools !== undefined) throw new Error('managed MCP requires capability selection');
+    const mcp = managedMCP(manifest.managedMCPTools ?? []);
+    const mcpNames = new Set(mcp.tools.map(tool => tool.name));
+    const customTools = [...isolatedNativeTools(nativeTools), ...selectedCustomTools, ...mcp.tools];
+    const toolNames = customTools.map(tool => tool.name);
+    const selectedNames = new Set(toolNames);
+    if (selectedNames.size !== toolNames.length) throw new Error('duplicate runner tool selection');
+    const systemPrompt = capabilitySelection && object(skills)
+      ? [manifest.systemInstructions, ...Object.entries(skills).map(([id, text]) => `Skill ${id}:\n${text}`)].join('\n\n')
+      : manifest.systemInstructions;
+    const separator = manifest.model.indexOf('/');
+    const provider = manifest.model.slice(0, separator);
+    const modelId = manifest.model.slice(separator + 1);
+    const cwd = process.cwd();
+    const agentDir = join(process.env.HOME, 'agent');
+    const history = process.argv[2];
+    // Realpath pins the projected Kubernetes generation. No credentials are
+    // copied into the work or history directories.
+    failure = 'model_not_configured';
+    const modelsPath = await realpath('/etc/omp-config/models.yml');
+    const projection: unknown = Bun.YAML.parse(await Bun.file(modelsPath).text());
+    if (!object(projection) || !object(projection.providers) || !Object.hasOwn(projection.providers, provider) || hasCommand(projection)) {
+      throw new Error('unusable model projection');
+    }
+    const settings = Settings.isolated();
+    const auth = await discoverAuthStorage(agentDir, { settings, cwd });
+    try {
+      const registry = new ModelRegistry(auth, modelsPath, { settings, cacheDbPath: join(agentDir, 'models.db') });
+      const model = registry.find(provider, modelId);
+      if (!model || registry.getError()) throw new Error('unavailable model');
+      if (thinking !== undefined) {
         failure = 'thinking_level_unsupported';
-        throw new Error('SDK did not apply the bound thinking level');
+        const effective = resolveConfiguredThinkingLevel(model, thinking);
+        // On some OpenAI-compatible models the SDK implements "off" by sending
+        // the lowest non-zero effort. That is not the bound profile's choice.
+        const cannotDisable = model.reasoning && (model.thinking?.requiresEffort ||
+          (model.compat && 'reasoningDisableMode' in model.compat && model.compat.reasoningDisableMode === 'lowest-effort'));
+        if (thinking === 'auto' ? !effective : effective !== thinking || (thinking === 'off' && cannotDisable)) {
+          throw new Error('model cannot apply requested thinking level');
+        }
+        if (thinking === 'auto') {
+          settings.overrideModelRoles({ judge: manifest.model });
+          cfgRetryFallbackChains.override(settings, { judge: [] });
+          cfgNoJudge.override(settings, true);
+        }
       }
-      failure = 'sdk_tools_present';
-      const enabled = session.getEnabledToolNames();
-      if (enabled.length !== selected.length || enabled.some(name => !selected.includes(name))) throw new Error('SDK tool set differs from manifest');
-      await send({ type: 'ready' });
-      const next = await lines.next();
-      const input: unknown = next.done ? undefined : JSON.parse(next.value);
-      failure = 'model_request_failed';
-      if (typeof input !== 'string' || input.length === 0) throw new Error('invalid input frame');
-      // Only interpret the small set of AP-approved commands. In particular,
-      // no SDK command, skill, model mention or @file discovery sees user text.
-      const manualCompact = input === '/compact';
-      const forced = reports && /^\/tool:save_report\s+(\S[\s\S]*)$/.exec(input);
-      const skill = /^\/skill:([a-z0-9][a-z0-9_-]*)(?:\s+([\s\S]*))?$/.exec(input);
-      const body = skill && object(skills) && Object.hasOwn(skills, skill[1]) ? skills[skill[1]] : undefined;
-      if (reservedCommand.test(input) && !manualCompact && !forced && typeof body !== 'string') {
-        failure = 'run_command_not_selected';
-        throw new Error('reserved command was not authorized by the bridge');
-      }
-      const prompt = {
-        role: 'user' as const,
-        content: [{
-          type: 'text' as const,
-          text: forced ? forced[1] : skill && typeof body === 'string'
-            ? `Apply the approved skill ${skill[1]}:\n\n${body}${skill[2] ? `\n\nUser input:\n${skill[2]}` : ''}`
-            : input,
-        }],
-        timestamp: Date.now(),
-      };
-      let currentItem = 0;
-      let published = '';
-      let nextUpdate = 0;
-      let interrupted = false;
-      let compaction: AbortController | undefined;
-      let lastAssistant: AssistantMessage | undefined;
-      let forcedInvoked = false;
-      let finished = false;
-      let inputTokens = 0, outputTokens = 0, cacheReadTokens = 0, cacheWriteTokens = 0;
-      const publish = (text: string, withUsage = false) => {
-        const context = withUsage ? session.getContextUsage() : undefined;
-        const event = {
-          type: 'assistant', id: `${manifest.runId}:assistant:${currentItem || 1}`, text,
-          ...(withUsage ? { usage: {
-            ...(lastAssistant ? { inputTokens, outputTokens, cacheReadTokens, cacheWriteTokens } : {}),
-            contextWindowUsedTokens: context?.tokens,
-            contextWindowMaxTokens: context?.contextWindow,
-            thinkingLevel: session.thinkingLevel,
-          } } : {}),
-        };
-        void send({ type: 'event', event }).catch(() => session.agent.abort());
-      };
-      const unsubscribe = session.agent.subscribe(event => {
-        if (event.type === 'tool_execution_start' || event.type === 'tool_execution_end') {
-          if (event.type === 'tool_execution_start' && event.toolName === 'save_report') forcedInvoked = true;
-          // Tool arguments can contain the entire report. Only publish lifecycle metadata.
-          void send({ type: 'event', event: {
-            type: 'tool', id: event.toolCallId, toolName: event.toolName,
-            status: event.type === 'tool_execution_start' ? 'running' : event.isError ? 'failed' : 'completed',
-          } }).catch(() => session.agent.abort());
-          return;
-        }
-        if ((event.type !== 'message_start' && event.type !== 'message_update' && event.type !== 'message_end') ||
-            event.message.role !== 'assistant') return;
-        if (event.type === 'message_update' && event.assistantMessageEvent.type !== 'text_delta' &&
-            event.assistantMessageEvent.type !== 'text_end') return;
-        if (event.type === 'message_start') {
-          currentItem++;
-          published = '';
-          nextUpdate = 0;
-        }
-        if (event.type === 'message_end') {
-          lastAssistant = event.message;
-          const { input, output, cacheRead, cacheWrite } = event.message.usage;
-          inputTokens += input;
-          outputTokens += output;
-          cacheReadTokens += cacheRead;
-          cacheWriteTokens += cacheWrite;
-        }
-        const now = Date.now();
-        if (event.type !== 'message_end' && now < nextUpdate) return;
-        const text = textOf(event.message);
-        if (text === published || Buffer.byteLength(text) > maxReportBytes) return;
-        published = text;
-        nextUpdate = now + 250;
-        publish(text);
+      failure = 'history_incompatible';
+      const manager = await openHistory(cwd, history, typeof manifest.previousRunId === 'string' ? manifest.previousRunId : '', manifest.model, manifest.legacyHistory === true);
+      failure = 'sdk_setup_failed';
+      const { session } = await createAgentSession({
+        cwd, agentDir, settings, authStorage: auth, modelRegistry: registry, model,
+        thinkingLevel: thinking,
+        sessionManager: manager, systemPrompt, disableModelFallback: true,
+        skills: [], rules: [], contextFiles: [], noContextFiles: true, promptTemplates: [], slashCommands: [],
+        preloadedCustomToolPaths: [], disableExtensionDiscovery: true, enableMCP: false, enableLsp: false,
+        restrictToolNames: true, allowRestrictedCustomTools: customTools.length !== 0,
+        // Capability selection grants native tools inside the run sandbox.
+        // Report and managed MCP authorizations still belong to the bridge.
+        autoApprove: toolNames.length !== 0,
+        customTools, toolNames,
       });
-      const controls = async () => {
-        while (!finished) {
-          const next = await lines.next();
-          if (next.done || finished) return;
-          const request: unknown = JSON.parse(next.value);
-          if (!object(request)) continue;
-          if (request.action === 'report_decision' && typeof request.callId === 'string' &&
-              typeof request.decision === 'string' && typeof request.reason === 'string') {
-            reports?.decide(request.callId, { decision: request.decision, reason: request.reason });
-            continue;
+      let terminal: { type: 'succeeded'; report: string } | { type: 'cancelled' };
+      try {
+        if (thinking !== undefined && session.configuredThinkingLevel() !== thinking) {
+          failure = 'thinking_level_unsupported';
+          throw new Error('SDK did not apply the bound thinking level');
+        }
+        failure = 'sdk_tools_present';
+        const enabled = session.getEnabledToolNames();
+        if (enabled.length !== selectedNames.size || enabled.some(name => !selectedNames.has(name))) {
+          throw new Error('SDK tool set differs from manifest');
+        }
+        await send({ type: 'ready' });
+        const next = await lines.next();
+        const input: unknown = next.done ? undefined : JSON.parse(next.value);
+        failure = 'model_request_failed';
+        if (typeof input !== 'string' || input.length === 0) throw new Error('invalid input frame');
+        // Only interpret the small set of AP-approved commands. In particular,
+        // no SDK command, skill, model mention or @file discovery sees user text.
+        const manualCompact = input === '/compact';
+        const toolCommand = /^\/tool:([a-z0-9][a-z0-9_-]*)\s+(\S[\s\S]*)$/.exec(input);
+        const forced = toolCommand && selectedNames.has(toolCommand[1]) && !mcpNames.has(toolCommand[1]) ? toolCommand : undefined;
+        const skill = /^\/skill:([a-z0-9][a-z0-9_-]*)(?:\s+([\s\S]*))?$/.exec(input);
+        const body = skill && object(skills) && Object.hasOwn(skills, skill[1]) ? skills[skill[1]] : undefined;
+        if (reservedCommand.test(input) && !manualCompact && !forced && typeof body !== 'string') {
+          failure = 'run_command_not_selected';
+          throw new Error('reserved command was not authorized by the bridge');
+        }
+        const prompt = {
+          role: 'user' as const,
+          content: [{
+            type: 'text' as const,
+            text: forced ? forced[2] : skill && typeof body === 'string'
+              ? `Apply the approved skill ${skill[1]}:\n\n${body}${skill[2] ? `\n\nUser input:\n${skill[2]}` : ''}`
+              : input,
+          }],
+          timestamp: Date.now(),
+        };
+        let currentItem = 0;
+        let published = '';
+        let nextUpdate = 0;
+        let interrupted = false;
+        let compaction: AbortController | undefined;
+        let lastAssistant: AssistantMessage | undefined;
+        let forcedInvoked = false;
+        let finished = false;
+        let inputTokens = 0, outputTokens = 0, cacheReadTokens = 0, cacheWriteTokens = 0;
+        const publish = (text: string, withUsage = false) => {
+          const context = withUsage ? session.getContextUsage() : undefined;
+          const event = {
+            type: 'assistant', id: `${manifest.runId}:assistant:${currentItem || 1}`, text,
+            ...(withUsage ? { usage: {
+              ...(lastAssistant ? { inputTokens, outputTokens, cacheReadTokens, cacheWriteTokens } : {}),
+              contextWindowUsedTokens: context?.tokens,
+              contextWindowMaxTokens: context?.contextWindow,
+              thinkingLevel: session.thinkingLevel,
+            } } : {}),
+          };
+          void send({ type: 'event', event }).catch(() => session.agent.abort());
+        };
+        const unsubscribe = session.agent.subscribe(event => {
+          if (event.type === 'tool_execution_start' || event.type === 'tool_execution_end') {
+            // Unknown calls still get SDK tool-error results, but are not local executions.
+            if (!selectedNames.has(event.toolName) || mcpNames.has(event.toolName)) return;
+            if (event.type === 'tool_execution_start' && event.toolName === forced?.[1]) forcedInvoked = true;
+            // Tool arguments can contain the entire report. Only publish lifecycle metadata.
+            void send({ type: 'event', event: {
+              type: 'tool', id: event.toolCallId, toolName: event.toolName,
+              status: event.type === 'tool_execution_start' ? 'running' : event.isError ? 'failed' : 'completed',
+            } }).catch(() => session.agent.abort());
+            return;
           }
-          if (typeof request.messageId !== 'string') continue;
-          let accepted = false;
-          if (!interrupted && request.action === 'cancel' && (session.agent.state.isStreaming || compaction)) {
-            interrupted = true;
-            session.agent.clearAllQueues();
+          if ((event.type !== 'message_start' && event.type !== 'message_update' && event.type !== 'message_end') ||
+              event.message.role !== 'assistant') return;
+          if (event.type === 'message_update' && event.assistantMessageEvent.type !== 'text_delta' &&
+              event.assistantMessageEvent.type !== 'text_end') return;
+          if (event.type === 'message_start') {
+            currentItem++;
+            published = '';
+            nextUpdate = 0;
+          }
+          if (event.type === 'message_end') {
+            lastAssistant = event.message;
+            const { input, output, cacheRead, cacheWrite } = event.message.usage;
+            inputTokens += input;
+            outputTokens += output;
+            cacheReadTokens += cacheRead;
+            cacheWriteTokens += cacheWrite;
+          }
+          const now = Date.now();
+          if (event.type !== 'message_end' && now < nextUpdate) return;
+          const text = textOf(event.message);
+          if (text === published || Buffer.byteLength(text) > maxReportBytes) return;
+          published = text;
+          nextUpdate = now + 250;
+          publish(text);
+        });
+        const controls = async () => {
+          while (!finished) {
+            const next = await lines.next();
+            if (next.done || finished) return;
+            const request: unknown = JSON.parse(next.value);
+            if (!object(request)) continue;
+            if (request.action === 'report_decision' && typeof request.callId === 'string' &&
+                typeof request.decision === 'string' && typeof request.reason === 'string') {
+              reportDecision?.(request.callId, { decision: request.decision, reason: request.reason });
+              continue;
+            }
+            if (request.action === 'tool_decision' && typeof request.callId === 'string' &&
+                typeof request.decision === 'string') {
+              toolDecisions.receive(request.callId, {
+                decision: request.decision, reason: typeof request.reason === 'string' ? request.reason : undefined,
+              });
+              continue;
+            }
+            if (request.action === 'mcp_result' && typeof request.callId === 'string') {
+              mcp.calls.receive(request.callId, {
+                result: typeof request.result === 'string' ? request.result : undefined,
+                error: typeof request.error === 'string' ? request.error : undefined,
+              });
+              continue;
+            }
+            if (typeof request.messageId !== 'string') continue;
+            let accepted = false;
+            if (!interrupted && request.action === 'cancel' && (session.agent.state.isStreaming || compaction)) {
+              interrupted = true;
+              session.agent.clearAllQueues();
+              compaction?.abort();
+              session.agent.abort();
+              accepted = true;
+            } else if (!interrupted && session.agent.state.isStreaming &&
+                       request.action === 'steer' && typeof request.input === 'string' && request.input.length > 0 &&
+                       !reservedCommand.test(request.input)) {
+              // Do not route live steering through any SDK input expansion.
+              session.agent.steer({ role: 'user', content: [{ type: 'text', text: request.input }], timestamp: Date.now() });
+              accepted = true;
+            }
+            await send({ type: accepted ? 'control_accepted' : 'control_conflict', messageId: request.messageId });
+          }
+        };
+        let compacted = false;
+        try {
+          void controls().catch(() => {
             compaction?.abort();
             session.agent.abort();
-            accepted = true;
-          } else if (!interrupted && session.agent.state.isStreaming &&
-                     request.action === 'steer' && typeof request.input === 'string' && request.input.length > 0 &&
-                     !reservedCommand.test(request.input)) {
-            // Do not route live steering through any SDK input expansion.
-            session.agent.steer({ role: 'user', content: [{ type: 'text', text: request.input }], timestamp: Date.now() });
-            accepted = true;
-          }
-          await send({ type: accepted ? 'control_accepted' : 'control_conflict', messageId: request.messageId });
-        }
-      };
-      let compacted = false;
-      try {
-        void controls().catch(() => {
-          compaction?.abort();
-          session.agent.abort();
-        });
-        // AgentSession.prompt preflights compaction but unconditionally reads
-        // @file mentions. Core prompting keeps input literal, and SDK hooks still
-        // own mid-turn and post-turn maintenance. Add its missing pre-turn pass.
-        const branch = manager.getBranchView();
-        if (manualCompact && branch.length === 0) {
-          failure = 'compaction_failed';
-          throw new Error('no context to compact');
-        }
-        const context = manualCompact || branch.length === 0 ? undefined
-          : session.getContextBreakdown({ pendingMessages: [prompt] });
-        if (manualCompact || (context && shouldCompact(
-          context.usedTokens, context.contextWindow, resolveModelCompactionSettings(settings, session.model),
-        ))) {
-          failure = 'compaction_failed';
-          compaction = new AbortController();
-          try {
-            await session.compact(undefined, { signal: compaction.signal, suppressContinuation: true });
-            compacted = true;
-          } catch (error) {
-            if (!interrupted && !(error instanceof Error && error.name === 'ManualCompactionNoOpError')) throw error;
-          } finally {
-            compaction = undefined;
-          }
-        }
-        if (thinking === 'auto' && !manualCompact && !interrupted) {
-          // Core prompting keeps @files literal but bypasses AgentSession.prompt's
-          // per-turn classifier. Never send the input to a different model.
-          failure = 'thinking_classification_failed';
-          const effort = await classifyDifficulty({ request: prompt.content[0].text }, {
-            settings, registry, model, sessionId: manager.getSessionId(), signal: AbortSignal.timeout(4000),
           });
-          if (!effort) throw new Error('no supported automatic effort');
-          session.setThinkingLevel(effort);
+          // AgentSession.prompt preflights compaction but unconditionally reads
+          // @file mentions. Core prompting keeps input literal, and SDK hooks still
+          // own mid-turn and post-turn maintenance. Add its missing pre-turn pass.
+          const branch = manager.getBranchView();
+          if (manualCompact && branch.length === 0) {
+            failure = 'compaction_failed';
+            throw new Error('no context to compact');
+          }
+          const context = manualCompact || branch.length === 0 ? undefined
+            : session.getContextBreakdown({ pendingMessages: [prompt] });
+          if (manualCompact || (context && shouldCompact(
+            context.usedTokens, context.contextWindow, resolveModelCompactionSettings(settings, session.model),
+          ))) {
+            failure = 'compaction_failed';
+            compaction = new AbortController();
+            try {
+              await session.compact(undefined, { signal: compaction.signal, suppressContinuation: true });
+              compacted = true;
+            } catch (error) {
+              if (!interrupted && !(error instanceof Error && error.name === 'ManualCompactionNoOpError')) throw error;
+            } finally {
+              compaction = undefined;
+            }
+          }
+          if (thinking === 'auto' && !manualCompact && !interrupted) {
+            // Core prompting keeps @files literal but bypasses AgentSession.prompt's
+            // per-turn classifier. Never send the input to a different model.
+            failure = 'thinking_classification_failed';
+            const effort = await classifyDifficulty({ request: prompt.content[0].text }, {
+              settings, registry, model, sessionId: manager.getSessionId(), signal: AbortSignal.timeout(4000),
+            });
+            if (!effort) throw new Error('no supported automatic effort');
+            session.setThinkingLevel(effort);
+          }
+          failure = 'model_request_failed';
+          if (!manualCompact && !interrupted) {
+            if (forced) session.setForcedToolChoice(forced[1]);
+            await session.agent.prompt(prompt);
+            await session.waitForRunEnd();
+          }
+        } finally {
+          finished = true;
+          session.agent.clearAllQueues();
+          unsubscribe();
         }
+        if (manualCompact && !interrupted) published = compacted ? 'Context compacted.' : 'Nothing to compact.';
+        if (currentItem !== 0 || published) publish(published, true);
+        failure = 'history_write_failed';
+        await saveHistory(manager, history, manifest.runId, manifest.model);
         failure = 'model_request_failed';
-        if (!manualCompact && !interrupted) {
-          if (forced) session.setForcedToolChoice('save_report');
-          await session.agent.prompt(prompt);
-          await session.waitForRunEnd();
+        if (interrupted && (lastAssistant?.stopReason === 'aborted' || !lastAssistant)) {
+          terminal = { type: 'cancelled' };
+        } else if (manualCompact) {
+          terminal = { type: 'succeeded', report: published };
+        } else {
+          const message = lastAssistant;
+          if (!message || message.stopReason !== 'stop' || (forced && !forcedInvoked)) throw new Error('model did not finish');
+          const report = textOf(message);
+          failure = 'empty_report';
+          if (!report.trim()) throw new Error('empty report');
+          failure = 'report_too_large';
+          if (Buffer.byteLength(report) > maxReportBytes) throw new Error('large report');
+          terminal = { type: 'succeeded', report };
         }
       } finally {
-        finished = true;
-        session.agent.clearAllQueues();
-        unsubscribe();
+        await session.dispose();
       }
-      if (manualCompact && !interrupted) published = compacted ? 'Context compacted.' : 'Nothing to compact.';
-      if (currentItem !== 0 || published) publish(published, true);
-      failure = 'history_write_failed';
-      await saveHistory(manager, history, manifest.runId, manifest.model);
-      failure = 'model_request_failed';
-      if (interrupted && (lastAssistant?.stopReason === 'aborted' || !lastAssistant)) {
-        terminal = { type: 'cancelled' };
-      } else if (manualCompact) {
-        terminal = { type: 'succeeded', report: published };
-      } else {
-        const message = lastAssistant;
-        if (!message || message.stopReason !== 'stop' || (forced && !forcedInvoked)) throw new Error('model did not finish');
-        const report = textOf(message);
-        failure = 'empty_report';
-        if (!report.trim()) throw new Error('empty report');
-        failure = 'report_too_large';
-        if (Buffer.byteLength(report) > maxReportBytes) throw new Error('large report');
-        terminal = { type: 'succeeded', report };
-      }
+      await send(terminal);
     } finally {
-      await session.dispose();
+      auth.close();
     }
-    await send(terminal);
+  } catch {
+    await send({ type: 'failed', failure });
   } finally {
-    auth.close();
+    frames.close();
   }
-} catch {
-  await send({ type: 'failed', failure });
-} finally {
-  frames.close();
 }
+
+if (import.meta.main) await run();

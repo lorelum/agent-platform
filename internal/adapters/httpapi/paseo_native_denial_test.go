@@ -1,0 +1,354 @@
+package httpapi
+
+import (
+	"bytes"
+	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/tls"
+	"crypto/x509"
+	"crypto/x509/pkix"
+	"encoding/json"
+	"encoding/pem"
+	"io"
+	"log/slog"
+	"math/big"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"slices"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	wire "github.com/lorelum/agent-platform/contracts/agent-run/v1"
+	"github.com/lorelum/agent-platform/internal/agentrun"
+	"github.com/lorelum/agent-platform/internal/controlplane"
+	"github.com/lorelum/agent-platform/internal/customruntime"
+	"github.com/lorelum/agent-platform/internal/environment"
+)
+
+func TestPaseoUnselectedNativeToolMTLS(t *testing.T) {
+	ctx := t.Context()
+	server, store := newCreatorTestServer(t, &httpFakeOperator{}, &httpFakeRegistrar{})
+	owner := createSessionFixtureUser(t, server, ctx, "native-denial-owner")
+	other := createSessionFixtureUser(t, server, ctx, "native-denial-other")
+	const worker, pod, otherWorker, otherPod = "ctr-000000000001", "pod-a", "ctr-000000000002", "pod-b"
+	const profile, workspace = "read-only", "workspace"
+	const refs = `{"complete":true,"service":"worker","combination":{"agents":{"omp":{"repository":"fixture"}}}}`
+	for id, ownerID := range map[string]string{worker: owner.ID, otherWorker: other.ID} {
+		if err := store.RegisterEnvironment(ctx, &environment.Container{
+			ID: id, Name: id, Framework: "omp", CustomEnabled: true, Status: "running", OwnerUserID: ownerID, K8sRefsJSON: refs,
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := store.CreateProfile(ctx, owner.ID, profile, "", agentrun.ProfileContent{
+		Name: "Read only", Model: "offline/smoke", SystemInstructions: "Summarize",
+		ProfileCapabilities: agentrun.ProfileCapabilities{
+			NativeTools: []string{"read"},
+			MCPTools:    []wire.MCPToolRef{{SourceID: customruntime.MCPSourceID, ToolName: customruntime.MCPToolName, Policy: "allow"}},
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	assignHTTPTestProfile(t, store, owner.ID, worker, profile)
+	target := &nativeDenialTarget{pod: pod}
+	pods := &nativeDenialPods{
+		fixtureConversationPods: fixtureConversationPods{
+			uids: map[string]string{worker: pod, otherWorker: otherPod}, commandsV2: true, runtimeVersion: customruntime.Version, customMCP: true,
+		},
+		target: target,
+	}
+	admission, err := controlplane.NewPaseoAdmission(ctx, server.lifecycle, store, pods, "example.test", "agents")
+	if err != nil {
+		t.Fatal(err)
+	}
+	runs := agentrun.New(store, pods, slog.New(slog.DiscardHandler))
+	admission.SetAgentConversations(runs)
+	listener, client, files := nativeDenialListener(t, NewPaseoAdmissionHandler(admission))
+	call := func(id, pod, suffix string, body any, status int, result any) {
+		t.Helper()
+		data, err := json.Marshal(body)
+		if err != nil {
+			t.Fatal(err)
+		}
+		req, err := http.NewRequestWithContext(ctx, http.MethodPost, listener.URL+"/internal/paseo/v1/workers/"+id+"/agent-conversations"+suffix, bytes.NewReader(data))
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("X-AP-Pod-UID", pod)
+		res, err := client.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer res.Body.Close()
+		payload, err := io.ReadAll(res.Body)
+		if err != nil || res.StatusCode != status {
+			t.Fatalf("%s %s = %d %s (%v), want %d", id, suffix, res.StatusCode, payload, err, status)
+		}
+		if code, ok := result.(string); ok {
+			want, _ := json.Marshal(map[string]string{"code": code})
+			if !bytes.Equal(bytes.TrimSpace(payload), want) {
+				t.Fatalf("%s %s = %s, want %s", id, suffix, payload, want)
+			}
+		} else if err := json.Unmarshal(payload, result); err != nil {
+			t.Fatal(err)
+		}
+	}
+	seed := func(key string) agentrun.Receipt {
+		t.Helper()
+		var receipt agentrun.Receipt
+		call(worker, pod, "", agentrun.ConversationInput{DefinitionID: profile, WorkspaceID: workspace, MessageID: key, Input: "seed"}, http.StatusAccepted, &receipt)
+		return receipt
+	}
+	bind := func(receipt agentrun.Receipt, status string) {
+		t.Helper()
+		job := agentrun.Job{Run: agentrun.Run{Receipt: receipt, DefinitionID: profile, Status: agentrun.Accepted}, Owner: owner.ID}
+		bound, ok, err := store.BindAgentRun(ctx, job, pod)
+		if err != nil || !ok {
+			t.Fatalf("bind fixture Run: %t, %v", ok, err)
+		}
+		job.Status, job.Revision = agentrun.Dispatching, bound.Revision
+		if err := store.RecordAgentRun(ctx, job, status, "", ""); err != nil {
+			t.Fatal(err)
+		}
+	}
+	eligible := seed("existing")
+	bind(eligible, agentrun.Succeeded)
+	active := seed("active")
+	bind(active, agentrun.Running)
+	runCtx, stop := context.WithCancel(ctx)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		runs.Serve(runCtx)
+	}()
+	t.Cleanup(func() {
+		stop()
+		<-done
+	})
+	first := agentrun.ConversationInput{DefinitionID: profile, WorkspaceID: workspace, MessageID: "denied-first", Input: `/tool:bash {"command":"printf safe"}`}
+	follow := map[string]string{"messageId": "denied-follow", "input": first.Input}
+	call(worker, pod, "/command-turns", first, http.StatusConflict, "run_command_not_selected")
+	call(worker, pod, "/"+eligible.ConversationID+"/command-turns", follow, http.StatusConflict, "run_command_not_selected")
+	call(worker, pod, "/"+active.ConversationID+"/command-turns", follow, http.StatusConflict, "conflict")
+	call(otherWorker, otherPod, "/command-turns", first, http.StatusNotFound, "not_found")
+	call(otherWorker, otherPod, "/"+eligible.ConversationID+"/command-turns", follow, http.StatusNotFound, "not_found")
+	call(worker, pod, "", first, http.StatusBadRequest, "invalid_request")
+	call(worker, pod, "/"+eligible.ConversationID+"/runs", follow, http.StatusBadRequest, "invalid_request")
+	call(worker, pod, "/"+active.ConversationID+"/runs/"+active.RunID+"/steer", follow, http.StatusConflict, "conflict")
+	// A selected name on a different source and an unselected name on the
+	// selected source must both be refused before persisting a turn.
+	for _, input := range []string{
+		"/mcp:mcp-ffffffffffffffffffffffff:" + customruntime.MCPToolName + " {}",
+		"/mcp:" + customruntime.MCPSourceID + ":unselected {}",
+	} {
+		first.Input = input
+		follow["input"] = input
+		call(worker, pod, "/command-turns", first, http.StatusConflict, wire.RunCommandNotSelected)
+		call(worker, pod, "/"+eligible.ConversationID+"/command-turns", follow, http.StatusConflict, wire.RunCommandNotSelected)
+		call(worker, pod, "/"+active.ConversationID+"/command-turns", follow, http.StatusConflict, "conflict")
+		call(otherWorker, otherPod, "/command-turns", first, http.StatusNotFound, "not_found")
+		call(otherWorker, otherPod, "/"+eligible.ConversationID+"/command-turns", follow, http.StatusNotFound, "not_found")
+	}
+	pods.customMCP = false
+	call(worker, pod, "/command-turns", first, http.StatusNotFound, "not_found")
+	call(worker, pod, "/"+eligible.ConversationID+"/command-turns", follow, http.StatusConflict, "conflict")
+	pods.customMCP = true
+
+	if probe := os.Getenv("AP_CENTRAL_DENIAL_PROBE"); probe != "" {
+		config, err := json.Marshal(map[string]string{
+			"origin": listener.URL, "caFile": files[0], "certFile": files[1], "keyFile": files[2],
+			"workerId": worker, "podUid": pod, "otherWorkerId": otherWorker, "otherPodUid": otherPod,
+			"profileId": profile, "workspaceId": workspace, "conversationId": eligible.ConversationID,
+			"activeConversationId": active.ConversationID, "runId": active.RunID,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		configFile := filepath.Join(t.TempDir(), "fixture.json")
+		if err := os.WriteFile(configFile, config, 0600); err != nil {
+			t.Fatal(err)
+		}
+		if out, err := exec.CommandContext(ctx, "node", probe, configFile).CombinedOutput(); err != nil {
+			t.Fatalf("Central denial probe: %v\n%s", err, out)
+		} else {
+			t.Logf("%s", out)
+		}
+	}
+
+	pending, err := store.PendingAgentRuns(ctx)
+	if err != nil || len(pending) != 1 || pending[0].RunID != active.RunID {
+		t.Fatalf("denial inserted a dispatchable Run: %+v, %v", pending, err)
+	}
+	scope := agentrun.Scope{Owner: owner.ID, WorkerID: worker}
+	convs, err := store.RunConversations(ctx, scope)
+	if err != nil || len(convs) != 2 || !slices.ContainsFunc(convs, func(c agentrun.Conversation) bool { return c.ConversationID == eligible.ConversationID }) {
+		t.Fatalf("denial changed conversation set: %+v, %v", convs, err)
+	}
+	for _, receipt := range []agentrun.Receipt{eligible, active} {
+		snapshot, err := store.ConversationSnapshot(ctx, scope, receipt.ConversationID)
+		if err != nil || len(snapshot.Runs) != 1 || snapshot.Runs[0].RunID != receipt.RunID {
+			t.Fatalf("denial changed Run history: %+v, %v", snapshot.Runs, err)
+		}
+	}
+	if starts, controls := target.starts.Load(), target.controls.Load(); starts != 0 || controls != 0 {
+		t.Fatalf("denial reached Worker: Start=%d Control=%d", starts, controls)
+	}
+
+	// The profile still selects the pair, even though the current publication
+	// is empty. CP accepts the turn and records the bound Worker's decision.
+	first.Input = "/mcp:" + customruntime.MCPSourceID + ":" + customruntime.MCPToolName + " {}"
+	first.MessageID = "selected-but-withdrawn"
+	var withdrawn agentrun.Receipt
+	call(worker, pod, "/command-turns", first, http.StatusAccepted, &withdrawn)
+	tick := time.NewTicker(10 * time.Millisecond)
+	defer tick.Stop()
+	deadline := time.NewTimer(3 * time.Second)
+	defer deadline.Stop()
+	for {
+		run, err := runs.Get(ctx, owner.ID, withdrawn.RunID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !agentrun.Active(run.Status) {
+			if run.Status != agentrun.Failed || run.Failure != wire.MCPToolUnavailable || target.starts.Load() != 1 || target.controls.Load() != 0 {
+				t.Fatalf("withdrawn MCP tool did not fail at Worker: %+v, Start=%d Control=%d", run, target.starts.Load(), target.controls.Load())
+			}
+			break
+		}
+		select {
+		case <-tick.C:
+		case <-deadline.C:
+			t.Fatalf("withdrawn MCP tool never reached terminal state: %+v", run)
+		}
+	}
+}
+
+type nativeDenialPods struct {
+	fixtureConversationPods
+	target *nativeDenialTarget
+}
+
+func (p *nativeDenialPods) Target(context.Context, agentrun.Job) (agentrun.Target, error) {
+	return p.target, nil
+}
+
+type nativeDenialTarget struct {
+	pod              string
+	starts, controls atomic.Int32
+}
+
+func (p *nativeDenialTarget) PodUID() string { return p.pod }
+
+func (p *nativeDenialTarget) CustomRuntimeVersion() string { return customruntime.Version }
+
+func (p *nativeDenialTarget) SupportsRunCommandsV2() bool { return true }
+
+func (p *nativeDenialTarget) CustomMCPConfigured() bool { return true }
+
+func (p *nativeDenialTarget) Start(_ context.Context, manifest wire.Manifest) (wire.Observation, error) {
+	p.starts.Add(1)
+	command, err := wire.ParseRunCommand(manifest.Input)
+	if err != nil || command.Kind != "mcp" || command.SourceID != customruntime.MCPSourceID || command.Name != customruntime.MCPToolName {
+		return wire.Observation{}, agentrun.ErrUnavailable
+	}
+	return wire.Observation{
+		RunID: manifest.RunID, PodUID: p.pod, Revision: manifest.Revision, ContentID: manifest.ContentID,
+		RuntimeVersion: manifest.RuntimeVersion, Status: wire.Failed, Failure: wire.MCPToolUnavailable,
+	}, nil
+}
+
+func (p *nativeDenialTarget) Observe(context.Context, string) (wire.Observation, error) {
+	return wire.Observation{}, agentrun.ErrUnavailable
+}
+
+func (p *nativeDenialTarget) Control(context.Context, string, wire.Control) error {
+	p.controls.Add(1)
+	return agentrun.ErrUnavailable
+}
+
+// Use independently signed client and server leafs so requests traverse a real
+// TLS listener with verified chains and the production SPIFFE identity check.
+func nativeDenialListener(t *testing.T, handler http.Handler) (*httptest.Server, *http.Client, [3]string) {
+	t.Helper()
+	listener := httptest.NewUnstartedServer(handler)
+	t.Cleanup(listener.Close)
+	uri, err := url.Parse(paseoCentralIdentity)
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now()
+	cert := func(serial int64, name string, ca bool, usage x509.ExtKeyUsage, parent *x509.Certificate, signer *ecdsa.PrivateKey) (*x509.Certificate, []byte, []byte, *ecdsa.PrivateKey) {
+		t.Helper()
+		private, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+		if err != nil {
+			t.Fatal(err)
+		}
+		tpl := &x509.Certificate{
+			SerialNumber: big.NewInt(serial), Subject: pkix.Name{CommonName: name},
+			NotBefore: now.Add(-time.Hour), NotAfter: now.Add(time.Hour),
+			BasicConstraintsValid: true, IsCA: ca, KeyUsage: x509.KeyUsageDigitalSignature,
+		}
+		if ca {
+			tpl.KeyUsage |= x509.KeyUsageCertSign
+			parent, signer = tpl, private
+		} else {
+			tpl.ExtKeyUsage = []x509.ExtKeyUsage{usage}
+			if usage == x509.ExtKeyUsageClientAuth {
+				tpl.URIs = []*url.URL{uri}
+			} else {
+				tpl.IPAddresses = []net.IP{net.ParseIP("127.0.0.1"), net.ParseIP("::1")}
+			}
+		}
+		der, err := x509.CreateCertificate(rand.Reader, tpl, parent, &private.PublicKey, signer)
+		if err != nil {
+			t.Fatal(err)
+		}
+		parsed, err := x509.ParseCertificate(der)
+		if err != nil {
+			t.Fatal(err)
+		}
+		key, err := x509.MarshalPKCS8PrivateKey(private)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return parsed, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}), pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: key}), private
+	}
+	ca, caPEM, _, signer := cert(1, "paseo-fixture-ca", true, 0, nil, nil)
+	_, serverPEM, serverKey, _ := cert(2, "paseo-fixture-server", false, x509.ExtKeyUsageServerAuth, ca, signer)
+	_, clientPEM, clientKey, _ := cert(3, "paseo-fixture-central", false, x509.ExtKeyUsageClientAuth, ca, signer)
+	pair := func(certPEM, key []byte) tls.Certificate {
+		t.Helper()
+		pair, err := tls.X509KeyPair(certPEM, key)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return pair
+	}
+	roots := x509.NewCertPool()
+	roots.AddCert(ca)
+	listener.TLS = &tls.Config{MinVersion: tls.VersionTLS13, Certificates: []tls.Certificate{pair(serverPEM, serverKey)}, ClientAuth: tls.RequireAndVerifyClientCert, ClientCAs: roots}
+	listener.StartTLS()
+	transport := &http.Transport{TLSClientConfig: &tls.Config{RootCAs: roots, Certificates: []tls.Certificate{pair(clientPEM, clientKey)}}}
+	t.Cleanup(transport.CloseIdleConnections)
+	var paths [3]string
+	dir := t.TempDir()
+	for i, file := range []struct {
+		name string
+		data []byte
+	}{{"ca.pem", caPEM}, {"central.pem", clientPEM}, {"central-key.pem", clientKey}} {
+		paths[i] = filepath.Join(dir, file.name)
+		if err := os.WriteFile(paths[i], file.data, 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return listener, &http.Client{Transport: transport, Timeout: 5 * time.Second}, paths
+}

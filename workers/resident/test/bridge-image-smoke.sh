@@ -81,8 +81,12 @@ asset_start=$SECONDS
 docker run --rm --pull=never --network none --read-only \
   --mount "$programs" "$codex_assets" /opt/agents/codex
 docker run --rm --pull=never --network none --read-only \
-  --mount "$programs" "$omp_assets" /opt/agents/omp
+  --mount "$programs" "$omp_assets" /opt/agents/omp --custom-enabled
 echo "Bridge private program volume: $((SECONDS - asset_start))s"
+docker run --rm --pull=never --network none \
+  --entrypoint /opt/agent-assets/omp/bin/bun \
+  --mount "type=bind,src=$PWD/agents/omp/resident/runner/capability-test.ts,dst=/opt/agent-assets/omp/runner/capability-test.ts,readonly" \
+  "$omp_assets" run /opt/agent-assets/omp/runner/capability-test.ts
 docker run --rm --pull=never --network none --read-only --entrypoint sh \
   --mount "$programs" --mount "type=bind,src=$fixture,dst=/fixture,readonly" "$image" -ec '
     cd /opt/agents/codex/node_modules/.bin
@@ -122,6 +126,26 @@ for _ in {1..50}; do
 done
 cat "$fixture/status"
 test "$(wc -l < "$fixture/status")" -eq 2
+native_probe=$(docker exec "$container" mktemp /tmp/native-isolation.XXXXXX)
+docker cp workers/resident/test/native-isolation-probe.mjs "$container:$native_probe"
+docker exec "$container" chmod 0444 "$native_probe"
+timeout 35s docker exec --user 1000:1000 "$container" sh -eu -c '
+  root=$(mktemp -d)
+  trap '"'"'rm -rf "$root"'"'"' EXIT
+  mkdir "$root/work" "$root/config" "$root/history" "$root/home" "$root/result"
+  for path in config/models.yml history/native-canary home/native-canary result/native-canary; do
+    printf outside-canary > "$root/$path"
+  done
+  NATIVE_FIXTURE_SECRET=outside-canary /usr/libexec/worker-bridge/bwrap \
+    --unshare-user --unshare-pid --die-with-parent --dev /dev --proc /proc --tmpfs /tmp \
+    --ro-bind /usr /usr --symlink usr/lib /lib --symlink usr/lib64 /lib64 --symlink usr/bin /bin \
+    --ro-bind /opt/agents/omp /opt/agents/omp --ro-bind "$1" /probe.mjs \
+    --ro-bind "$root/config" /etc/omp-config --bind "$root/work" /run/agent/work \
+    --bind "$root/history" /run/agent/history --bind "$root/home" /run/agent/home \
+    --bind "$root/result" /run/agent/result --chdir /run/agent/work \
+    -- /opt/agents/omp/bin/bun run --no-env-file /probe.mjs
+' sh "$native_probe"
+docker exec "$container" rm -f "$native_probe"
 docker exec "$container" sh -eu -c '
   test "$(readlink /root/.agents/skills)" = /var/lib/worker-content/skills
   for tool in gh git git-credential-platform-github lark-cli mcp-config; do command -v "$tool"; done

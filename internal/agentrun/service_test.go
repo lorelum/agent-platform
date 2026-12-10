@@ -52,6 +52,14 @@ func (s *dispatchResultStore) RecordRunObservation(_ context.Context, _ Job, sta
 	return nil
 }
 
+func TestReportTriggerDoesNotDispatchAgainstRevisionWithoutReport(t *testing.T) {
+	store, worker := &dispatchResultStore{}, &missingClaimWorker{}
+	s := New(store, worker, slog.New(slog.DiscardHandler))
+	job := Job{Run: Run{Status: Accepted}, RequiresReport: true, AcceptedAt: time.Now()}
+	if err := s.step(t.Context(), job); err != nil || worker.starts != 0 || store.status != Failed || store.failure != FailureSaveReportUnavailable {
+		t.Fatalf("report job dispatched against unselected report tool: starts=%d status=%s failure=%s err=%v", worker.starts, store.status, store.failure, err)
+	}
+}
 func TestUnfencedMissingClaimRemainsUncertain(t *testing.T) {
 	ctx := t.Context()
 	worker := &missingClaimWorker{}

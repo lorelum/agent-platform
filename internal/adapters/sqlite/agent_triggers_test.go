@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	wire "github.com/lorelum/agent-platform/contracts/agent-run/v1"
 	"github.com/lorelum/agent-platform/internal/agentrun"
 	"github.com/lorelum/agent-platform/internal/apperr"
 )
@@ -23,7 +24,7 @@ func TestAgentScheduleTransactionsFencePauseAndRecordReleasedTarget(t *testing.T
 	if _, err := store.db.ExecContext(ctx, `INSERT INTO containers(id,name,framework,status,owner_user_id,custom_enabled) VALUES (?,'scheduler','omp','running',?,1)`, worker, owner); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := store.PublishRunDefinition(ctx, owner, "daily", agentrun.Definition{Model: "offline/demo", SystemInstructions: "Summarize", Tools: []string{}}); err != nil {
+	if _, err := store.PublishRunDefinition(ctx, owner, "daily", agentrun.Definition{Model: "offline/demo", SystemInstructions: "Summarize", Tools: []string{wire.ReportTool}, ToolPolicies: map[string]string{wire.ReportTool: "allow"}}); err != nil {
 		t.Fatal(err)
 	}
 	assignTestProfile(t, store, owner, worker, "daily")
@@ -212,7 +213,7 @@ func TestAgentScheduleStartupCoalescesMissedMinutesAndRunsTheCurrentMinute(t *te
 	if _, err := store.db.ExecContext(ctx, `INSERT INTO containers(id,name,framework,status,owner_user_id,custom_enabled) VALUES (?,'scheduler','omp','running',?,1)`, worker, owner); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := store.PublishRunDefinition(ctx, owner, "daily", agentrun.Definition{Model: "offline/demo", SystemInstructions: "Summarize", Tools: []string{}}); err != nil {
+	if _, err := store.PublishRunDefinition(ctx, owner, "daily", agentrun.Definition{Model: "offline/demo", SystemInstructions: "Summarize", Tools: []string{wire.ReportTool}, ToolPolicies: map[string]string{wire.ReportTool: "allow"}}); err != nil {
 		t.Fatal(err)
 	}
 	assignTestProfile(t, store, owner, worker, "daily")
@@ -253,5 +254,41 @@ func TestAgentScheduleStartupCoalescesMissedMinutesAndRunsTheCurrentMinute(t *te
 			t.Fatalf("no current-minute Run: %+v", history.Triggers)
 		case <-tick.C:
 		}
+	}
+}
+
+func TestAgentScheduleUsesLatestReportSelection(t *testing.T) {
+	store := openTestStore(t)
+	ctx := t.Context()
+	const owner, worker = "schedule-owner", "ctr-000000000019"
+	if _, err := store.db.Exec(`INSERT INTO accounts(id,username,password_hash,admin,enabled,credential_revision) VALUES ('schedule-owner','owner','',0,1,1);
+		INSERT INTO containers(id,name,framework,status,owner_user_id,custom_enabled) VALUES ('ctr-000000000019','scheduler','omp','running','schedule-owner',1)`); err != nil {
+		t.Fatal(err)
+	}
+	d := agentrun.Definition{Model: "offline/demo", SystemInstructions: "Summarize", Tools: []string{wire.ReportTool}, ToolPolicies: map[string]string{wire.ReportTool: "allow"}}
+	if _, err := store.PublishRunDefinition(ctx, owner, "daily", d); err != nil {
+		t.Fatal(err)
+	}
+	assignTestProfile(t, store, owner, worker, "daily")
+	due := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	cfg := agentrun.Schedule{TriggerTarget: agentrun.TriggerTarget{WorkerID: worker, DefinitionID: "daily", Enabled: true, RequiresReport: true},
+		Input: "nightly work", Cron: "* * * * *", Timezone: "UTC", NextDue: &due}
+	plan, err := store.SaveSchedule(ctx, owner, "", cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	d.ToolPolicies[wire.ReportTool] = "ask"
+	if _, err := store.PublishRunDefinition(ctx, owner, "daily", d); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.SaveSchedule(ctx, owner, "", cfg); !errors.Is(err, apperr.ErrNotFound) {
+		t.Fatalf("saved a report schedule with an interactive-only policy: %v", err)
+	}
+	if fresh, err := store.AcceptSchedule(ctx, plan, due, nil, due.Add(time.Minute)); err != nil || fresh {
+		t.Fatalf("dispatched after losing report authority: %t, %v", fresh, err)
+	}
+	history, err := store.Triggers(ctx, owner, "", plan.ID, 0)
+	if err != nil || len(history.Triggers) != 1 || history.Triggers[0].Reason != "report_policy_unavailable" || history.Triggers[0].RunID != "" {
+		t.Fatalf("wrong report policy receipt: %+v, %v", history, err)
 	}
 }

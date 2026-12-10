@@ -1,17 +1,55 @@
 package httpapi
 
 import (
+	"bytes"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
 	"strconv"
 
+	wire "github.com/lorelum/agent-platform/contracts/agent-run/v1"
 	"github.com/lorelum/agent-platform/internal/agentrun"
 	"github.com/lorelum/agent-platform/internal/apperr"
 	"github.com/lorelum/agent-platform/internal/customruntime"
 )
 
 var errProfileJSON = errors.New("invalid custom agent request JSON")
+
+// Missing fields retain the previous selection. A present field must carry
+// an array or object, including an empty one to clear the selection.
+type selectionField[T any] struct{ value T }
+
+func (f *selectionField[T]) UnmarshalJSON(data []byte) error {
+	if bytes.Equal(data, []byte("null")) {
+		return fmt.Errorf("capability selection cannot be null: %w", apperr.ErrInvalid)
+	}
+	dec := json.NewDecoder(bytes.NewReader(data))
+	dec.DisallowUnknownFields()
+	return dec.Decode(&f.value)
+}
+
+type profileContentInput struct {
+	Name               string                            `json:"name"`
+	Model              string                            `json:"model"`
+	ThinkingLevel      agentrun.ProfileThinkingLevel     `json:"thinkingLevel"`
+	SystemInstructions string                            `json:"systemInstructions"`
+	NativeTools        selectionField[[]string]          `json:"nativeTools"`
+	Tools              selectionField[[]string]          `json:"tools"`
+	ToolPolicies       selectionField[map[string]string] `json:"toolPolicies"`
+	Skills             selectionField[map[string]string] `json:"skills"`
+	MCPTools           selectionField[[]wire.MCPToolRef] `json:"mcpTools"`
+}
+
+func (p profileContentInput) content() agentrun.ProfileContent {
+	return agentrun.ProfileContent{
+		Name: p.Name, Model: p.Model, ThinkingLevel: p.ThinkingLevel, SystemInstructions: p.SystemInstructions,
+		ProfileCapabilities: agentrun.ProfileCapabilities{
+			NativeTools: p.NativeTools.value, Tools: p.Tools.value, ToolPolicies: p.ToolPolicies.value,
+			Skills: p.Skills.value, MCPTools: p.MCPTools.value,
+		},
+	}
+}
 
 func decodeProfileInput(w http.ResponseWriter, r *http.Request, dst any) error {
 	if err := decodeJSON(w, r, dst); err != nil {
@@ -75,18 +113,18 @@ func (s *Server) customProfileRoutes() {
 	})
 	add("POST "+profiles, http.StatusCreated, func(w http.ResponseWriter, r profileRequest) (any, error) {
 		var in struct {
-			agentrun.ProfileContent
+			profileContentInput
 			ID           string `json:"id"`
 			FromPresetID string `json:"fromPresetId"`
 		}
 		if err := decodeProfileInput(w, r.Request, &in); err != nil {
 			return nil, err
 		}
-		return r.store.CreateProfile(r.Context(), r.owner, in.ID, in.FromPresetID, in.ProfileContent)
+		return r.store.CreateProfile(r.Context(), r.owner, in.ID, in.FromPresetID, in.content())
 	})
 	add("POST "+profile+"/versions", http.StatusCreated, func(w http.ResponseWriter, r profileRequest) (any, error) {
 		var in struct {
-			agentrun.ProfileContent
+			profileContentInput
 			BaseRevision int64 `json:"baseRevision"`
 		}
 		if err := decodeProfileInput(w, r.Request, &in); err != nil {
@@ -95,7 +133,7 @@ func (s *Server) customProfileRoutes() {
 		if in.BaseRevision < 1 {
 			return nil, fmt.Errorf("expected positive base revision: %w", apperr.ErrInvalid)
 		}
-		return r.store.PublishProfile(r.Context(), r.owner, r.PathValue("profileId"), in.BaseRevision, in.ProfileContent)
+		return r.store.PublishProfile(r.Context(), r.owner, r.PathValue("profileId"), in.BaseRevision, in.content())
 	})
 	add("POST "+profile+"/adopt", http.StatusOK, func(w http.ResponseWriter, r profileRequest) (any, error) {
 		var in struct {
@@ -130,9 +168,10 @@ func (s *Server) customProfileRoutes() {
 		if err != nil {
 			return nil, err
 		}
-		state, caps := s.agentRuns.ObserveCustomRuntime(r.Context(), agentrun.Scope{Owner: r.owner, WorkerID: id}, enabled)
+		scope := agentrun.Scope{Owner: r.owner, WorkerID: id}
+		state, caps := s.agentRuns.ObserveCustomRuntime(r.Context(), scope, enabled)
 		if r.Pattern == "GET "+runtime+"/capabilities" {
-			return state.Catalog(caps), nil
+			return s.agentRuns.RuntimeCatalog(r.Context(), scope, state, caps), nil
 		}
 		return state, nil
 	}

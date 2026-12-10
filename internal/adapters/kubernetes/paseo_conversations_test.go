@@ -450,9 +450,9 @@ func TestPaseoAgentConversationTwoIdleTabsClientGoRequests(t *testing.T) {
 		managed := await(submit("installed-bundle"), agentrun.Succeeded, "")
 		m := <-started
 		if managed.RequiredRuntimeVersion != customruntime.Version || managed.ObservedRuntimeVersion != customruntime.Version ||
-			m.RuntimeVersion != managed.RequiredRuntimeVersion || m.VolumeUID != claimUID || m.Mode != wire.Unattended ||
-			len(m.Tools) != 0 || len(m.Skills) != 0 || len(m.MCPTools) != 0 {
-			t.Fatalf("managed dispatch lost local ownership or actual Pod/volume binding: %+v %+v", managed, m)
+			m.RuntimeVersion != managed.RequiredRuntimeVersion || m.VolumeUID != "" || m.Mode != wire.Unattended ||
+			len(m.NativeTools) != 0 || len(m.Tools) != 0 || len(m.Skills) != 0 || len(m.MCPTools) != 0 {
+			t.Fatalf("empty profile received resources or lost its runtime binding: %+v %+v", managed, m)
 		}
 		_, err = store.PublishProfile(ctx, owner.ID, profile.ID, profile.Revision, agentrun.ProfileContent{
 			Name: "Managed", Model: plain.Model, ThinkingLevel: "high", SystemInstructions: "Use the approved runtime.",

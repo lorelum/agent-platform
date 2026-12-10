@@ -421,6 +421,11 @@ func volumesDrift(live, want []corev1.Volume) bool {
 		if legacyBridgeCredentials(live[i], want[i]) {
 			continue
 		}
+		// Pre-opt-in OMP Workers may already carry the owned optional projection.
+		if want[i].Name == bridgeVolume && want[i].Secret != nil &&
+			sameBridgeVolume(live[i], bridgeCredentials(strings.TrimSuffix(want[i].Secret.SecretName, "-bridge-tls"), true)) {
+			continue
+		}
 		if !sameVolumeReference(live[i], want[i]) {
 			return true
 		}

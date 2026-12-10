@@ -2115,7 +2115,29 @@ export interface components {
         };
         CustomAgentProfile: components["schemas"]["CustomAgentProfileSummary"] & {
             systemInstructions: string;
+            runtimeVersion?: string;
+            nativeTools?: components["schemas"]["CustomAgentNativeTools"];
+            tools?: components["schemas"]["CustomAgentTools"];
+            toolPolicies?: components["schemas"]["CustomAgentToolPolicies"];
+            skills?: components["schemas"]["CustomAgentSkills"];
+            mcpTools?: components["schemas"]["CustomAgentMCPTools"];
         };
+        CustomAgentNativeTools: string[];
+        CustomAgentTools: string[];
+        /** @enum {string} */
+        CustomAgentToolPolicy: "allow" | "ask" | "deny";
+        CustomAgentToolPolicies: {
+            [key: string]: components["schemas"]["CustomAgentToolPolicy"];
+        };
+        /** @description Selected installed skill IDs. Send the empty string or the matching release body. The saved revision includes the resolved body and incorporates it into contentId. */
+        CustomAgentSkills: {
+            [key: string]: string;
+        };
+        CustomAgentMCPTools: {
+            sourceId: string;
+            toolName: string;
+            policy: components["schemas"]["CustomAgentToolPolicy"];
+        }[];
         CustomAgentProfileInput: {
             id: string;
             name: string;
@@ -2123,13 +2145,24 @@ export interface components {
             thinkingLevel?: components["schemas"]["AgentThinkingLevel"];
             systemInstructions: string;
             fromPresetId?: string;
+            nativeTools?: components["schemas"]["CustomAgentNativeTools"];
+            tools?: components["schemas"]["CustomAgentTools"];
+            toolPolicies?: components["schemas"]["CustomAgentToolPolicies"];
+            skills?: components["schemas"]["CustomAgentSkills"];
+            mcpTools?: components["schemas"]["CustomAgentMCPTools"];
         };
+        /** @description Omitted capability fields preserve the base revision's selections. Explicit empty selections clear them. A legacy MCP tool must be explicitly selected to become callable by the model in v2. */
         CustomAgentProfileUpdate: {
             name: string;
             model: string;
             thinkingLevel?: components["schemas"]["AgentThinkingLevel"];
             systemInstructions: string;
             baseRevision: number;
+            nativeTools?: components["schemas"]["CustomAgentNativeTools"];
+            tools?: components["schemas"]["CustomAgentTools"];
+            toolPolicies?: components["schemas"]["CustomAgentToolPolicies"];
+            skills?: components["schemas"]["CustomAgentSkills"];
+            mcpTools?: components["schemas"]["CustomAgentMCPTools"];
         };
         CustomAgentProfileAdoption: {
             officialVersion: string;
@@ -2144,8 +2177,9 @@ export interface components {
         };
         CustomAgentCapability: {
             /** @enum {string} */
-            kind: "skill" | "tool" | "mcp";
+            kind: "nativeTool" | "skill" | "tool" | "mcp";
             name: string;
+            sourceId?: string;
             version: string;
             /** @enum {string} */
             policy?: "allow" | "ask" | "deny";

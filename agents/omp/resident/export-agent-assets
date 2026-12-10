@@ -3,3 +3,6 @@ set -eu
 target=${1:?asset destination required}
 mkdir -p "$target"
 cp -a /opt/agent-assets/omp/. "$target/"
+if [ "${2:-}" = --custom-enabled ]; then
+    cp -a /opt/agent-assets/custom-runtime.json "$target/runner/custom-runtime.json"
+fi

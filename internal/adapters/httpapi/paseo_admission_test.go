@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	wire "github.com/lorelum/agent-platform/contracts/agent-run/v1"
 	k8s "github.com/lorelum/agent-platform/internal/adapters/kubernetes"
 	"github.com/lorelum/agent-platform/internal/agentrun"
 	"github.com/lorelum/agent-platform/internal/controlplane"
@@ -158,8 +159,17 @@ func TestPaseoAgentConversationRoutesScopeToCurrentWorker(t *testing.T) {
 	for _, worker := range []string{a, b} {
 		assignHTTPTestProfile(t, store, owner.ID, worker, daily)
 	}
+	var lookup, ask wire.MCPToolRef
+	for _, ref := range customruntime.Inventory().MCPTools {
+		if ref.ToolName == customruntime.MCPToolName {
+			lookup = ref
+		} else if ref.Policy == "ask" {
+			ask = ref
+		}
+	}
 	personal, err := store.CreateProfile(ctx, owner.ID, "on-call", "", agentrun.ProfileContent{
 		Name: "On call", Model: "offline/smoke", ThinkingLevel: "low", SystemInstructions: "Summarize incidents.",
+		ProfileCapabilities: agentrun.ProfileCapabilities{NativeTools: []string{"read"}, MCPTools: []wire.MCPToolRef{lookup, ask}},
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -187,6 +197,8 @@ func TestPaseoAgentConversationRoutesScopeToCurrentWorker(t *testing.T) {
 	}
 	call(http.MethodGet, a, "", "/definitions", "", http.StatusForbidden)
 	call(http.MethodGet, a, "pod-b", "/definitions", "", http.StatusConflict)
+	lookupCommand := "mcp:" + lookup.SourceID + ":" + lookup.ToolName
+	askCommand := "mcp:" + ask.SourceID + ":" + ask.ToolName
 	assertDefinitions := func(id, pod string, want ...string) {
 		t.Helper()
 		res := call(http.MethodGet, id, pod, "/definitions", "", http.StatusOK)
@@ -202,8 +214,16 @@ func TestPaseoAgentConversationRoutesScopeToCurrentWorker(t *testing.T) {
 					return slices.ContainsFunc(def.Commands, func(cmd agentrun.Command) bool { return cmd.Name == name })
 				}
 				if !hasCommand("skill:"+customruntime.SkillName) || !hasCommand("tool:save_report") ||
-					hasCommand("mcp:"+customruntime.MCPSourceID+":"+customruntime.MCPToolName) != pods.customMCP {
+					hasCommand("mcp:"+customruntime.MCPSourceID+":"+customruntime.MCPToolName) {
 					t.Fatalf("managed command discovery without native assembly: %+v", def.Commands)
+				}
+			}
+			if def.DefinitionID == personal.ID {
+				has := func(name string) bool {
+					return slices.ContainsFunc(def.Commands, func(c agentrun.Command) bool { return c.Name == name })
+				}
+				if has(lookupCommand) != slices.Contains(pods.publishedMCP, lookup) || !has(askCommand) {
+					t.Fatalf("menu must reflect current publication of allow and local config for ask: %+v", def.Commands)
 				}
 			}
 		}
@@ -221,10 +241,46 @@ func TestPaseoAgentConversationRoutesScopeToCurrentWorker(t *testing.T) {
 	assertDefinitions(b, "pod-b", daily)
 	call(http.MethodPost, b, "pod-b", "", managed, http.StatusNotFound)
 	pods.thinkingLevel = true
+	askOnly, err := store.CreateProfile(ctx, owner.ID, "ask-only", "", agentrun.ProfileContent{
+		Name: "Ask only", Model: "offline/smoke", SystemInstructions: "Check the inventory.",
+		ProfileCapabilities: agentrun.ProfileCapabilities{MCPTools: []wire.MCPToolRef{ask}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	assignHTTPTestProfile(t, store, owner.ID, b, askOnly.ID)
+	options := call(http.MethodGet, b, "pod-b", "/definitions?includeCommands=false", "", http.StatusOK)
+	if strings.Contains(options.Body.String(), `"commands"`) || !strings.Contains(options.Body.String(), `"on-call"`) || len(pods.discoveries) != 0 {
+		t.Fatalf("model options fetched or exposed commands: %s", options.Body)
+	}
+	filtered := call(http.MethodGet, b, "pod-b", "/definitions?definitionId="+daily, "", http.StatusOK)
+	if strings.Contains(filtered.Body.String(), `"on-call"`) || len(pods.discoveries) != 0 {
+		t.Fatalf("other definition fetched unrelated MCP selections: %s", filtered.Body)
+	}
+	askMenu := call(http.MethodGet, b, "pod-b", "/definitions?definitionId="+askOnly.ID, "", http.StatusOK)
+	if !strings.Contains(askMenu.Body.String(), askCommand) || strings.Contains(askMenu.Body.String(), lookupCommand) || len(pods.discoveries) != 0 {
+		t.Fatalf("ask menu must use local config alone: %s", askMenu.Body)
+	}
+	pods.publishedMCP = []wire.MCPToolRef{lookup}
+	aMenu := call(http.MethodGet, b, "pod-b", "/definitions?definitionId="+personal.ID, "", http.StatusOK)
+	if !strings.Contains(aMenu.Body.String(), lookupCommand) || strings.Contains(aMenu.Body.String(), askOnly.ID) {
+		t.Fatalf("selected model's menu did not use the filtered publication: %s", aMenu.Body)
+	}
+	if err := store.SetProfileAssignment(ctx, owner.ID, b, askOnly.ID, false); err != nil {
+		t.Fatal(err)
+	}
+	pods.publishedMCP = []wire.MCPToolRef{ask}
 	assertDefinitions(b, "pod-b", daily, personal.ID)
 	assertDefinitions(c, "pod-c")
 	call(http.MethodPost, c, "pod-c", "", managed, http.StatusNotFound)
+	if len(pods.discoveries) != 2 || !slices.Equal(pods.discoveries[0], []wire.MCPToolRef{lookup}) ||
+		!slices.Equal(pods.discoveries[1], []wire.MCPToolRef{lookup}) {
+		t.Fatalf("only selected allow should be probed once per compatible menu: %+v", pods.discoveries)
+	}
 	accepted := call(http.MethodPost, b, "pod-b", "", managed, http.StatusAccepted)
+	if len(pods.discoveries) != 2 {
+		t.Fatal("ordinary admission performed MCP discovery")
+	}
 	var receiptWithThinking agentrun.Receipt
 	if err := json.Unmarshal(accepted.Body.Bytes(), &receiptWithThinking); err != nil {
 		t.Fatal(err)
@@ -300,6 +356,20 @@ func TestPaseoAgentConversationRoutesScopeToCurrentWorker(t *testing.T) {
 			t.Fatalf("mismatched replay error = %s", got)
 		}
 	}
+	assignHTTPTestProfile(t, store, owner.ID, b, personal.ID)
+	pods.thinkingLevel = true
+	native := `{"definitionId":"on-call","input":"/tool:read {\"path\":\"README.md\"}","messageId":"native","workspaceId":"original-workspace"}`
+	call(http.MethodPost, b, "pod-b", "", native, http.StatusBadRequest)
+	pods.commandsV2 = true
+	pods.runtimeVersion = customruntime.LegacyVersion
+	call(http.MethodPost, b, "pod-b", "/command-turns", native, http.StatusConflict)
+	pods.runtimeVersion = customruntime.Version
+	call(http.MethodPost, b, "pod-b", "/command-turns", strings.Replace(native, "/tool:read", "/tool:bash", 1), http.StatusConflict)
+	nativeAccepted := call(http.MethodPost, b, "pod-b", "/command-turns", native, http.StatusAccepted)
+	pods.runtimeVersion = customruntime.LegacyVersion
+	if replay := call(http.MethodPost, b, "pod-b", "/command-turns", native, http.StatusAccepted); replay.Body.String() != nativeAccepted.Body.String() {
+		t.Fatalf("native command replay changed after Worker downgrade: %s -> %s", nativeAccepted.Body, replay.Body)
+	}
 	pods.uids[a] = "replacement-pod"
 	call(http.MethodGet, a, "pod-a", path+"/events?after=0", "", http.StatusConflict)
 	delete(pods.uids, a)
@@ -312,6 +382,8 @@ type fixtureConversationPods struct {
 	runtimeVersion string
 	customMCP      bool
 	thinkingLevel  bool
+	publishedMCP   []wire.MCPToolRef
+	discoveries    [][]wire.MCPToolRef
 }
 
 func (p *fixtureConversationPods) Target(context.Context, agentrun.Job) (agentrun.Target, error) {
@@ -323,6 +395,14 @@ func (p *fixtureConversationPods) ConversationCapabilities(_ context.Context, sc
 		return agentrun.RunCapabilities{}, agentrun.ErrPodReplaced
 	}
 	return agentrun.RunCapabilities{Report: true, CommandsV2: p.commandsV2, CustomRuntimeVersion: p.runtimeVersion, CustomMCPConfigured: p.customMCP, ThinkingLevel: p.thinkingLevel}, nil
+}
+
+func (p *fixtureConversationPods) DiscoverManagedMCP(ctx context.Context, scope agentrun.Scope, refs []wire.MCPToolRef) ([]wire.MCPToolRef, error) {
+	if _, err := p.ConversationCapabilities(ctx, scope); err != nil {
+		return nil, err
+	}
+	p.discoveries = append(p.discoveries, slices.Clone(refs))
+	return p.publishedMCP, nil
 }
 
 func (p *fixtureConversationPods) ReadPaseoPasswordGeneration(_ context.Context, id string) (string, string, error) {

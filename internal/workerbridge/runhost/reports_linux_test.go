@@ -3,18 +3,21 @@
 package runhost
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
 	wire "github.com/lorelum/agent-platform/contracts/agent-run/v1"
+	"github.com/lorelum/agent-platform/internal/customruntime"
 )
 
 func TestReportIndexRecoversPublicationAfterPodReplacement(t *testing.T) {
@@ -193,5 +196,80 @@ func TestOldOMPAssetRejectsSkillsBeforeClaim(t *testing.T) {
 	}
 	if post := do(http.MethodPost, reserved); post.Code != http.StatusTooManyRequests {
 		t.Fatalf("v2 asset did not reach admission for a reserved explicit command: %d", post.Code)
+	}
+}
+
+func TestRunnerEventStatusIsDurableWithoutPromptReplay(t *testing.T) {
+	const invalid = "runner_result_invalid_after_prompt"
+	const tool = `{"type":"event","event":{"type":"tool","toolName":"read","id":"tool-1"`
+	for _, tc := range []struct {
+		name, frame, failure string
+		selected            bool
+		blockWrite          bool
+		wantEvents          []string
+	}{
+		{name: "unauthorized tool", frame: `{"type":"event","event":{"type":"tool","toolName":"read","id":"tool-1","status":"running"}}`, failure: invalid},
+		{name: "missing tool status", frame: tool + `}}`, selected: true, failure: invalid},
+		{name: "unknown tool status", frame: tool + `,"status":"pending"}}`, selected: true, failure: invalid},
+		{name: "valid tool statuses", frame: tool + `,"status":"running"}}` + "\n" +
+			tool + `,"status":"completed"}}` + "\n" + tool + `,"status":"failed"}}`,
+			selected: true, wantEvents: []string{"running", "completed", "failed"}},
+		{name: "missing event", frame: `{"type":"event"}`, failure: invalid},
+		{name: "missing text", frame: `{"type":"event","event":{"type":"assistant","id":"a-1"}}`, failure: invalid},
+		{name: "malformed NDJSON", frame: `{"type":"event"`, failure: invalid},
+		{name: "write failure", frame: `{"type":"event","event":{"type":"assistant","id":"a-1","text":"hello"}}`, failure: "event_write_failed", blockWrite: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			const cid = "00000000-0000-0000-0000-000000000001"
+			const rid = "00000000-0000-0000-0000-000000000002"
+			root := t.TempDir()
+			prompts := filepath.Join(root, "prompts")
+			writePath := ""
+			if tc.blockWrite {
+				writePath = eventPath(filepath.Join(root, rid), 1) + ".tmp"
+			}
+			command := func(ctx context.Context, _, _ string) *exec.Cmd {
+				return exec.CommandContext(ctx, "/bin/sh", "-ec", `
+					IFS= read -r bootstrap
+					printf '%s\n' '{"type":"ready"}'
+					IFS= read -r prompt
+					printf '%s\n' "$prompt" >> "$1"
+					if [ -n "$2" ]; then mkdir "$2"; fi
+					printf '%s\n' "$3" '{"type":"succeeded","report":"done"}'
+				`, "runner", prompts, writePath, tc.frame)
+			}
+			h := &Host{ctx: t.Context(), uid: "pod", root: root, active: make(map[string]*activeRun), command: command}
+			m := wire.Manifest{ConversationID: cid, RunID: rid, Revision: 1, ContentID: "bound", Input: "one prompt", Tools: []string{}}
+			if tc.selected {
+				m.RuntimeVersion = customruntime.Version
+				m.NativeTools = []string{"read"}
+			}
+			if _, status := h.start(m); status != http.StatusAccepted {
+				t.Fatalf("first Start = %d", status)
+			}
+			h.Wait()
+			reopened := &Host{ctx: t.Context(), uid: h.uid, root: root, command: command}
+			rec, status := reopened.start(m)
+			wantStatus := wire.Unknown
+			if tc.failure == "" {
+				wantStatus = wire.Succeeded
+			}
+			if status != http.StatusOK || rec.Status != wantStatus || rec.Failure != tc.failure || int(rec.EventCursor) != len(tc.wantEvents) {
+				t.Fatalf("replayed Start = %d %+v", status, rec)
+			}
+			observed, status := reopened.observe(rid, 0)
+			if status != http.StatusOK || len(observed.Events) != len(tc.wantEvents) {
+				t.Fatalf("persisted events = %+v (%d)", observed.Events, status)
+			}
+			for i, expected := range tc.wantEvents {
+				if got := observed.Events[i]; got.Type != "tool" || got.ToolName != "read" || got.Status != expected {
+					t.Fatalf("event %d = %+v; want read/%s", i, got, expected)
+				}
+			}
+			reopened.Wait()
+			if data, err := os.ReadFile(prompts); err != nil || string(data) != "\"one prompt\"\n" {
+				t.Fatalf("recorded prompts = %q (%v)", data, err)
+			}
+		})
 	}
 }

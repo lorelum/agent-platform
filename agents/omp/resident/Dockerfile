@@ -13,7 +13,10 @@ COPY --from=bun /usr/local/bin/bun /opt/agent-assets/omp/bin/bun
 RUN chmod +x /opt/agent-assets/omp/node_modules/@oh-my-pi/pi-coding-agent/src/cli.ts \
     && ln -s ../node_modules/@oh-my-pi/pi-coding-agent/src/cli.ts /opt/agent-assets/omp/bin/omp
 COPY --chmod=0444 agents/omp/resident/runner/run.ts agents/omp/resident/runner/save-report-v1 agents/omp/resident/runner/run-commands-v1 agents/omp/resident/runner/run-commands-v2 /opt/agent-assets/omp/runner/
-COPY --chmod=0444 agents/omp/resident/runner/custom-runtime.json agents/omp/resident/runner/thinking-level-v1 /opt/agent-assets/omp/runner/
+COPY --chmod=0444 agents/omp/resident/runner/thinking-level-v1 agents/omp/resident/runner/native-tools.ts /opt/agent-assets/omp/runner/
+COPY --chmod=0444 internal/customruntime/custom-runtime.json /opt/agent-assets/custom-runtime.json
 COPY --chmod=0444 agents/omp/resident/runner/tools/save-report.ts /opt/agent-assets/omp/runner/tools/
+# COPY sets asset file modes; directories also need execute permission for non-root readers.
+RUN chmod 0555 /opt/agent-assets/omp/runner /opt/agent-assets/omp/runner/tools
 COPY --chmod=755 agents/omp/resident/export-agent-assets /usr/local/bin/export-agent-assets
 ENTRYPOINT ["/usr/local/bin/export-agent-assets"]

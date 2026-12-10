@@ -95,7 +95,7 @@ func (c *Client) observeResident(ctx context.Context, id string, refs environmen
 	result.TemplateMatches = residentImagesMatch(dep.Spec.Template.Spec, target) && dep.Status.ObservedGeneration >= dep.Generation
 	if bridge != nil {
 		result.TemplateMatches = result.TemplateMatches && dep.Spec.Strategy.Type == appsv1.RecreateDeploymentStrategyType &&
-			bridgePodWiringMatches(dep, id, target, bridge)
+			bridgePodWiringMatches(dep, id, bridge)
 	}
 	if dep.Spec.Replicas != nil {
 		result.DesiredReplicas = *dep.Spec.Replicas

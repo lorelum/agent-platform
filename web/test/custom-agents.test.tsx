@@ -27,6 +27,7 @@ beforeEach(() => {
     if (path === `${base}/${profile.id}/versions`) return Response.json(profile.revision ? [profile] : []);
     if (path === `${base}/${profile.id}/workers` || path === '/v1/agent-schedules' || path === '/v1/agent-event-rules') return Response.json([]);
     if (path === '/v1/containers') return Response.json({ items: [] });
+    if (path === '/v1/custom-agent-runtime/catalog') return Response.json({ capabilities: [] });
     throw Error(`Unexpected GET ${path}`);
   }));
 });
@@ -55,6 +56,7 @@ async function fill(label: string, value: string) {
 }
 
 it('publishes against the revision actually edited and keeps the draft on conflict', async () => {
+  profile = { ...profile, runtimeVersion: 'ap-custom/v2', nativeTools: ['read'] };
   let submitted: unknown;
   request = (path, init) => {
     if (path === `${base}/daily/versions` && init?.method === 'POST') {
@@ -67,12 +69,33 @@ it('publishes against the revision actually edited and keeps the draft on confli
   await act(async () => { await client.refetchQueries({ queryKey: profileDetail(profile.id).queryKey }); }); await flush();
   await click('发布新版本');
   expect(submitted).toMatchObject({ baseRevision: 1, name: '未发布的草稿' });
+  expect(submitted).not.toHaveProperty('nativeTools');
   expect(host.textContent).toContain('版本已变更'); expect(input('名称').value).toBe('未发布的草稿');
   await click('放弃更改'); expect(input('名称').value).toBe('他处已发布');
 });
 
-it.each(['legacy', 'official'] as const)('derives a new personal identity from %s without inheriting Worker assignments or raw assets', async source => {
-  profile = { ...profile, source, workerCount: 2 };
+it('can explicitly clear the last selected tool when publishing a revision', async () => {
+  profile = { ...profile, runtimeVersion: 'ap-custom/v2', nativeTools: ['read'] };
+  let submitted: unknown;
+  request = (path, init) => {
+    if (path === '/v1/custom-agent-runtime/catalog') return Response.json({ capabilities: [
+      { kind: 'nativeTool', name: 'read', version: 'ap-custom/v2', status: 'declared' },
+    ] });
+    if (path === `${base}/daily/versions` && init?.method === 'POST') {
+      submitted = JSON.parse(String(init.body));
+      profile = { ...profile, revision: 2, nativeTools: [] };
+      return Response.json(profile, { status: 201 });
+    }
+  };
+  await mount('/custom-agents/p/daily');
+  await vi.waitFor(() => expect(input('read').checked).toBe(true));
+  await act(async () => input('read').click());
+  await click('发布新版本');
+  expect(submitted).toMatchObject({ baseRevision: 1, nativeTools: [] });
+});
+
+it('derives a new personal identity from an official preset', async () => {
+  profile = { ...profile, source: 'official', workerCount: 2 };
   let created: unknown;
   request = (path, init) => {
     if (path === base && init?.method === 'POST') {
@@ -81,8 +104,55 @@ it.each(['legacy', 'official'] as const)('derives a new personal identity from %
   };
   await mount('/custom-agents/new?from=daily');
   await fill('配置 ID', 'my-daily'); await fill('名称', '个人日报'); await click('创建并发布 r1');
-  expect(created).toEqual({ id: 'my-daily', name: '个人日报', model: initial.model, systemInstructions: initial.systemInstructions, ...(source === 'official' ? { fromPresetId: 'daily' } : {}) });
+  expect(created).toEqual({ id: 'my-daily', name: '个人日报', model: initial.model, systemInstructions: initial.systemInstructions, fromPresetId: 'daily' });
   expect(router.state.location.pathname).toBe('/custom-agents/p/my-daily');
+});
+
+it.each([
+  { inline: false, choice: undefined },
+  { inline: true, choice: undefined },
+  { inline: true, choice: 'read' },
+  { inline: true, choice: 'lookup · old-source' },
+])('derives a legacy profile with inline skill=$inline and explicit choice=$choice', async ({ inline, choice }) => {
+  const oldMCP = { sourceId: 'old-source', toolName: 'lookup', policy: 'allow' } as const;
+  profile = { ...profile, source: 'legacy', workerCount: 2, mcpTools: [oldMCP],
+    ...(inline ? { skills: { 'daily-report': 'Legacy inline instructions' } } : {}) };
+  const nativeTools = choice === 'read' ? ['read'] : [];
+  const mcpTools = choice === 'lookup · old-source' ? [{ ...oldMCP, policy: 'ask' as const }] : [];
+  const expected = { nativeTools, tools: [], toolPolicies: {}, skills: {}, mcpTools };
+  const saved: Profile = { ...initial, ...expected, id: 'my-daily', name: '个人日报', runtimeVersion: 'ap-custom/v2' };
+  let created: unknown;
+  let readBack = false;
+  request = (path, init) => {
+    if (path === '/v1/custom-agent-runtime/catalog') return Response.json({ capabilities: [
+      { kind: 'nativeTool', name: 'read', status: 'declared' },
+      { kind: 'nativeTool', name: 'bash', status: 'declared' },
+      { kind: 'skill', name: 'daily-report', status: 'declared' },
+      { kind: 'mcp', name: 'lookup', sourceId: oldMCP.sourceId, policy: 'ask', status: 'declared' },
+    ] });
+    if (path === base && init?.method === 'POST') {
+      created = JSON.parse(String(init.body));
+      return Response.json(saved, { status: 201 });
+    }
+    if (path === `${base}/my-daily` && (!init?.method || init.method === 'GET')) {
+      readBack = true;
+      return Response.json(saved);
+    }
+  };
+  const labels = ['read', 'bash', 'daily-report', 'lookup · old-source'];
+  const checked = () => labels.filter(label => input(label).checked);
+  await mount('/custom-agents/new?from=daily');
+  await vi.waitFor(async () => { await flush(); expect(checked()).toEqual([]); });
+  if (choice) await act(async () => input(choice).click());
+  expect(checked()).toEqual(choice ? [choice] : []);
+  await fill('配置 ID', 'my-daily'); await fill('名称', '个人日报'); await click('创建并发布 r1');
+  expect(created).toEqual({ id: saved.id, name: saved.name, model: saved.model, systemInstructions: saved.systemInstructions, ...expected });
+  await vi.waitFor(async () => {
+    await flush();
+    expect(router.state.location.pathname).toBe('/custom-agents/p/my-daily');
+    expect(readBack).toBe(true);
+    expect(checked()).toEqual(choice ? [choice] : []);
+  });
 });
 
 it('shows an available official release without fabricating r0; adoption is explicit', async () => {
@@ -147,8 +217,11 @@ it('separates actual Worker evidence from unconfirmed declarations, without offe
     if (path === `${base}?source=all`) return Response.json([weekly, initial]);
   };
   await mount('/worker');
-  const choices = [...host.querySelectorAll('ul[aria-label="此 Worker 的助手"] button')];
-  expect(choices.map(el => [el.getAttribute('aria-label'), el.getAttribute('aria-pressed')])).toEqual([['移除 日报', 'true'], ['添加 周报', 'false']]);
+  await vi.waitFor(async () => {
+    await flush();
+    const choices = [...host.querySelectorAll('ul[aria-label="此 Worker 的助手"] button')];
+    expect(choices.map(el => [el.getAttribute('aria-label'), el.getAttribute('aria-pressed')])).toEqual([['移除 日报', 'true'], ['添加 周报', 'false']]);
+  });
   const observed = host.querySelector('[aria-label="Worker 实测能力"]')!;
   expect(observed.querySelector('[aria-label="工具"]')?.textContent).toContain('save_report');
   expect(observed.querySelector('[aria-label="MCP"]')).toBeNull();

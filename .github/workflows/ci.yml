@@ -186,6 +186,7 @@ jobs:
             omp-assets:
               - .dockerignore
               - agents/omp/resident/**
+              - internal/customruntime/custom-runtime.json
             llm-gateway-v2:
               - .dockerignore
               # 网关二进制由 go.mod/go.sum 参与构建（Dockerfile 先 COPY 两者再

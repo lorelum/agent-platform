@@ -81,17 +81,14 @@ func clientThrottleDeadline(err error) bool {
 	return false
 }
 
-func bridgePodWiringMatches(dep *appsv1.Deployment, id string, target *environment.ResidentCombination, bridge *environment.BridgeWorker) bool {
+func bridgePodWiringMatches(dep *appsv1.Deployment, id string, bridge *environment.BridgeWorker) bool {
 	// Generate just the bridge-specific fields. Retained claim names and other
 	// platform projections are checked by reconcile, and inherited from the
 	// verified current template when comparing the Pod below it.
 	want := &appsv1.Deployment{Spec: appsv1.DeploymentSpec{Template: corev1.PodTemplateSpec{Spec: corev1.PodSpec{
 		Containers: []corev1.Container{{Ports: make([]corev1.ContainerPort, 1)}},
 	}}}}
-	spec := environment.WorkerSpec{ContainerID: id, Bridge: bridge, AgentImages: make(map[string]environment.ImageSpec, len(target.Agents))}
-	for name, image := range target.Agents {
-		spec.AgentImages[name] = environment.ImageSpec(image)
-	}
+	spec := environment.WorkerSpec{ContainerID: id, Bridge: bridge}
 	if renderBridgePod(want, spec) != nil {
 		return false
 	}
@@ -118,7 +115,7 @@ func bridgePodWiringMatches(dep *appsv1.Deployment, id string, target *environme
 		found := false
 		for _, v := range pod.Volumes {
 			if v.Name == volume.Name {
-				found = sameBridgeVolume(v, volume) || legacyBridgeCredentials(v, volume)
+				found = sameBridgeVolume(v, volume) || sameBridgeVolume(v, bridgeCredentials(id, true))
 				break
 			}
 		}

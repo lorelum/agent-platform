@@ -3857,9 +3857,44 @@ components:
       allOf:
         - $ref: '#/components/schemas/CustomAgentProfileSummary'
         - type: object
+          description: An immutable revision. Managed v1 capabilities describe the historical runtime, including command-only MCP.
           required: [systemInstructions]
           properties:
             systemInstructions: { type: string }
+            runtimeVersion: { type: string }
+            nativeTools: { $ref: '#/components/schemas/CustomAgentNativeTools' }
+            tools: { $ref: '#/components/schemas/CustomAgentTools' }
+            toolPolicies: { $ref: '#/components/schemas/CustomAgentToolPolicies' }
+            skills: { $ref: '#/components/schemas/CustomAgentSkills' }
+            mcpTools: { $ref: '#/components/schemas/CustomAgentMCPTools' }
+    CustomAgentNativeTools:
+      type: array
+      uniqueItems: true
+      items: { type: string }
+    CustomAgentTools:
+      type: array
+      uniqueItems: true
+      items: { type: string }
+    CustomAgentToolPolicy:
+      type: string
+      enum: [allow, ask, deny]
+    CustomAgentToolPolicies:
+      type: object
+      additionalProperties: { $ref: '#/components/schemas/CustomAgentToolPolicy' }
+    CustomAgentSkills:
+      type: object
+      description: Selected installed skill IDs. Send the empty string or the matching release body. The saved revision includes the resolved body and incorporates it into contentId.
+      additionalProperties: { type: string }
+    CustomAgentMCPTools:
+      type: array
+      items:
+        type: object
+        additionalProperties: false
+        required: [sourceId, toolName, policy]
+        properties:
+          sourceId: { type: string }
+          toolName: { type: string }
+          policy: { $ref: '#/components/schemas/CustomAgentToolPolicy' }
     CustomAgentProfileInput:
       type: object
       additionalProperties: false
@@ -3871,8 +3906,14 @@ components:
         thinkingLevel: { $ref: '#/components/schemas/AgentThinkingLevel' }
         systemInstructions: { type: string }
         fromPresetId: { type: string }
+        nativeTools: { $ref: '#/components/schemas/CustomAgentNativeTools' }
+        tools: { $ref: '#/components/schemas/CustomAgentTools' }
+        toolPolicies: { $ref: '#/components/schemas/CustomAgentToolPolicies' }
+        skills: { $ref: '#/components/schemas/CustomAgentSkills' }
+        mcpTools: { $ref: '#/components/schemas/CustomAgentMCPTools' }
     CustomAgentProfileUpdate:
       type: object
+      description: Omitted capability fields preserve the base revision's selections. Explicit empty selections clear them. A legacy MCP tool must be explicitly selected to become callable by the model in v2.
       additionalProperties: false
       required: [name, model, systemInstructions, baseRevision]
       properties:
@@ -3881,6 +3922,11 @@ components:
         thinkingLevel: { $ref: '#/components/schemas/AgentThinkingLevel' }
         systemInstructions: { type: string }
         baseRevision: { type: integer }
+        nativeTools: { $ref: '#/components/schemas/CustomAgentNativeTools' }
+        tools: { $ref: '#/components/schemas/CustomAgentTools' }
+        toolPolicies: { $ref: '#/components/schemas/CustomAgentToolPolicies' }
+        skills: { $ref: '#/components/schemas/CustomAgentSkills' }
+        mcpTools: { $ref: '#/components/schemas/CustomAgentMCPTools' }
     CustomAgentProfileAdoption:
       type: object
       additionalProperties: false
@@ -3900,8 +3946,9 @@ components:
       type: object
       required: [kind, name, version, status]
       properties:
-        kind: { type: string, enum: [skill, tool, mcp] }
+        kind: { type: string, enum: [nativeTool, skill, tool, mcp] }
         name: { type: string }
+        sourceId: { type: string }
         version: { type: string }
         policy: { type: string, enum: [allow, ask, deny] }
         status: { type: string }
