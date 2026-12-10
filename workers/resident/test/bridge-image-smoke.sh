@@ -75,6 +75,13 @@ printf '%s\n' "$namespace" > /workspace/native-spawned
 exec /opt/agents/codex/node_modules/.bin/codex-native "$@"
 SH
 chmod +x "$fixture/codex"
+docker run --rm --pull=never --network none --read-only --entrypoint sh "$omp_assets" -ec '
+  export PATH=/opt/agent-assets/omp/bin:$PATH
+  omp --version
+  test ! -e /opt/agent-assets/omp/runner
+  test ! -L /opt/agent-assets/omp/runner
+'
+echo "Ordinary OMP image subpath launched the CLI without custom runner assets"
 volume=$(docker volume create)
 programs="type=volume,src=$volume,dst=/opt/agents"
 asset_start=$SECONDS
@@ -83,10 +90,14 @@ docker run --rm --pull=never --network none --read-only \
 docker run --rm --pull=never --network none --read-only \
   --mount "$programs" "$omp_assets" /opt/agents/omp --custom-enabled
 echo "Bridge private program volume: $((SECONDS - asset_start))s"
-docker run --rm --pull=never --network none \
-  --entrypoint /opt/agent-assets/omp/bin/bun \
-  --mount "type=bind,src=$PWD/agents/omp/resident/runner/capability-test.ts,dst=/opt/agent-assets/omp/runner/capability-test.ts,readonly" \
-  "$omp_assets" run /opt/agent-assets/omp/runner/capability-test.ts
+docker run --rm --pull=never --network none --entrypoint sh \
+  --mount "$programs,readonly" \
+  --mount "type=bind,src=$PWD/agents/omp/resident/runner/capability-test.ts,dst=/tmp/capability-test.ts,readonly" \
+  "$omp_assets" -ec '
+    ln -s /opt/agents/omp/node_modules /tmp/node_modules
+    ln -s /opt/agents/omp/runner/run.ts /tmp/run.ts
+    exec /opt/agents/omp/bin/bun run /tmp/capability-test.ts
+  '
 docker run --rm --pull=never --network none --read-only --entrypoint sh \
   --mount "$programs" --mount "type=bind,src=$fixture,dst=/fixture,readonly" "$image" -ec '
     cd /opt/agents/codex/node_modules/.bin
