@@ -22,6 +22,7 @@ const profileColumns = `SELECT d.definition_id,` + profileName + `,` + profileSo
  (SELECT count(*) FROM custom_agent_assignments a JOIN containers c ON c.id=a.worker_id WHERE a.definition_id=d.definition_id AND c.owner_user_id=d.owner_user_id)`
 const profileFrom = ` FROM agent_run_definitions d WHERE d.owner_user_id=?`
 const profileSelect = profileColumns + `,d.system_instructions,d.runtime_version,d.native_tools,d.tools,d.tool_policies,d.skills,d.mcp_tools` + profileFrom
+const profileNotDeleted = `NOT EXISTS (SELECT 1 FROM custom_agent_profile_deletions x WHERE x.owner_user_id=d.owner_user_id AND x.definition_id=d.definition_id)`
 
 func scanProfile(row rowScanner, full bool) (agentrun.Profile, error) {
 	var p agentrun.Profile

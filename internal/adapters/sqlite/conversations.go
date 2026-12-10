@@ -308,7 +308,7 @@ func conversation(ctx context.Context, db conversationReader, scope agentrun.Sco
 }
 
 func (s *Store) RunDefinitions(ctx context.Context, scope agentrun.Scope) ([]agentrun.DefinitionSummary, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT d.definition_id,d.model,d.runtime_version,d.native_tools,d.tools,d.tool_policies,
+	rows, err := s.db.QueryContext(ctx, `SELECT d.definition_id,d.model,d.thinking_level,d.runtime_version,d.native_tools,d.tools,d.tool_policies,
 	(SELECT json_group_array(key) FROM json_each(d.skills) WHERE key IS NOT NULL),d.mcp_tools`+assignedDefinitionFrom+`
 	AND w.id=? AND w.owner_user_id=? AND w.status NOT IN ('released','deleting') AND `+observedDefinition+` ORDER BY d.definition_id`,
 		observedDefinitionArgs(scope, true, scope.WorkerID, scope.Owner)...)
@@ -321,7 +321,7 @@ func (s *Store) RunDefinitions(ctx context.Context, scope agentrun.Scope) ([]age
 	for rows.Next() {
 		var d agentrun.DefinitionSummary
 		var native, tools, policies, skills, mcpTools []byte
-		if err := rows.Scan(&d.DefinitionID, &d.Model, &d.RuntimeVersion, &native, &tools, &policies, &skills, &mcpTools); err != nil {
+		if err := rows.Scan(&d.DefinitionID, &d.Model, &d.ThinkingLevel, &d.RuntimeVersion, &native, &tools, &policies, &skills, &mcpTools); err != nil {
 			return nil, fmt.Errorf("read Run definition: %w", err)
 		}
 		if d.RuntimeVersion == customruntime.LegacyVersion {

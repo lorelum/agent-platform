@@ -219,6 +219,7 @@ func TestPaseoAgentConversationRoutesScopeToCurrentWorker(t *testing.T) {
 	call(http.MethodGet, a, "pod-b", "/definitions", "", http.StatusConflict)
 	lookupCommand := "mcp:" + lookup.SourceID + ":" + lookup.ToolName
 	askCommand := "mcp:" + ask.SourceID + ":" + ask.ToolName
+	wantThinking := map[string]json.RawMessage{b: json.RawMessage(`"low"`), otherWorker: json.RawMessage(`"high"`)}
 	assertDefinitions := func(id, pod string, want ...string) {
 		t.Helper()
 		res := call(http.MethodGet, id, pod, "/definitions", "", http.StatusOK)
@@ -254,7 +255,7 @@ func TestPaseoAgentConversationRoutesScopeToCurrentWorker(t *testing.T) {
 				has := func(name string) bool {
 					return slices.ContainsFunc(def.Commands, func(c agentrun.Command) bool { return c.Name == name })
 				}
-				if has(askCommand) != slices.Contains(pods.publishedMCP, ask) || !has(lookupCommand) {
+				if has(askCommand) != (id == b && slices.Contains(pods.publishedMCP, ask)) || has(lookupCommand) != (id == b) {
 					t.Fatalf("menu must reflect current publication of allow and local config for ask: %+v", def.Commands)
 				}
 			}

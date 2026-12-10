@@ -42,7 +42,7 @@ export default function Catalog() {
     {list.isError && <button className="btn ca-retry" onClick={() => void list.refetch()}>重新读取</button>}
     {list.isPending ? <Loading label="正在读取配置…" /> : profiles?.length ? (
       <ul className="ca-profiles" aria-label="配置列表">{profiles.map(p => (
-        <li className="ca-profile ca-interactive-row" key={p.id}>
+        <li className="ca-profile" key={p.id}>
           <Link to={profileRoute(p.id)} className="ca-profile-identity">
             <span className={`ca-profile-mark ca-source-${p.source}`}><Icon name={p.source === 'official' ? 'official-agent' : p.source === 'legacy' ? 'package' : 'agent'} size={22} weight="duotone" /></span>
             <span className="ca-name-group"><strong>{p.name}</strong><span className="ca-code">{p.model}</span></span>
@@ -50,9 +50,7 @@ export default function Catalog() {
           <div className="ca-byline"><span>{p.source === 'official' ? '官方' : session.data?.username ?? '个人'}</span>
             <span>{p.source === 'legacy' ? '旧版 · ' : ''}{revisionLabel(p)}</span></div>
           <div className="row">
-            <Link to={`${profileRoute(p.id)}?tab=workers`} className="ca-worker-link" aria-label={`${p.name} 的使用环境：${p.workerCount} 台`}>
-              <Icon name="server" size={15} /><span>{p.workerCount} 台环境</span><Icon name="arrow-right" size={13} className="ca-reveal" />
-            </Link>
+            <span className="ca-worker-count"><Icon name="server" size={15} />{p.workerCount} 台环境</span>
             {canDeleteProfile(p) && <button type="button" className="btn btn-ghost btn-small ca-profile-delete" aria-label={`删除 ${p.name}`}
               title="删除配置" onClick={() => setDeleting(p)}><Icon name="trash" size={15} /></button>}
           </div>

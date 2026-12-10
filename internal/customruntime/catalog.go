@@ -135,7 +135,10 @@ func (b Bundle) Allows(m wire.Manifest) bool {
 }
 
 func Catalog() ResourceCatalog {
-	b := Inventory()
+	return Inventory().Catalog()
+}
+
+func (b Bundle) Catalog() ResourceCatalog {
 	var c ResourceCatalog
 	add := func(kind, name, version, policy, source string) {
 		c.Capabilities = append(c.Capabilities, Capability{Kind: kind, Name: name, Version: version, Policy: policy, SourceID: source, Status: "declared"})

@@ -57,13 +57,23 @@ const historicalProfile = `CASE WHEN EXISTS (
  AND p.profile_name<>'' AND (r.revision IS NULL OR p.revision=r.revision)
 ) THEN r.definition_id ELSE '' END`
 
-func (s *Store) ListAgentRuns(ctx context.Context, owner, cursor string, limit int) (agentrun.RunPage, error) {
+func (s *Store) ListAgentRuns(ctx context.Context, owner, worker, cursor string, limit int) (agentrun.RunPage, error) {
 	query := `SELECT r.id,r.conversation_id,r.definition_id,r.worker_id,r.status,r.source,r.accepted_at,r.dispatch_at,` +
-		historicalProfile + ` FROM agent_runs r WHERE r.owner_user_id=?`
+		historicalProfile + `,CASE WHEN t.rule_id IS NOT NULL THEN 'event' WHEN t.schedule_id IS NOT NULL THEN 'schedule' ELSE '' END
+		FROM agent_runs r LEFT JOIN agent_triggers t ON t.run_id=r.id AND t.owner_user_id=r.owner_user_id WHERE r.owner_user_id=?`
 	args := []any{owner}
+	if worker != "" {
+		query += ` AND r.worker_id=?`
+		args = append(args, worker)
+	}
 	if cursor != "" {
-		query += ` AND (r.accepted_at,r.id)<(SELECT accepted_at,id FROM agent_runs WHERE owner_user_id=? AND id=?)`
+		query += ` AND (r.accepted_at,r.id)<(SELECT accepted_at,id FROM agent_runs WHERE owner_user_id=? AND id=?`
 		args = append(args, owner, cursor)
+		if worker != "" {
+			query += ` AND worker_id=?`
+			args = append(args, worker)
+		}
+		query += `)`
 	}
 	query += ` ORDER BY r.accepted_at DESC,r.id DESC LIMIT ?`
 	rows, err := s.db.QueryContext(ctx, query, append(args, limit+1)...)
@@ -81,7 +91,7 @@ func (s *Store) ListAgentRuns(ctx context.Context, owner, cursor string, limit i
 		var accepted int64
 		var dispatched sql.NullInt64
 		if err := rows.Scan(&item.RunID, &item.ConversationID, &item.DefinitionID, &item.WorkerID, &item.Status,
-			&item.Source, &accepted, &dispatched, &item.ProfileID); err != nil {
+			&item.Source, &accepted, &dispatched, &item.ProfileID, &item.TriggerKind); err != nil {
 			return agentrun.RunPage{}, mapStorageError("scan Agent Run history", err)
 		}
 		item.AcceptedAt = time.Unix(accepted, 0).UTC()

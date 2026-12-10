@@ -47,6 +47,7 @@ type RunCapabilities struct {
 type DefinitionSummary struct {
 	DefinitionID                       string            `json:"definitionId"`
 	Model                              string            `json:"model"`
+	ThinkingLevel                      string            `json:"thinkingLevel,omitempty"`
 	Commands                           []Command         `json:"commands,omitempty"`
 	NeedsReport, NeedsSkills, NeedsMCP bool              `json:"-"`
 	RuntimeVersion                     string            `json:"-"`

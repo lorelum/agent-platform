@@ -13,7 +13,7 @@ import { resolveModelCompactionSettings } from '@oh-my-pi/pi-coding-agent/sessio
 import { SessionManager } from '@oh-my-pi/pi-coding-agent/session/session-manager';
 import { cfgRetryFallbackChains } from '@oh-my-pi/pi-coding-agent/session/settings';
 import { parseCliThinkingLevel, resolveConfiguredThinkingLevel } from '@oh-my-pi/pi-tui/thinking';
-import { nativeTools as selectedNativeTools } from './native-tools';
+import { nativeTools as selectedNativeTools, UnsupportedNativeTool } from './native-tools';
 import { reportTool, type ReportTool } from './tools/save-report';
 
 // The real bridge owns stdin and the process. Stdout is reserved for frames.
@@ -84,9 +84,6 @@ function textOf(message: AssistantMessage) {
 
 const skillName = /^[a-z0-9][a-z0-9_-]*$/;
 const reservedCommand = /^(?:\/(?:skill|tool|mcp):|\/compact(?:\s|$))/;
-const supportedNativeTools: Readonly<Record<string, true>> = {
-  read: true, write: true, edit: true, bash: true, glob: true, grep: true, web_search: true, ast_grep: true, lsp: true,
-};
 type FactoryContext = { conversationId: string; runId: string; send: typeof send };
 type FactoryTool = { tool: CustomTool; decide?: ReportTool['decide'] };
 type ToolFactory = (context: FactoryContext) => FactoryTool;
@@ -214,7 +211,7 @@ export async function run(factories = registeredTools) {
       throw new Error('unexpected zero-tool policy');
     }
     const nativeTools = capabilitySelection ? manifest.nativeTools : [];
-    if (!Array.isArray(nativeTools) || nativeTools.some(name => typeof name !== 'string' || !Object.hasOwn(supportedNativeTools, name))) {
+    if (!Array.isArray(nativeTools)) {
       failure = 'native_tool_unsupported';
       throw new Error('unknown native tool selection');
     }
@@ -513,8 +510,8 @@ export async function run(factories = registeredTools) {
     } finally {
       auth.close();
     }
-  } catch {
-    await send({ type: 'failed', failure });
+  } catch (error) {
+    await send({ type: 'failed', failure: error instanceof UnsupportedNativeTool ? 'native_tool_unsupported' : failure });
   } finally {
     frames.close();
   }

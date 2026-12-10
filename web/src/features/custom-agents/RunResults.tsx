@@ -3,7 +3,7 @@ import { skipToken, useQuery, useQueryClient } from '@tanstack/react-query';
 import { ApiError, authedFetch, parseErrorResponse, readJson, type Schemas } from '../../api/client';
 import type { operations } from '../../api/types';
 import { Dialog, ErrorBanner, Icon, Loading } from '../../shared/ui';
-import { activeRun, runSource, runStatus, triggerReason } from './run-status';
+import { activeRun, runStatus, triggerLabel, triggerReason } from './run-status';
 import './run-results.css';
 
 type TriggerPage = operations['listAgentTriggers']['responses'][200]['content']['application/json'];
@@ -14,8 +14,12 @@ function missingOriginal(trigger: Trigger, run: Run) {
   return trigger.requiresReport && !activeRun[run.status] && !run.artifacts.length;
 }
 
+const timeOptions: Intl.DateTimeFormatOptions = { year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' };
+const localTime = new Intl.DateTimeFormat('zh-CN', timeOptions);
+
 export function ResultTime({ value, timezone }: { value: string; timezone?: string }) {
-  const text = new Date(value).toLocaleString('zh-CN', { timeZone: timezone, dateStyle: 'medium', timeStyle: 'short' });
+  const formatter = timezone ? new Intl.DateTimeFormat('zh-CN', { ...timeOptions, timeZone: timezone }) : localTime;
+  const text = formatter.format(new Date(value));
   return <time dateTime={value} title={timezone}>{text}</time>;
 }
 
@@ -84,7 +88,7 @@ function TriggerHistory({ source, cursor, setCursor, openRun }: {
   </div>;
 }
 
-export function RunDetail({ id, receipt }: { id: string; receipt?: Trigger }) {
+export function RunDetail({ id, receipt, workerId }: { id: string; receipt?: Trigger; workerId?: string }) {
   const path = `/v1/agent-runs/${encodeURIComponent(id)}`;
   const run = useRun(id);
   const operation = useRef<AbortController | null>(null);
@@ -133,6 +137,7 @@ export function RunDetail({ id, receipt }: { id: string; receipt?: Trigger }) {
   }
 
   const data = run.data;
+  if (workerId && data && data.workerId !== workerId) return <p className="muted">此 Run 不属于当前环境。</p>;
   const trigger = receipt ?? data?.trigger;
   return (
     <div className="run-delivery">
@@ -152,7 +157,7 @@ export function RunDetail({ id, receipt }: { id: string; receipt?: Trigger }) {
         {feedback && <p className="muted" role="status">{feedback}</p>}
         {receipt ? <div className="run-delivery-meta"><ResultTime value={receipt.scheduledAt ?? receipt.recordedAt} timezone={receipt.timezone} /> · {runStatus[data.status]}</div>
           : <div className="run-delivery-meta">
-            <p>{runSource[data.source]} · {runStatus[data.status]}</p>
+            <p>{triggerLabel(data.source, trigger?.ruleId ? 'event' : trigger?.scheduleId ? 'schedule' : undefined)} · {runStatus[data.status]}</p>
             <p>受理时间：<ResultTime value={data.acceptedAt} />{data.dispatchAt && <> · 派发时间：<ResultTime value={data.dispatchAt} /></>}</p>
             <p>{data.profileId ? 'Profile' : 'Agent 定义'}：<code>{data.profileId ?? data.definitionId}</code> · Worker：<code>{data.workerId}</code></p>
             <p>会话：<code>{data.conversationId}</code></p>

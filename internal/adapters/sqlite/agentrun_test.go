@@ -159,7 +159,7 @@ func TestAgentRunHistoryPagesAllSourcesAfterRemoval(t *testing.T) {
 		if pageIndex == 1 {
 			cursor = fixtures[1].id
 		}
-		page, err := store.ListAgentRuns(ctx, owner, cursor, 2)
+		page, err := store.ListAgentRuns(ctx, owner, worker, cursor, 2)
 		if err != nil || len(page.Items) != 2 {
 			t.Fatalf("history page %d: %+v, %v", pageIndex, page, err)
 		}
@@ -178,9 +178,20 @@ func TestAgentRunHistoryPagesAllSourcesAfterRemoval(t *testing.T) {
 			t.Fatalf("history cursor %d = %q, want %q", pageIndex, page.NextCursor, wantNext)
 		}
 	}
-	page, err := store.ListAgentRuns(ctx, owner, fixtures[4].id, 2)
+	page, err := store.ListAgentRuns(ctx, owner, "", fixtures[4].id, 2)
 	if err != nil || len(page.Items) != 0 {
 		t.Fatalf("foreign cursor returned history: %+v, %v", page, err)
+	}
+	if _, err := store.db.ExecContext(ctx, `UPDATE agent_runs SET worker_id='other-worker' WHERE id=?`, fixtures[1].id); err != nil {
+		t.Fatal(err)
+	}
+	page, err = store.ListAgentRuns(ctx, owner, worker, "", 2)
+	if err != nil || len(page.Items) != 2 || page.Items[1].RunID != fixtures[0].id {
+		t.Fatalf("other Worker displaced a result: %+v, %v", page, err)
+	}
+	page, err = store.ListAgentRuns(ctx, owner, worker, fixtures[1].id, 2)
+	if err != nil || len(page.Items) != 0 {
+		t.Fatalf("cursor from another Worker returned history: %+v, %v", page, err)
 	}
 	run, err := store.GetAgentRun(ctx, owner, fixtures[0].id)
 	if err != nil || run.Report != "historical report" || run.ProfileID != definition ||

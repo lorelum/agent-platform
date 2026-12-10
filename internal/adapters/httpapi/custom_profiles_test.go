@@ -164,13 +164,13 @@ func TestCustomProfileHTTPRevisionAssignmentAndProbe(t *testing.T) {
 		t.Fatalf("rejected runtime change discarded assignment: %s", got)
 	}
 	const impactPath = profile + "/deletion-impact"
-	const deletePath = profile + "?baseRevision=2"
+	const deletePath = profile + "?baseRevision=3"
 	request(nil, "DELETE", deletePath, nil, 401)
 	request(other, "GET", impactPath, nil, 404)
 	request(other, "DELETE", deletePath, nil, 404)
 	request(cookie, "DELETE", profile, nil, 422)
 	var impact agentrun.ProfileDeletionImpact
-	if err := json.Unmarshal(request(cookie, "GET", impactPath, nil, 200), &impact); err != nil || impact.Revision != 2 || len(impact.Workers) != 1 || impact.Workers[0].WorkerID != worker {
+	if err := json.Unmarshal(request(cookie, "GET", impactPath, nil, 200), &impact); err != nil || impact.Revision != updated.Revision || len(impact.Workers) != 1 || impact.Workers[0].WorkerID != worker {
 		t.Fatalf("deletion impact: %+v, %v", impact, err)
 	}
 	request(cookie, "DELETE", deletePath, nil, 409)
@@ -193,7 +193,7 @@ func TestCustomProfileHTTPRevisionAssignmentAndProbe(t *testing.T) {
 	// The count is live assignment state, not part of the revision evidence.
 	historical.WorkerCount = 0
 	var evidence agentrun.Profile
-	if err := json.Unmarshal(request(cookie, "GET", profile+"/versions/1", nil, 200), &evidence); err != nil || evidence != historical {
+	if err := json.Unmarshal(request(cookie, "GET", profile+"/versions/1", nil, 200), &evidence); err != nil || !reflect.DeepEqual(evidence, historical) {
 		t.Fatalf("deletion changed immutable revision: %+v, %v", evidence, err)
 	}
 	request(other, "GET", profile+"/versions/1", nil, 404)

@@ -285,6 +285,7 @@ paths:
       operationId: listAgentRuns
       description: List this account's manual, continuation, API and triggered runs, newest first.
       parameters:
+        - { in: query, name: workerId, description: Restrict both results and the cursor to this Worker., schema: { type: string } }
         - { in: query, name: cursor, schema: { type: string, format: uuid } }
         - { in: query, name: limit, schema: { type: integer, minimum: 1, maximum: 100, default: 25 } }
       responses:
@@ -4090,6 +4091,7 @@ components:
         profileId: { type: string }
         status: { $ref: '#/components/schemas/AgentRunStatus' }
         source: { type: string, enum: [api, manual, continuation, trigger] }
+        triggerKind: { type: string, enum: [event, schedule], description: Kind of the recorded trigger when available. }
         acceptedAt: { type: string, format: date-time }
         dispatchAt: { type: string, format: date-time }
     AgentRunPage:

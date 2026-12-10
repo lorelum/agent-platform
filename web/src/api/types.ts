@@ -2284,6 +2284,11 @@ export interface components {
             status: components["schemas"]["AgentRunStatus"];
             /** @enum {string} */
             source: "api" | "manual" | "continuation" | "trigger";
+            /**
+             * @description Kind of the recorded trigger when available.
+             * @enum {string}
+             */
+            triggerKind?: "event" | "schedule";
             /** Format: date-time */
             acceptedAt: string;
             /** Format: date-time */
@@ -4363,6 +4368,8 @@ export interface operations {
     listAgentRuns: {
         parameters: {
             query?: {
+                /** @description Restrict both results and the cursor to this Worker. */
+                workerId?: string;
                 cursor?: string;
                 limit?: number;
             };

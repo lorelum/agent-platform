@@ -84,7 +84,7 @@ func (s *Server) listAgentRuns(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	page, err := s.agentRuns.ListRuns(r.Context(), currentAccount(r).ID, query.Get("cursor"), limit)
+	page, err := s.agentRuns.ListRuns(r.Context(), currentAccount(r).ID, query.Get("workerId"), query.Get("cursor"), limit)
 	if err != nil {
 		if errors.Is(err, apperr.ErrInvalid) {
 			writeAPIError(w, http.StatusBadRequest, "INVALID", err.Error())

@@ -2,7 +2,7 @@ import { useState } from 'react';
 import { Link } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { ApiError, authedFetch, readJson, type Schemas } from '../../api/client';
-import { ReceiptOutcome, RunResultsDialog, useRun, useTriggerHistory } from './RunResults';
+import { ReceiptOutcome, ResultTime, RunResultsDialog, useRun, useTriggerHistory } from './RunResults';
 import { dailyTime, scheduleLabel } from './api';
 import { Dialog, EmptyState, ErrorBanner, Icon, Loading, SelectMenu, useEditorDismiss } from '../../shared/ui';
 
@@ -15,9 +15,6 @@ const endpoint = { schedule: '/v1/agent-schedules', event: '/v1/agent-event-rule
 const key = { schedule: ['agent-schedules'], event: ['agent-event-rules'] };
 const selection = (kind: Kind, id: string) => new URLSearchParams({ [kind === 'schedule' ? 'scheduleId' : 'ruleId']: id }).toString();
 
-function instant(value: string, timezone: string) {
-  return new Intl.DateTimeFormat('zh-CN', { timeZone: timezone, dateStyle: 'medium', timeStyle: 'short' }).format(new Date(value));
-}
 function inputOf(c: Config, enabled: boolean): Schemas['AgentScheduleInput'] | Schemas['AgentEventRuleInput'] {
   const target = { definitionId: c.definitionId, workerId: c.workerId, requiresReport: c.requiresReport, enabled };
   return 'cron' in c ? { ...target, input: c.input, cron: c.cron, timezone: c.timezone } : { ...target, source: c.source, eventType: c.eventType, inputTemplate: c.inputTemplate };
@@ -52,7 +49,7 @@ export default function Automation({ profileId, workers }: { profileId: string; 
     {query.isPending ? <Loading /> : query.data && (configs.length ? <div className="table-scroll"><table className="table">
       <thead><tr><th>{kind === 'schedule' ? '运行时间' : '事件'}</th><th>Worker</th><th>规则状态</th><th>{kind === 'schedule' ? '下次触发' : '来源'}</th><th>操作</th></tr></thead>
       <tbody>{configs.map(c => <tr key={c.id} className={configs.length > 1 && c.id === selected?.id ? 'automation-current' : undefined}><td>{'cron' in c ? <><strong>{scheduleLabel(c.cron)}</strong><div className="resource-meta">{c.timezone}</div></> : c.eventType}</td>
-        <td>{workers.find(w => w.workerId === c.workerId)?.workerName ?? c.workerId}</td><td>{c.enabled ? '已启用' : '已暂停'}</td><td>{'cron' in c ? c.nextDue ? instant(c.nextDue, c.timezone) : '—' : c.source}</td>
+        <td>{workers.find(w => w.workerId === c.workerId)?.workerName ?? c.workerId}</td><td>{c.enabled ? '已启用' : '已暂停'}</td><td>{'cron' in c ? c.nextDue ? <ResultTime value={c.nextDue} timezone={c.timezone} /> : '—' : c.source}</td>
         <td className="table-actions"><div className="row"><button className="btn btn-ghost btn-small" onClick={() => { setCurrent(c.id); setResult({ source: selection(kind, c.id), view: 'latest' }); }}>查看结果</button><button className="btn btn-ghost btn-small" onClick={() => setEditor({ kind, config: c })}>编辑</button><button className="btn btn-small" disabled={toggle.isPending} onClick={() => toggle.mutate({ c, type: kind })}>{c.enabled ? '暂停' : '恢复'}</button></div></td></tr>)}</tbody>
     </table></div> : <EmptyState icon="terminal"><strong>暂无{title}</strong></EmptyState>)}
     {selectedSource && <LastResult key={selectedSource} source={selectedSource}

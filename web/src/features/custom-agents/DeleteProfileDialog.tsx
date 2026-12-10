@@ -1,8 +1,10 @@
+import { useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Link } from 'react-router-dom';
 import { ApiError } from '../../api/client';
 import { Dialog, ErrorBanner, Loading } from '../../shared/ui';
 import { deleteProfile, profileDeletionImpact, profileDetail, profileList, profileRoute, type Profile } from './api';
+import { RunDetail } from './RunResults';
 
 export function DeleteProfileDialog({ profile, onDismiss, onDeleted }: {
   profile: Pick<Profile, 'id' | 'name'>;
@@ -10,6 +12,7 @@ export function DeleteProfileDialog({ profile, onDismiss, onDeleted }: {
   onDeleted: () => void;
 }) {
   const client = useQueryClient();
+  const [selectedRun, setSelectedRun] = useState<string>();
   const impact = useQuery({ ...profileDeletionImpact(profile.id), refetchOnMount: 'always' });
   const remove = useMutation({
     mutationFn: (revision: number) => deleteProfile(profile.id, revision),
@@ -40,8 +43,9 @@ export function DeleteProfileDialog({ profile, onDismiss, onDeleted }: {
             {data.workers.map(w => <li key={w.workerId}><span>使用环境</span><strong>{w.workerName || w.workerId}</strong></li>)}
             {data.scheduleIds.map(id => <li key={id}><span>已启用计划</span><code>{id}</code></li>)}
             {data.eventRuleIds.map(id => <li key={id}><span>已启用事件规则</span><code>{id}</code></li>)}
-            {data.activeRunIds.map(id => <li key={id}><span>进行中的 Run</span><Link to={`/agent-runs/${encodeURIComponent(id)}`} onClick={onDismiss}>{id}</Link></li>)}
+            {data.activeRunIds.map(id => <li key={id}><span>进行中的 Run</span><button type="button" className="btn btn-small btn-ghost mono" onClick={() => setSelectedRun(id)}>{id}</button></li>)}
           </ul>
+          {selectedRun && <Dialog title="运行结果" onDismiss={() => setSelectedRun(undefined)}><RunDetail id={selectedRun} /></Dialog>}
           <div className="row">
             {data.workers.length > 0 && <Link className="btn btn-small" to={`${route}?panel=workers`} onClick={onDismiss}>解除环境分配</Link>}
             {data.scheduleIds.length + data.eventRuleIds.length > 0 && <Link className="btn btn-small" to={`${route}?tab=automation`} onClick={onDismiss}>暂停自动化</Link>}

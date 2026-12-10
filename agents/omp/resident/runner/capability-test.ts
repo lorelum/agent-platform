@@ -26,6 +26,7 @@ if (process.argv[3] === 'fixture-runner') {
     ['report-only', { tools: ['save_report'], commands: ['save_report'], policy: 'allow' }],
     ['double-only', { tools: ['double'], commands: ['double'], policy: 'allow' }],
     ['both', { tools: ['save_report', 'double'], commands: ['double', 'save_report'], policy: 'allow' }],
+    ['unknown-native', { tools: [], commands: [], policy: 'allow' }],
     ['denied', { tools: ['double'], commands: ['double'], policy: 'deny' }],
   ]);
   const remote = Bun.serve({ port: 0, async fetch(req) {
@@ -72,8 +73,8 @@ if (process.argv[3] === 'fixture-runner') {
       const send = frame => { proc.stdin.write(JSON.stringify(frame) + '\n'); proc.stdin.flush(); };
       try {
         send({ model: 'offline/fixture', systemInstructions: 'Fixture instructions', runId: name, conversationId: 'fixture',
-          mode: 'interactive', nativeTools: [], tools: scenario.tools,
-          toolPolicies: Object.fromEntries(scenario.tools.map(tool => [tool, scenario.policy])) });
+          mode: 'interactive', nativeTools: name === 'unknown-native' ? ['missing'] : [], tools: scenario.tools,
+          toolPolicies: scenario.tools.length ? Object.fromEntries(scenario.tools.map(tool => [tool, scenario.policy])) : undefined });
         const lines = createInterface({ input: Readable.fromWeb(proc.stdout) });
         let terminal;
         const requested: string[] = [];
@@ -108,6 +109,7 @@ if (process.argv[3] === 'fixture-runner') {
           clearTimeout(timeout);
         }
         assert.deepEqual(terminal, name === 'unknown' ? { type: 'failed', failure: 'custom_tool_unsupported' }
+          : name === 'unknown-native' ? { type: 'failed', failure: 'native_tool_unsupported' }
           : { type: 'succeeded', report: 'fixture complete' });
         assert.deepEqual(requested, scenario.commands);
       } finally {
