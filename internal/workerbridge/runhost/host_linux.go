@@ -38,7 +38,7 @@ type Host struct {
 	ctx       context.Context
 	uid, root string
 	command   func(context.Context, string, string) *exec.Cmd
-	nativeCommand func(context.Context, string) *exec.Cmd
+	nativeCommand func(context.Context, string, string) *exec.Cmd
 	mu        sync.Mutex // serializes durable claims and the process registry
 	active    map[string]*activeRun
 	work      sync.WaitGroup
@@ -59,7 +59,7 @@ type record struct {
 }
 
 // Resident opens the Run host only on a Worker with the OMP assets and state.
-func Resident(ctx context.Context, uid string, command func(context.Context, string, string) *exec.Cmd, nativeCommand func(context.Context, string) *exec.Cmd) (*Host, error) {
+func Resident(ctx context.Context, uid string, command, nativeCommand func(context.Context, string, string) *exec.Cmd) (*Host, error) {
 	if _, err := os.Stat(residentRunner); errors.Is(err, os.ErrNotExist) {
 		return nil, nil
 	} else if err != nil {

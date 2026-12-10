@@ -4,9 +4,14 @@ import { validateAgentToolArguments } from '@oh-my-pi/pi-agent-core/tool-argumen
 import { Settings } from '@oh-my-pi/pi-coding-agent/config/settings';
 import { EditTool } from '@oh-my-pi/pi-coding-agent/edit';
 import type { CustomTool } from '@oh-my-pi/pi-coding-agent/extensibility/custom-tools/types';
+import { AstGrepTool } from '@oh-my-pi/pi-coding-agent/tools/ast-grep';
+import { GlobTool } from '@oh-my-pi/pi-coding-agent/tools/glob';
+import { GrepTool } from '@oh-my-pi/pi-coding-agent/tools/grep';
 import { BashTool } from '@oh-my-pi/pi-coding-agent/tools/bash';
 import { ReadTool } from '@oh-my-pi/pi-coding-agent/tools/read';
 import { WriteTool } from '@oh-my-pi/pi-coding-agent/tools/write';
+import { createReadonlyLsp } from './native-lsp';
+import { webSearchTool } from './native-web-search';
 
 const work = '/run/agent/work';
 
@@ -22,6 +27,10 @@ function sdkTool(name: string): AgentTool {
     case 'write': return new WriteTool(session);
     case 'edit': return new EditTool(session);
     case 'bash': return new BashTool(session);
+    case 'glob': return new GlobTool(session, { rootPathAlias: true });
+    case 'grep': return new GrepTool(session);
+    case 'ast_grep': return new AstGrepTool(session);
+    case 'lsp': return createReadonlyLsp(session);
     default: throw new Error('Unsupported native tool');
   }
 }
@@ -31,6 +40,7 @@ export function nativeTools(
   execute: (name: string, callId: string, params: unknown, signal?: AbortSignal) => Promise<AgentToolResult<unknown>>,
 ): CustomTool[] {
   return names.map(name => {
+    if (name === 'web_search') return webSearchTool(execute);
     const tool = sdkTool(name);
     return {
       name, label: tool.label, description: tool.description, parameters: tool.parameters,

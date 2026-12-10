@@ -35,7 +35,7 @@ An opted-in OMP Worker advertises `X-AP-Custom-Runtime-Version: ap-custom/v2` af
 
 Each personal definition revision selects entries from the catalog. Start carries its `revision`, `contentId`, `runtimeVersion`, `nativeTools`, `tools`, `toolPolicies`, `skills` and `mcpTools`. An empty selection grants no tools or skills. The Worker checks every selection against the installed recipe and resolves skill text locally. The SDK receives the bound tools and selected skill instructions for that turn. An explicit command uses the same revision. Report-dependent automation requires that revision to select `save_report` with `allow`.
 
-For native tool calls, the runner submits the tool name, call ID and arguments to the bridge. The bridge checks the bound native tool selection and launches the packaged handler with the Run workspace mounted in a separate sandbox. The handler has its own PID and network namespaces.
+For native tool calls, the runner submits the tool name, call ID and arguments to the bridge. The bridge checks the bound native tool selection. Workspace tools run in a separate sandbox with private PID and network namespaces. `glob`, `grep`, `ast_grep` and `lsp` receive a read-only workspace. `lsp` uses the packaged TypeScript/JavaScript language server for navigation and diagnostics. `web_search` uses the bridge's configured SearXNG service.
 
 The v2 bridge also understands historical `ap-custom/v1` definitions. Their empty wire selection denotes the frozen v1 recipe, including explicit-only HTTP lookup and no native tools. A v1 Worker accepts only its compatible revisions. Revisions predating managed recipes retain their inline resources and explicit-only MCP behavior. Restore the matching control-plane database backup and Worker image combination when rolling back across schema versions.
 
@@ -52,6 +52,10 @@ Existing Pods keep their TLS-only or per-Worker optional MCP layout during routi
 On an ordinary turn the SDK receives the available subset of the Run's selected tools. A withdrawn tool drops out of its schemas and the conversation can continue. Explicitly requesting that tool yields `mcp_tool_unavailable` before `tools/call`. A definite remote refusal after invocation yields `mcp_call_failed`. An uncertain outcome remains `unknown`. Managed recipes support HTTP transport.
 
 The SDK owns the model configuration, session history and bridge channel. Native tool handlers require an execution view restricted to the Run workspace and their runtime dependencies. The bridge owns MCP credentials, approval decisions and report acceptance.
+
+For `web_search`, provision a SearXNG service in the Worker namespace with JSON search enabled. The bridge uses `http://ap-searxng:8080/search` by default. Operators can set `SEARXNG_ENDPOINT` on the bridge to the base URL of a trusted SearXNG instance. The bridge sends only search terms, format and recency to that service. It does not follow redirects or forward model credentials. An unreachable or invalid provider produces `web_search_provider_unavailable`.
+
+The selected tool exposes OMP 19.1.1's `WebSearchTool` parameter schema. `num_search_results` takes precedence over `limit`, with a default of 10 and a range of 1–20. The `week` recency filter maps to SearXNG's `month` range. SearXNG returns search results directly, so model-generation options `temperature` and `max_tokens` do not affect the request. The Run's bridge checks `nativeTools` before making a request. The ordinary native tool executor retains its isolated network namespace.
 
 ### Legacy definition-scoped MCP
 

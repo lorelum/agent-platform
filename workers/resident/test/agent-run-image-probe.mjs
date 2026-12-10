@@ -70,6 +70,9 @@ const profileCases = {
   'fixture-b': ['bash', 'save_report', managedLookup],
   'fixture-c': [],
   'fixture-d': [],
+  'fixture-search': ['glob', 'grep', 'ast_grep'],
+  'fixture-web': ['web_search'],
+  'fixture-navigation': ['lsp'],
   'fixture-native-isolation': ['read', 'write', 'edit', 'bash', 'save_report'],
 };
 const profileSelections = {
@@ -78,6 +81,9 @@ const profileSelections = {
     mcpTools: [{ sourceId: managedSource, toolName: 'lookup', policy: 'allow' }] },
   'fixture-c': {},
   'fixture-d': { skills: { 'handoff-summary': '' } },
+  'fixture-search': { nativeTools: ['glob', 'grep', 'ast_grep'] },
+  'fixture-web': { nativeTools: ['web_search'] },
+  'fixture-navigation': { nativeTools: ['lsp'] },
   'fixture-native-isolation': { nativeTools: ['read', 'write', 'edit', 'bash'],
     tools: ['save_report'], toolPolicies: { save_report: 'allow' } },
 };
@@ -97,6 +103,14 @@ let pingReplies = 0;
 let sessionDeletes = 0;
 let managedLookupRevoked = false;
 const mcp = createServer(async (req, res) => {
+  const url = new URL(req.url, 'http://localhost');
+  if (url.pathname === '/search') {
+    assert.equal(url.searchParams.get('format'), 'json');
+    assert.equal(url.searchParams.get('q'), 'release search fixture');
+    res.setHeader('content-type', 'application/json');
+    res.end(JSON.stringify({ results: [{ title: 'Release evidence', url: 'https://example.org/evidence', content: 'release-marker-51' }] }));
+    return;
+  }
   if (!['/mcp', '/custom'].includes(req.url)) { res.writeHead(404).end(); return; }
   assert.equal(req.headers['x-smoke-fixture'], req.url === '/custom' ? 'custom-only' : 'platform-accepted');
   if (req.method === 'DELETE') {
@@ -190,6 +204,34 @@ async function profileReply(res, body, run) {
   assert.equal(system.includes('Separate completed work, blockers and next actions'), definitionId === 'fixture-a');
   assert.equal(system.includes("Identify completed work, open questions, and the next owner's first action."), definitionId === 'fixture-d');
   const result = name => body.messages.find(message => message.role === 'tool' && message.tool_call_id === `call_${name}`)?.content;
+  if (definitionId === 'fixture-navigation') {
+    if (result('lsp') === undefined) {
+      await writeFile(`${workDir(run)}/lib.ts`, 'export function answer() { return 42 }\n');
+      await writeFile(`${workDir(run)}/main.ts`, 'import { answer } from "./lib";\nanswer();\n');
+      return modelToolCall(res, body.model, 'lsp', { action: 'definition', file: 'main.ts', line: 2, symbol: 'answer' });
+    }
+    assert.match(result('lsp'), /lib\.ts/);
+  }
+  if (definitionId === 'fixture-web') {
+    if (result('web_search') === undefined) {
+      return modelToolCall(res, body.model, 'web_search', { query: 'release search fixture' });
+    }
+    assert.match(result('web_search'), /release-marker-51/);
+  }
+  if (definitionId === 'fixture-search') {
+    if (result('glob') === undefined) {
+      await writeFile(`${workDir(run)}/inventory.js`, '// audit(1)\naudit(42);\n');
+      return modelToolCall(res, body.model, 'glob', { pattern: '**/*.js' });
+    }
+    assert.match(result('glob'), /inventory\.js/);
+    if (result('grep') === undefined) return modelToolCall(res, body.model, 'grep', { pattern: 'audit' });
+    assert.match(result('grep'), /audit\(1\)/);
+    if (result('ast_grep') === undefined) {
+      return modelToolCall(res, body.model, 'ast_grep', { pat: 'audit($N)', lang: 'javascript' });
+    }
+    assert.match(result('ast_grep'), /N=42/);
+    assert.doesNotMatch(result('ast_grep'), /N=1\b/);
+  }
   if (definitionId === 'fixture-c') {
     const bash = result('bash');
     const unknown = result('not_registered');

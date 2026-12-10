@@ -11,7 +11,7 @@ import (
 )
 
 func TestNativeToolRejectsUnselectedOrInvalidCalls(t *testing.T) {
-	h := &Host{nativeCommand: func(context.Context, string) *exec.Cmd {
+	h := &Host{nativeCommand: func(context.Context, string, string) *exec.Cmd {
 		t.Fatal("rejected native call launched the executor")
 		return nil
 	}}

@@ -116,6 +116,7 @@ start_worker() {
     --mount "type=bind,src=$fixture/custom-mcp,dst=/etc/worker-bridge/custom-mcp,readonly" \
     --mount "type=bind,src=$fixture,dst=/fixture,readonly" \
     --mount "$programs,readonly" \
+    -e SEARXNG_ENDPOINT=http://127.0.0.1:18766 \
     -e IPC_TOKEN_FILE=/fixture/ipc-token \
     -e "WORKER_BRIDGE_POD_UID=$uid" -e WORKER_BRIDGE_TLS_CERT=/fixture/worker.pem \
     -e WORKER_TERMINAL_LISTEN=127.0.0.1:4602 -e PASEO_WORKER_HOST=ctr-000000000001.fixture.test \
