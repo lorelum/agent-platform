@@ -15,11 +15,12 @@ import (
 )
 
 var (
-	ErrUnavailable            = errors.New("Agent Run dispatch unavailable")
-	ErrPodReplaced            = errors.New("Agent Run Worker Pod was replaced")
-	ErrStartRejected          = errors.New("Worker rejected Agent Run start")
-	ErrStartUnclaimed         = errors.New("Worker rejected Agent Run before claim")
-	ErrCustomAdmissionRevoked = errors.New("Worker Custom admission revoked")
+	ErrUnavailable                = errors.New("Agent Run dispatch unavailable")
+	ErrPodReplaced                = errors.New("Agent Run Worker Pod was replaced")
+	ErrStartRejected              = errors.New("Worker rejected Agent Run start")
+	ErrStartUnclaimed             = errors.New("Worker rejected Agent Run before claim")
+	ErrCustomAdmissionRevoked     = errors.New("Worker Custom admission revoked")
+	ErrPolicyOverridesUnavailable = errors.New(FailurePolicyOverridesUnavailable)
 )
 
 // FailureStartUnclaimed is persisted only for a definitive start refusal.
@@ -35,6 +36,8 @@ const FailureRunCommandsUnavailable = "worker_run_commands_unavailable"
 const FailureCustomRuntimeUnavailable = "worker_custom_runtime_unavailable"
 
 const FailureThinkingLevelUnavailable = "worker_thinking_level_unavailable"
+
+const FailurePolicyOverridesUnavailable = "worker_tool_policy_overrides_unavailable"
 
 type Target interface {
 	PodUID() string
@@ -86,7 +89,15 @@ func (s *Service) Submit(ctx context.Context, owner string, input Submission) (R
 		}
 		return receipt, err
 	}
-	receipt, fresh, err := s.store.AcceptAgentRun(ctx, owner, input)
+	receipt, fresh, err := s.store.AcceptAgentRun(ctx, owner, input, false)
+	if errors.Is(err, ErrPolicyOverridesUnavailable) {
+		probeCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+		caps, probeErr := s.ConversationCapabilities(probeCtx, Scope{Owner: owner, WorkerID: input.WorkerID})
+		cancel()
+		// Recheck the latest scoped definition and receipt after leaving the
+		// transaction for the Worker probe.
+		receipt, fresh, err = s.store.AcceptAgentRun(ctx, owner, input, probeErr == nil && caps.PolicyOverrides)
+	}
 	if err == nil {
 		if fresh {
 			s.notifyConversation()
@@ -200,8 +211,20 @@ func (s *Service) step(parent context.Context, job Job) error {
 		job.Status, job.PodUID, job.Revision, job.ContentID = Dispatching, target.PodUID(), version.Revision, version.ContentID
 		job.DispatchAt = time.Now()
 		job.RequiredRuntimeVersion = version.RuntimeVersion
+		cmd, commandErr := wire.ParseRunCommand(job.Input)
+		if commandErr == nil && cmd.Kind == "tool" && cmd.Name == wire.ReportTool &&
+			version.RuntimeVersion == customruntime.Version && job.Mode == wire.Unattended &&
+			version.ToolPolicies[wire.ReportTool] == "ask" {
+			return s.store.RecordAgentRun(parent, job, Failed, "", wire.ReportApprovalRequiredBeforePrompt)
+		}
 		if version.RuntimeVersion != "" && !customruntime.Compatible(version.RuntimeVersion, job.ObservedRuntimeVersion) {
 			return s.store.RecordAgentRun(parent, job, Failed, "", FailureCustomRuntimeUnavailable)
+		}
+		if version.RuntimeVersion == customruntime.Version && customruntime.RequiresPolicyOverrides(version.ToolPolicies, version.MCPTools) {
+			capable, ok := target.(interface{ SupportsPolicyOverrides() bool })
+			if !ok || !capable.SupportsPolicyOverrides() {
+				return s.store.RecordAgentRun(parent, job, Failed, "", FailurePolicyOverridesUnavailable)
+			}
 		}
 		if version.ThinkingLevel != "" {
 			capable, ok := target.(interface{ SupportsThinkingLevel() bool })
@@ -209,18 +232,18 @@ func (s *Service) step(parent context.Context, job Job) error {
 				return s.store.RecordAgentRun(parent, job, Failed, "", FailureThinkingLevelUnavailable)
 			}
 		}
-		if job.RequiresReport && (!version.NeedsReportVolume() || version.RuntimeVersion != customruntime.LegacyVersion && version.ToolPolicies[wire.ReportTool] != "allow") {
+		if job.RequiresReport && (!version.NeedsReportVolume(job.Mode) || version.RuntimeVersion != customruntime.LegacyVersion && version.ToolPolicies[wire.ReportTool] != "allow") {
 			return s.store.RecordAgentRun(parent, job, Failed, "", FailureSaveReportUnavailable)
 		}
-		if version.RuntimeVersion == customruntime.Version {
-			if len(version.MCPTools) != 0 {
-				capable, ok := target.(interface{ CustomMCPConfigured() bool })
-				if !ok || !capable.CustomMCPConfigured() {
-					return s.store.RecordAgentRun(parent, job, Failed, "", wire.MCPSourceUnavailable)
-				}
+		if version.RuntimeVersion == customruntime.Version && slices.ContainsFunc(version.MCPTools, func(ref wire.MCPToolRef) bool {
+			return wire.ToolAvailableForMode(ref.Policy, job.Mode)
+		}) {
+			capable, ok := target.(interface{ CustomMCPConfigured() bool })
+			if !ok || !capable.CustomMCPConfigured() {
+				return s.store.RecordAgentRun(parent, job, Failed, "", wire.MCPSourceUnavailable)
 			}
 		}
-		if cmd, err := wire.ParseRunCommand(job.Input); err == nil {
+		if commandErr == nil {
 			selected := true
 			switch cmd.Kind {
 			case "tool":
@@ -244,13 +267,13 @@ func (s *Service) step(parent context.Context, job Job) error {
 			DefinitionID: version.DefinitionID, Revision: version.Revision, ContentID: version.ContentID,
 			Model: version.Model, ThinkingLevel: version.ThinkingLevel, SystemInstructions: version.SystemInstructions, Tools: version.Tools, Input: job.Input,
 			PreviousRunID: job.PreviousRunID, NativeTools: version.NativeTools, Skills: version.Skills, MCPTools: version.MCPTools, RuntimeVersion: version.RuntimeVersion, ToolPolicies: version.ToolPolicies}
-		if manifest.RequiresRunCommandsV2() && !supportsRunCommandsV2(target) {
-			return s.store.RecordAgentRun(parent, job, Failed, "", FailureRunCommandsUnavailable)
-		}
 		if version.RuntimeVersion != "" || len(version.MCPTools) != 0 || len(version.Tools) != 0 {
 			manifest.Mode = job.Mode
 		}
-		if version.NeedsReportVolume() {
+		if manifest.RequiresRunCommandsV2() && !supportsRunCommandsV2(target) {
+			return s.store.RecordAgentRun(parent, job, Failed, "", FailureRunCommandsUnavailable)
+		}
+		if version.NeedsReportVolume(job.Mode) {
 			if job.VolumeUID == "" {
 				return s.store.RecordAgentRun(parent, job, Failed, "", FailureSaveReportUnavailable)
 			}

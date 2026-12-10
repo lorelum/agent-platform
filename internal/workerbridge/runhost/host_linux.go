@@ -161,6 +161,9 @@ func (h *Host) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		if h.customBundle != nil {
 			w.Header().Set(wire.CustomRuntimeCapability, h.customBundle.Version)
+			if h.customBundle.Version == customruntime.Version {
+				w.Header().Set(wire.PolicyOverridesCapability, "1")
+			}
 			if len(configuredManagedMCP(customMCPFile, h.customBundle.MCPTools)) != 0 {
 				w.Header().Set(wire.CustomMCPCapability, "1")
 			}
@@ -193,7 +196,8 @@ func (h *Host) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			(!h.runCommands && m.RequiresRunCommands()) ||
 			(!h.runCommandsV2 && m.RequiresRunCommandsV2()) ||
 			!wire.ValidMCPTools(m.MCPTools) ||
-			(m.ToolPolicies[wire.ReportTool] != "" && (!h.reportTool || m.VolumeUID == "" || (m.Mode != wire.Interactive && m.Mode != wire.Unattended))) {
+			(m.ToolPolicies[wire.ReportTool] != "" && m.Mode != wire.Interactive && m.Mode != wire.Unattended) ||
+			(wire.ReportVolumeRequired(m.RuntimeVersion, m.ToolPolicies[wire.ReportTool], m.Mode) && (!h.reportTool || m.VolumeUID == "")) {
 			http.Error(w, "invalid Agent Run manifest", http.StatusUnprocessableEntity)
 			return
 		}
@@ -328,7 +332,8 @@ func (h *Host) start(m wire.Manifest) (record, int) {
 	}
 	ctx, cancel := context.WithTimeout(h.ctx, wire.RunTimeout)
 	run := &activeRun{record: rec, cancel: cancel, done: make(chan struct{}), policy: m.ToolPolicies[wire.ReportTool], mode: m.Mode}
-	if command, _ := wire.ParseRunCommand(m.Input); command.Kind == "mcp" {
+	if command, _ := wire.ParseRunCommand(m.Input); command.Kind == "mcp" ||
+		m.RuntimeVersion == customruntime.Version && blockedCustomTool(run.policy, m.Mode) != "" {
 		run.policy = ""
 	}
 	if run.policy != "" {
@@ -378,6 +383,35 @@ func (h *Host) run(ctx context.Context, dir string, m wire.Manifest, run *active
 	log.Printf("agent-run runId=%s status=%s failure=%s", m.RunID, status, failure)
 }
 
+func blockedCustomTool(policy, mode string) string {
+	switch {
+	case policy == "deny":
+		return wire.RunCommandNotSelected
+	case policy == "ask" && mode != wire.Interactive:
+		return "unattended_approval_required"
+	default:
+		return ""
+	}
+}
+
+func runnerCustomTools(m wire.Manifest) ([]string, map[string]string) {
+	for _, name := range m.Tools {
+		if blockedCustomTool(m.ToolPolicies[name], m.Mode) == "" {
+			continue
+		}
+		tools := make([]string, 0, len(m.Tools)-1)
+		policies := make(map[string]string, len(m.ToolPolicies)-1)
+		for _, name := range m.Tools {
+			if policy := m.ToolPolicies[name]; blockedCustomTool(policy, m.Mode) == "" {
+				tools = append(tools, name)
+				policies[name] = policy
+			}
+		}
+		return tools, policies
+	}
+	return m.Tools, m.ToolPolicies
+}
+
 func (h *Host) execute(ctx context.Context, dir string, m wire.Manifest, run *activeRun) (status, report, failure string) {
 	command, err := wire.ParseRunCommand(m.Input)
 	if err != nil {
@@ -387,6 +421,14 @@ func (h *Host) execute(ctx context.Context, dir string, m wire.Manifest, run *ac
 		command.Kind == "tool" && !slices.Contains(m.NativeTools, command.Name) &&
 			(!slices.Contains(m.Tools, command.Name) || m.ToolPolicies[command.Name] == "") {
 		return wire.Failed, "", wire.RunCommandNotSelected
+	}
+	if command.Kind == "tool" && m.RuntimeVersion == customruntime.Version {
+		if command.Name == wire.ReportTool && m.Mode == wire.Unattended && m.ToolPolicies[wire.ReportTool] == "ask" {
+			return wire.Failed, "", wire.ReportApprovalRequiredBeforePrompt
+		}
+		if reason := blockedCustomTool(m.ToolPolicies[command.Name], m.Mode); reason != "" {
+			return wire.Failed, "", reason
+		}
 	}
 	var invocation mcpInvocation
 	if command.Kind == "mcp" {
@@ -513,6 +555,7 @@ func (h *Host) execute(ctx context.Context, dir string, m wire.Manifest, run *ac
 		ManagedMCPTools []runnerMCPTool `json:"managedMCPTools,omitempty"`
 	}{Manifest: m, LegacyHistory: legacy, ManagedMCPTools: managedTools}
 	if m.RuntimeVersion == customruntime.Version {
+		bootstrap.Tools, bootstrap.ToolPolicies = runnerCustomTools(m)
 		native := m.NativeTools
 		if native == nil || command.Kind == "mcp" {
 			native = []string{}

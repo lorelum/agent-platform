@@ -12,7 +12,22 @@ import (
 	"time"
 
 	wire "github.com/lorelum/agent-platform/contracts/agent-run/v1"
+	"github.com/lorelum/agent-platform/internal/environment"
+	"k8s.io/client-go/kubernetes/fake"
 )
+
+func TestAgentRunMissingReportVolume(t *testing.T) {
+	c := &Client{clientset: fake.NewSimpleClientset(), namespace: "agents"}
+	for _, refs := range []environment.K8sRefs{
+		{},
+		{VolumeClaims: map[string]string{"omp-state": "missing"}},
+	} {
+		uid, err := c.AgentRunVolumeUID(t.Context(), "worker", refs)
+		if uid != "" || err != nil {
+			t.Fatalf("missing optional report volume = %q, %v", uid, err)
+		}
+	}
+}
 
 func TestAgentRunTransportAuthenticatesWorkerAndCP(t *testing.T) {
 	root := makeBridgeCertificate(t, "worker-root", nil)

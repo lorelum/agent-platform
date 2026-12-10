@@ -56,12 +56,12 @@ func WebhookSecretName(id string) string { return "ap-webhook-" + id }
 type Schedule struct {
 	ID string `json:"id,omitempty"`
 	TriggerTarget
-	Input       string     `json:"input"`
-	Cron        string     `json:"cron"`
-	Timezone    string     `json:"timezone"`
-	NextDue     *time.Time `json:"nextDue,omitempty"`
-	Owner       string     `json:"-"`
-	Version     int64      `json:"-"`
+	Input    string     `json:"input"`
+	Cron     string     `json:"cron"`
+	Timezone string     `json:"timezone"`
+	NextDue  *time.Time `json:"nextDue,omitempty"`
+	Owner    string     `json:"-"`
+	Version  int64      `json:"-"`
 }
 
 func (s Schedule) Parse() (cron.Schedule, error) {
@@ -80,23 +80,23 @@ func (s Schedule) Parse() (cron.Schedule, error) {
 }
 
 type Trigger struct {
-	ID              string     `json:"id"`
-	RuleID          string     `json:"ruleId,omitempty"`
-	ScheduleID      string     `json:"scheduleId,omitempty"`
-	Source          string     `json:"source"`
-	EventID         string     `json:"eventId,omitempty"`
-	DefinitionID    string     `json:"definitionId"`
-	WorkerID        string     `json:"workerId"`
-	RequiresReport  bool       `json:"requiresReport"`
-	InputSHA256     string     `json:"inputSha256,omitempty"`
-	RecordedAt      time.Time  `json:"recordedAt"`
-	ScheduledAt     *time.Time `json:"scheduledAt,omitempty"`
-	MissedUntil     *time.Time `json:"missedUntil,omitempty"`
-	Timezone        string     `json:"timezone,omitempty"`
-	Status          string     `json:"status"`
-	Reason          string     `json:"reason,omitempty"`
-	ConversationID  string     `json:"conversationId,omitempty"`
-	RunID           string     `json:"runId,omitempty"`
+	ID             string     `json:"id"`
+	RuleID         string     `json:"ruleId,omitempty"`
+	ScheduleID     string     `json:"scheduleId,omitempty"`
+	Source         string     `json:"source"`
+	EventID        string     `json:"eventId,omitempty"`
+	DefinitionID   string     `json:"definitionId"`
+	WorkerID       string     `json:"workerId"`
+	RequiresReport bool       `json:"requiresReport"`
+	InputSHA256    string     `json:"inputSha256,omitempty"`
+	RecordedAt     time.Time  `json:"recordedAt"`
+	ScheduledAt    *time.Time `json:"scheduledAt,omitempty"`
+	MissedUntil    *time.Time `json:"missedUntil,omitempty"`
+	Timezone       string     `json:"timezone,omitempty"`
+	Status         string     `json:"status"`
+	Reason         string     `json:"reason,omitempty"`
+	ConversationID string     `json:"conversationId,omitempty"`
+	RunID          string     `json:"runId,omitempty"`
 }
 
 type TriggerPage struct {
@@ -108,6 +108,9 @@ type WebhookSecrets interface {
 	WebhookSecret(context.Context, string, string) ([]byte, error)
 }
 
+// TriggerPolicyProbe checks the authorized current Worker after the intake transaction is closed.
+type TriggerPolicyProbe func(context.Context, Scope) bool
+
 type triggerStore interface {
 	SaveEventRule(context.Context, string, string, EventRule) (EventRule, error)
 	EventRule(context.Context, string) (string, EventRule, error)
@@ -116,8 +119,8 @@ type triggerStore interface {
 	Schedule(context.Context, string, string) (Schedule, error)
 	Schedules(context.Context, string) ([]Schedule, error)
 	NextSchedules(context.Context) ([]Schedule, error)
-	AcceptWebhook(context.Context, string, EventRule, string, string, []byte, bool) (Trigger, bool, error)
-	AcceptSchedule(context.Context, Schedule, time.Time, *time.Time, time.Time) (bool, error)
+	AcceptWebhook(context.Context, string, EventRule, string, string, []byte, bool, TriggerPolicyProbe) (Trigger, bool, error)
+	AcceptSchedule(context.Context, Schedule, time.Time, *time.Time, time.Time, TriggerPolicyProbe) (bool, error)
 	Triggers(context.Context, string, string, string, int64) (TriggerPage, error)
 	RunTrigger(context.Context, string, string) (*Trigger, error)
 }
@@ -256,12 +259,19 @@ func (s *Service) DeliverWebhook(ctx context.Context, id, timestamp, eventID, si
 		return Trigger{}, ErrWebhookSignature
 	}
 	raw := sha256.Sum256(body)
-	t, created, err := s.store.AcceptWebhook(ctx, owner, rule, eventID, hex.EncodeToString(raw[:]), body, s.Enabled())
+	t, created, err := s.store.AcceptWebhook(ctx, owner, rule, eventID, hex.EncodeToString(raw[:]), body, s.Enabled(), s.probeTriggerPolicyOverrides)
 	if err == nil && created && t.RunID != "" {
 		s.notifyConversation()
 		s.wakeDispatcher()
 	}
 	return t, err
+}
+
+func (s *Service) probeTriggerPolicyOverrides(ctx context.Context, scope Scope) bool {
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	caps, err := s.ConversationCapabilities(ctx, scope)
+	return err == nil && caps.PolicyOverrides
 }
 
 // RenderEvent accepts only a JSON object with the configured type. Template
@@ -387,7 +397,7 @@ func (s *Service) scanSchedules(ctx context.Context, started, now time.Time) (ti
 			anchor = started.Add(-time.Second)
 		}
 		next := plan.Next(anchor).UTC()
-		if changedRun, err := s.store.AcceptSchedule(ctx, cfg, due, missedUntil, next); err != nil {
+		if changedRun, err := s.store.AcceptSchedule(ctx, cfg, due, missedUntil, next, s.probeTriggerPolicyOverrides); err != nil {
 			return 0, err
 		} else {
 			changed = changed || changedRun

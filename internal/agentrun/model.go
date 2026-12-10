@@ -8,7 +8,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"regexp"
-	"slices"
 	"strings"
 	"time"
 
@@ -50,8 +49,8 @@ type Definition struct {
 	ThinkingLevel      string            `json:"thinkingLevel,omitempty"`
 }
 
-func (d Definition) NeedsReportVolume() bool {
-	return d.RuntimeVersion == customruntime.LegacyVersion || slices.Contains(d.Tools, wire.ReportTool)
+func (d Definition) NeedsReportVolume(mode string) bool {
+	return d.RuntimeVersion == customruntime.LegacyVersion || wire.ReportVolumeRequired(d.RuntimeVersion, d.ToolPolicies[wire.ReportTool], mode)
 }
 
 func (d Definition) Validate(id string) error {
@@ -144,7 +143,7 @@ type Job struct {
 type Store interface {
 	triggerStore
 	PublishRunDefinition(context.Context, string, string, Definition) (Version, error)
-	AcceptAgentRun(context.Context, string, Submission) (Receipt, bool, error)
+	AcceptAgentRun(context.Context, string, Submission, bool) (Receipt, bool, error)
 	ReplayAgentRun(context.Context, string, Submission) (Receipt, error)
 	GetAgentRun(context.Context, string, string) (Run, error)
 	PendingAgentRuns(context.Context) ([]Job, error)

@@ -244,8 +244,88 @@ func TestConversationDispatchUsesLatestCommandSelection(t *testing.T) {
 	}
 }
 
+func TestUnattendedManagedPoliciesAndInteractiveTakeover(t *testing.T) {
+	ctx, store := t.Context(), openTestStore(t)
+	const owner, worker, id = "owner", "ctr-000000000019", "daily"
+	if _, err := store.db.Exec(`INSERT INTO accounts(id,username,password_hash,admin,enabled,credential_revision)
+		VALUES ('owner','owner','',0,1,1);
+		INSERT INTO containers(id,name,framework,status,owner_user_id,custom_enabled)
+		VALUES ('ctr-000000000019','worker','omp','running','owner',1)`); err != nil {
+		t.Fatal(err)
+	}
+	p := agentrun.ProfileContent{Name: "Daily", Model: "offline/summary", SystemInstructions: "Summarize."}
+	p.Tools, p.ToolPolicies = []string{wire.ReportTool}, map[string]string{wire.ReportTool: "ask"}
+	p.MCPTools = []wire.MCPToolRef{{SourceID: customruntime.MCPSourceID, ToolName: "search", Policy: "ask"}}
+	if _, err := store.CreateProfile(ctx, owner, id, "", p); err != nil {
+		t.Fatal(err)
+	}
+	assignTestProfile(t, store, owner, worker, id)
+	target := &commandDispatchWorker{starts: make(chan wire.Manifest, 3), volumeMissing: true}
+	svc := agentrun.New(store, target, slog.New(slog.DiscardHandler))
+	dispatch := func(receipt agentrun.Receipt) agentrun.Run {
+		t.Helper()
+		wait, stop := context.WithTimeout(ctx, 3*time.Second)
+		done := make(chan struct{})
+		go func() { defer close(done); svc.Serve(wait) }()
+		defer func() { stop(); <-done }()
+		tick := time.NewTicker(10 * time.Millisecond)
+		defer tick.Stop()
+		for {
+			run, err := svc.Get(ctx, owner, receipt.RunID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if run.Status == agentrun.Succeeded || run.Status == agentrun.Failed {
+				return run
+			}
+			select {
+			case <-wait.Done():
+				t.Fatalf("dispatch did not reach terminal state: %+v", run)
+			case <-tick.C:
+			}
+		}
+	}
+	submit := func(key, input string) agentrun.Receipt {
+		t.Helper()
+		r, err := svc.Submit(ctx, owner, agentrun.Submission{WorkerID: worker, DefinitionID: id, Input: input, RequestKey: key})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return r
+	}
+	rejected := submit("command", "/tool:save_report summarize")
+	if run := dispatch(rejected); run.Status != agentrun.Failed || run.Failure != wire.ReportApprovalRequiredBeforePrompt || len(target.starts) != 0 {
+		t.Fatalf("explicit unattended report: %+v, %d Worker starts", run, len(target.starts))
+	}
+	if replay := submit("command", "/tool:save_report summarize"); replay != rejected {
+		t.Fatalf("original failed receipt changed: %+v", replay)
+	}
+	ordinary := submit("ordinary", "Summarize ordinary text.")
+	if run := dispatch(ordinary); run.Status != agentrun.Succeeded || run.VolumeUID != "" || len(target.starts) != 1 {
+		t.Fatalf("ordinary unattended text required a disabled capability: %+v", run)
+	}
+	if m := <-target.starts; m.Mode != wire.Unattended || m.VolumeUID != "" {
+		t.Fatalf("ordinary manifest used an interactive dependency: %+v", m)
+	}
+
+	target.volumeMissing, target.mcpConfigured = false, true
+	scope := agentrun.Scope{Owner: owner, WorkerID: worker, PodUID: target.PodUID(),
+		RunCapabilities: agentrun.RunCapabilities{CustomRuntimeVersion: customruntime.Version, Report: true, CommandsV2: true, CustomMCPConfigured: true, PolicyOverrides: true}}
+	follow, err := svc.StartConversation(ctx, scope, rejected.ConversationID, agentrun.ConversationInput{MessageID: "human", Input: "Continue manually."})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if run := dispatch(follow); run.Status != agentrun.Succeeded || follow.ConversationID != rejected.ConversationID || len(target.starts) != 1 {
+		t.Fatalf("manual takeover failed: %+v", run)
+	}
+	if m := <-target.starts; m.PreviousRunID != "" || m.Mode != wire.Interactive || m.VolumeUID != "volume" {
+		t.Fatalf("takeover inherited the rejected Run or lost report authority: %+v", m)
+	}
+}
+
 type commandDispatchWorker struct {
-	starts chan wire.Manifest
+	starts                       chan wire.Manifest
+	volumeMissing, mcpConfigured bool
 }
 
 func (w *commandDispatchWorker) Target(context.Context, agentrun.Job) (agentrun.Target, error) {
@@ -263,7 +343,17 @@ func (*commandDispatchWorker) Artifact(context.Context, string, string, wire.Art
 }
 func (*commandDispatchWorker) CustomRuntimeVersion() string { return customruntime.Version }
 func (*commandDispatchWorker) SupportsRunCommandsV2() bool  { return true }
-func (*commandDispatchWorker) ReportVolumeUID() string      { return "volume" }
+func (w *commandDispatchWorker) ReportVolumeUID() string {
+	if w.volumeMissing {
+		return ""
+	}
+	return "volume"
+}
+func (w *commandDispatchWorker) CustomMCPConfigured() bool { return w.mcpConfigured }
+func (*commandDispatchWorker) SupportsPolicyOverrides() bool { return true }
+func (*commandDispatchWorker) ConversationCapabilities(context.Context, agentrun.Scope) (agentrun.RunCapabilities, error) {
+	return agentrun.RunCapabilities{PolicyOverrides: true}, nil
+}
 func (w *commandDispatchWorker) Start(_ context.Context, m wire.Manifest) (wire.Observation, error) {
 	w.starts <- m
 	return wire.Observation{RunID: m.RunID, PodUID: w.PodUID(), Revision: m.Revision, ContentID: m.ContentID,

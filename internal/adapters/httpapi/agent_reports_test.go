@@ -19,6 +19,7 @@ import (
 	wire "github.com/lorelum/agent-platform/contracts/agent-run/v1"
 	"github.com/lorelum/agent-platform/internal/adapters/runworker"
 	"github.com/lorelum/agent-platform/internal/agentrun"
+	"github.com/lorelum/agent-platform/internal/customruntime"
 	"github.com/lorelum/agent-platform/internal/environment"
 )
 
@@ -33,14 +34,17 @@ func TestAgentWebhookReceiptsSurviveRuleEditsAndRejectForgedOrChangedDeliveries(
 	if err := store.RegisterEnvironment(ctx, &environment.Container{ID: worker, Name: "reports", Framework: "omp", CustomEnabled: true, Status: "running", OwnerUserID: owner.ID}); err != nil {
 		t.Fatal(err)
 	}
-	service := agentrun.New(store, unavailableRunTarget{}, slog.New(slog.DiscardHandler))
+	target := &webhookPolicyWorker{}
+	service := agentrun.New(store, target, slog.New(slog.DiscardHandler))
 	secret := make(webhookFixtureKey, 32)
 	if _, err := rand.Read(secret); err != nil {
 		t.Fatal(err)
 	}
 	service.ConfigureWebhookSecrets(secret)
 	s.SetAgentRuns(service)
-	if _, err := service.Publish(ctx, owner.ID, "daily", agentrun.Definition{Model: "offline/summary", SystemInstructions: "Summarize", Tools: []string{wire.ReportTool}, ToolPolicies: map[string]string{wire.ReportTool: "allow"}}); err != nil {
+	profile := agentrun.ProfileContent{Name: "Daily", Model: "offline/summary", SystemInstructions: "Summarize",
+		ProfileCapabilities: agentrun.ProfileCapabilities{Tools: []string{wire.ReportTool}, ToolPolicies: map[string]string{wire.ReportTool: "allow"}}}
+	if _, err := store.CreateProfile(ctx, owner.ID, "daily", "", profile); err != nil {
 		t.Fatal(err)
 	}
 	assignHTTPTestProfile(t, store, owner.ID, worker, "daily")
@@ -80,6 +84,27 @@ func TestAgentWebhookReceiptsSurviveRuleEditsAndRejectForgedOrChangedDeliveries(
 	if first.RunID == second.RunID || first.ConversationID == second.ConversationID || first.Status != "accepted" || !first.RequiresReport {
 		t.Fatalf("independent observations: %+v %+v", first, second)
 	}
+	if len(target.probes) != 0 {
+		t.Fatalf("default policies unexpectedly probed Worker: %+v", target.probes)
+	}
+	profile.MCPTools = []wire.MCPToolRef{{SourceID: customruntime.MCPSourceID, ToolName: customruntime.MCPToolName, Policy: "deny"}}
+	if _, err := store.PublishProfile(ctx, owner.ID, "daily", 1, profile); err != nil {
+		t.Fatal(err)
+	}
+	deliver("forged-override", body, false, http.StatusUnauthorized)
+	denied := deliver("override", body, true, http.StatusAccepted)
+	if denied.Status != "not_dispatched" || denied.Reason != agentrun.FailurePolicyOverridesUnavailable ||
+		denied.RunID != "" || denied.ConversationID != "" || len(target.probes) != 1 ||
+		target.probes[0].Owner != owner.ID || target.probes[0].WorkerID != worker {
+		t.Fatalf("old Worker did not produce a scoped rejection: %+v, probes=%+v", denied, target.probes)
+	}
+	target.supported = true
+	if replay := deliver("override", body, true, http.StatusAccepted); replay.ID != denied.ID || replay.Reason != denied.Reason || replay.RunID != "" || len(target.probes) != 1 {
+		t.Fatalf("replay re-evaluated policy support: %+v, probes=%+v", replay, target.probes)
+	}
+	if current := deliver("supported", body, true, http.StatusAccepted); current.Status != "accepted" || current.RunID == "" || len(target.probes) != 2 {
+		t.Fatalf("supported override rejected: %+v, probes=%+v", current, target.probes)
+	}
 	renamed := rule
 	renamed.Source = "different-source"
 	if res := accountRequestTest(s, http.MethodPut, rules+"/"+rule.ID, cookie, renamed); res.Code != http.StatusConflict {
@@ -112,7 +137,7 @@ func TestAgentWebhookReceiptsSurviveRuleEditsAndRejectForgedOrChangedDeliveries(
 		t.Fatalf("paused receipt: %+v", paused)
 	}
 	jobs, err := store.PendingAgentRuns(ctx)
-	if err != nil || len(jobs) != 2 || jobs[0].Input != "Report {{not_a_second_lookup}}" {
+	if err != nil || len(jobs) != 3 || jobs[0].Input != "Report {{not_a_second_lookup}}" || len(target.probes) != 2 {
 		t.Fatalf("intake produced unexpected Runs: %+v, %v", jobs, err)
 	}
 	path := "/v1/agent-triggers?ruleId=" + rule.ID
@@ -125,6 +150,17 @@ func TestAgentWebhookReceiptsSurviveRuleEditsAndRejectForgedOrChangedDeliveries(
 			t.Fatalf("trigger history: got %d %s, want %d", res.Code, res.Body, who.code)
 		}
 	}
+}
+
+type webhookPolicyWorker struct {
+	unavailableRunTarget
+	supported bool
+	probes    []agentrun.Scope
+}
+
+func (w *webhookPolicyWorker) ConversationCapabilities(_ context.Context, scope agentrun.Scope) (agentrun.RunCapabilities, error) {
+	w.probes = append(w.probes, scope)
+	return agentrun.RunCapabilities{PolicyOverrides: w.supported}, nil
 }
 
 type webhookFixtureKey []byte

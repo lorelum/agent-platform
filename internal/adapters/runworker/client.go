@@ -181,6 +181,8 @@ func (t *target) CustomMCPConfigured() bool { return t.capabilities.CustomMCPCon
 
 func (t *target) SupportsThinkingLevel() bool { return t.capabilities.ThinkingLevel }
 
+func (t *target) SupportsPolicyOverrides() bool { return t.capabilities.PolicyOverrides }
+
 func (t *target) probe(ctx context.Context, id string, interactive bool) error {
 	resp, err := t.exchange(ctx, http.MethodHead, id, nil)
 	if err != nil {
@@ -195,6 +197,7 @@ func (t *target) probe(ctx context.Context, id string, interactive bool) error {
 		Commands:             resp.Header.Get(wire.RunCommandsCapability) == "1",
 		CommandsV2:           resp.Header.Get(wire.RunCommandsV2Capability) == "1",
 		ThinkingLevel:        resp.Header.Get(wire.ThinkingLevelCapability) == "1",
+		PolicyOverrides:      resp.Header.Get(wire.PolicyOverridesCapability) == "1",
 		CustomRuntimeVersion: resp.Header.Get(wire.CustomRuntimeCapability),
 		CustomMCPConfigured:  resp.Header.Get(wire.CustomMCPCapability) == "1",
 	}

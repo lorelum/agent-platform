@@ -395,7 +395,8 @@ const model = createServer(async (req, res) => {
   if (reportLabel) {
     const callId = `call_${reportLabel}`;
     const toolResponse = body.messages.find(message => message.role === 'tool' && message.tool_call_id === callId);
-    if (!toolResponse || body.tools) assert.deepEqual(body.tools.map(tool => tool.function.name), ['save_report']);
+    const expectedTools = reportLabel === 'policydisabled' ? [] : ['save_report'];
+    assert.deepEqual((body.tools ?? []).map(tool => tool.function.name), expectedTools);
     if (!toolResponse && reportLabel === 'ask') {
       assert.deepEqual(body.tool_choice, { type: 'function', function: { name: 'save_report' } });
       assert.ok(!JSON.stringify(lastUser.content).includes('/tool:'));
@@ -645,13 +646,13 @@ try {
     mcpTools: [{ sourceId, toolName, policy }], mode: 'interactive',
   });
   const startMCP = async m => assert.equal((await call('POST', path(m.runId), { body: m })).status, 202);
-  const successfulMCP = async (m, label) => {
+  const successfulMCP = async (m, label, name = 'lookup') => {
     const done = await terminal(m);
     assert.equal(done.status, 'succeeded', JSON.stringify(done));
     assert.equal(done.report, 'MCP result received');
     const tool = done.events.filter(event => event.type === 'tool');
     assert.deepEqual(tool.map(({ id, status, toolName }) => [id, status, toolName]),
-      ['running', 'completed'].map(status => [`mcp:${m.runId}`, status, 'lookup']));
+      ['running', 'completed'].map(status => [`mcp:${m.runId}`, status, name]));
     assert.ok(JSON.stringify(tool[1].output).includes(`fixture result: ${label}`));
     assert.doesNotMatch(JSON.stringify(tool[1].output), /platform-accepted/);
     assert.ok(JSON.stringify(mcpPrompts.at(-1).messages.at(-1)).includes(`fixture result: ${label}`));
@@ -823,6 +824,16 @@ try {
   const saved = managedRun('/tool:save_report ap-save-report-managed');
   await startMCP(saved);
   assertReportTool(await runReports(saved, '# managed\n你好\n'), 'call_managed', 'completed');
+  // CP binds no report PVC when a v2 Profile denies save_report.
+  const blockedReport = {
+    ...reportRun('policydisabled', 'deny', 'interactive'), runtimeVersion: 'ap-custom/v2', volumeUid: undefined,
+  };
+  await startMCP(blockedReport);
+  const blockedReportDone = await terminal(blockedReport);
+  assert.equal(blockedReportDone.status, 'succeeded', JSON.stringify(blockedReportDone));
+  assert.match(blockedReportDone.report, /Tool save_report not found/);
+  assert.equal(blockedReportDone.artifacts, undefined);
+  assert.ok(!blockedReportDone.events.some(event => event.type === 'permission' || event.toolName === 'save_report'));
   const lookup = managedRun('/mcp:mcp-000000000000000000000492:lookup {"label":"custom"}');
   await startMCP(lookup);
   const lookedUp = await successfulMCP(lookup, 'custom');
@@ -928,6 +939,57 @@ try {
   assert.equal(approvedModel.report, 'approved model tool complete');
   assert.deepEqual(mcpCalls.slice(modelCallsBefore), [{ name: 'search', arguments: { label: 'model-approved' } }]);
   assert.deepEqual(mcpMethods.slice(modelMethodsBefore), ['initialize', 'notifications/initialized', 'tools/list', 'tools/call']);
+
+  // Both definitions share the same Worker and MCP source. A permission receipt
+  // belongs to one Run even when another Profile requests the same capability.
+  const managedPolicyRun = (definitionId, toolName, policy, label, mode = 'interactive') => ({
+    ...managedRun(`/mcp:${managedSource}:${toolName} ${JSON.stringify({ label })}`),
+    definitionId, mode, runtimeVersion: 'ap-custom/v2',
+    mcpTools: [{ sourceId: managedSource, toolName, policy }],
+  });
+  const dispatchMethods = ['initialize', 'notifications/initialized', 'tools/list', 'tools/call'];
+  const searchAllow = managedPolicyRun('fixture-override', 'search', 'allow', 'search-override');
+  let beforePolicy = mcpMethods.length;
+  await startMCP(searchAllow);
+  const searchDone = await successfulMCP(searchAllow, 'search-override', 'search');
+  assert.ok(!searchDone.events.some(event => event.type === 'permission'));
+  assert.deepEqual(mcpMethods.slice(beforePolicy), dispatchMethods);
+
+  const lookupApprove = managedPolicyRun('fixture-default', 'lookup', 'ask', 'lookup-approve');
+  const lookupDecline = managedPolicyRun('fixture-override', 'lookup', 'ask', 'lookup-decline');
+  beforePolicy = mcpMethods.length;
+  const beforeLookup = mcpCalls.length;
+  const pendingMCP = m => until(async () => (await observe(m)).events?.find(event =>
+    event.type === 'permission' && event.toolName === 'lookup' && event.status === 'pending'),
+  { awaiting: `${m.definitionId} lookup approval` });
+  await Promise.all([startMCP(lookupApprove), startMCP(lookupDecline)]);
+  const [approveLookup, declineLookup] = await Promise.all([pendingMCP(lookupApprove), pendingMCP(lookupDecline)]);
+  const decideLookup = (run, event, decision) => control(run, {
+    action: 'permission', messageId: randomUUID(), callId: event.id, decision,
+  });
+  assert.equal(mcpMethods.length, beforePolicy, 'both lookup asks must remain offline while pending');
+  assert.equal((await decideLookup(lookupDecline, approveLookup, 'allow')).status, 409);
+  assert.equal((await decideLookup(lookupDecline, declineLookup, 'deny')).status, 204);
+  assert.equal((await terminal(lookupDecline)).failure, 'mcp_approval_denied');
+  assert.equal(mcpMethods.length, beforePolicy, 'denied approval reached the MCP source');
+  assert.equal((await decideLookup(lookupApprove, approveLookup, 'allow')).status, 204);
+  await successfulMCP(lookupApprove, 'lookup-approve');
+  assert.deepEqual(mcpMethods.slice(beforePolicy), dispatchMethods);
+  assert.deepEqual(mcpCalls.slice(beforeLookup), [{ name: 'lookup', arguments: { label: 'lookup-approve' } }]);
+
+  beforePolicy = mcpMethods.length;
+  for (const [policy, mode, failure] of [
+    ['deny', 'interactive', 'mcp_policy_denied'],
+    ['ask', 'unattended', 'mcp_approval_denied'],
+  ]) {
+    const blocked = managedPolicyRun('fixture-override', 'lookup', policy, `${policy}-${mode}`, mode);
+    await startMCP(blocked);
+    const done = await terminal(blocked);
+    assert.equal(done.failure, failure);
+    assert.ok(!done.events?.some(event => event.type === 'permission'));
+    assert.equal(mcpMethods.length, beforePolicy, `${policy}/${mode} reached the MCP source`);
+  }
+  console.log('Managed MCP policies: search allow override, isolated lookup approvals and offline deny/unattended ask verified.');
   const lookupRefs = profileSelections['fixture-b'].mcpTools;
   const refreshDiscovery = ['initialize', 'notifications/initialized', 'tools/list'];
   const refreshProbe = path(randomUUID()) + '/mcp-tools';

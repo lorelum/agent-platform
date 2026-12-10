@@ -98,8 +98,17 @@ func (c ProfileCapabilities) WithDefaults(base ProfileCapabilities) ProfileCapab
 	if c.Tools == nil {
 		c.Tools = base.Tools
 	}
-	if c.ToolPolicies == nil && slices.Equal(c.Tools, base.Tools) {
-		c.ToolPolicies = base.ToolPolicies
+	if c.ToolPolicies == nil {
+		if slices.Equal(c.Tools, base.Tools) {
+			c.ToolPolicies = base.ToolPolicies
+		} else if len(c.Tools) > 0 {
+			c.ToolPolicies = make(map[string]string, len(c.Tools))
+			for _, tool := range c.Tools {
+				if policy, ok := base.ToolPolicies[tool]; ok {
+					c.ToolPolicies[tool] = policy
+				}
+			}
+		}
 	}
 	if c.Skills == nil {
 		c.Skills = base.Skills
@@ -244,7 +253,7 @@ func (s *Service) RuntimeCatalog(ctx context.Context, scope Scope, state CustomR
 		}):
 			c.Status, c.Reason = "configured", "Worker 已确认受管 MCP 来源配置"
 			if c.Policy == "ask" {
-				c.Reason += "，调用需审批"
+				c.Reason += "，默认策略需审批"
 			}
 		default:
 			c.Status, c.Reason = "unconfirmed", "Worker 尚未确认该受管 MCP 来源配置"

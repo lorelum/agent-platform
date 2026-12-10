@@ -2126,6 +2126,7 @@ export interface components {
         CustomAgentTools: string[];
         /** @enum {string} */
         CustomAgentToolPolicy: "allow" | "ask" | "deny";
+        /** @description Effective revision policies keyed by selected managed tool name. Each selected tool requires a policy. All three values can override the catalog default. */
         CustomAgentToolPolicies: {
             [key: string]: components["schemas"]["CustomAgentToolPolicy"];
         };
@@ -2133,6 +2134,7 @@ export interface components {
         CustomAgentSkills: {
             [key: string]: string;
         };
+        /** @description Each selected sourceId and toolName pair carries its effective revision policy. The catalog policy supplies its initial default. */
         CustomAgentMCPTools: {
             sourceId: string;
             toolName: string;
@@ -2181,7 +2183,10 @@ export interface components {
             name: string;
             sourceId?: string;
             version: string;
-            /** @enum {string} */
+            /**
+             * @description Initial policy offered for this catalog entry.
+             * @enum {string}
+             */
             policy?: "allow" | "ask" | "deny";
             status: string;
             reason?: string;
@@ -2331,7 +2336,7 @@ export interface components {
             inputSha256?: string;
             /** @enum {string} */
             status: "accepted" | "not_dispatched";
-            /** @description A legacy plan with input exactly `/compact` records `compaction_requires_history` without creating a Run. */
+            /** @description A legacy plan with input exactly `/compact` records `compaction_requires_history`. A webhook or scheduled occurrence targeting a revision that overrides tool policy records `worker_tool_policy_overrides_unavailable` if the authenticated Worker has not confirmed support. Neither outcome creates a Run. */
             reason?: string;
             /** Format: uuid */
             conversationId?: string;
@@ -4489,7 +4494,7 @@ export interface operations {
             };
         };
         responses: {
-            /** @description Durable original/new receipt, or a queryable reason why the delivery did not start a Run. */
+            /** @description Durable original/new receipt. A replay returns the original result, even if Worker policy support has changed. */
             202: {
                 headers: {
                     [name: string]: unknown;

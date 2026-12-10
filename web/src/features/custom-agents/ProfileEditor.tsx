@@ -58,6 +58,9 @@ export default function ProfileEditor() {
 type Selections = Required<Pick<Profile, 'nativeTools' | 'tools' | 'toolPolicies' | 'skills' | 'mcpTools'>>;
 const emptySelections: Selections = { nativeTools: [], tools: [], toolPolicies: {}, skills: {}, mcpTools: [] };
 type Capability = Catalog['capabilities'][number];
+type Policy = NonNullable<Capability['policy']>;
+const policyLabels = { allow: '直接允许', ask: '需审批', deny: '直接拒绝' } satisfies Record<Policy, string>;
+const policyOptions = (['allow', 'ask', 'deny'] as const).map(value => ({ value, label: policyLabels[value] }));
 const capabilityKinds = [
   { kind: 'nativeTool', label: '原生工具' }, { kind: 'tool', label: '自定义工具' },
   { kind: 'skill', label: 'Skills' }, { kind: 'mcp', label: 'MCP 工具' },
@@ -87,6 +90,12 @@ function toggleCapability(selected: Selections, cap: Capability, checked: boolea
   return selected;
 }
 
+function changePolicy(selected: Selections, cap: Capability, policy: Policy): Selections {
+  if (cap.kind === 'tool') return { ...selected, toolPolicies: { ...selected.toolPolicies, [cap.name]: policy } };
+  return { ...selected, mcpTools: selected.mcpTools.map(tool =>
+    tool.sourceId === cap.sourceId && tool.toolName === cap.name ? { ...tool, policy } : tool) };
+}
+
 function isSelected(selected: Selections, cap: Capability): boolean {
   switch (cap.kind) {
     case 'nativeTool': return selected.nativeTools.includes(cap.name);
@@ -111,7 +120,8 @@ function ProfileForm({ profile, creating }: { profile?: Profile; creating: boole
   });
   const dirty = draft !== null && (values.id !== original.id || values.name !== original.name || values.model !== original.model || values.thinkingLevel !== original.thinkingLevel || values.systemInstructions !== original.systemInstructions || values.selections !== undefined);
   const save = useMutation({ mutationFn: () => {
-    const fields = { name: values.name.trim(), model: values.model.trim(), thinkingLevel: values.thinkingLevel, systemInstructions: values.systemInstructions, ...(legacyCopy ? selected : values.selections) };
+    const fields = { name: values.name.trim(), model: values.model.trim(), thinkingLevel: values.thinkingLevel, systemInstructions: values.systemInstructions,
+      ...(legacyCopy || creating && profile?.runtimeVersion === 'ap-custom/v2' ? selected : values.selections) };
     if (creating) return createProfile({ id: values.id.trim(), ...fields, ...(profile?.source === 'official' ? { fromPresetId: profile.id } : {}) });
     return publishVersion(values.id, { ...fields, baseRevision: values.baseRevision });
   }, onSuccess: (saved) => {
@@ -157,10 +167,20 @@ function ProfileForm({ profile, creating }: { profile?: Profile; creating: boole
       {inventory.data && capabilityKinds.map(group => {
         const items = inventory.data.capabilities.filter(cap => cap.kind === group.kind);
         return items.length > 0 && <fieldset key={group.kind} disabled={disabled}><legend>{group.label}</legend>
-          {items.map(cap => <label key={`${cap.sourceId ?? ''}:${cap.name}`}>
-            <input type="checkbox" checked={isSelected(selected, cap)} onChange={e => change('selections', toggleCapability(selected, cap, e.target.checked))} />
-            {cap.name}{cap.sourceId && <small> · {cap.sourceId}</small>}
-          </label>)}
+          {items.map(cap => {
+            const checked = isSelected(selected, cap);
+            const policy = cap.kind === 'tool' ? selected.toolPolicies[cap.name]
+              : cap.kind === 'mcp' ? selected.mcpTools.find(tool => tool.sourceId === cap.sourceId && tool.toolName === cap.name)?.policy : undefined;
+            return <div key={`${cap.sourceId ?? ''}:${cap.name}`}>
+              <label><input type="checkbox" checked={checked} onChange={e => change('selections', toggleCapability(selected, cap, e.target.checked))} />
+                {cap.name}{cap.sourceId && <small> · {cap.sourceId}</small>}</label>
+              {checked && policy && <select aria-label={`${cap.sourceId ? `${cap.sourceId} / ` : ''}${cap.name} 执行策略`}
+                value={policy} onChange={e => {
+                  const choice = policyOptions.find(option => option.value === e.target.value);
+                  if (choice) change('selections', changePolicy(selected, cap, choice.value));
+                }}>{policyOptions.map(option => <option key={option.value} value={option.value}>{option.label}</option>)}</select>}
+            </div>;
+          })}
         </fieldset>;
       })}
       {legacyCopy ? <p>新配置使用 v2，不继承旧版内联 Skill 或仅供指令调用的 MCP 工具。需要的能力请在这里选择。</p>
@@ -177,8 +197,11 @@ function ProfileForm({ profile, creating }: { profile?: Profile; creating: boole
 
 function ProfileSelectionSummary({ profile }: { profile: Profile }) {
   const choices = [
-    ...(profile.nativeTools ?? []), ...(profile.tools ?? []), ...Object.keys(profile.skills ?? {}),
-    ...(profile.mcpTools ?? []).map(tool => `${tool.sourceId}:${tool.toolName}`),
+    ...(profile.nativeTools ?? []), ...(profile.tools ?? []).map(name => {
+      const policy = profile.toolPolicies?.[name];
+      return policy ? `${name}（${policyLabels[policy]}）` : name;
+    }), ...Object.keys(profile.skills ?? {}),
+    ...(profile.mcpTools ?? []).map(tool => `${tool.sourceId}:${tool.toolName}（${policyLabels[tool.policy]}）`),
   ];
   return <div><h3>所选能力</h3><p>{choices.join(' · ') || '无'}</p></div>;
 }

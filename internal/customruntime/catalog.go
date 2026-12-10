@@ -14,7 +14,7 @@ import (
 
 const (
 	// Version is the CP/Worker compatibility ID, not a repository revision or resource release.
-	Version            = "ap-custom/v2"
+	Version            = wire.ManagedSelectionVersion
 	LegacyVersion      = "ap-custom/v1"
 	SkillName          = "daily-report"
 	SkillVersion       = "daily-report/v1"
@@ -66,6 +66,23 @@ func decode(data []byte) Bundle {
 func Inventory() Bundle       { return decode(installed) }
 func LegacyInventory() Bundle { return decode(legacy) }
 
+var policyDefaults = Inventory()
+
+// RequiresPolicyOverrides compares selected v2 policies with the release defaults.
+func RequiresPolicyOverrides(policies map[string]string, refs []wire.MCPToolRef) bool {
+	for name, policy := range policies {
+		if policyDefaults.ToolPolicies[name] != policy {
+			return true
+		}
+	}
+	for _, ref := range refs {
+		if !slices.Contains(policyDefaults.MCPTools, ref) {
+			return true
+		}
+	}
+	return false
+}
+
 func ParseInstalled(data []byte) (Bundle, error) {
 	if bytes.Equal(data, legacy) {
 		return LegacyInventory(), nil
@@ -93,7 +110,9 @@ func (b Bundle) Allows(m wire.Manifest) bool {
 		return false
 	}
 	for _, name := range m.Tools {
-		if seen[name] || !slices.Contains(b.Tools, name) || b.ToolPolicies[name] != m.ToolPolicies[name] {
+		policy := m.ToolPolicies[name]
+		if seen[name] || !slices.Contains(b.Tools, name) || !wire.ValidToolPolicy(policy) ||
+			(b.Version == LegacyVersion && policy != b.ToolPolicies[name]) {
 			return false
 		}
 		seen[name] = true
@@ -108,7 +127,7 @@ func (b Bundle) Allows(m wire.Manifest) bool {
 		return false
 	}
 	for _, ref := range m.MCPTools {
-		if !slices.Contains(b.MCPTools, ref) {
+		if !wire.RegisteredMCPTool(b.MCPTools, ref) || (b.Version == LegacyVersion && !slices.Contains(b.MCPTools, ref)) {
 			return false
 		}
 	}

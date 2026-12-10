@@ -52,9 +52,17 @@ func TestCustomProfileHTTPRevisionAssignmentAndProbe(t *testing.T) {
 		request(cookie, "POST", profiles, input, 422)
 	}
 	input["thinkingLevel"] = "high"
+	input["tools"] = []string{"save_report"}
+	input["toolPolicies"] = map[string]string{}
+	request(cookie, "POST", profiles, input, 422)
+	input["toolPolicies"] = map[string]string{"save_report": "ask"}
+	input["mcpTools"] = []map[string]string{{"sourceId": customruntime.MCPSourceID, "toolName": customruntime.MCPToolName, "policy": "deny"}}
 	var original agentrun.Profile
 	if err := json.Unmarshal(request(cookie, "POST", profiles, input, 201), &original); err != nil || original.Source != "mine" || original.Revision != 1 || original.ContentID == "" || original.ThinkingLevel != "high" {
 		t.Fatalf("create from preset: %+v, %v", original, err)
+	}
+	if original.ToolPolicies["save_report"] != "ask" || len(original.MCPTools) != 1 || original.MCPTools[0].Policy != "deny" {
+		t.Fatalf("create dropped explicit policy overrides: %+v", original.ProfileCapabilities)
 	}
 	list := string(request(cookie, "GET", profiles+"?source=mine", nil, 200))
 	if !strings.Contains(list, original.ContentID) || !strings.Contains(list, `"thinkingLevel":"high"`) || strings.Contains(list, "systemInstructions") || strings.Contains(list, "ap-daily-report") {
@@ -92,6 +100,15 @@ func TestCustomProfileHTTPRevisionAssignmentAndProbe(t *testing.T) {
 	var history []agentrun.Profile
 	if err := json.Unmarshal(request(cookie, "GET", profile+"/versions", nil, 200), &history); err != nil || len(history) != 2 || history[0].Revision != 2 || history[0].ThinkingLevel != "" || history[0].ContentID == historical.ContentID || !reflect.DeepEqual(history[1], historical) || !reflect.DeepEqual(history[0].ProfileCapabilities, historical.ProfileCapabilities) {
 		t.Fatalf("revision history: %+v, %v", history, err)
+	}
+	update["baseRevision"] = 2
+	update["toolPolicies"] = map[string]string{"save_report": "deny"}
+	update["mcpTools"] = []map[string]string{{"sourceId": customruntime.MCPSourceID, "toolName": customruntime.MCPToolName, "policy": "ask"}}
+	request(cookie, "POST", profile+"/versions", update, 201)
+	var updated agentrun.Profile
+	if err := json.Unmarshal(request(cookie, "GET", profile, nil, 200), &updated); err != nil || updated.Revision != 3 ||
+		updated.ContentID == history[0].ContentID || updated.ToolPolicies["save_report"] != "deny" || len(updated.MCPTools) != 1 || updated.MCPTools[0].Policy != "ask" {
+		t.Fatalf("published overrides did not produce a distinct effective revision: %+v, %v", updated, err)
 	}
 	pods.uids[worker] = ""
 	pods.runtimeVersion = "different-runtime"

@@ -19,6 +19,7 @@ import (
 	"github.com/lorelum/agent-platform/internal/environment"
 	"golang.org/x/sync/errgroup"
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
 
@@ -92,9 +93,12 @@ func (c *Client) AgentRunPods(ctx context.Context, id string, stored environment
 func (c *Client) AgentRunVolumeUID(ctx context.Context, id string, refs environment.K8sRefs) (string, error) {
 	name := refs.VolumeClaims["omp-state"]
 	if name == "" {
-		return "", environment.ErrInvalidSpec
+		return "", nil
 	}
 	pvc, err := c.runProbe().clientset.CoreV1().PersistentVolumeClaims(c.namespace).Get(ctx, name, metav1.GetOptions{})
+	if apierrors.IsNotFound(err) {
+		return "", nil
+	}
 	if err != nil {
 		return "", fmt.Errorf("get Agent Run state PVC: %w", err)
 	}

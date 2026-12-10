@@ -31,7 +31,7 @@ export function Capabilities({ workerId }: { workerId?: string }) {
           <h4><span className="ca-kind-mark"><Icon name={icon} size={16} weight="duotone" /></span>{label}</h4>
           <ul>{items.map(c => <li key={`${c.sourceId ?? ''}:${c.name}`}>
             <span className="ca-resource-pill"><span className="ca-cap-name">{c.name}</span>
-              {c.policy === 'ask' && <span className="ca-resource-version">需审批</span>}
+              {c.policy === 'ask' && <span className="ca-resource-version">默认需审批</span>}
               {c.version && (c.status === 'declared' || c.status === 'installed' || c.status === 'configured') &&
                 <span className="ca-resource-version" title={c.version}>{kind === 'mcp' ? `协议 ${c.version}` : c.version.startsWith(`${c.name}/`) ? c.version.slice(c.name.length + 1) : c.version}</span>}
             </span>

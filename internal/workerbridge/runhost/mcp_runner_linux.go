@@ -8,7 +8,6 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
-	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -123,7 +122,7 @@ func refreshedManagedMCP(ctx context.Context, sourceFile string, registered, req
 	selected := make([]wire.MCPToolRef, 0, len(requested))
 	allow := make([]wire.MCPToolRef, 0, len(requested))
 	for _, ref := range requested {
-		if !slices.Contains(registered, ref) {
+		if !wire.RegisteredMCPTool(registered, ref) {
 			continue
 		}
 		selected = append(selected, ref)

@@ -35,8 +35,8 @@ func (s *Store) PublishRunDefinition(ctx context.Context, owner, id string, d ag
 	return v, nil
 }
 
-func (s *Store) AcceptAgentRun(ctx context.Context, owner string, req agentrun.Submission) (agentrun.Receipt, bool, error) {
-	return s.acceptConversationRun(ctx, agentrun.Scope{Owner: owner, WorkerID: req.WorkerID}, "",
+func (s *Store) AcceptAgentRun(ctx context.Context, owner string, req agentrun.Submission, policyOverrides bool) (agentrun.Receipt, bool, error) {
+	return s.acceptConversationRun(ctx, agentrun.Scope{Owner: owner, WorkerID: req.WorkerID, RunCapabilities: agentrun.RunCapabilities{PolicyOverrides: policyOverrides}}, "",
 		agentrun.ConversationInput{DefinitionID: req.DefinitionID, MessageID: req.RequestKey, Input: req.Input}, "api", true)
 }
 
@@ -154,12 +154,13 @@ func (s *Store) BindAgentRun(ctx context.Context, j agentrun.Job, podUID string)
 	if err := json.Unmarshal(mcpTools, &v.MCPTools); err != nil {
 		return v, false, fmt.Errorf("decode bound MCP tools: %w", err)
 	}
-	if v.RuntimeVersion != "" || v.NeedsReportVolume() && j.VolumeUID != "" {
+	needsVolume := v.NeedsReportVolume(j.Mode)
+	if v.RuntimeVersion != "" || needsVolume && j.VolumeUID != "" {
 		observed := ""
 		if v.RuntimeVersion != "" {
 			observed = j.ObservedRuntimeVersion
 		}
-		if !v.NeedsReportVolume() {
+		if !needsVolume {
 			j.VolumeUID = ""
 		}
 		if _, err := tx.ExecContext(ctx, `UPDATE agent_runs SET volume_uid=?,observed_runtime_version=? WHERE id=?`, j.VolumeUID, observed, j.RunID); err != nil {
@@ -215,6 +216,7 @@ func (s *Store) RecordRunObservation(ctx context.Context, j agentrun.Job, status
 		event := runEvent(j.RunID, status, j.Revision)
 		switch failure {
 		case agentrun.FailureRunCommandsUnavailable, wire.RunCommandInvalid, wire.RunCommandNotSelected,
+			agentrun.FailurePolicyOverridesUnavailable, wire.ReportApprovalRequiredBeforePrompt,
 			wire.UnsupportedTransport, wire.MCPSourceUnavailable, wire.MCPToolNotSelected, wire.MCPPolicyDenied,
 			wire.MCPApprovalDenied, wire.MCPConnectionFailed, wire.MCPToolUnavailable, wire.MCPCallFailed,
 			wire.MCPEventUnavailable, wire.MCPResultUnknown, wire.MCPSummaryUnavailable:

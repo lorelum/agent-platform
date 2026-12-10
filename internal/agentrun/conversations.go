@@ -39,6 +39,7 @@ type RunCapabilities struct {
 	Report, Commands     bool
 	CommandsV2           bool
 	ThinkingLevel        bool
+	PolicyOverrides      bool
 	CustomRuntimeVersion string
 	CustomMCPConfigured  bool
 }
@@ -195,7 +196,9 @@ func (s *Service) Definitions(ctx context.Context, scope Scope) ([]DefinitionSum
 			}
 			return !slices.ContainsFunc(d.ManagedMCP, func(ref wire.MCPToolRef) bool {
 				return command.Name == "mcp:"+ref.SourceID+":"+ref.ToolName &&
-					(ref.Policy == "ask" || ref.Policy == "allow" && slices.Contains(published, ref))
+					(ref.Policy == "ask" || ref.Policy == "allow" && slices.ContainsFunc(published, func(tool wire.MCPToolRef) bool {
+						return tool.SourceID == ref.SourceID && tool.ToolName == ref.ToolName
+					}))
 			})
 		})
 	}

@@ -424,7 +424,7 @@ paths:
             description: Maximum 256 KiB. Other scalar fields can be selected by the rule template.
       responses:
         '202':
-          description: Durable original/new receipt, or a queryable reason why the delivery did not start a Run.
+          description: Durable original/new receipt. A replay returns the original result, even if Worker policy support has changed.
           content:
             application/json:
               schema: { $ref: '#/components/schemas/AgentTrigger' }
@@ -3880,6 +3880,7 @@ components:
       enum: [allow, ask, deny]
     CustomAgentToolPolicies:
       type: object
+      description: Effective revision policies keyed by selected managed tool name. Each selected tool requires a policy. All three values can override the catalog default.
       additionalProperties: { $ref: '#/components/schemas/CustomAgentToolPolicy' }
     CustomAgentSkills:
       type: object
@@ -3887,6 +3888,7 @@ components:
       additionalProperties: { type: string }
     CustomAgentMCPTools:
       type: array
+      description: Each selected sourceId and toolName pair carries its effective revision policy. The catalog policy supplies its initial default.
       items:
         type: object
         additionalProperties: false
@@ -3950,7 +3952,7 @@ components:
         name: { type: string }
         sourceId: { type: string }
         version: { type: string }
-        policy: { type: string, enum: [allow, ask, deny] }
+        policy: { type: string, enum: [allow, ask, deny], description: Initial policy offered for this catalog entry. }
         status: { type: string }
         reason: { type: string }
     CustomAgentCatalog:
@@ -4116,7 +4118,13 @@ components:
         timezone: { type: string }
         inputSha256: { type: string }
         status: { type: string, enum: [accepted, not_dispatched] }
-        reason: { type: string, description: A legacy plan with input exactly `/compact` records `compaction_requires_history` without creating a Run. }
+        reason:
+          type: string
+          description: >
+            A legacy plan with input exactly `/compact` records `compaction_requires_history`.
+            A webhook or scheduled occurrence targeting a revision that overrides tool policy records
+            `worker_tool_policy_overrides_unavailable` if the authenticated Worker has not confirmed support.
+            Neither outcome creates a Run.
         conversationId: { type: string, format: uuid }
         runId: { type: string, format: uuid }
     ProvidedBindings:
