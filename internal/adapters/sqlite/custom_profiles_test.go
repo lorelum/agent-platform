@@ -37,6 +37,19 @@ func TestCustomProfileMigrationPreservesOMPVisibilityAndBoundRun(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	_, err = before.Exec(`INSERT INTO agent_conversations(id,owner_user_id,worker_id,definition_id,discovery_revision)
+	VALUES ('retiring-conversation','b','omp','private',2);
+	INSERT INTO agent_runs(id,conversation_id,owner_user_id,request_key,worker_id,definition_id,input,status,revision,report)
+	VALUES ('retiring-run','retiring-conversation','b','retiring-key','omp','private','input','running',1,'retained report');
+	INSERT INTO agent_run_artifacts(run_id,artifact_id,name,size,sha256)
+	VALUES ('retiring-run','report','report.md',16,'retained-digest');
+	INSERT INTO agent_event_rules(id,owner_user_id,worker_id,definition_id,enabled,requires_report,source,event_type,input_template)
+	VALUES ('event','b','omp','private',1,0,'fixture','record','{{payload}}');
+	INSERT INTO agent_schedules(id,owner_user_id,worker_id,definition_id,enabled,requires_report,input,cron,timezone,next_due)
+	VALUES ('schedule','b','omp','private',1,0,'input','0 9 * * *','UTC',unixepoch());`)
+	if err != nil {
+		t.Fatal(err)
+	}
 	if err := goose.UpTo(before, "migrations", 45); err != nil {
 		t.Fatal(err)
 	}
@@ -84,6 +97,69 @@ func TestCustomProfileMigrationPreservesOMPVisibilityAndBoundRun(t *testing.T) {
 	run, err := s.GetAgentRun(ctx, "a", "run")
 	if err != nil || run.ContentID != "digest-one" || run.Revision != 1 || run.Report != "saved report" || run.ObservedRuntimeVersion != "" {
 		t.Fatalf("historical binding or report lost: %+v, %v", run, err)
+	}
+	if err := s.DeleteProfile(ctx, "a", "ap-daily-report", 2); !errors.Is(err, apperr.ErrConflict) {
+		t.Fatalf("deleted reserved legacy collision: %v", err)
+	}
+	if err := s.SetProfileAssignment(ctx, "b", "omp", "private", false); err != nil {
+		t.Fatal(err)
+	}
+	impact, err := s.ProfileDeletionImpact(ctx, "b", "private")
+	if err != nil || impact.Revision != 1 || len(impact.Workers) != 0 ||
+		len(impact.EventRuleIDs) != 1 || impact.EventRuleIDs[0] != "event" ||
+		len(impact.ScheduleIDs) != 1 || impact.ScheduleIDs[0] != "schedule" ||
+		len(impact.ActiveRunIDs) != 1 || impact.ActiveRunIDs[0] != "retiring-run" {
+		t.Fatalf("incorrect impact after unassignment: %+v, %v", impact, err)
+	}
+	for _, resolve := range []string{
+		`UPDATE agent_runs SET status='succeeded' WHERE id='retiring-run'`,
+		`UPDATE agent_event_rules SET enabled=0 WHERE id='event'`,
+		`UPDATE agent_schedules SET enabled=0,next_due=NULL WHERE id='schedule'`,
+	} {
+		if err := s.DeleteProfile(ctx, "b", "private", 1); !errors.Is(err, apperr.ErrConflict) {
+			t.Fatalf("deleted profile before resolving %s: %v", resolve, err)
+		}
+		if _, err := s.db.ExecContext(ctx, resolve); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := s.DeleteProfile(ctx, "b", "private", 1); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
+	reopened, err := Open(ctx, path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = reopened.Close() })
+	if _, err := reopened.GetProfile(ctx, "b", "private", 0); !errors.Is(err, apperr.ErrNotFound) {
+		t.Fatalf("deletion did not persist: %v", err)
+	}
+	if _, err := reopened.PublishRunDefinition(ctx, "b", "private", agentrun.Definition{Model: "offline/raw", SystemInstructions: "recreate"}); !errors.Is(err, apperr.ErrConflict) {
+		t.Fatalf("legacy publisher recreated a deleted profile: %v", err)
+	}
+	retained, err := reopened.GetAgentRun(ctx, "b", "retiring-run")
+	if err != nil || retained.Revision != 1 || retained.ContentID != "digest-bob" || retained.Report != "retained report" ||
+		len(retained.Artifacts) != 1 || retained.Artifacts[0].SHA256 != "retained-digest" {
+		t.Fatalf("deletion lost historical Run evidence: %+v, %v", retained, err)
+	}
+
+	if _, err := reopened.CreateProfile(ctx, "b", "race", "", agentrun.ProfileContent{Name: "race", Model: "offline/race", SystemInstructions: "race"}); err != nil {
+		t.Fatal(err)
+	}
+	start, assigned := make(chan struct{}), make(chan error, 1)
+	go func() {
+		<-start
+		assigned <- reopened.SetProfileAssignment(ctx, "b", "omp", "race", true)
+	}()
+	close(start)
+	deleteErr := reopened.DeleteProfile(ctx, "b", "race", 1)
+	assignErr := <-assigned
+	if !(deleteErr == nil && errors.Is(assignErr, apperr.ErrNotFound)) &&
+		!(assignErr == nil && errors.Is(deleteErr, apperr.ErrConflict)) {
+		t.Fatalf("assignment and deletion were not serialized: assign=%v delete=%v", assignErr, deleteErr)
 	}
 }
 

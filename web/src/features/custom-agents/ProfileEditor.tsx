@@ -1,11 +1,12 @@
 import { useEffect, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom';
+import { Link, Navigate, useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import { Dialog, ErrorBanner, Icon, Loading, SelectMenu, useUnsavedChanges } from '../../shared/ui';
 import { getSession } from '../../shared/auth';
 import { ApiError } from '../../api/client';
-import { adoptVersion, createProfile, profileDetail, profileRoute, publishVersion, revisionLabel, sourceLabel, versions, type Profile } from './api';
+import { adoptVersion, canDeleteProfile, createProfile, profileDetail, profileRoute, publishVersion, revisionLabel, sourceLabel, versions, type Profile } from './api';
 import { ProfileWorkers } from './Assignments';
+import { DeleteProfileDialog } from './DeleteProfileDialog';
 import '../assembly/config-pages.css';
 import './profile-editor.css';
 
@@ -16,7 +17,8 @@ export default function ProfileEditor() {
   const { id } = useParams();
   const [params, setParams] = useSearchParams();
   const tab = id ? tabs.find(t => t.key === params.get('tab'))?.key ?? 'config' : 'config';
-  const [panel, setPanel] = useState<'workers' | 'history' | null>(null);
+  const [panel, setPanel] = useState<'workers' | 'history' | 'delete' | null>(null);
+  const [deleted, setDeleted] = useState(false);
   const usage = panel === 'workers' || params.get('tab') === 'workers' || params.get('panel') === 'workers';
   const closePanel = () => {
     setPanel(null);
@@ -27,9 +29,10 @@ export default function ProfileEditor() {
   const sourceId = id ?? from;
   const detail = useQuery({ ...profileDetail(sourceId ?? ''), enabled: !!sourceId });
   const account = useQuery({ queryKey: ['session'], queryFn: getSession, staleTime: Infinity });
+  if (deleted) return <Navigate to="/custom-agents" replace />;
   return <div className="page profile-editor"><div><Link className="back-link" to="/custom-agents"><Icon name="arrow-left" size={14} /> 自定义 Agent</Link></div>
     <ErrorBanner error={detail.error || account.error} />
-    {sourceId && !detail.data ? detail.isPending ? <Loading label="正在读取配置…" /> : <button className="btn" onClick={() => void detail.refetch()}>重试</button> : <>
+    {sourceId && (!detail.data || (detail.error instanceof ApiError && detail.error.status === 404)) ? detail.isPending ? <Loading label="正在读取配置…" /> : <button className="btn" onClick={() => void detail.refetch()}>重试</button> : <>
       <header className="section-head"><div className="profile-identity">
         <span className="profile-emblem"><Icon name={id && detail.data?.source === 'official' ? 'official-agent' : 'agent'} size={23} weight="duotone" /></span>
         <div><div className="profile-title"><h2>{id ? detail.data?.name : from ? '派生个人配置' : '新建个人配置'}</h2>
@@ -40,6 +43,7 @@ export default function ProfileEditor() {
           <button type="button" className="btn btn-ghost" onClick={() => setPanel('history')}><Icon name="history" size={15} />版本记录</button>
           <button type="button" className="btn" aria-label="使用环境" onClick={() => setPanel('workers')}><Icon name="server" size={15} />使用环境 <span className="profile-count">{detail.data.workerCount}</span></button>
           {detail.data.source !== 'mine' && <Link className={tab === 'config' ? 'btn btn-primary' : 'btn btn-ghost'} to={`/custom-agents/new?from=${encodeURIComponent(id)}`}><Icon name="derive" size={15} /> 派生为个人配置</Link>}
+          {canDeleteProfile(detail.data) && <button type="button" className="btn btn-ghost config-danger" onClick={() => setPanel('delete')}><Icon name="trash" size={15} />删除配置</button>}
         </div>}
       </header>
       {id && <nav className="config-tabs" aria-label="配置详情">{tabs.map(t =>
@@ -51,6 +55,7 @@ export default function ProfileEditor() {
         : detail.data && <ProfileWorkers key={id} profile={detail.data} ownerId={account.data?.id} tab="automation" />}
       {id && usage && detail.data && <Dialog title="使用环境" onDismiss={closePanel}><ProfileWorkers profile={detail.data} ownerId={account.data?.id} tab="workers" /></Dialog>}
       {id && panel === 'history' && <RevisionHistory key={id} id={id} onClose={closePanel} />}
+      {id && panel === 'delete' && detail.data && <DeleteProfileDialog profile={detail.data} onDismiss={closePanel} onDeleted={() => setDeleted(true)} />}
     </>}
   </div>;
 }

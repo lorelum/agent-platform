@@ -106,6 +106,88 @@ func TestAgentRunRecoversLostStartFromSQLite(t *testing.T) {
 	}
 }
 
+func TestAgentRunHistoryPagesAllSourcesAfterRemoval(t *testing.T) {
+	store := openTestStore(t)
+	ctx := t.Context()
+	const owner, foreign, worker, definition = "owner-a", "owner-b", "ctr-000000000001", "summary"
+	for i, account := range []string{owner, foreign} {
+		if _, err := store.db.ExecContext(ctx, `INSERT INTO accounts(id,username,password_hash,admin,enabled,credential_revision)
+ VALUES (?,?,'',0,1,1)`, account, account); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := store.db.ExecContext(ctx, `INSERT INTO agent_conversations(id,owner_user_id,worker_id,definition_id,discovery_revision)
+ VALUES (?,?,?,?,?)`, account, account, worker, definition, i+1); err != nil {
+			t.Fatal(err)
+		}
+	}
+	profile, err := store.CreateProfile(ctx, owner, definition, "", agentrun.ProfileContent{
+		Name: "Summary", Model: "offline/summary", SystemInstructions: "Summarize the record",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	fixtures := []struct {
+		id, account, source string
+		accepted, dispatch  int64
+	}{
+		{"00000000-0000-0000-0000-000000000001", owner, "api", 100, 101},
+		{"00000000-0000-0000-0000-000000000002", owner, "manual", 100, 102},
+		{"00000000-0000-0000-0000-000000000003", owner, "continuation", 110, 111},
+		{"00000000-0000-0000-0000-000000000004", owner, "trigger", 90, 91},
+		{"00000000-0000-0000-0000-000000000005", foreign, "trigger", 120, 121},
+	}
+	for _, run := range fixtures {
+		var revision any
+		if run.account == owner {
+			revision = profile.Revision
+		}
+		if _, err := store.db.ExecContext(ctx, `INSERT INTO agent_runs
+ (id,conversation_id,owner_user_id,request_key,worker_id,definition_id,input,status,revision,report,accepted_at,dispatch_at,source)
+ VALUES (?,?,?,?,?,?,'input','succeeded',?,'historical report',?,?,?)`,
+			run.id, run.account, run.account, run.id, worker, definition, revision, run.accepted, run.dispatch, run.source); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := store.DeleteProfile(ctx, owner, definition, profile.Revision); err != nil {
+		t.Fatal(err)
+	}
+
+	// No Worker or Worker assignment remains; neither the list nor detail needs one.
+	for pageIndex, indices := range [][2]int{{2, 1}, {0, 3}} {
+		cursor := ""
+		if pageIndex == 1 {
+			cursor = fixtures[1].id
+		}
+		page, err := store.ListAgentRuns(ctx, owner, cursor, 2)
+		if err != nil || len(page.Items) != 2 {
+			t.Fatalf("history page %d: %+v, %v", pageIndex, page, err)
+		}
+		for i, index := range indices {
+			want, got := fixtures[index], page.Items[i]
+			if got.RunID != want.id || got.Source != want.source || got.ProfileID != definition || got.WorkerID != worker ||
+				got.AcceptedAt.Unix() != want.accepted || got.DispatchAt == nil || got.DispatchAt.Unix() != want.dispatch {
+				t.Fatalf("history item %d/%d: %+v, want %+v", pageIndex, i, got, want)
+			}
+		}
+		wantNext := ""
+		if pageIndex == 0 {
+			wantNext = fixtures[1].id
+		}
+		if page.NextCursor != wantNext {
+			t.Fatalf("history cursor %d = %q, want %q", pageIndex, page.NextCursor, wantNext)
+		}
+	}
+	page, err := store.ListAgentRuns(ctx, owner, fixtures[4].id, 2)
+	if err != nil || len(page.Items) != 0 {
+		t.Fatalf("foreign cursor returned history: %+v, %v", page, err)
+	}
+	run, err := store.GetAgentRun(ctx, owner, fixtures[0].id)
+	if err != nil || run.Report != "historical report" || run.ProfileID != definition ||
+		run.AcceptedTime.Unix() != fixtures[0].accepted || run.DispatchTime == nil || run.DispatchTime.Unix() != fixtures[0].dispatch {
+		t.Fatalf("historical Run detail: %+v, %v", run, err)
+	}
+}
+
 type lostRunStart struct {
 	calls       atomic.Int32
 	started     chan wire.Manifest

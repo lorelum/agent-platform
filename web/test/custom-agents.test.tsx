@@ -221,3 +221,61 @@ it('publishes r2 without changing the r1 snapshot displayed by history', async (
   expect(snapshot?.textContent).toContain('example/model');
   expect(snapshot?.textContent).not.toContain('example/next');
 });
+
+it('shows deletion impact from the catalog and removes the row only after dependencies are resolved', async () => {
+  const official: Profile = { ...initial, id: 'ap-daily-report', name: '官方日报', source: 'official' };
+  const assignment = { workerId: 'A', workerName: '环境 A', profileId: profile.id, name: profile.name, source: profile.source, revision: 1 };
+  let blocked = true;
+  let deleted = false;
+  request = (path, init) => {
+    if (path === `${base}?source=all`) return Response.json(deleted ? [official] : [profile, official]);
+    if (path === '/v1/custom-agent-runtime/catalog') return Response.json({ capabilities: [] });
+    if (path === `${base}/daily/deletion-impact`) return Response.json({
+      revision: 1, workers: blocked ? [assignment] : [], eventRuleIds: [], scheduleIds: [], activeRunIds: [],
+    });
+    if (path === `${base}/daily?baseRevision=1` && init?.method === 'DELETE') {
+      deleted = true;
+      return new Response(null, { status: 204 });
+    }
+  };
+  await mount('/custom-agents');
+  expect(host.querySelector('[aria-label="删除 官方日报"]')).toBeNull();
+  await click('删除 日报');
+  expect(document.querySelector('[role="dialog"]')?.textContent).toContain('环境 A');
+  expect(button('确认删除', document).disabled).toBe(true);
+  blocked = false;
+  await click('重新检查', document);
+  await click('确认删除', document);
+  expect(deleted).toBe(true);
+  expect(host.querySelector('[aria-label="删除 日报"]')).toBeNull();
+  expect(host.textContent).toContain('官方日报');
+});
+
+it('refreshes a stale deletion confirmation and leaves the editor only after successful deletion', async () => {
+  let revision = 1;
+  const attempts: string[] = [];
+  request = (path, init) => {
+    if (path === `${base}/daily/deletion-impact`) return Response.json({
+      revision, workers: [], eventRuleIds: [], scheduleIds: [], activeRunIds: [],
+    });
+    if (init?.method === 'DELETE') {
+      attempts.push(path);
+      if (path === `${base}/daily?baseRevision=1`) {
+        revision = 2;
+        return Response.json({ code: 'CONFLICT', message: 'profile revision changed' }, { status: 409 });
+      }
+      return new Response(null, { status: 204 });
+    }
+    if (path === `${base}?source=all`) return Response.json([]);
+    if (path === '/v1/custom-agent-runtime/catalog') return Response.json({ capabilities: [] });
+  };
+  await mount('/custom-agents/p/daily');
+  await fill('名称', '未发布修改');
+  await click('删除配置');
+  await click('确认删除', document);
+  expect(router.state.location.pathname).toBe('/custom-agents/p/daily');
+  expect(document.querySelector('[role="dialog"]')?.textContent).toContain('r2');
+  await click('确认删除', document);
+  expect(attempts).toEqual([`${base}/daily?baseRevision=1`, `${base}/daily?baseRevision=2`]);
+  expect(router.state.location.pathname).toBe('/custom-agents');
+});

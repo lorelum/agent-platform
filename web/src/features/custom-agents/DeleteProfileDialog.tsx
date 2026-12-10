@@ -1,0 +1,59 @@
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { Link } from 'react-router-dom';
+import { ApiError } from '../../api/client';
+import { Dialog, ErrorBanner, Loading } from '../../shared/ui';
+import { deleteProfile, profileDeletionImpact, profileDetail, profileList, profileRoute, type Profile } from './api';
+
+export function DeleteProfileDialog({ profile, onDismiss, onDeleted }: {
+  profile: Pick<Profile, 'id' | 'name'>;
+  onDismiss: () => void;
+  onDeleted: () => void;
+}) {
+  const client = useQueryClient();
+  const impact = useQuery({ ...profileDeletionImpact(profile.id), refetchOnMount: 'always' });
+  const remove = useMutation({
+    mutationFn: (revision: number) => deleteProfile(profile.id, revision),
+    onSuccess: () => {
+      client.setQueryData(profileList().queryKey, rows => rows?.filter(row => row.id !== profile.id));
+      client.removeQueries({ queryKey: profileDetail(profile.id).queryKey, exact: true });
+      void client.invalidateQueries({ queryKey: ['custom-agents'] });
+      onDeleted();
+    },
+    onError: err => {
+      if (err instanceof ApiError && (err.status === 409 || err.status === 404)) void impact.refetch();
+    },
+  });
+  const data = impact.isSuccess && !impact.isFetching ? impact.data : undefined;
+  const blocked = data && (data.workers.length + data.eventRuleIds.length + data.scheduleIds.length + data.activeRunIds.length > 0);
+  const route = profileRoute(profile.id);
+  return <Dialog title={`删除 ${profile.name}？`} onDismiss={onDismiss} dismissDisabled={remove.isPending}>
+    <div className="ca-impact">
+      <p>此配置将从目录移除，不能再分配、发布或运行，配置 ID 不可重复使用。保留历史 Run、产物和已发布版本；未发布的修改不会保存。</p>
+      <ErrorBanner error={remove.error ?? impact.error} />
+      {remove.error instanceof ApiError && remove.error.status === 409 &&
+        <p role="status">配置版本或依赖已变化，请核对最新影响范围，再确认删除。</p>}
+      {impact.isFetching ? <Loading label="正在读取删除影响…" /> : data ? <>
+        <p className="ca-meta"><code>{profile.id}</code> · r{data.revision}</p>
+        {blocked ? <section>
+          <h4>解除依赖后才能删除</h4>
+          <ul className="ca-impact-list">
+            {data.workers.map(w => <li key={w.workerId}><span>使用环境</span><strong>{w.workerName || w.workerId}</strong></li>)}
+            {data.scheduleIds.map(id => <li key={id}><span>已启用计划</span><code>{id}</code></li>)}
+            {data.eventRuleIds.map(id => <li key={id}><span>已启用事件规则</span><code>{id}</code></li>)}
+            {data.activeRunIds.map(id => <li key={id}><span>进行中的 Run</span><Link to={`/agent-runs/${encodeURIComponent(id)}`} onClick={onDismiss}>{id}</Link></li>)}
+          </ul>
+          <div className="row">
+            {data.workers.length > 0 && <Link className="btn btn-small" to={`${route}?panel=workers`} onClick={onDismiss}>解除环境分配</Link>}
+            {data.scheduleIds.length + data.eventRuleIds.length > 0 && <Link className="btn btn-small" to={`${route}?tab=automation`} onClick={onDismiss}>暂停自动化</Link>}
+            <button type="button" className="btn btn-small" onClick={() => void impact.refetch()}>重新检查</button>
+          </div>
+        </section> : <p className="ca-meta">没有环境分配、已启用的自动化或进行中的 Run。</p>}
+      </> : <button type="button" className="btn" onClick={() => void impact.refetch()}>重新读取影响范围</button>}
+      <div className="dialog-actions">
+        <button type="button" className="btn" disabled={remove.isPending} onClick={onDismiss}>取消</button>
+        <button type="button" className="btn btn-danger" disabled={!data || blocked || remove.isPending}
+          onClick={() => { if (data && !blocked) remove.mutate(data.revision); }}>{remove.isPending ? '删除中…' : '确认删除'}</button>
+      </div>
+    </div>
+  </Dialog>;
+}

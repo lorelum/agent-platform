@@ -78,6 +78,14 @@ type Assignment struct {
 	Revision   int64  `json:"revision"`
 }
 
+type ProfileDeletionImpact struct {
+	Revision     int64        `json:"revision"`
+	Workers      []Assignment `json:"workers"`
+	EventRuleIDs []string     `json:"eventRuleIds"`
+	ScheduleIDs  []string     `json:"scheduleIds"`
+	ActiveRunIDs []string     `json:"activeRunIds"`
+}
+
 // ProfileStore is the account-scoped management surface, separate from dispatch.
 type ProfileStore interface {
 	ListProfiles(ctx context.Context, owner, source string) ([]ProfileSummary, error)
@@ -86,6 +94,8 @@ type ProfileStore interface {
 	CreateProfile(ctx context.Context, owner, id, preset string, content ProfileContent) (Profile, error)
 	PublishProfile(ctx context.Context, owner, id string, base int64, content ProfileContent) (Profile, error)
 	AdoptProfile(ctx context.Context, owner, id, officialVersion string, base int64) (Profile, error)
+	ProfileDeletionImpact(ctx context.Context, owner, id string) (ProfileDeletionImpact, error)
+	DeleteProfile(ctx context.Context, owner, id string, base int64) error
 	ProfileAssignments(ctx context.Context, owner, worker, profile string) ([]Assignment, error)
 	SetProfileAssignment(ctx context.Context, owner, worker, profile string, assigned bool) error
 	RuntimeEnabled(ctx context.Context, owner, worker string) (bool, error)

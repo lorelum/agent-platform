@@ -67,6 +67,7 @@
 .ca-byline > :last-child, .ca-code { font-size: 12px; }
 .ca-worker-link { position: relative; gap: 7px; border-radius: 4px; white-space: nowrap; padding: 7px 3px; }
 .ca-worker-link:hover { color: var(--text); }
+.ca-profile-delete { position: relative; }
 .ca-empty { padding-block: 18px; }
 .ca-retry { align-self: start; }
 .ca-groups { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 13rem), 1fr)); gap: 20px 28px; }

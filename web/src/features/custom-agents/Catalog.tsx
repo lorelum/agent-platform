@@ -3,8 +3,9 @@ import { Link, useSearchParams } from 'react-router-dom';
 import { useQuery } from '@tanstack/react-query';
 import { ErrorBanner, Icon, Loading } from '../../shared/ui';
 import { getSession } from '../../shared/auth';
-import { profileList, profileRoute, revisionLabel } from './api';
+import { canDeleteProfile, profileList, profileRoute, revisionLabel, type Profile } from './api';
 import { Capabilities } from './Capabilities';
+import { DeleteProfileDialog } from './DeleteProfileDialog';
 import './custom-agents.css';
 
 export default function Catalog() {
@@ -12,6 +13,7 @@ export default function Catalog() {
   const official = params.get('source') === 'official';
   const [search, setSearch] = useState('');
   const [railOpen, setRailOpen] = useState(true);
+  const [deleting, setDeleting] = useState<Pick<Profile, 'id' | 'name'> | null>(null);
   const list = useQuery(profileList(official ? 'official' : 'all'));
   const session = useQuery({ queryKey: ['session'], queryFn: getSession, staleTime: Infinity });
   const needle = search.trim().toLowerCase();
@@ -47,14 +49,19 @@ export default function Catalog() {
           </Link>
           <div className="ca-byline"><span>{p.source === 'official' ? '官方' : session.data?.username ?? '个人'}</span>
             <span>{p.source === 'legacy' ? '旧版 · ' : ''}{revisionLabel(p)}</span></div>
-          <Link to={`${profileRoute(p.id)}?tab=workers`} className="ca-worker-link" aria-label={`${p.name} 的使用环境：${p.workerCount} 台`}>
-            <Icon name="server" size={15} /><span>{p.workerCount} 台环境</span><Icon name="arrow-right" size={13} className="ca-reveal" />
-          </Link>
+          <div className="row">
+            <Link to={`${profileRoute(p.id)}?tab=workers`} className="ca-worker-link" aria-label={`${p.name} 的使用环境：${p.workerCount} 台`}>
+              <Icon name="server" size={15} /><span>{p.workerCount} 台环境</span><Icon name="arrow-right" size={13} className="ca-reveal" />
+            </Link>
+            {canDeleteProfile(p) && <button type="button" className="btn btn-ghost btn-small ca-profile-delete" aria-label={`删除 ${p.name}`}
+              title="删除配置" onClick={() => setDeleting(p)}><Icon name="trash" size={15} /></button>}
+          </div>
         </li>
       ))}</ul>
     ) : list.isSuccess && <div className="ca-empty">{needle ? <>无匹配配置 <button className="btn btn-small btn-ghost" onClick={() => setSearch('')}>清空搜索</button></> : '暂无配置'}</div>}
     </div></div><aside id="agent-resource-rail" inert={!railOpen} aria-hidden={!railOpen} className="ca-rail">
       <div className="ca-rail-inner"><Capabilities /></div>
     </aside></div>
+    {deleting && <DeleteProfileDialog profile={deleting} onDismiss={() => setDeleting(null)} onDeleted={() => setDeleting(null)} />}
   </div>;
 }

@@ -69,6 +69,31 @@ paths:
             application/json:
               schema: { $ref: '#/components/schemas/CustomAgentProfile' }
         '404': { $ref: '#/components/responses/NotFound' }
+    delete:
+      tags: [agent-runs]
+      operationId: deleteCustomAgentProfile
+      description: Retire the account's configuration. Its ID remains reserved and its version history, runs and registered artifacts remain readable by the owner.
+      parameters:
+        - { in: query, name: baseRevision, required: true, schema: { type: integer, minimum: 1 } }
+      responses:
+        '204': { description: Configuration deleted. }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '422': { $ref: '#/components/responses/InvalidArgument' }
+  /v1/custom-agent-profiles/{profileId}/deletion-impact:
+    get:
+      tags: [agent-runs]
+      operationId: getCustomAgentProfileDeletionImpact
+      parameters:
+        - { in: path, name: profileId, required: true, schema: { type: string } }
+      responses:
+        '200':
+          description: Current revision and account-owned references relevant to deletion.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/CustomAgentProfileDeletionImpact' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
   /v1/custom-agent-profiles/{profileId}/versions:
     parameters:
       - { in: path, name: profileId, required: true, schema: { type: string } }
@@ -255,6 +280,20 @@ paths:
         '422': { $ref: '#/components/responses/InvalidArgument' }
         default: { $ref: '#/components/responses/Internal' }
   /v1/agent-runs:
+    get:
+      tags: [agent-runs]
+      operationId: listAgentRuns
+      description: List this account's manual, continuation, API and triggered runs, newest first.
+      parameters:
+        - { in: query, name: cursor, schema: { type: string, format: uuid } }
+        - { in: query, name: limit, schema: { type: integer, minimum: 1, maximum: 100, default: 25 } }
+      responses:
+        '200':
+          description: A page of historical run summaries.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/AgentRunPage' }
+        '400': { $ref: '#/components/responses/InvalidArgument' }
     post:
       tags: [agent-runs]
       operationId: submitAgentRun
@@ -3979,15 +4018,49 @@ components:
       properties:
         conversationId: { type: string, format: uuid }
         runId: { type: string, format: uuid }
+    CustomAgentProfileDeletionImpact:
+      type: object
+      required: [revision, workers, eventRuleIds, scheduleIds, activeRunIds]
+      properties:
+        revision: { type: integer, format: int64 }
+        workers: { type: array, items: { $ref: '#/components/schemas/CustomAgentAssignment' } }
+        eventRuleIds: { type: array, items: { type: string } }
+        scheduleIds: { type: array, items: { type: string } }
+        activeRunIds: { type: array, items: { type: string, format: uuid } }
+    AgentRunStatus:
+      type: string
+      enum: [accepted, dispatching, running, succeeded, failed, unknown, cancelled]
+    AgentRunSummary:
+      type: object
+      required: [runId, conversationId, workerId, definitionId, status, source, acceptedAt]
+      properties:
+        runId: { type: string, format: uuid }
+        conversationId: { type: string, format: uuid }
+        workerId: { type: string }
+        definitionId: { type: string }
+        profileId: { type: string }
+        status: { $ref: '#/components/schemas/AgentRunStatus' }
+        source: { type: string, enum: [api, manual, continuation, trigger] }
+        acceptedAt: { type: string, format: date-time }
+        dispatchAt: { type: string, format: date-time }
+    AgentRunPage:
+      type: object
+      required: [items]
+      properties:
+        items: { type: array, items: { $ref: '#/components/schemas/AgentRunSummary' } }
+        nextCursor: { type: string, format: uuid }
     AgentRun:
       allOf:
         - $ref: '#/components/schemas/AgentRunReceipt'
         - type: object
-          required: [definitionId, workerId, status, source, mode, artifacts]
+          required: [definitionId, workerId, status, source, mode, artifacts, acceptedAt]
           properties:
             definitionId: { type: string }
             workerId: { type: string }
-            status: { type: string, enum: [accepted, dispatching, running, succeeded, failed, unknown, cancelled] }
+            profileId: { type: string }
+            acceptedAt: { type: string, format: date-time }
+            dispatchAt: { type: string, format: date-time }
+            status: { $ref: '#/components/schemas/AgentRunStatus' }
             revision: { type: integer, minimum: 1, description: Present once dispatch binds the revision. }
             contentId: { type: string }
             requiredRuntimeVersion: { type: string, description: Managed runtime version required by the bound revision. }

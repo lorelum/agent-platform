@@ -3,7 +3,7 @@ import { skipToken, useQuery, useQueryClient } from '@tanstack/react-query';
 import { ApiError, authedFetch, parseErrorResponse, readJson, type Schemas } from '../../api/client';
 import type { operations } from '../../api/types';
 import { Dialog, ErrorBanner, Icon, Loading } from '../../shared/ui';
-import { activeRun, runStatus, triggerReason } from './run-status';
+import { activeRun, runSource, runStatus, triggerReason } from './run-status';
 import './run-results.css';
 
 type TriggerPage = operations['listAgentTriggers']['responses'][200]['content']['application/json'];
@@ -14,7 +14,7 @@ function missingOriginal(trigger: Trigger, run: Run) {
   return trigger.requiresReport && !activeRun[run.status] && !run.artifacts.length;
 }
 
-function ResultTime({ value, timezone }: { value: string; timezone?: string }) {
+export function ResultTime({ value, timezone }: { value: string; timezone?: string }) {
   const text = new Date(value).toLocaleString('zh-CN', { timeZone: timezone, dateStyle: 'medium', timeStyle: 'short' });
   return <time dateTime={value} title={timezone}>{text}</time>;
 }
@@ -84,7 +84,7 @@ function TriggerHistory({ source, cursor, setCursor, openRun }: {
   </div>;
 }
 
-function RunDetail({ id, receipt }: { id: string; receipt: Trigger }) {
+export function RunDetail({ id, receipt }: { id: string; receipt?: Trigger }) {
   const path = `/v1/agent-runs/${encodeURIComponent(id)}`;
   const run = useRun(id);
   const operation = useRef<AbortController | null>(null);
@@ -133,6 +133,7 @@ function RunDetail({ id, receipt }: { id: string; receipt: Trigger }) {
   }
 
   const data = run.data;
+  const trigger = receipt ?? data?.trigger;
   return (
     <div className="run-delivery">
       <ErrorBanner error={run.error} />
@@ -149,8 +150,14 @@ function RunDetail({ id, receipt }: { id: string; receipt: Trigger }) {
         </ul>}
         <ErrorBanner error={error} />
         {feedback && <p className="muted" role="status">{feedback}</p>}
-        <div className="run-delivery-meta"><ResultTime value={receipt.scheduledAt ?? receipt.recordedAt} timezone={receipt.timezone} /> · {runStatus[data.status]}</div>
-        {missingOriginal(receipt, data) && <p className="run-delivery-warning">未登记要求的原件。{data.revision !== undefined && '可在交付详情中刷新索引。'}</p>}
+        {receipt ? <div className="run-delivery-meta"><ResultTime value={receipt.scheduledAt ?? receipt.recordedAt} timezone={receipt.timezone} /> · {runStatus[data.status]}</div>
+          : <div className="run-delivery-meta">
+            <p>{runSource[data.source]} · {runStatus[data.status]}</p>
+            <p>受理时间：<ResultTime value={data.acceptedAt} />{data.dispatchAt && <> · 派发时间：<ResultTime value={data.dispatchAt} /></>}</p>
+            <p>{data.profileId ? 'Profile' : 'Agent 定义'}：<code>{data.profileId ?? data.definitionId}</code> · Worker：<code>{data.workerId}</code></p>
+            <p>会话：<code>{data.conversationId}</code></p>
+          </div>}
+        {trigger && missingOriginal(trigger, data) && <p className="run-delivery-warning">未登记要求的原件。{data.revision !== undefined && '可在交付详情中刷新索引。'}</p>}
         {(data.revision !== undefined || data.failure) && <details className="run-delivery-details">
           <summary>交付详情</summary>
           {data.revision !== undefined && <p>执行的配置版本：r{data.revision}</p>}

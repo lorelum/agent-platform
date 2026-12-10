@@ -63,6 +63,16 @@ func (s *Server) customProfileRoutes() {
 	add("GET "+profile, http.StatusOK, func(_ http.ResponseWriter, r profileRequest) (any, error) {
 		return r.store.GetProfile(r.Context(), r.owner, r.PathValue("profileId"), 0)
 	})
+	add("GET "+profile+"/deletion-impact", http.StatusOK, func(_ http.ResponseWriter, r profileRequest) (any, error) {
+		return r.store.ProfileDeletionImpact(r.Context(), r.owner, r.PathValue("profileId"))
+	})
+	add("DELETE "+profile, http.StatusNoContent, func(_ http.ResponseWriter, r profileRequest) (any, error) {
+		revision, err := strconv.ParseInt(r.URL.Query().Get("baseRevision"), 10, 64)
+		if err != nil || revision <= 0 {
+			return nil, fmt.Errorf("baseRevision must be a positive integer: %w", apperr.ErrInvalid)
+		}
+		return nil, r.store.DeleteProfile(r.Context(), r.owner, r.PathValue("profileId"), revision)
+	})
 	add("GET "+profile+"/versions", http.StatusOK, func(_ http.ResponseWriter, r profileRequest) (any, error) {
 		return r.store.ProfileVersions(r.Context(), r.owner, r.PathValue("profileId"))
 	})
