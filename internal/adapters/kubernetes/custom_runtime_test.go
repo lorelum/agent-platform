@@ -12,11 +12,11 @@ func TestCustomMCPProjectionPreservesTLSOnlyWorker(t *testing.T) {
 	const id = "ctr-000000000492"
 	legacy := []corev1.Volume{bridgeCredentials(id, false)}
 	current := []corev1.Volume{bridgeCredentials(id, true)}
-	if volumesDrift(legacy, current) {
-		t.Fatal("optional MCP projection would replace a healthy legacy Pod")
+	if volumeReferencesDrift(legacy, current, id) {
+		t.Fatal("enabling the shared projection alone would replace a retained TLS-only Pod")
 	}
-	if volumesDrift(current, legacy) {
-		t.Fatal("removing the old optional projection would replace a healthy Pod")
+	if !volumesDrift(current, legacy) {
+		t.Fatal("a disabled Worker still has the shared MCP projection")
 	}
 	mergeVolumesInto(&legacy, current) // an explicit template replacement
 	projection := legacy[0].Projected
@@ -24,9 +24,9 @@ func TestCustomMCPProjectionPreservesTLSOnlyWorker(t *testing.T) {
 		t.Fatal("template replacement did not deliver private credentials")
 	}
 	tls, source := projection.Sources[0].Secret, projection.Sources[1].Secret
-	if tls == nil || tls.Name != bridgeSecretName(id) || tls.Optional != nil && *tls.Optional || source == nil || source.Name != id+"-custom-mcp" ||
-		source.Optional == nil || !*source.Optional || len(source.Items) != 1 || source.Items[0].Key != "source.json" || bridgeTLSDir+"/"+source.Items[0].Path != "/etc/worker-bridge/custom-mcp/source.json" {
-		t.Fatal("MCP must be optional and scoped to this Worker; TLS must remain mandatory")
+	if tls == nil || tls.Name != bridgeSecretName(id) || tls.Optional != nil && *tls.Optional || source == nil || source.Name != customMCPSecret ||
+		source.Optional != nil && *source.Optional || len(source.Items) != 1 || source.Items[0].Key != "source.json" || bridgeTLSDir+"/"+source.Items[0].Path != "/etc/worker-bridge/custom-mcp/source.json" {
+		t.Fatal("both the namespace MCP source and this Worker's TLS identity must be mandatory")
 	}
 	source.Name = "another-worker-custom-mcp"
 	if !volumesDrift(legacy, current) {
@@ -66,7 +66,7 @@ func TestCustomOptInDeliversPrivateRuntimeAssets(t *testing.T) {
 		} else if init >= 0 {
 			t.Fatal("opted-out OMP Worker should mount only the normal program image path")
 		}
-		if !bridgePodWiringMatches(&bundle.Deployment, spec.ContainerID, spec.Bridge) {
+		if !bridgePodWiringMatches(&bundle.Deployment, spec.ContainerID, spec.Bridge, enabled) {
 			t.Fatalf("bridge wiring did not recognize its own rendered Pod, customEnabled=%v", enabled)
 		}
 	}

@@ -44,7 +44,7 @@ func (c *Client) AgentRunEndpoint(ctx context.Context, id string, stored environ
 	checks, probeCtx := errgroup.WithContext(ctx)
 	checks.Go(func() error {
 		var err error
-		obs, err = probe.observeResident(probeCtx, id, refs, stored.Combination, nil)
+		obs, err = probe.observeResident(probeCtx, id, refs, stored.Combination, nil, true)
 		return err
 	})
 	checks.Go(func() error {
@@ -85,7 +85,7 @@ func (c *Client) AgentRunPods(ctx context.Context, id string, stored environment
 		return environment.ResidentObservation{}, environment.ErrInvalidSpec
 	}
 	refs := environment.ObjectRefs{Namespace: c.namespace, ContainerID: id, Deployment: stored.Deployment, Service: stored.Service}
-	return c.runProbe().observeResident(ctx, id, refs, stored.Combination, nil)
+	return c.runProbe().observeResident(ctx, id, refs, stored.Combination, nil, true)
 }
 
 // AgentRunVolumeUID distinguishes retained state from a PVC recreated under the same name.

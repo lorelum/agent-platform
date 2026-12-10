@@ -81,7 +81,7 @@ func clientThrottleDeadline(err error) bool {
 	return false
 }
 
-func bridgePodWiringMatches(dep *appsv1.Deployment, id string, bridge *environment.BridgeWorker) bool {
+func bridgePodWiringMatches(dep *appsv1.Deployment, id string, bridge *environment.BridgeWorker, allowShared bool) bool {
 	// Generate just the bridge-specific fields. Retained claim names and other
 	// platform projections are checked by reconcile, and inherited from the
 	// verified current template when comparing the Pod below it.
@@ -93,6 +93,9 @@ func bridgePodWiringMatches(dep *appsv1.Deployment, id string, bridge *environme
 		return false
 	}
 	pod := dep.Spec.Template.Spec
+	if len(pod.Containers) != 1 {
+		return false
+	}
 	live, expected := pod.Containers[0], want.Spec.Template.Spec.Containers[0]
 	if !reflect.DeepEqual(live.Command, []string{"/usr/local/bin/resident-start"}) || !reflect.DeepEqual(live.Args, expected.Args) || probeDrifts(live.ReadinessProbe, expected.ReadinessProbe) {
 		return false
@@ -115,7 +118,8 @@ func bridgePodWiringMatches(dep *appsv1.Deployment, id string, bridge *environme
 		found := false
 		for _, v := range pod.Volumes {
 			if v.Name == volume.Name {
-				found = sameBridgeVolume(v, volume) || sameBridgeVolume(v, bridgeCredentials(id, true))
+				found = sameBridgeVolume(v, volume) ||
+					volume.Name == bridgeVolume && matchesBridgeCredentials(v, id, allowShared)
 				break
 			}
 		}
@@ -136,16 +140,13 @@ func bridgePodWiringMatches(dep *appsv1.Deployment, id string, bridge *environme
 	return true
 }
 
-// A retained TLS-only Pod still serves legacy Runs. Its missing optional
-// source is not evidence for MCP; only the authenticated Worker can report it.
-func legacyBridgeCredentials(live, want corev1.Volume) bool {
-	if live.Secret == nil || want.Name != bridgeVolume || want.Projected == nil || len(want.Projected.Sources) != 2 {
-		return false
+// Older Workers may use only TLS or an optional instance source.
+func matchesBridgeCredentials(live corev1.Volume, id string, allowShared bool) bool {
+	if live.Secret != nil {
+		return sameBridgeVolume(live, bridgeCredentials(id, false))
 	}
-	tls := want.Projected.Sources[0].Secret
-	return tls != nil && sameBridgeVolume(live, corev1.Volume{VolumeSource: corev1.VolumeSource{Secret: &corev1.SecretVolumeSource{
-		SecretName: tls.Name, Items: tls.Items, DefaultMode: want.Projected.DefaultMode,
-	}}})
+	return sameBridgeVolume(live, legacyCustomBridgeCredentials(id)) ||
+		allowShared && sameBridgeVolume(live, bridgeCredentials(id, true))
 }
 
 func sameBridgeVolume(live, want corev1.Volume) bool {
@@ -167,7 +168,7 @@ func (c *Client) currentBridgePod(ctx context.Context, spec environment.WorkerSp
 	for name, image := range spec.AgentImages {
 		combination.Agents[name] = environment.ResidentImage(image)
 	}
-	obs, err := c.observeResident(ctx, spec.ContainerID, refs, &combination, spec.Bridge)
+	obs, err := c.observeResident(ctx, spec.ContainerID, refs, &combination, spec.Bridge, spec.CustomEnabled)
 	if err != nil {
 		return environment.ResidentPod{}, err
 	}
@@ -570,6 +571,7 @@ type bridgeAdmissionKey struct {
 	namespace, worker, deployment, service, uid string
 	base                                        environment.ImageSpec
 	bridge                                      environment.BridgeWorker
+	customEnabled                               bool
 }
 
 type bridgeAdmissionFlight struct {
@@ -592,7 +594,7 @@ func (c *Client) admissionBridgeEvidence(ctx context.Context, spec environment.W
 	}
 	key := bridgeAdmissionKey{
 		namespace: refs.Namespace, worker: refs.ContainerID, deployment: refs.Deployment, service: refs.Service, uid: uid,
-		base: spec.Image, bridge: *spec.Bridge,
+		base: spec.Image, bridge: *spec.Bridge, customEnabled: spec.CustomEnabled,
 	}
 	g := &c.admissionBridge
 	g.mu.Lock()

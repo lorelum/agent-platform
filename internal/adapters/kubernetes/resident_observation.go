@@ -60,7 +60,7 @@ func hasOMPAssetMount(mounts []corev1.VolumeMount) bool {
 }
 
 func (c *Client) ObserveResident(ctx context.Context, id string, refs environment.ObjectRefs, target *environment.ResidentCombination, bridge *environment.BridgeWorker) (environment.ResidentObservation, error) {
-	result, err := c.observeResident(ctx, id, refs, target, bridge)
+	result, err := c.observeResident(ctx, id, refs, target, bridge, true)
 	if err != nil || bridge == nil || !result.TemplateMatches || result.DesiredReplicas != 1 || len(result.Pods) != 1 {
 		return result, err
 	}
@@ -79,7 +79,7 @@ func (c *Client) ObserveResident(ctx context.Context, id string, refs environmen
 	return result, err
 }
 
-func (c *Client) observeResident(ctx context.Context, id string, refs environment.ObjectRefs, target *environment.ResidentCombination, bridge *environment.BridgeWorker) (environment.ResidentObservation, error) {
+func (c *Client) observeResident(ctx context.Context, id string, refs environment.ObjectRefs, target *environment.ResidentCombination, bridge *environment.BridgeWorker, allowShared bool) (environment.ResidentObservation, error) {
 	result := environment.ResidentObservation{Pods: []environment.ResidentPod{}}
 	if err := c.checkRef(refs); err != nil {
 		return result, err
@@ -95,7 +95,7 @@ func (c *Client) observeResident(ctx context.Context, id string, refs environmen
 	result.TemplateMatches = residentImagesMatch(dep.Spec.Template.Spec, target) && dep.Status.ObservedGeneration >= dep.Generation
 	if bridge != nil {
 		result.TemplateMatches = result.TemplateMatches && dep.Spec.Strategy.Type == appsv1.RecreateDeploymentStrategyType &&
-			bridgePodWiringMatches(dep, id, bridge)
+			bridgePodWiringMatches(dep, id, bridge, allowShared)
 	}
 	if dep.Spec.Replicas != nil {
 		result.DesiredReplicas = *dep.Spec.Replicas

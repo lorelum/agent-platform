@@ -20,6 +20,7 @@ const (
 	bridgeCertKey    = "worker.pem"
 	bridgePrivateKey = "worker.key"
 	bridgeClientCA   = "client-ca.pem"
+	customMCPSecret  = "ap-custom-mcp"
 )
 
 func bridgeSecretName(id string) string { return id + "-bridge-tls" }
@@ -33,13 +34,21 @@ func bridgeCredentials(id string, customEnabled bool) corev1.Volume {
 		volume.Secret = &corev1.SecretVolumeSource{SecretName: name, DefaultMode: &mode, Items: items}
 		return volume
 	}
-	optional := true
 	volume.Projected = &corev1.ProjectedVolumeSource{DefaultMode: &mode, Sources: []corev1.VolumeProjection{
 		{Secret: &corev1.SecretProjection{LocalObjectReference: corev1.LocalObjectReference{Name: name}, Items: items}},
-		{Secret: &corev1.SecretProjection{LocalObjectReference: corev1.LocalObjectReference{Name: id + "-custom-mcp"}, Optional: &optional,
+		{Secret: &corev1.SecretProjection{LocalObjectReference: corev1.LocalObjectReference{Name: customMCPSecret},
 			Items: []corev1.KeyToPath{{Key: "source.json", Path: "custom-mcp/source.json"}}}},
 	}}
 	return volume
+}
+
+// Older Deployments projected an optional, Worker-specific source.
+func legacyCustomBridgeCredentials(id string) corev1.Volume {
+	v := bridgeCredentials(id, true)
+	source := v.Projected.Sources[1].Secret
+	optional := true
+	source.Name, source.Optional = id+"-custom-mcp", &optional
+	return v
 }
 
 // Run-role target resolution is independent of Central's wiring check. If a
@@ -49,7 +58,7 @@ func customProjectionMatches(spec corev1.PodSpec, id string) bool {
 		if v.Name != bridgeVolume || v.Projected == nil {
 			continue
 		}
-		if !sameBridgeVolume(v, bridgeCredentials(id, true)) || len(spec.Containers) != 1 {
+		if (!sameBridgeVolume(v, bridgeCredentials(id, true)) && !sameBridgeVolume(v, legacyCustomBridgeCredentials(id))) || len(spec.Containers) != 1 {
 			return false
 		}
 		private := false
@@ -93,7 +102,7 @@ func renderBridgePod(dep *appsv1.Deployment, spec environment.WorkerSpec) error 
 		ProbeHandler:  corev1.ProbeHandler{TCPSocket: &corev1.TCPSocketAction{Port: intstr.FromInt32(bridgePort)}},
 		PeriodSeconds: 2,
 	}
-	// TLS remains required. Only the independent, per-Worker MCP source is optional.
+	// kubelet requires every selected key before the Worker can start.
 	pod.Volumes = append(pod.Volumes, bridgeCredentials(spec.ContainerID, spec.CustomEnabled))
 	worker.VolumeMounts = append(worker.VolumeMounts, corev1.VolumeMount{Name: bridgeVolume, MountPath: bridgeTLSDir, ReadOnly: true})
 	return nil
