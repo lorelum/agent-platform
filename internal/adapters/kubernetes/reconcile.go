@@ -169,8 +169,10 @@ func (c *Client) reconcile(ctx context.Context, spec environment.WorkerSpec, con
 	if mergeLabelsInto(&dep.Labels, bundle.Deployment.Labels) {
 		depChanged = true
 	}
-	if podSpecDrifts(dep.Spec.Template.Spec, bundle.Deployment.Spec.Template.Spec) {
-		mergePodSpecInto(&dep.Spec.Template.Spec, bundle.Deployment.Spec.Template.Spec)
+	livePod, wantPod := &dep.Spec.Template.Spec, bundle.Deployment.Spec.Template.Spec
+	podChanged := podFieldsDrift(*livePod, wantPod) || volumeReferencesDrift(livePod.Volumes, wantPod.Volumes, spec.ContainerID)
+	if podChanged {
+		mergePodSpecInto(livePod, wantPod)
 		depChanged = true
 		templateChanged = true
 	}
@@ -210,6 +212,11 @@ func (c *Client) reconcile(ctx context.Context, spec environment.WorkerSpec, con
 		delete(dep.Spec.Template.Annotations, "agentplatform.io/worker-skills-version")
 		depChanged = true
 		templateChanged = true
+	}
+	// A template change already replaces the Pod. Install the current layout
+	// even when only template labels or annotations triggered that replacement.
+	if templateChanged && !podChanged && volumesDrift(livePod.Volumes, wantPod.Volumes) {
+		mergeVolumesInto(&livePod.Volumes, wantPod.Volumes)
 	}
 	var revokeErr error
 	if !configOnly && (oldBridge || bridgeTarget) && (depChanged || released) {
@@ -334,15 +341,16 @@ func selectorMatches(got, want *metav1.LabelSelector) bool {
 // terminationMessagePath 等），整体 DeepEqual 会把默认值当 drift，导致每轮
 // 空转 Update 与审计刷量（VPS live 实测发现），因此对拍范围排除非渲染面字段。
 func podSpecDrifts(live, want corev1.PodSpec) bool {
+	return podFieldsDrift(live, want) || volumesDrift(live.Volumes, want.Volumes)
+}
+
+func podFieldsDrift(live, want corev1.PodSpec) bool {
 	if !reflect.DeepEqual(live.HostUsers, want.HostUsers) {
 		return true
 	}
 	// automount 是本模板显式设置的字段（false）；存量 Deployment 为 nil。
 	// 必须纳入对拍，否则已存在的 worker 永远收敛不到期望值。
 	if !reflect.DeepEqual(live.AutomountServiceAccountToken, want.AutomountServiceAccountToken) {
-		return true
-	}
-	if volumesDrift(live.Volumes, want.Volumes) {
 		return true
 	}
 	if len(live.InitContainers) != len(want.InitContainers) {
@@ -409,6 +417,10 @@ func procMountOf(sc *corev1.SecurityContext) corev1.ProcMountType {
 // apiserver 会给 ConfigMap/Secret volume 注入 DefaultMode=420 等默认值，整体
 // DeepEqual 会误判（VPS live 复验第二轮发现）。
 func volumesDrift(live, want []corev1.Volume) bool {
+	return volumeReferencesDrift(live, want, "")
+}
+
+func volumeReferencesDrift(live, want []corev1.Volume, legacyBridgeID string) bool {
 	if len(live) != len(want) {
 		return true
 	}
@@ -416,9 +428,10 @@ func volumesDrift(live, want []corev1.Volume) bool {
 		if live[i].Name != want[i].Name {
 			return true
 		}
-		// Keep a retained TLS-only Pod until another template change actually
-		// replaces it. mergeVolumesInto then installs the new optional projection.
-		if legacyBridgeCredentials(live[i], want[i]) {
+		// Only reconcile may retain an older credential layout. Comparing an
+		// actual Pod with its Deployment must still require the same layout.
+		if legacyBridgeID != "" && want[i].Name == bridgeVolume &&
+			matchesBridgeCredentials(live[i], legacyBridgeID, false) {
 			continue
 		}
 		if !sameVolumeReference(live[i], want[i]) {

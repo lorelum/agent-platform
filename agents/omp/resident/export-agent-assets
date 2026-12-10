@@ -3,3 +3,6 @@ set -eu
 target=${1:?asset destination required}
 mkdir -p "$target"
 cp -a /opt/agent-assets/omp/. "$target/"
+if [ "${2:-}" = --custom-enabled ]; then
+    cp -a /opt/agent-assets/omp-custom/runner "$target/"
+fi

@@ -32,7 +32,7 @@ if [ -n "$gw_extra" ]; then
 fi
 
 # resident-worker: workers/resident/** + workers/ops-runtime/** and bridge Go inputs;
-# codex-assets: agents/codex/resident/**; omp-assets: agents/omp/resident/**.
+# codex-assets: agents/codex/resident/**; omp-assets: agents/omp/resident/** and the shared recipe.
 # COPY inputs must stay inside these roots; the shared base must not install Codex.
 # Parse COPY sources so a cross-owner move cannot silently reuse a stale sha image.
 python3 - <<'PY'
@@ -63,6 +63,8 @@ for filename, roots in inputs.items():
                      "internal/customruntime/", "internal/assembly/mcp/", "internal/apperr/", "internal/secretpolicy/")
                 ):
                     continue
+            if filename == "agents/omp/resident/Dockerfile" and source == "internal/customruntime/custom-runtime.json":
+                continue
             if filename == "workers/resident/Dockerfile" and source.startswith("workers/resident/test/"):
                 raise SystemExit(f"{filename}: cannot include offline test fixtures in the resident artifact")
             if not source.startswith(roots):

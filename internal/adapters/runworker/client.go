@@ -12,6 +12,7 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
+	"time"
 
 	wire "github.com/lorelum/agent-platform/contracts/agent-run/v1"
 	"github.com/lorelum/agent-platform/internal/agentrun"
@@ -38,14 +39,67 @@ func New(store workerStore, cluster workerCluster) *Workers {
 	return &Workers{store: store, cluster: cluster}
 }
 
+const capabilityProbeID = "00000000-0000-0000-0000-000000000000"
+
+// AvailableManagedMCP discovers only tool identities through the same authenticated
+// Worker and Pod binding used for Start. It never invokes an MCP tool.
+func (w *Workers) AvailableManagedMCP(ctx context.Context, scope agentrun.Scope) ([]wire.MCPToolRef, error) {
+	return w.managedMCP(ctx, scope, http.MethodGet, nil)
+}
+
+// DiscoverManagedMCP requests publication evidence only for selected allow refs.
+func (w *Workers) DiscoverManagedMCP(ctx context.Context, scope agentrun.Scope, refs []wire.MCPToolRef) ([]wire.MCPToolRef, error) {
+	if len(refs) == 0 {
+		return nil, nil
+	}
+	if !wire.ValidMCPTools(refs) {
+		return nil, apperr.ErrInvalid
+	}
+	for _, ref := range refs {
+		if ref.Policy != "allow" {
+			return nil, apperr.ErrInvalid
+		}
+	}
+	body, err := json.Marshal(refs)
+	if err != nil {
+		return nil, fmt.Errorf("encode managed MCP discovery selection: %w", err)
+	}
+	return w.managedMCP(ctx, scope, http.MethodPost, bytes.NewReader(body))
+}
+
+func (w *Workers) managedMCP(ctx context.Context, scope agentrun.Scope, method string, body io.Reader) ([]wire.MCPToolRef, error) {
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	t, err := w.target(ctx, agentrun.Job{Run: agentrun.Run{WorkerID: scope.WorkerID}, Owner: scope.Owner, PodUID: scope.PodUID})
+	if err != nil {
+		return nil, err
+	}
+	resp, err := t.exchange(ctx, method, capabilityProbeID+"/mcp-tools", body)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("discover managed MCP tools: HTTP %d: %w", resp.StatusCode, agentrun.ErrUnavailable)
+	}
+	var refs []wire.MCPToolRef
+	dec := json.NewDecoder(io.LimitReader(resp.Body, 16<<10))
+	if err := dec.Decode(&refs); err != nil {
+		return nil, fmt.Errorf("read managed MCP inventory: %w", err)
+	}
+	if !wire.ValidMCPTools(refs) {
+		return nil, fmt.Errorf("invalid managed MCP inventory: %w", apperr.ErrInvalid)
+	}
+	return refs, nil
+}
+
 func (w *Workers) ConversationCapabilities(ctx context.Context, scope agentrun.Scope) (agentrun.RunCapabilities, error) {
 	// HEAD uses a syntactically valid Run ID without creating a claim.
-	const probe = "00000000-0000-0000-0000-000000000000"
 	t, err := w.target(ctx, agentrun.Job{Run: agentrun.Run{WorkerID: scope.WorkerID}, Owner: scope.Owner, PodUID: scope.PodUID})
 	if err != nil {
 		return agentrun.RunCapabilities{}, err
 	}
-	if err := t.probe(ctx, probe, true); err != nil {
+	if err := t.probe(ctx, capabilityProbeID, true); err != nil {
 		return agentrun.RunCapabilities{}, err
 	}
 	return t.capabilities, nil
@@ -122,6 +176,8 @@ func (t *target) SupportsRunCommands() bool { return t.capabilities.Commands }
 func (t *target) SupportsRunCommandsV2() bool { return t.capabilities.CommandsV2 }
 
 func (t *target) CustomRuntimeVersion() string { return t.capabilities.CustomRuntimeVersion }
+
+func (t *target) CustomMCPConfigured() bool { return t.capabilities.CustomMCPConfigured }
 
 func (t *target) SupportsThinkingLevel() bool { return t.capabilities.ThinkingLevel }
 

@@ -75,14 +75,29 @@ printf '%s\n' "$namespace" > /workspace/native-spawned
 exec /opt/agents/codex/node_modules/.bin/codex-native "$@"
 SH
 chmod +x "$fixture/codex"
+docker run --rm --pull=never --network none --read-only --entrypoint sh "$omp_assets" -ec '
+  export PATH=/opt/agent-assets/omp/bin:$PATH
+  omp --version
+  test ! -e /opt/agent-assets/omp/runner
+  test ! -L /opt/agent-assets/omp/runner
+'
+echo "Ordinary OMP image subpath launched the CLI without custom runner assets"
 volume=$(docker volume create)
 programs="type=volume,src=$volume,dst=/opt/agents"
 asset_start=$SECONDS
 docker run --rm --pull=never --network none --read-only \
   --mount "$programs" "$codex_assets" /opt/agents/codex
 docker run --rm --pull=never --network none --read-only \
-  --mount "$programs" "$omp_assets" /opt/agents/omp
+  --mount "$programs" "$omp_assets" /opt/agents/omp --custom-enabled
 echo "Bridge private program volume: $((SECONDS - asset_start))s"
+docker run --rm --pull=never --network none --entrypoint sh \
+  --mount "$programs,readonly" \
+  --mount "type=bind,src=$PWD/agents/omp/resident/runner/capability-test.ts,dst=/tmp/capability-test.ts,readonly" \
+  "$omp_assets" -ec '
+    ln -s /opt/agents/omp/node_modules /tmp/node_modules
+    ln -s /opt/agents/omp/runner/run.ts /tmp/run.ts
+    exec /opt/agents/omp/bin/bun run /tmp/capability-test.ts
+  '
 docker run --rm --pull=never --network none --read-only --entrypoint sh \
   --mount "$programs" --mount "type=bind,src=$fixture,dst=/fixture,readonly" "$image" -ec '
     cd /opt/agents/codex/node_modules/.bin
@@ -110,7 +125,7 @@ container=$(start_worker)
 timeout 30s docker exec -e BRIDGE_TEST_DENIED=1 "$container" node /fixture/probe.mjs
 docker rm -f "$container" >/dev/null
 container=
-# Match the Worker Pod's unmasked /proc for the nested sandbox.
+# Match the Worker Pod's unmasked /proc for isolated Run and native tool processes.
 container=$(start_worker --security-opt seccomp=unconfined --security-opt apparmor=unconfined \
   --security-opt systempaths=unconfined)
 for _ in {1..50}; do

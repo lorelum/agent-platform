@@ -5,7 +5,6 @@ import (
 	"errors"
 	"net/http"
 	"strconv"
-	"strings"
 
 	wire "github.com/lorelum/agent-platform/contracts/agent-run/v1"
 	"github.com/lorelum/agent-platform/internal/agentrun"
@@ -35,6 +34,23 @@ func paseoConversationRoutes(mux *http.ServeMux, admission *controlplane.PaseoAd
 		})
 	}
 	add("GET "+prefix+"/definitions", func(r *http.Request, _ http.ResponseWriter, s *agentrun.Service, scope agentrun.Scope) (any, error) {
+		query := r.URL.Query()
+		scope.DefinitionFilter = query.Get("definitionId")
+		if query.Has("definitionId") && (scope.DefinitionFilter == "" || len(query["definitionId"]) != 1) {
+			return nil, apperr.ErrInvalid
+		}
+		if query.Has("includeCommands") {
+			switch query.Get("includeCommands") {
+			case "false":
+				scope.OmitCommands = true
+			case "true":
+			default:
+				return nil, apperr.ErrInvalid
+			}
+			if len(query["includeCommands"]) != 1 {
+				return nil, apperr.ErrInvalid
+			}
+		}
 		definitions, err := s.Definitions(r.Context(), scope)
 		return struct {
 			Definitions []agentrun.DefinitionSummary `json:"definitions"`
@@ -94,9 +110,6 @@ func paseoConversationRoutes(mux *http.ServeMux, admission *controlplane.PaseoAd
 			if route.command {
 				return s.StartCommandConversation(r.Context(), scope, cid, input)
 			}
-			if strings.HasPrefix(input.Input, "/mcp") && wire.ReservedRunCommand(input.Input) {
-				return nil, apperr.ErrInvalid
-			}
 			return s.StartConversation(r.Context(), scope, cid, input)
 		})
 	}
@@ -136,6 +149,8 @@ func writeConversationError(w http.ResponseWriter, err error) {
 		status, code = http.StatusConflict, "conflict"
 	case errors.Is(err, agentrun.ErrRunCommandsUnavailable):
 		status, code = http.StatusConflict, agentrun.FailureRunCommandsUnavailable
+	case errors.Is(err, agentrun.ErrRunCommandNotSelected):
+		status, code = http.StatusConflict, wire.RunCommandNotSelected
 	case errors.Is(err, agentrun.ErrUnavailable):
 		status, code = http.StatusServiceUnavailable, "temporarily_unavailable"
 	default:

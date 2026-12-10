@@ -1,0 +1,14 @@
+{
+  "version": "ap-custom/v2",
+  "nativeTools": ["read", "write", "edit", "bash"],
+  "skills": {
+    "daily-report": "Write a concise daily report from the supplied work record. Separate completed work, blockers and next actions. Mark missing evidence explicitly; do not invent activity.",
+    "handoff-summary": "Summarize the supplied handoff notes. Identify completed work, open questions, and the next owner's first action."
+  },
+  "tools": ["save_report"],
+  "toolPolicies": {"save_report": "allow"},
+  "mcpTools": [
+    {"sourceId": "mcp-000000000000000000000492", "toolName": "lookup", "policy": "allow"},
+    {"sourceId": "mcp-000000000000000000000492", "toolName": "search", "policy": "ask"}
+  ]
+}

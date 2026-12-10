@@ -213,6 +213,9 @@ func validateSpec(spec *environment.WorkerSpec) error {
 	if err := environment.ValidateWorkerImages(*spec); err != nil {
 		return err
 	}
+	if _, omp := spec.AgentImages["omp"]; spec.CustomEnabled && !omp {
+		return fmt.Errorf("custom runtime requires the OMP agent: %w", environment.ErrInvalidSpec)
+	}
 	for _, q := range []struct{ what, val string }{
 		{"requests.cpu", spec.Resources.Requests.CPU},
 		{"requests.memory", spec.Resources.Requests.Memory},
@@ -383,6 +386,9 @@ func renderDeployment(spec environment.WorkerSpec) (appsv1.Deployment, error) {
 	}
 	dep.Annotations[AnnotationDisplayName] = spec.Name
 	setWorkerPodUID(&dep.Spec.Template.Spec.Containers[0])
+	if spec.CustomEnabled {
+		useOMPAssetCopy(&dep.Spec.Template.Spec, true)
+	}
 	if spec.Bridge != nil {
 		if err := renderBridgePod(&dep, spec); err != nil {
 			return dep, err

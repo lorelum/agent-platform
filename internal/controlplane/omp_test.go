@@ -269,7 +269,7 @@ func TestCreateOMPWritesAcceptedSecretBeforeProvisionAndReplayNeverRewrites(t *t
 	operator.mu.Lock()
 	spec := operator.lastSpec
 	operator.mu.Unlock()
-	if spec == nil || spec.OMP == nil || spec.OMP.ModelsSHA256 != applied.ModelsSHA256 || len(spec.AgentImages) != 2 {
+	if spec == nil || !spec.CustomEnabled || spec.OMP == nil || spec.OMP.ModelsSHA256 != applied.ModelsSHA256 || len(spec.AgentImages) != 2 {
 		t.Fatalf("provision spec=%+v", spec)
 	}
 	before := string(exact)

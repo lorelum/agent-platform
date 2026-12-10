@@ -5,10 +5,12 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 	"time"
 
 	wire "github.com/lorelum/agent-platform/contracts/agent-run/v1"
 	"github.com/lorelum/agent-platform/internal/apperr"
+	"github.com/lorelum/agent-platform/internal/customruntime"
 	"golang.org/x/sync/errgroup"
 )
 
@@ -63,6 +65,9 @@ func New(store Store, workers Workers, logger *slog.Logger) *Service {
 func (s *Service) Publish(ctx context.Context, owner, id string, definition Definition) (Version, error) {
 	if definition.RuntimeVersion != "" {
 		return Version{}, fmt.Errorf("runtimeVersion is reserved for managed profiles: %w", apperr.ErrInvalid)
+	}
+	if len(definition.NativeTools) != 0 {
+		return Version{}, fmt.Errorf("nativeTools require a managed profile: %w", apperr.ErrInvalid)
 	}
 	if err := definition.Validate(id); err != nil {
 		return Version{}, err
@@ -195,7 +200,7 @@ func (s *Service) step(parent context.Context, job Job) error {
 		job.Status, job.PodUID, job.Revision, job.ContentID = Dispatching, target.PodUID(), version.Revision, version.ContentID
 		job.DispatchAt = time.Now()
 		job.RequiredRuntimeVersion = version.RuntimeVersion
-		if version.RuntimeVersion != "" && version.RuntimeVersion != job.ObservedRuntimeVersion {
+		if version.RuntimeVersion != "" && !customruntime.Compatible(version.RuntimeVersion, job.ObservedRuntimeVersion) {
 			return s.store.RecordAgentRun(parent, job, Failed, "", FailureCustomRuntimeUnavailable)
 		}
 		if version.ThinkingLevel != "" {
@@ -204,21 +209,52 @@ func (s *Service) step(parent context.Context, job Job) error {
 				return s.store.RecordAgentRun(parent, job, Failed, "", FailureThinkingLevelUnavailable)
 			}
 		}
+		if job.RequiresReport && (!version.NeedsReportVolume() || version.RuntimeVersion != customruntime.LegacyVersion && version.ToolPolicies[wire.ReportTool] != "allow") {
+			return s.store.RecordAgentRun(parent, job, Failed, "", FailureSaveReportUnavailable)
+		}
+		if version.RuntimeVersion == customruntime.Version {
+			if len(version.MCPTools) != 0 {
+				capable, ok := target.(interface{ CustomMCPConfigured() bool })
+				if !ok || !capable.CustomMCPConfigured() {
+					return s.store.RecordAgentRun(parent, job, Failed, "", wire.MCPSourceUnavailable)
+				}
+			}
+		}
+		if cmd, err := wire.ParseRunCommand(job.Input); err == nil {
+			selected := true
+			switch cmd.Kind {
+			case "tool":
+				if version.RuntimeVersion != customruntime.Version {
+					selected = cmd.Name == wire.ReportTool
+				} else {
+					policy := version.ToolPolicies[cmd.Name]
+					selected = slices.Contains(version.NativeTools, cmd.Name) ||
+						slices.Contains(version.Tools, cmd.Name) && (policy == "allow" || policy == "ask")
+				}
+			case "skill":
+				if version.RuntimeVersion == customruntime.Version {
+					_, selected = version.Skills[cmd.Name]
+				}
+			}
+			if !selected {
+				return s.store.RecordAgentRun(parent, job, Failed, "", wire.RunCommandNotSelected)
+			}
+		}
 		manifest := wire.Manifest{ConversationID: job.ConversationID, RunID: job.RunID,
 			DefinitionID: version.DefinitionID, Revision: version.Revision, ContentID: version.ContentID,
 			Model: version.Model, ThinkingLevel: version.ThinkingLevel, SystemInstructions: version.SystemInstructions, Tools: version.Tools, Input: job.Input,
-			PreviousRunID: job.PreviousRunID, Skills: version.Skills, MCPTools: version.MCPTools, RuntimeVersion: version.RuntimeVersion}
+			PreviousRunID: job.PreviousRunID, NativeTools: version.NativeTools, Skills: version.Skills, MCPTools: version.MCPTools, RuntimeVersion: version.RuntimeVersion, ToolPolicies: version.ToolPolicies}
 		if manifest.RequiresRunCommandsV2() && !supportsRunCommandsV2(target) {
 			return s.store.RecordAgentRun(parent, job, Failed, "", FailureRunCommandsUnavailable)
 		}
-		if len(version.MCPTools) != 0 {
+		if version.RuntimeVersion != "" || len(version.MCPTools) != 0 || len(version.Tools) != 0 {
 			manifest.Mode = job.Mode
 		}
-		if version.RuntimeVersion != "" || len(version.Tools) != 0 {
+		if version.NeedsReportVolume() {
 			if job.VolumeUID == "" {
 				return s.store.RecordAgentRun(parent, job, Failed, "", FailureSaveReportUnavailable)
 			}
-			manifest.ToolPolicies, manifest.Mode, manifest.VolumeUID = version.ToolPolicies, job.Mode, job.VolumeUID
+			manifest.VolumeUID = job.VolumeUID
 		}
 		if manifest.RequiresRunCommands() {
 			capable, ok := target.(interface{ SupportsRunCommands() bool })

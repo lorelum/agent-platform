@@ -68,6 +68,7 @@ type Manifest struct {
 	SystemInstructions string            `json:"systemInstructions"`
 	Input              string            `json:"input"`
 	Tools              []string          `json:"tools"`
+	NativeTools        []string          `json:"nativeTools,omitempty"`
 	ToolPolicies       map[string]string `json:"toolPolicies,omitempty"`
 	Skills             map[string]string `json:"skills,omitempty"`
 	MCPTools           []MCPToolRef      `json:"mcpTools,omitempty"`
@@ -172,7 +173,7 @@ func ParseRunCommand(input string) (RunCommand, error) {
 			return RunCommand{Kind: kind, Name: name, Text: text}, nil
 		}
 	case "tool":
-		if name == ReportTool && text != "" {
+		if customToolName.MatchString(name) && text != "" {
 			return RunCommand{Kind: kind, Name: name, Text: text}, nil
 		}
 	case "mcp":
@@ -192,22 +193,29 @@ func ParseRunCommand(input string) (RunCommand, error) {
 // Match the runner's ECMAScript whitespace semantics.
 var explicitReport = regexp.MustCompile("^/tool:save_report[\\t\\n\\v\\f\\r\\p{Zs}\\x{2028}\\x{2029}\\x{FEFF}]+[^\\t\\n\\v\\f\\r\\p{Zs}\\x{2028}\\x{2029}\\x{FEFF}]")
 
+var customToolName = regexp.MustCompile(`^[a-z][a-z0-9_]{0,63}$`)
+
+func ValidLegacyTools(tools []string, policies map[string]string) bool {
+	return (len(tools) == 0 || len(tools) == 1 && tools[0] == ReportTool) && ValidTools(tools, policies)
+}
+
 func ValidTools(tools []string, policies map[string]string) bool {
-	if tools == nil || len(tools) != len(policies) {
+	if tools == nil || len(tools) != len(policies) || len(tools) > 32 {
 		return false
 	}
-	if len(tools) == 0 {
-		return true
+	seen := make(map[string]bool, len(tools))
+	for _, name := range tools {
+		if seen[name] || !customToolName.MatchString(name) {
+			return false
+		}
+		switch policies[name] {
+		case "allow", "ask", "deny":
+			seen[name] = true
+		default:
+			return false
+		}
 	}
-	if len(tools) != 1 || tools[0] != ReportTool {
-		return false
-	}
-	switch policies[ReportTool] {
-	case "allow", "ask", "deny":
-		return true
-	default:
-		return false
-	}
+	return true
 }
 
 type Artifact struct {

@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict';
 import { createHash, randomUUID } from 'node:crypto';
 import { once } from 'node:events';
-import { readFile, readdir } from 'node:fs/promises';
+import { readFile, readdir, readlink, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import { request } from 'node:https';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -60,6 +60,33 @@ const interactiveRequests = [];
 const { promise: releaseInteractive, resolve: finishInteractive } = Promise.withResolvers();
 const { promise: releaseCancel, resolve: finishCancel } = Promise.withResolvers();
 const mcpSource = 'mcp-111111111111111111111111';
+const managedSource = 'mcp-000000000000000000000492';
+const managedLookup = 'mcp_000000000000000000000492_lookup';
+const managedSearch = 'mcp_000000000000000000000492_search';
+const modelMCPAskInput = 'profile-evidence-model-mcp-ask';
+const lookupSchema = { type: 'object', properties: { label: { type: 'string' } }, required: ['label'] };
+const profileCases = {
+  'fixture-a': ['read'],
+  'fixture-b': ['bash', 'save_report', managedLookup],
+  'fixture-c': [],
+  'fixture-d': [],
+  'fixture-native-isolation': ['read', 'write', 'edit', 'bash', 'save_report'],
+};
+const profileSelections = {
+  'fixture-a': { nativeTools: ['read'], skills: { 'daily-report': '' } },
+  'fixture-b': { nativeTools: ['bash'], tools: ['save_report'], toolPolicies: { save_report: 'allow' },
+    mcpTools: [{ sourceId: managedSource, toolName: 'lookup', policy: 'allow' }] },
+  'fixture-c': {},
+  'fixture-d': { skills: { 'handoff-summary': '' } },
+  'fixture-native-isolation': { nativeTools: ['read', 'write', 'edit', 'bash'],
+    tools: ['save_report'], toolPolicies: { save_report: 'allow' } },
+};
+const profileRuns = new Map();
+const deniedBashMarker = 'profile-c-denied-bash';
+const deniedBashCommand = `printf unexpected > ${deniedBashMarker}.txt`;
+let deniedBashModelRequests = 0;
+let unregisteredCallInitialRequests = 0;
+const workDir = run => `/var/lib/omp-state/agent-runs/conversations/${run.conversationId}/work`;
 const stdioSource = 'mcp-222222222222222222222222';
 const mcpCalls = [];
 const mcpMethods = [];
@@ -68,6 +95,7 @@ const mcpSession = 'fixture-mcp-session';
 let pendingPing;
 let pingReplies = 0;
 let sessionDeletes = 0;
+let managedLookupRevoked = false;
 const mcp = createServer(async (req, res) => {
   if (!['/mcp', '/custom'].includes(req.url)) { res.writeHead(404).end(); return; }
   assert.equal(req.headers['x-smoke-fixture'], req.url === '/custom' ? 'custom-only' : 'platform-accepted');
@@ -104,9 +132,9 @@ const mcp = createServer(async (req, res) => {
       res.writeHead(202).end();
       return;
     case 'tools/list':
-      result = { tools: ['lookup', 'disconnect', 'reject'].map(name => ({
-        name, inputSchema: { type: 'object' },
-      })) };
+      result = { tools: ['lookup', 'search', 'disconnect', 'reject']
+        .filter(name => !(req.url === '/custom' && managedLookupRevoked && name === 'lookup'))
+        .map(name => ({ name, inputSchema: name === 'lookup' || name === 'search' ? lookupSchema : { type: 'object' } })) };
       break;
     case 'tools/call':
       mcpCalls.push(params);
@@ -144,6 +172,126 @@ function modelReply(res, model, content) {
   }
   res.end('data: [DONE]\n\n');
 }
+function modelToolCall(res, model, name, args, call = name) {
+  res.writeHead(200, { 'content-type': 'text/event-stream' });
+  const toolCall = { index: 0, id: `call_${call}`, type: 'function', function: { name, arguments: JSON.stringify(args) } };
+  for (const [delta, reason] of [[{ role: 'assistant', tool_calls: [toolCall] }, null], [{}, 'tool_calls']]) {
+    res.write(`data: ${JSON.stringify({ id: 'fixture-profile', object: 'chat.completion.chunk', created: 1,
+      model, choices: [{ index: 0, delta, finish_reason: reason }] })}\n\n`);
+  }
+  res.end('data: [DONE]\n\n');
+}
+
+async function profileReply(res, body, run) {
+  const { definitionId } = run;
+  const schemas = new Map((body.tools ?? []).map(({ function: tool }) => [tool.name, tool.parameters]));
+  assert.deepEqual([...schemas.keys()].sort(), [...profileCases[definitionId]].sort());
+  const system = body.messages.filter(message => message.role === 'system' || message.role === 'developer').map(message => message.content).join('\n');
+  assert.equal(system.includes('Separate completed work, blockers and next actions'), definitionId === 'fixture-a');
+  assert.equal(system.includes("Identify completed work, open questions, and the next owner's first action."), definitionId === 'fixture-d');
+  const result = name => body.messages.find(message => message.role === 'tool' && message.tool_call_id === `call_${name}`)?.content;
+  if (definitionId === 'fixture-c') {
+    const bash = result('bash');
+    const unknown = result('not_registered');
+    if (bash === undefined) {
+      unregisteredCallInitialRequests += 1;
+      modelToolCall(res, body.model, 'bash', { command: 'printf unexpected > unregistered-bash.txt' });
+      return;
+    }
+    assert.match(bash, /not found|unknown tool/i);
+    if (unknown === undefined) {
+      modelToolCall(res, body.model, 'not_registered', {});
+      return;
+    }
+    assert.match(unknown, /not found|unknown tool/i);
+  }
+  if (definitionId === 'fixture-a') {
+    assert.ok(schemas.get('read').properties.path);
+    if (!result('read')) {
+      if (run.input.startsWith('/tool:')) assert.deepEqual(body.tool_choice, { type: 'function', function: { name: 'read' } });
+      await writeFile(`${workDir(run)}/profile-input.txt`, 'profile-a-input');
+      modelToolCall(res, body.model, 'read', { path: 'profile-input.txt' });
+      return;
+    }
+    assert.match(result('read'), /profile-a-input/);
+  }
+  if (definitionId === 'fixture-b') {
+    assert.ok(schemas.get('bash').properties.command);
+    assert.ok(schemas.get('save_report').properties.markdown);
+    const mcpSchema = schemas.get(managedLookup);
+    assert.equal(mcpSchema.properties.label.type, 'string');
+    assert.deepEqual(mcpSchema.required, lookupSchema.required);
+    if (!result('bash')) {
+      modelToolCall(res, body.model, 'bash', {
+        command: "test ! -e /etc/worker-bridge && test ! -e /etc/omp-config && test ! -e /fixture && test ! -e /run/agent/history && test ! -e /run/agent/result && test -z \"${IPC_TOKEN_FILE:-}${WORKER_BRIDGE_TLS_KEY:-}\" && printf profile-b-output > profile-output.txt && printf sandbox-ok",
+      });
+      return;
+    }
+    assert.match(result('bash'), /sandbox-ok/);
+    if (!result('save_report')) {
+      modelToolCall(res, body.model, 'save_report', { name: 'profile.md', markdown: '# profile-b\n' });
+      return;
+    }
+    assert.match(result('save_report'), /artifactId/);
+    if (!result(managedLookup)) {
+      modelToolCall(res, body.model, managedLookup, { label: 'model-profile-b' });
+      return;
+    }
+    assert.match(result(managedLookup), /fixture result: model-profile-b/);
+    assert.doesNotMatch(result(managedLookup), /custom-only/);
+  }
+  if (definitionId === 'fixture-native-isolation') {
+    const work = workDir(run);
+    if (result('read') === undefined) {
+      await writeFile(`${work}/native-probe.txt`, 'workspace-canary\n');
+      for (const path of [
+        `${work}/../history/native-canary`, `${work}/../home/native-canary`,
+        `/var/lib/omp-state/.ap-omp/result/${run.conversationId}/${run.runId}/native-canary`,
+      ]) await writeFile(path, 'outside-canary');
+      return modelToolCall(res, body.model, 'read', { path: 'native-probe.txt' });
+    }
+    assert.match(result('read'), /workspace-canary/);
+    const snapshot = result('read').match(/\[native-probe\.txt#([0-9A-F]{4})\]/)?.[1];
+    assert.ok(snapshot);
+    if (result('edit') === undefined) {
+      return modelToolCall(res, body.model, 'edit', {
+        input: `*** Begin Patch\n[native-probe.txt#${snapshot}]\nPUT 1.=1:\n+native-edit\n*** End Patch`,
+      });
+    }
+    assert.equal(await readFile(`${work}/native-probe.txt`, 'utf8'), 'native-edit\n');
+    if (result('bash') === undefined) {
+      const namespaces = await Promise.all(['net', 'pid', 'ipc', 'user'].map(ns => readlink(`/proc/self/ns/${ns}`)));
+      const command = [
+        'set -eu',
+        'test -z "${WORKER_BRIDGE_POD_UID:-}${IPC_TOKEN_FILE:-}${WORKER_BRIDGE_TLS_KEY:-}"',
+        ...['net', 'pid', 'ipc', 'user'].map((ns, i) => `test "$(readlink /proc/self/ns/${ns})" != '${namespaces[i]}'`),
+        ...['/etc/omp-config/models.yml', '/run/agent/history/native-canary', '/run/agent/home/native-canary',
+          '/run/agent/result/native-canary'].map(path => `test ! -e ${path}`),
+        'cat native-probe.txt',
+      ].join('\n');
+      return modelToolCall(res, body.model, 'bash', { command });
+    }
+    assert.match(result('bash'), /native-edit/);
+    if (result('write') === undefined) {
+      return modelToolCall(res, body.model, 'write', { path: 'native-written.txt', content: 'native-write\n' });
+    }
+    assert.equal(await readFile(`${work}/native-written.txt`, 'utf8'), 'native-write\n');
+    for (const [key, path] of Object.entries({
+      model: '/etc/omp-config/models.yml',
+      history: '/run/agent/history/native-canary',
+      home: '/run/agent/home/native-canary',
+      report: '/run/agent/result/native-canary',
+    })) {
+      const output = result(`read_${key}`);
+      if (output === undefined) return modelToolCall(res, body.model, 'read', { path }, `read_${key}`);
+      assert.match(output, /ENOENT|not found|no such file/i);
+      assert.doesNotMatch(output, /outside-canary/);
+    }
+    console.log('Native read, bash, write, and edit used the isolated Run workspace');
+  }
+  modelReply(res, body.model, `${definitionId} complete`);
+}
+
 const model = createServer(async (req, res) => {
   let text = '';
   for await (const chunk of req) text += chunk;
@@ -151,6 +299,39 @@ const model = createServer(async (req, res) => {
   const messages = JSON.stringify(body.messages);
   const lastUser = body.messages.findLast(message => message.role === 'user');
   const lastText = JSON.stringify(lastUser);
+  if (lastText.includes(deniedBashMarker)) {
+    deniedBashModelRequests += 1;
+    if (body.messages.some(message => message.role === 'tool' && message.tool_call_id === 'call_bash')) {
+      modelReply(res, body.model, 'Unexpected Bash dispatch');
+    } else {
+      modelToolCall(res, body.model, 'bash', { command: deniedBashCommand });
+    }
+    return;
+  }
+  for (const [marker, run] of profileRuns) {
+    if (lastText.includes(marker)) {
+      await profileReply(res, body, run);
+      return;
+    }
+  }
+  const refresh = /mcp-refresh-(before|after)/.exec(lastText)?.[1];
+  if (refresh) {
+    assert.deepEqual((body.tools ?? []).map(({ function: tool }) => tool.name), refresh === 'before' ? [managedLookup] : []);
+    if (refresh === 'after') assert.match(messages, /mcp-refresh-before-complete/);
+    modelReply(res, body.model, `mcp-refresh-${refresh}-complete`);
+    return;
+  }
+  if (lastText.includes(modelMCPAskInput)) {
+    assert.deepEqual(body.tools.map(({ function: tool }) => tool.name), [managedSearch]);
+    const result = body.messages.find(message => message.role === 'tool' && message.tool_call_id === `call_${managedSearch}`);
+    if (!result) {
+      modelToolCall(res, body.model, managedSearch, { label: 'model-approved' });
+      return;
+    }
+    assert.match(result.content, /fixture result: model-approved/);
+    modelReply(res, body.model, 'approved model tool complete');
+    return;
+  }
   if (/fixture result:|MCP fixture (second|third) turn/.test(lastText)) {
     mcpPrompts.push(body);
     assert.equal(body.tools?.length ?? 0, 0, 'MCP result summarization unexpectedly enabled SDK tools');
@@ -282,10 +463,10 @@ try {
     ...options, body: { conversationId: manifest.conversationId, ...body },
   });
   const observe = async manifest => (await call('GET', path(manifest.runId))).body;
-  const terminal = manifest => until(async () => {
+  const terminal = (manifest, options) => until(async () => {
     const obs = await observe(manifest);
     return ['succeeded', 'cancelled', 'failed', 'unknown'].includes(obs.status) && obs;
-  });
+  }, options);
   async function pendingReport(manifest) {
     const inspect = async () => {
       const obs = await observe(manifest);
@@ -581,13 +762,13 @@ try {
   assert.equal(mcpCalls.length, 5);
 
   const caps = (await call('HEAD', path(first.runId))).headers;
-  assert.equal(caps['x-ap-custom-runtime-version'], 'ap-custom/v1');
+  assert.equal(caps['x-ap-custom-runtime-version'], 'ap-custom/v2');
   assert.equal(caps['x-ap-thinking-level'], '1');
   assert.equal(caps['x-ap-custom-mcp-configured'], '1');
   const managedRun = input => ({ ...first, runId: randomUUID(), conversationId: randomUUID(), input,
     runtimeVersion: 'ap-custom/v1', mode: 'unattended', volumeUid: 'fixture-volume' });
   const managedSkill = managedRun(`/skill:daily-report ${skillInput}`);
-  for (const override of [{ runtimeVersion: 'absent' }, { skills: { 'daily-report': 'override' } }]) {
+  for (const override of [{ runtimeVersion: 'absent' }, { skills: { 'daily-report': 'override' } }, { nativeTools: ['read'] }]) {
     assert.equal((await call('POST', path(managedSkill.runId), { body: { ...managedSkill, ...override } })).status, 422);
   }
   await startMCP(managedSkill);
@@ -623,6 +804,8 @@ try {
     const effective = level === 'auto' ? 'high' : level;
     assert.ok(done.events.some(e => e.usage?.thinkingLevel === effective), JSON.stringify(done.events));
     const reasoning = commandPrompts.at(-1).reasoning;
+    assert.doesNotMatch(JSON.stringify(commandPrompts.at(-1).messages.filter(message => message.role === 'system')),
+      /Separate completed work, blockers and next actions|next owner's first action/);
     if (level === 'off') assert.equal(reasoning?.enabled, false, 'provider did not receive an explicit disable');
     else assert.equal(reasoning?.effort, effective);
     prior = m;
@@ -635,6 +818,128 @@ try {
   console.log('Bound thinking levels reached the offline model on fresh and restored sessions; off, auto and rejected model-clamping verified.');
   console.log('Managed runtime: installed version, image-owned skill at model, unattended original and separate HTTP source observed.');
   console.log('Bound revision fixture verified a real skill prompt, removal of selected skill/report/MCP commands, and intact ordinary SDK follow-up.');
+
+  let emptyProfileRun;
+  for (const definitionId of Object.keys(profileCases)) {
+    const marker = `profile-evidence-${definitionId}`;
+    const input = definitionId === 'fixture-a' ? `/tool:read ${marker}` : marker;
+    const m = { ...managedRun(input), runtimeVersion: 'ap-custom/v2', definitionId, ...profileSelections[definitionId] };
+    profileRuns.set(marker, m);
+    await startMCP(m);
+    // The isolation fixture starts a fresh sandbox for each of eight native calls.
+    const done = await terminal(m, {
+      timeout: definitionId === 'fixture-native-isolation' ? 60_000 : undefined,
+      awaiting: `${definitionId} Agent Run observation`,
+    });
+    assert.equal(done.status, 'succeeded', JSON.stringify(done));
+    assert.equal(done.report, `${definitionId} complete`);
+    if (definitionId === 'fixture-c') {
+      emptyProfileRun = m;
+      assert.ok(!done.events.some(event => event.type === 'tool'), 'unregistered request emitted a tool lifecycle');
+      assert.deepEqual(await readdir(workDir(m)), []);
+      const replay = await call('POST', path(m.runId), { body: m });
+      assert.equal(replay.status, 200);
+      assert.equal(replay.body.status, 'succeeded');
+      assert.equal(replay.body.report, done.report);
+      assert.equal(replay.body.eventCursor, done.eventCursor);
+      assert.deepEqual(await observe(m), done);
+      assert.equal(unregisteredCallInitialRequests, 1);
+    }
+    if (definitionId === 'fixture-b') {
+      assert.equal(await readFile(`${workDir(m)}/profile-output.txt`, 'utf8'), 'profile-b-output');
+      assertReportTool({ events: done.events.filter(event => event.toolName === 'save_report') }, 'call_save_report', 'completed');
+      const [artifact] = done.artifacts;
+      assert.equal(artifact.name, 'profile.md');
+      const query = new URLSearchParams({ conversationId: m.conversationId, volumeUid: m.volumeUid });
+      const file = await call('GET', `${path(m.runId)}/artifacts/${artifact.artifactId}?${query}`);
+      assert.equal(file.body, '# profile-b\n');
+    }
+    profileRuns.delete(marker);
+  }
+  assert.deepEqual(mcpCalls.filter(call => call.arguments.label === 'model-profile-b'), [
+    { name: 'lookup', arguments: { label: 'model-profile-b' } },
+  ]);
+  assert.equal(mcpCalls.filter(call => call.name === 'search').length, 0, 'fixture-b dispatched an unselected tool');
+  const explicitMCP = { ...managedRun(`/mcp:${managedSource}:lookup {"label":"explicit-profile-b"}`),
+    runtimeVersion: 'ap-custom/v2', definitionId: 'fixture-b', ...profileSelections['fixture-b'] };
+  await startMCP(explicitMCP);
+  await successfulMCP(explicitMCP, 'explicit-profile-b');
+  assert.deepEqual(mcpCalls.filter(call => call.arguments.label === 'explicit-profile-b'), [
+    { name: 'lookup', arguments: { label: 'explicit-profile-b' } },
+  ]);
+  const askModel = { ...managedRun(modelMCPAskInput), runtimeVersion: 'ap-custom/v2', definitionId: 'fixture-ask',
+    mode: 'interactive', mcpTools: [{ sourceId: managedSource, toolName: 'search', policy: 'ask' }] };
+  const modelCallsBefore = mcpCalls.length;
+  const modelMethodsBefore = mcpMethods.length;
+  await startMCP(askModel);
+  const modelPermission = await until(async () => (await observe(askModel)).events?.find(event =>
+    event.type === 'permission' && event.status === 'pending'), { awaiting: 'model MCP permission request' });
+  assert.equal(modelPermission.toolName, 'search');
+  assert.equal(modelPermission.input.sourceId, managedSource);
+  assert.equal(mcpCalls.length, modelCallsBefore);
+  assert.equal(mcpMethods.length, modelMethodsBefore, 'MCP network activity preceded ask approval');
+  assert.equal((await control(askModel, { ...steer, messageId: randomUUID(), input: explicitMCP.input })).status, 409);
+  assert.equal((await control(askModel, { ...allowMCP, messageId: randomUUID(), callId: modelPermission.id })).status, 204);
+  const approvedModel = await terminal(askModel);
+  assert.equal(approvedModel.status, 'succeeded', JSON.stringify(approvedModel));
+  assert.equal(approvedModel.report, 'approved model tool complete');
+  assert.deepEqual(mcpCalls.slice(modelCallsBefore), [{ name: 'search', arguments: { label: 'model-approved' } }]);
+  assert.deepEqual(mcpMethods.slice(modelMethodsBefore), ['initialize', 'notifications/initialized', 'tools/list', 'tools/call']);
+  const lookupRefs = profileSelections['fixture-b'].mcpTools;
+  const refreshDiscovery = ['initialize', 'notifications/initialized', 'tools/list'];
+  const refreshProbe = path(randomUUID()) + '/mcp-tools';
+  let methodsAt = mcpMethods.length;
+  const refreshTraffic = [];
+  const collectRefreshNetwork = () => {
+    refreshTraffic.push(mcpMethods.slice(methodsAt));
+    methodsAt = mcpMethods.length;
+  };
+  const beforeRefresh = await call('POST', refreshProbe, { body: lookupRefs });
+  collectRefreshNetwork();
+  const beforeRevoke = { ...managedRun('mcp-refresh-before'), runtimeVersion: 'ap-custom/v2',
+    definitionId: 'fixture-mcp-refresh', mcpTools: lookupRefs };
+  await startMCP(beforeRevoke);
+  const beforeDone = await terminal(beforeRevoke);
+  assert.equal(beforeDone.status, 'succeeded', JSON.stringify(beforeDone));
+  assert.equal(beforeDone.report, 'mcp-refresh-before-complete');
+  collectRefreshNetwork();
+
+  managedLookupRevoked = true;
+  const revokedRefresh = await call('POST', refreshProbe, { body: lookupRefs });
+  collectRefreshNetwork();
+  const afterRevoke = { ...beforeRevoke, runId: randomUUID(), previousRunId: beforeRevoke.runId, input: 'mcp-refresh-after' };
+  await startMCP(afterRevoke);
+  const afterDone = await terminal(afterRevoke);
+  assert.equal(afterDone.status, 'succeeded', JSON.stringify(afterDone));
+  assert.equal(afterDone.report, 'mcp-refresh-after-complete');
+  collectRefreshNetwork();
+  const explicitRevoked = { ...afterRevoke, runId: randomUUID(), previousRunId: afterRevoke.runId,
+    input: `/mcp:${managedSource}:lookup {"label":"revoked-lookup"}` };
+  await startMCP(explicitRevoked);
+  const rejectedRevoked = await terminal(explicitRevoked);
+  assert.equal(rejectedRevoked.failure, 'mcp_tool_unavailable', JSON.stringify(rejectedRevoked));
+  collectRefreshNetwork();
+  assert.equal(beforeRefresh.status, 200);
+  assert.deepEqual(beforeRefresh.body, lookupRefs);
+  assert.equal(revokedRefresh.status, 200);
+  assert.deepEqual(revokedRefresh.body, []);
+  assert.deepEqual(refreshTraffic, Array.from({ length: 5 }, () => refreshDiscovery));
+  console.log('Managed MCP refresh: live discoverability before revocation, same-conversation continuation without the revoked schema, and explicit rejection without remote execution.');
+  const skillD = { ...managedRun(`/skill:handoff-summary ${skillInput}`), runtimeVersion: 'ap-custom/v2',
+    definitionId: 'fixture-d', ...profileSelections['fixture-d'] };
+  await startMCP(skillD);
+  assert.equal((await terminal(skillD)).status, 'succeeded');
+  assert.match(JSON.stringify(commandPrompts.at(-1).messages.at(-1)), /Apply the approved skill handoff-summary/);
+  const unselected = { ...skillD, runId: randomUUID(), conversationId: randomUUID(), input: `/skill:daily-report ${skillInput}` };
+  await startMCP(unselected);
+  assert.equal((await terminal(unselected)).failure, 'run_command_not_selected');
+  const forbiddenBash = { ...emptyProfileRun, runId: randomUUID(), previousRunId: emptyProfileRun.runId,
+    input: `/tool:bash ${deniedBashCommand}` };
+  await startMCP(forbiddenBash);
+  assert.equal((await terminal(forbiddenBash)).failure, 'run_command_not_selected');
+  assert.equal(deniedBashModelRequests, 0);
+  assert.deepEqual(await readdir(workDir(forbiddenBash)), [], 'denied Bash left a workspace side effect');
+  console.log('Four definition profiles reached the actual model with bound tool schemas and skills. SDK read and bash acted in the run workspace, and save_report and managed MCP reached the bridge.');
 
   const draining = reportRun('drain', 'ask', 'interactive');
   assert.equal((await call('POST', path(draining.runId), { body: draining })).status, 202);

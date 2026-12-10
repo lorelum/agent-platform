@@ -40,7 +40,7 @@ func TestAgentWebhookReceiptsSurviveRuleEditsAndRejectForgedOrChangedDeliveries(
 	}
 	service.ConfigureWebhookSecrets(secret)
 	s.SetAgentRuns(service)
-	if _, err := service.Publish(ctx, owner.ID, "daily", agentrun.Definition{Model: "offline/summary", SystemInstructions: "Summarize", Tools: []string{}}); err != nil {
+	if _, err := service.Publish(ctx, owner.ID, "daily", agentrun.Definition{Model: "offline/summary", SystemInstructions: "Summarize", Tools: []string{wire.ReportTool}, ToolPolicies: map[string]string{wire.ReportTool: "allow"}}); err != nil {
 		t.Fatal(err)
 	}
 	assignHTTPTestProfile(t, store, owner.ID, worker, "daily")

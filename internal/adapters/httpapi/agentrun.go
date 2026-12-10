@@ -5,6 +5,7 @@ import (
 	"mime"
 	"net/http"
 
+	wire "github.com/lorelum/agent-platform/contracts/agent-run/v1"
 	"github.com/lorelum/agent-platform/internal/agentrun"
 )
 
@@ -20,12 +21,22 @@ func (s *Server) agentRunRoutes() {
 }
 
 func (s *Server) publishAgentDefinition(w http.ResponseWriter, r *http.Request) {
-	var input agentrun.Definition
+	var input struct {
+		Model              string            `json:"model"`
+		SystemInstructions string            `json:"systemInstructions"`
+		Tools              []string          `json:"tools"`
+		ToolPolicies       map[string]string `json:"toolPolicies"`
+		Skills             map[string]string `json:"skills"`
+		MCPTools           []wire.MCPToolRef `json:"mcpTools"`
+	}
 	if err := decodeJSON(w, r, &input); err != nil {
 		writeAPIError(w, http.StatusBadRequest, "INVALID", "invalid Agent definition JSON")
 		return
 	}
-	version, err := s.agentRuns.Publish(r.Context(), currentAccount(r).ID, r.PathValue("definitionId"), input)
+	version, err := s.agentRuns.Publish(r.Context(), currentAccount(r).ID, r.PathValue("definitionId"), agentrun.Definition{
+		Model: input.Model, SystemInstructions: input.SystemInstructions, Tools: input.Tools,
+		ToolPolicies: input.ToolPolicies, Skills: input.Skills, MCPTools: input.MCPTools,
+	})
 	if err != nil {
 		writeMappedAPIError(w, err)
 		return
