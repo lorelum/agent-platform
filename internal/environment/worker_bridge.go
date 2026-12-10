@@ -104,7 +104,13 @@ func (c *Service) VerifiedBridgeWorker(ctx context.Context, before *Container, r
 	if err != nil {
 		return "", err
 	}
-	spec := WorkerSpec{ContainerID: before.ID, Bridge: bridge, Image: ImageSpec(refs.Combination.Base), AgentImages: make(map[string]ImageSpec, len(refs.Combination.Agents))}
+	spec := WorkerSpec{
+		ContainerID:   before.ID,
+		Bridge:        bridge,
+		Image:         ImageSpec(refs.Combination.Base),
+		AgentImages:   make(map[string]ImageSpec, len(refs.Combination.Agents)),
+		CustomEnabled: before.CustomEnabled,
+	}
 	for name, image := range refs.Combination.Agents {
 		spec.AgentImages[name] = ImageSpec(image)
 	}
