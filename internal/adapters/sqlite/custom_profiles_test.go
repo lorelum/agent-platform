@@ -4,10 +4,13 @@ import (
 	"database/sql"
 	"errors"
 	"path/filepath"
+	"reflect"
 	"testing"
 
+	wire "github.com/lorelum/agent-platform/contracts/agent-run/v1"
 	"github.com/lorelum/agent-platform/internal/agentrun"
 	"github.com/lorelum/agent-platform/internal/apperr"
+	"github.com/lorelum/agent-platform/internal/customruntime"
 	"github.com/pressly/goose/v3"
 )
 
@@ -189,7 +192,7 @@ func TestCustomProfileOfficialUpgradeIsExplicitAndAccountScoped(t *testing.T) {
 		t.Fatalf("explicit adoption: %+v, %v", updated, err)
 	}
 	history, err := s.ProfileVersions(ctx, "a", latest.ID)
-	if err != nil || len(history) != 2 || history[0] != updated || history[1] != current {
+	if err != nil || len(history) != 2 || !reflect.DeepEqual(history[0], updated) || !reflect.DeepEqual(history[1], current) {
 		t.Fatalf("upgrade changed immutable original: %+v, %v", history, err)
 	}
 	other, err := s.GetProfile(ctx, "b", latest.ID, 0)
@@ -202,5 +205,156 @@ func TestCustomProfileOfficialUpgradeIsExplicitAndAccountScoped(t *testing.T) {
 	other, err = s.GetProfile(ctx, "b", latest.ID, 0)
 	if err != nil || other.Revision != 1 || other.ContentID != updated.ContentID || other.OfficialVersion != latest.AvailableVersion {
 		t.Fatalf("first add did not bind latest release in second account: %+v, %v", other, err)
+	}
+}
+
+func TestCustomProfileV1CapabilityMigrationAndRollback(t *testing.T) {
+	ctx := t.Context()
+	path := filepath.Join(t.TempDir(), "profiles.db")
+	db, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	goose.SetBaseFS(migrationsFS)
+	if err := goose.SetDialect("sqlite"); err != nil {
+		t.Fatal(err)
+	}
+	if err := goose.UpTo(db, "migrations", 46); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`INSERT INTO accounts(id,username,password_hash,admin,enabled,credential_revision) VALUES('a','alice','',0,1,1);
+		INSERT INTO agent_run_definitions(owner_user_id,definition_id,revision,model,system_instructions,content_id,profile_name,runtime_version,thinking_level)
+		VALUES('a','legacy',1,'offline/old','original text','bound-content','Legacy','ap-custom/v1','high');`); err != nil {
+		t.Fatal(err)
+	}
+	s, err := Open(ctx, path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	p, err := s.GetProfile(ctx, "a", "legacy", 1)
+	if err != nil || p.ContentID != "bound-content" || p.ThinkingLevel != "high" || p.RuntimeVersion != customruntime.LegacyVersion ||
+		p.ToolPolicies[wire.ReportTool] != "allow" || !reflect.DeepEqual(p.MCPTools, customruntime.LegacyInventory().MCPTools) {
+		t.Fatalf("v1 effective revision changed: %+v, %v", p, err)
+	}
+	if err := goose.DownTo(db, "migrations", 48); err != nil {
+		t.Fatal(err)
+	}
+	var runtime, content, thinking, text string
+	if err := db.QueryRow(`SELECT runtime_version,content_id,thinking_level,system_instructions FROM agent_run_definitions WHERE definition_id='legacy'`).
+		Scan(&runtime, &content, &thinking, &text); err != nil || runtime != customruntime.LegacyVersion || content != "bound-content" || thinking != "high" || text != "original text" {
+		t.Fatalf("rollback changed v1 row: %q %q %q %q, %v", runtime, content, thinking, text, err)
+	}
+	if err := goose.UpTo(db, "migrations", 49); err != nil {
+		t.Fatal(err)
+	}
+	draft := agentrun.ProfileContent{Name: "Edited", Model: p.Model, ThinkingLevel: p.ThinkingLevel, SystemInstructions: p.SystemInstructions}
+	v1, err := s.PublishProfile(ctx, "a", p.ID, p.Revision, draft)
+	if err != nil || v1.RuntimeVersion != customruntime.LegacyVersion || !reflect.DeepEqual(v1.MCPTools, p.MCPTools) {
+		t.Fatalf("omitted edit changed legacy behavior: %+v, %v", v1, err)
+	}
+	draft.NativeTools = []string{"read"}
+	v2, err := s.PublishProfile(ctx, "a", p.ID, v1.Revision, draft)
+	if err != nil || v2.RuntimeVersion != customruntime.Version || len(v2.MCPTools) != 0 || v2.ToolPolicies[wire.ReportTool] != "allow" {
+		t.Fatalf("explicit v2 edit did not preserve report or implicitly granted MCP: %+v, %v", v2, err)
+	}
+	if err := goose.DownTo(db, "migrations", 48); err == nil {
+		t.Fatal("downgrade silently discarded published v2 capability state")
+	}
+}
+
+func TestCustomProfileSelectionsShapeDirectoryAndBoundRevision(t *testing.T) {
+	s := openTestStore(t)
+	ctx := t.Context()
+	const owner, worker = "a", "ctr-000000000019"
+	if _, err := s.db.Exec(`INSERT INTO accounts(id,username,password_hash,admin,enabled,credential_revision) VALUES ('a','alice','',0,1,1);
+		INSERT INTO containers(id,name,framework,status,owner_user_id,custom_enabled) VALUES ('ctr-000000000019','worker','omp','running','a',1)`); err != nil {
+		t.Fatal(err)
+	}
+	inventory := customruntime.Inventory()
+	mcp := inventory.MCPTools[0]
+	for _, tc := range []struct {
+		id   string
+		caps agentrun.ProfileCapabilities
+	}{
+		{"a", agentrun.ProfileCapabilities{NativeTools: []string{"read"}, Skills: map[string]string{"daily-report": ""}}},
+		{"b", agentrun.ProfileCapabilities{NativeTools: []string{"bash"}, Tools: []string{wire.ReportTool}, ToolPolicies: map[string]string{wire.ReportTool: "allow"}, MCPTools: []wire.MCPToolRef{mcp}}},
+		{"c", agentrun.ProfileCapabilities{}},
+		{"d", agentrun.ProfileCapabilities{NativeTools: []string{"write"}, Skills: map[string]string{"handoff-summary": ""}, MCPTools: inventory.MCPTools[1:2]}},
+	} {
+		input := agentrun.ProfileContent{Name: tc.id, Model: "offline/model", SystemInstructions: "Use the selected tools.", ProfileCapabilities: tc.caps}
+		p, err := s.CreateProfile(ctx, owner, tc.id, "", input)
+		if err != nil {
+			t.Fatal(err)
+		}
+		saved, err := s.GetProfile(ctx, owner, tc.id, 1)
+		if err != nil || saved.ContentID != p.ContentID || !reflect.DeepEqual(saved.ProfileCapabilities, p.ProfileCapabilities) {
+			t.Fatalf("profile %s lost its revision selection: %+v, %v", tc.id, saved, err)
+		}
+		for name := range tc.caps.Skills {
+			if saved.Skills[name] == "" || saved.Skills[name] != inventory.Skills[name] {
+				t.Fatalf("profile %s did not freeze skill %s", tc.id, name)
+			}
+		}
+		assignTestProfile(t, s, owner, worker, tc.id)
+	}
+	scope := agentrun.Scope{Owner: owner, WorkerID: worker, RunCapabilities: agentrun.RunCapabilities{Report: true, CommandsV2: true, CustomRuntimeVersion: customruntime.Version, CustomMCPConfigured: true}}
+	definitions, err := s.RunDefinitions(ctx, scope)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := map[string][]string{}
+	for _, d := range definitions {
+		for _, command := range d.Commands {
+			got[d.DefinitionID] = append(got[d.DefinitionID], command.Name)
+		}
+	}
+	second := inventory.MCPTools[1]
+	want := map[string][]string{
+		"a": {"compact", "tool:read", "skill:daily-report"},
+		"b": {"compact", "tool:bash", "tool:save_report", "mcp:" + mcp.SourceID + ":" + mcp.ToolName},
+		"c": {"compact"},
+		"d": {"compact", "tool:write", "skill:handoff-summary", "mcp:" + second.SourceID + ":" + second.ToolName},
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("command directories = %v, want %v", got, want)
+	}
+	receipt, fresh, err := s.AcceptConversationRun(ctx, scope, "", agentrun.ConversationInput{DefinitionID: "a", MessageID: "first", WorkspaceID: "repo", Input: "summarize"}, true)
+	if err != nil || !fresh {
+		t.Fatalf("accept A: %+v, %v", receipt, err)
+	}
+	version, bound, err := s.BindAgentRun(ctx, agentrun.Job{Run: agentrun.Run{Receipt: receipt, DefinitionID: "a", WorkerID: worker}, Owner: owner}, "pod")
+	if err != nil || !bound || !reflect.DeepEqual(version.NativeTools, []string{"read"}) || version.Skills["daily-report"] != inventory.Skills["daily-report"] ||
+		len(version.Tools) != 0 || len(version.MCPTools) != 0 {
+		t.Fatalf("A received another revision's authority: %+v, %v", version, err)
+	}
+
+	denied := mcp
+	denied.Policy = "deny"
+	p, err := s.PublishProfile(ctx, owner, "c", 1, agentrun.ProfileContent{
+		Name: "Denied capabilities", Model: "offline/model", SystemInstructions: "Answer without tools.",
+		ProfileCapabilities: agentrun.ProfileCapabilities{Tools: []string{wire.ReportTool},
+			ToolPolicies: map[string]string{wire.ReportTool: "deny"}, MCPTools: []wire.MCPToolRef{denied}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	scope.RunCapabilities.Report, scope.RunCapabilities.CustomMCPConfigured = false, false
+	scope.RunCapabilities.PolicyOverrides = true
+	scope.DefinitionFilter = "c"
+	menu, err := agentrun.New(s, nil, nil).Definitions(ctx, scope)
+	if err != nil || len(menu) != 1 || menu[0].DefinitionID != "c" || len(menu[0].Commands) != 1 || menu[0].Commands[0].Name != "compact" {
+		t.Fatalf("denied capabilities polluted the menu or blocked the profile: %+v, %v", menu, err)
+	}
+	receipt, fresh, err = s.AcceptConversationRun(ctx, scope, "", agentrun.ConversationInput{DefinitionID: "c", MessageID: "chat", WorkspaceID: "repo", Input: "hello"}, true)
+	if err != nil || !fresh {
+		t.Fatalf("denied capabilities blocked ordinary chat: %+v, %v", receipt, err)
+	}
+	version, bound, err = s.BindAgentRun(ctx, agentrun.Job{Run: agentrun.Run{Receipt: receipt, DefinitionID: "c", WorkerID: worker, VolumeUID: "volume"}, Owner: owner}, "pod")
+	run, runErr := s.GetAgentRun(ctx, owner, receipt.RunID)
+	if err != nil || runErr != nil || !bound || version.ContentID != p.ContentID || version.ToolPolicies[wire.ReportTool] != "deny" ||
+		!reflect.DeepEqual(version.MCPTools, []wire.MCPToolRef{denied}) || run.VolumeUID != "" {
+		t.Fatalf("bound denied selections or report volume = %+v, %+v; %v, %v", version, run, err, runErr)
 	}
 }

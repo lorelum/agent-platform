@@ -5,6 +5,7 @@ import './custom-agents.css';
 
 type Capability = Catalog['capabilities'][number];
 const kinds: { kind: Capability['kind']; label: string; icon: IconName }[] = [
+  { kind: 'nativeTool', label: '原生工具', icon: 'tool' },
   { kind: 'skill', label: 'Skill', icon: 'skill' },
   { kind: 'tool', label: '工具', icon: 'tool' },
   { kind: 'mcp', label: 'MCP', icon: 'mcp' },
@@ -28,8 +29,9 @@ export function Capabilities({ workerId }: { workerId?: string }) {
         if (!items.length) return null;
         return <section className={`ca-group ca-kind-${kind}`} key={kind} aria-label={label}>
           <h4><span className="ca-kind-mark"><Icon name={icon} size={16} weight="duotone" /></span>{label}</h4>
-          <ul>{items.map(c => <li key={c.name}>
+          <ul>{items.map(c => <li key={`${c.sourceId ?? ''}:${c.name}`}>
             <span className="ca-resource-pill"><span className="ca-cap-name">{c.name}</span>
+              {c.policy === 'ask' && <span className="ca-resource-version">默认需审批</span>}
               {c.version && (c.status === 'declared' || c.status === 'installed' || c.status === 'configured') &&
                 <span className="ca-resource-version" title={c.version}>{kind === 'mcp' ? `协议 ${c.version}` : c.version.startsWith(`${c.name}/`) ? c.version.slice(c.name.length + 1) : c.version}</span>}
             </span>
@@ -39,7 +41,7 @@ export function Capabilities({ workerId }: { workerId?: string }) {
       {!records.length && <p className="ca-empty">{workerId ? '尚无已确认的能力' : '暂无 Custom 资源'}</p>}
       {!!unresolved?.length && <details className="ca-unconfirmed" open={!observed?.length}>
         <summary>未确认或未配置（{unresolved.length}）</summary>
-        <ul>{unresolved.map(c => <li key={`${c.kind}:${c.name}`}><span className="ca-code">{c.name}</span>
+        <ul>{unresolved.map(c => <li key={`${c.kind}:${c.sourceId ?? ''}:${c.name}`}><span className="ca-code">{c.name}</span>
           <span>{exceptions[c.status] ?? '未确认'}</span>{c.reason && <small>{c.reason}</small>}</li>)}</ul>
       </details>}
     </>}

@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	wire "github.com/lorelum/agent-platform/contracts/agent-run/v1"
 	"github.com/lorelum/agent-platform/internal/agentrun"
 	"github.com/lorelum/agent-platform/internal/apperr"
 )
@@ -23,7 +24,7 @@ func TestAgentScheduleTransactionsFencePauseAndRecordReleasedTarget(t *testing.T
 	if _, err := store.db.ExecContext(ctx, `INSERT INTO containers(id,name,framework,status,owner_user_id,custom_enabled) VALUES (?,'scheduler','omp','running',?,1)`, worker, owner); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := store.PublishRunDefinition(ctx, owner, "daily", agentrun.Definition{Model: "offline/demo", SystemInstructions: "Summarize", Tools: []string{}}); err != nil {
+	if _, err := store.PublishRunDefinition(ctx, owner, "daily", agentrun.Definition{Model: "offline/demo", SystemInstructions: "Summarize", Tools: []string{wire.ReportTool}, ToolPolicies: map[string]string{wire.ReportTool: "allow"}}); err != nil {
 		t.Fatal(err)
 	}
 	assignTestProfile(t, store, owner, worker, "daily")
@@ -38,7 +39,7 @@ func TestAgentScheduleTransactionsFencePauseAndRecordReleasedTarget(t *testing.T
 	}
 	apply := func(row agentrun.Schedule, due, next time.Time, changed bool) {
 		t.Helper()
-		received, err := store.AcceptSchedule(ctx, row, due, nil, next)
+		received, err := store.AcceptSchedule(ctx, row, due, nil, next, nil)
 		if err != nil || received != changed {
 			t.Fatalf("scan %s: accepted=%v error=%v", due, received, err)
 		}
@@ -153,7 +154,7 @@ func TestAgentRunReleaseIntentSurvivesControlPlaneRestart(t *testing.T) {
 		t.Fatal(err)
 	}
 	assignTestProfile(t, store, owner, worker, "daily")
-	if _, _, err := store.AcceptAgentRun(ctx, owner, agentrun.Submission{DefinitionID: "daily", WorkerID: worker, Input: "daily", RequestKey: "original"}); err != nil {
+	if _, _, err := store.AcceptAgentRun(ctx, owner, agentrun.Submission{DefinitionID: "daily", WorkerID: worker, Input: "daily", RequestKey: "original"}, false); err != nil {
 		t.Fatal(err)
 	}
 	jobs, err := store.PendingAgentRuns(ctx)
@@ -212,7 +213,7 @@ func TestAgentScheduleStartupCoalescesMissedMinutesAndRunsTheCurrentMinute(t *te
 	if _, err := store.db.ExecContext(ctx, `INSERT INTO containers(id,name,framework,status,owner_user_id,custom_enabled) VALUES (?,'scheduler','omp','running',?,1)`, worker, owner); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := store.PublishRunDefinition(ctx, owner, "daily", agentrun.Definition{Model: "offline/demo", SystemInstructions: "Summarize", Tools: []string{}}); err != nil {
+	if _, err := store.PublishRunDefinition(ctx, owner, "daily", agentrun.Definition{Model: "offline/demo", SystemInstructions: "Summarize", Tools: []string{wire.ReportTool}, ToolPolicies: map[string]string{wire.ReportTool: "allow"}}); err != nil {
 		t.Fatal(err)
 	}
 	assignTestProfile(t, store, owner, worker, "daily")
@@ -253,5 +254,106 @@ func TestAgentScheduleStartupCoalescesMissedMinutesAndRunsTheCurrentMinute(t *te
 			t.Fatalf("no current-minute Run: %+v", history.Triggers)
 		case <-tick.C:
 		}
+	}
+}
+
+func TestAgentScheduleUsesLatestReportSelection(t *testing.T) {
+	store := openTestStore(t)
+	ctx := t.Context()
+	const owner, worker = "schedule-owner", "ctr-000000000019"
+	if _, err := store.db.Exec(`INSERT INTO accounts(id,username,password_hash,admin,enabled,credential_revision) VALUES ('schedule-owner','owner','',0,1,1);
+		INSERT INTO containers(id,name,framework,status,owner_user_id,custom_enabled) VALUES ('ctr-000000000019','scheduler','omp','running','schedule-owner',1)`); err != nil {
+		t.Fatal(err)
+	}
+	d := agentrun.ProfileContent{Name: "Daily", Model: "offline/demo", SystemInstructions: "Summarize",
+		ProfileCapabilities: agentrun.ProfileCapabilities{Tools: []string{wire.ReportTool}, ToolPolicies: map[string]string{wire.ReportTool: "allow"}}}
+	if _, err := store.CreateProfile(ctx, owner, "daily", "", d); err != nil {
+		t.Fatal(err)
+	}
+	assignTestProfile(t, store, owner, worker, "daily")
+	due := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	cfg := agentrun.Schedule{TriggerTarget: agentrun.TriggerTarget{WorkerID: worker, DefinitionID: "daily", Enabled: true, RequiresReport: true},
+		Input: "nightly work", Cron: "* * * * *", Timezone: "UTC", NextDue: &due}
+	plan, err := store.SaveSchedule(ctx, owner, "", cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	d.ToolPolicies[wire.ReportTool] = "ask"
+	if _, err := store.PublishProfile(ctx, owner, "daily", 1, d); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.SaveSchedule(ctx, owner, "", cfg); !errors.Is(err, apperr.ErrNotFound) {
+		t.Fatalf("saved a report schedule with an interactive-only policy: %v", err)
+	}
+	if fresh, err := store.AcceptSchedule(ctx, plan, due, nil, due.Add(time.Minute), func(context.Context, agentrun.Scope) bool {
+		t.Error("report-ineligible target probed Worker")
+		return true
+	}); err != nil || fresh {
+		t.Fatalf("dispatched after losing report authority: %t, %v", fresh, err)
+	}
+	history, err := store.Triggers(ctx, owner, "", plan.ID, 0)
+	if err != nil || len(history.Triggers) != 1 || history.Triggers[0].Reason != "report_policy_unavailable" || history.Triggers[0].RunID != "" {
+		t.Fatalf("wrong report policy receipt: %+v, %v", history, err)
+	}
+}
+
+func TestAgentScheduleOverrideProbesOnlyLiveAuthorizedOccurrence(t *testing.T) {
+	ctx, store := t.Context(), openTestStore(t)
+	const owner, worker = "schedule-owner", "ctr-000000000019"
+	if _, err := store.db.Exec(`INSERT INTO accounts(id,username,password_hash,admin,enabled,credential_revision) VALUES ('schedule-owner','owner','',0,1,1);
+		INSERT INTO containers(id,name,framework,status,owner_user_id,custom_enabled) VALUES ('ctr-000000000019','scheduler','omp','running','schedule-owner',1)`); err != nil {
+		t.Fatal(err)
+	}
+	profile := agentrun.ProfileContent{Name: "Daily", Model: "offline/demo", SystemInstructions: "Summarize",
+		ProfileCapabilities: agentrun.ProfileCapabilities{Tools: []string{wire.ReportTool}, ToolPolicies: map[string]string{wire.ReportTool: "ask"}}}
+	if _, err := store.CreateProfile(ctx, owner, "daily", "", profile); err != nil {
+		t.Fatal(err)
+	}
+	assignTestProfile(t, store, owner, worker, "daily")
+	due := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	next := due.Add(time.Minute)
+	last := next.Add(time.Minute)
+	cfg := agentrun.Schedule{TriggerTarget: agentrun.TriggerTarget{WorkerID: worker, DefinitionID: "daily", Enabled: true},
+		Input: "nightly work", Cron: "* * * * *", Timezone: "UTC", NextDue: &due}
+	plan, err := store.SaveSchedule(ctx, owner, "", cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	check := func(due time.Time, missed *time.Time, next time.Time, probe agentrun.TriggerPolicyProbe, want bool) {
+		t.Helper()
+		if fresh, err := store.AcceptSchedule(ctx, plan, due, missed, next, probe); err != nil || fresh != want {
+			t.Fatalf("schedule %s: accepted=%t, want %t, err=%v", due, fresh, want, err)
+		}
+	}
+	noProbe := func(context.Context, agentrun.Scope) bool {
+		t.Error("stale or offline occurrence probed Worker")
+		return false
+	}
+	check(due, &next, next, noProbe, false)
+	check(next, nil, last, func(_ context.Context, scope agentrun.Scope) bool {
+		if scope.Owner != owner || scope.WorkerID != worker {
+			t.Fatalf("wrong authenticated probe scope: %+v", scope)
+		}
+		return false
+	}, false)
+	check(next, nil, last, noProbe, false)
+	history, err := store.Triggers(ctx, owner, "", plan.ID, 0)
+	if err != nil || len(history.Triggers) != 2 || history.Triggers[0].Reason != agentrun.FailurePolicyOverridesUnavailable ||
+		history.Triggers[0].RunID != "" {
+		t.Fatalf("unsupported Worker admitted an occurrence: %+v, %v", history, err)
+	}
+	after := last.Add(time.Minute)
+	check(last, nil, after, func(context.Context, agentrun.Scope) bool { return true }, true)
+	check(after, nil, after.Add(time.Minute), func(ctx context.Context, _ agentrun.Scope) bool {
+		// A concurrent scheduler edit must complete while the probe is in flight.
+		cfg.Enabled, cfg.NextDue = false, nil
+		if _, err := store.SaveSchedule(ctx, owner, plan.ID, cfg); err != nil {
+			t.Fatal(err)
+		}
+		return true
+	}, false)
+	jobs, err := store.PendingAgentRuns(ctx)
+	if err != nil || len(jobs) != 1 || jobs[0].Input != cfg.Input {
+		t.Fatalf("only the supported, current occurrence may create a Run: %+v, %v", jobs, err)
 	}
 }

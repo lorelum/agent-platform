@@ -324,7 +324,7 @@ func (h *Host) completedReport(rec record, id string, withContents bool) (comple
 }
 
 func (h *Host) reportCommitted(run *activeRun, a *wire.ArtifactManifest) error {
-	if a == nil || !a.Artifact.Valid() {
+	if run.policy == "" || a == nil || !wire.ValidCallID(a.CallID) || !a.Artifact.Valid() || a.ID != stableArtifactID(run.ConversationID, run.RunID, a.CallID) {
 		return errors.New("invalid completed report reference")
 	}
 	h.mu.Lock()

@@ -260,8 +260,9 @@ func validateRetainedDeployment(spec environment.WorkerSpec, bundle *renderedBun
 	}
 	for _, v := range livePod.Volumes {
 		if v.Name == bridgeVolume {
-			// Accept only the two owned layouts, including when dropping OMP.
-			if !sameBridgeVolume(v, bridgeCredentials(spec.ContainerID, false)) && !sameBridgeVolume(v, bridgeCredentials(spec.ContainerID, true)) {
+			// Validate ownership independently of the target layout so a retained
+			// Deployment can converge to a different layout in Reconcile.
+			if !matchesBridgeCredentials(v, spec.ContainerID, true) {
 				return fmt.Errorf("%w: retained bridge Secret identity drift", environment.ErrSpecDrift)
 			}
 			continue

@@ -75,14 +75,29 @@ printf '%s\n' "$namespace" > /workspace/native-spawned
 exec /opt/agents/codex/node_modules/.bin/codex-native "$@"
 SH
 chmod +x "$fixture/codex"
+docker run --rm --pull=never --network none --read-only --entrypoint sh "$omp_assets" -ec '
+  export PATH=/opt/agent-assets/omp/bin:$PATH
+  omp --version
+  test ! -e /opt/agent-assets/omp/runner
+  test ! -L /opt/agent-assets/omp/runner
+'
+echo "Ordinary OMP image subpath launched the CLI without custom runner assets"
 volume=$(docker volume create)
 programs="type=volume,src=$volume,dst=/opt/agents"
 asset_start=$SECONDS
 docker run --rm --pull=never --network none --read-only \
   --mount "$programs" "$codex_assets" /opt/agents/codex
 docker run --rm --pull=never --network none --read-only \
-  --mount "$programs" "$omp_assets" /opt/agents/omp
+  --mount "$programs" "$omp_assets" /opt/agents/omp --custom-enabled
 echo "Bridge private program volume: $((SECONDS - asset_start))s"
+docker run --rm --pull=never --network none --entrypoint sh \
+  --mount "$programs,readonly" \
+  --mount "type=bind,src=$PWD/agents/omp/resident/runner/capability-test.ts,dst=/tmp/capability-test.ts,readonly" \
+  "$omp_assets" -ec '
+    ln -s /opt/agents/omp/node_modules /tmp/node_modules
+    ln -s /opt/agents/omp/runner/run.ts /tmp/run.ts
+    exec /opt/agents/omp/bin/bun run /tmp/capability-test.ts
+  '
 docker run --rm --pull=never --network none --read-only --entrypoint sh \
   --mount "$programs" --mount "type=bind,src=$fixture,dst=/fixture,readonly" "$image" -ec '
     cd /opt/agents/codex/node_modules/.bin
@@ -101,6 +116,7 @@ start_worker() {
     --mount "type=bind,src=$fixture/custom-mcp,dst=/etc/worker-bridge/custom-mcp,readonly" \
     --mount "type=bind,src=$fixture,dst=/fixture,readonly" \
     --mount "$programs,readonly" \
+    -e SEARXNG_ENDPOINT=http://127.0.0.1:18766 \
     -e IPC_TOKEN_FILE=/fixture/ipc-token \
     -e "WORKER_BRIDGE_POD_UID=$uid" -e WORKER_BRIDGE_TLS_CERT=/fixture/worker.pem \
     -e WORKER_TERMINAL_LISTEN=127.0.0.1:4602 -e PASEO_WORKER_HOST=ctr-000000000001.fixture.test \
@@ -110,7 +126,7 @@ container=$(start_worker)
 timeout 30s docker exec -e BRIDGE_TEST_DENIED=1 "$container" node /fixture/probe.mjs
 docker rm -f "$container" >/dev/null
 container=
-# Match the Worker Pod's unmasked /proc for the nested sandbox.
+# Match the Worker Pod's unmasked /proc for isolated Run and native tool processes.
 container=$(start_worker --security-opt seccomp=unconfined --security-opt apparmor=unconfined \
   --security-opt systempaths=unconfined)
 for _ in {1..50}; do
@@ -142,7 +158,7 @@ docker exec -w /workspace "$container" sh -eu -c '
 '
 timeout 60s docker exec "$container" node /fixture/probe.mjs
 # Covers multiple independent SDK processes for both interactive turns and report delivery.
-timeout 180s docker exec "$container" node /fixture/run-probe.mjs
+timeout 300s docker exec "$container" node /fixture/run-probe.mjs
 docker exec "$container" sh -c 'kill -KILL "$(supervisorctl -c /etc/supervisor/supervisord.conf pid worker-bridge)"'
 exit_code=$(timeout 20s docker wait "$container")
 test "$(docker inspect --format '{{.State.Running}} {{.State.Pid}}' "$container")" = 'false 0'

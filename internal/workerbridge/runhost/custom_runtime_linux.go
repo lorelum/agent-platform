@@ -11,7 +11,6 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
-	"strings"
 
 	wire "github.com/lorelum/agent-platform/contracts/agent-run/v1"
 	"github.com/lorelum/agent-platform/internal/assembly/mcp"
@@ -22,21 +21,15 @@ import (
 // SDK bootstrap contains its URL or headers.
 const customMCPFile = "/etc/worker-bridge/custom-mcp/source.json"
 
-type customBundle struct {
-	Version      string            `json:"version"`
-	Skills       map[string]string `json:"skills"`
-	Tools        []string          `json:"tools"`
-	ToolPolicies map[string]string `json:"toolPolicies"`
-	MCPTools     []wire.MCPToolRef `json:"mcpTools"`
-}
+type customBundle = customruntime.Bundle
 
 func installedBundle(dir string) *customBundle {
 	data, err := mcpReadBounded(filepath.Join(dir, "custom-runtime.json"), 32<<10)
-	var b customBundle
-	if err != nil || json.Unmarshal(data, &b) != nil || b.Version != customruntime.Version ||
-		len(b.Skills) != 1 || strings.TrimSpace(b.Skills[customruntime.SkillName]) == "" ||
-		!wire.ValidTools(b.Tools, b.ToolPolicies) || b.ToolPolicies[wire.ReportTool] != customruntime.ReportPolicy ||
-		len(b.MCPTools) != 1 || b.MCPTools[0] != (wire.MCPToolRef{SourceID: customruntime.MCPSourceID, ToolName: customruntime.MCPToolName, Policy: customruntime.MCPPolicy}) {
+	if err != nil {
+		return nil
+	}
+	b, err := customruntime.ParseInstalled(data)
+	if err != nil {
 		return nil
 	}
 	if tool, err := os.Stat(filepath.Join(dir, "tools", "save-report.ts")); err != nil || !tool.Mode().IsRegular() || tool.Size() == 0 {
@@ -45,35 +38,75 @@ func installedBundle(dir string) *customBundle {
 	return &b
 }
 
-func (b *customBundle) apply(m *wire.Manifest) bool {
-	if m.RuntimeVersion == "" {
-		return true // legacy, entirely definition-owned
-	}
-	if b == nil || b.Version != m.RuntimeVersion || len(m.Tools) != 0 || len(m.ToolPolicies) != 0 || len(m.Skills) != 0 || len(m.MCPTools) != 0 {
+func selectRuntime(b *customBundle, m *wire.Manifest) bool {
+	switch m.RuntimeVersion {
+	case "":
+		return len(m.NativeTools) == 0
+	case customruntime.LegacyVersion:
+		if b == nil || len(m.NativeTools) != 0 || len(m.Tools) != 0 || len(m.ToolPolicies) != 0 || len(m.Skills) != 0 || len(m.MCPTools) != 0 {
+			return false
+		}
+		legacy := customruntime.LegacyInventory()
+		m.Tools, m.ToolPolicies, m.Skills, m.MCPTools = legacy.Tools, legacy.ToolPolicies, legacy.Skills, legacy.MCPTools
+		return true
+	case customruntime.Version:
+		if b == nil || b.Version != m.RuntimeVersion || !b.Allows(*m) {
+			return false
+		}
+		if len(m.Skills) != 0 {
+			skills := make(map[string]string, len(m.Skills))
+			for name := range m.Skills {
+				skills[name] = b.Skills[name]
+			}
+			m.Skills = skills
+		}
+		return true
+	default:
 		return false
 	}
-	m.Tools, m.ToolPolicies, m.Skills, m.MCPTools = b.Tools, b.ToolPolicies, b.Skills, b.MCPTools
-	return true
 }
 
-func customMCPSource(path string) (mcp.Source, string, string) {
+type managedSource struct {
+	URL string `json:"url"`
+	Headers map[string]string `json:"headers,omitempty"`
+	Transport string `json:"transport,omitempty"`
+}
+
+func customMCPSource(path, id string) (mcp.Source, string, string) {
 	raw, err := mcpReadBounded(path, 32<<10)
-	var config struct {
-		URL     string            `json:"url"`
-		Headers map[string]string `json:"headers"`
-	}
 	if err != nil {
 		return mcp.Source{}, "", wire.MCPSourceUnavailable
+	}
+	var config struct {
+		managedSource
+		Sources map[string]managedSource `json:"sources"`
 	}
 	dec := json.NewDecoder(bytes.NewReader(raw))
 	dec.DisallowUnknownFields()
 	if dec.Decode(&config) != nil || dec.Decode(new(json.RawMessage)) != io.EOF {
 		return mcp.Source{}, "", wire.MCPSourceUnavailable
 	}
-	u, err := url.Parse(config.URL)
+	source := config.managedSource
+	if config.Sources != nil {
+		if source.URL != "" || source.Headers != nil || source.Transport != "" {
+			return mcp.Source{}, "", wire.MCPSourceUnavailable
+		}
+		var ok bool
+		source, ok = config.Sources[id]
+		if !ok {
+			return mcp.Source{}, "", wire.MCPSourceUnavailable
+		}
+	} else if id != customruntime.MCPSourceID {
+		return mcp.Source{}, "", wire.MCPSourceUnavailable
+	}
+	if source.Transport != "" && source.Transport != "http" {
+		return mcp.Source{}, "", wire.UnsupportedTransport
+	}
+	u, err := url.Parse(source.URL)
 	if err != nil || u.User != nil || u.Hostname() == "" || u.Fragment != "" || (u.Scheme != "http" && u.Scheme != "https") {
 		return mcp.Source{}, "", wire.MCPSourceUnavailable
 	}
-	digest := sha256.Sum256(raw)
-	return mcp.Source{ID: customruntime.MCPSourceID, Enabled: true, Transport: "http", URL: config.URL, Headers: config.Headers}, hex.EncodeToString(digest[:]), ""
+	selected, _ := json.Marshal(source)
+	digest := sha256.Sum256(selected)
+	return mcp.Source{ID: id, Enabled: true, Transport: "http", URL: source.URL, Headers: source.Headers}, hex.EncodeToString(digest[:]), ""
 }

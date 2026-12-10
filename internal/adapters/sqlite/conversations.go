@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"sort"
 
 	"github.com/google/uuid"
@@ -22,6 +23,58 @@ const assignedDefinitionFrom = ` FROM containers w
 	JOIN agent_run_definitions d ON d.owner_user_id=w.owner_user_id AND d.definition_id=a.definition_id
 	WHERE w.custom_enabled=1 AND d.revision=(SELECT MAX(revision) FROM agent_run_definitions
 		WHERE owner_user_id=w.owner_user_id AND definition_id=a.definition_id)`
+
+const definitionRequiresPolicyOverrides = `(d.runtime_version='` + customruntime.Version + `' AND (
+	EXISTS (SELECT 1 FROM json_each(d.tool_policies) p WHERE NOT EXISTS (
+		SELECT 1 FROM json_each(:defaultToolPolicies) def WHERE def.key=p.key AND def.value=p.value))
+	OR EXISTS (SELECT 1 FROM json_each(d.mcp_tools) m WHERE NOT EXISTS (
+		SELECT 1 FROM json_each(:defaultMCPTools) def
+		WHERE json_extract(def.value,'$.sourceId')=json_extract(m.value,'$.sourceId')
+		  AND json_extract(def.value,'$.toolName')=json_extract(m.value,'$.toolName')
+		  AND json_extract(def.value,'$.policy')=json_extract(m.value,'$.policy')))))`
+
+var defaultToolPoliciesJSON, defaultMCPToolsJSON = func() (string, string) {
+	defaults := customruntime.Inventory()
+	tools, _ := json.Marshal(defaults.ToolPolicies)
+	mcp, _ := json.Marshal(defaults.MCPTools)
+	return string(tools), string(mcp)
+}()
+
+func policyOverrideArgs(args ...any) []any {
+	return append(args, sql.Named("defaultToolPolicies", defaultToolPoliciesJSON), sql.Named("defaultMCPTools", defaultMCPToolsJSON))
+}
+
+const supportedPolicyOverrides = `(:policyOverrides OR NOT ` + definitionRequiresPolicyOverrides + `)`
+
+const observedRuntimeDefinition = `(d.thinking_level='' OR :thinking)
+	AND (d.runtime_version='' OR d.runtime_version=:runtime
+		OR (d.runtime_version='` + customruntime.LegacyVersion + `' AND :runtime='` + customruntime.Version + `'))
+	AND (d.runtime_version<>'` + customruntime.Version + `' OR (
+		(NOT EXISTS (SELECT 1 FROM json_each(d.tools) WHERE value='save_report' AND json_extract(d.tool_policies,'$.save_report')<>'deny') OR :report)
+		AND (NOT EXISTS (SELECT 1 FROM json_each(d.skills)) OR :commands OR :commandsV2)
+		AND (NOT EXISTS (SELECT 1 FROM json_each(d.mcp_tools) WHERE json_extract(value,'$.policy')<>'deny') OR (:commandsV2 AND :mcp))))
+	AND (:skill='' OR d.runtime_version<>'` + customruntime.Version + `' OR NOT :checkSelection
+		OR EXISTS (SELECT 1 FROM json_each(d.skills) WHERE key=:skill))
+	AND (:customTool='' OR (:customTool='save_report' AND d.runtime_version<>'` + customruntime.Version + `') OR (d.runtime_version='` + customruntime.Version + `'
+		AND (NOT :checkSelection OR EXISTS (SELECT 1 FROM json_each(d.native_tools) WHERE value=:customTool)
+			OR (EXISTS (SELECT 1 FROM json_each(d.tools) WHERE value=:customTool)
+				AND EXISTS (SELECT 1 FROM json_each(d.tool_policies) WHERE key=:customTool AND value IN ('allow','ask'))))))
+	AND (:mcpTool='' OR d.runtime_version<>'` + customruntime.Version + `' OR (:mcp AND (NOT :checkSelection OR EXISTS (
+		SELECT 1 FROM json_each(d.mcp_tools) m
+		WHERE json_extract(m.value,'$.sourceId')=:mcpSource AND json_extract(m.value,'$.toolName')=:mcpTool
+			AND json_extract(m.value,'$.policy') IN ('allow','ask')))))`
+
+const observedDefinition = observedRuntimeDefinition + ` AND ` + supportedPolicyOverrides
+
+func observedDefinitionArgs(scope agentrun.Scope, checkSelection bool, args ...any) []any {
+	c := scope.RunCapabilities
+	return policyOverrideArgs(append(args, sql.Named("thinking", c.ThinkingLevel), sql.Named("runtime", c.CustomRuntimeVersion),
+		sql.Named("report", c.Report), sql.Named("commands", c.Commands), sql.Named("commandsV2", c.CommandsV2),
+		sql.Named("mcp", c.CustomMCPConfigured), sql.Named("customTool", scope.RequiredCustomTool),
+		sql.Named("skill", scope.RequiredSkill),
+		sql.Named("mcpSource", scope.RequiredMCPSource), sql.Named("mcpTool", scope.RequiredMCPTool), sql.Named("checkSelection", checkSelection),
+		sql.Named("policyOverrides", c.PolicyOverrides))...)
+}
 
 func (s *Store) AcceptConversationRun(ctx context.Context, scope agentrun.Scope, cid string, input agentrun.ConversationInput, enabled bool) (agentrun.Receipt, bool, error) {
 	if cid == "" && !enabled {
@@ -62,18 +115,22 @@ func acceptConversationRunTx(ctx context.Context, tx *sql.Tx, scope agentrun.Sco
 			return replay, false, err
 		}
 		r.ConversationID = uuid.NewString()
+		const eligible = assignedDefinitionFrom + ` AND w.id=? AND w.owner_user_id=? AND d.definition_id=?
+			AND w.status NOT IN ('released','deleting')
+			AND (? <> 'manual' OR (` + observedRuntimeDefinition + `)) AND ` + supportedPolicyOverrides
+		match := []any{scope.WorkerID, scope.Owner, input.DefinitionID, source}
 		var created string
 		err = tx.QueryRowContext(ctx, `INSERT INTO agent_conversations (id,owner_user_id,worker_id,definition_id,workspace_id,discovery_revision)
 		SELECT ?,?,?,?,?,(SELECT COALESCE(MAX(discovery_revision),0)+1 FROM agent_conversations)
-		WHERE EXISTS (SELECT 1`+assignedDefinitionFrom+` AND w.id=? AND w.owner_user_id=? AND d.definition_id=?
-			AND w.status NOT IN ('released','deleting') AND (? <> 'manual' OR
-			  ((d.runtime_version='' OR d.runtime_version=?) AND (d.thinking_level='' OR ?))))
-		AND NOT EXISTS (SELECT 1 FROM agent_runs WHERE source=? AND owner_user_id=? AND request_key=? AND (?='api' OR worker_id=?))
-		RETURNING id`, r.ConversationID, scope.Owner, scope.WorkerID, input.DefinitionID, input.WorkspaceID,
-			scope.WorkerID, scope.Owner, input.DefinitionID, source, scope.RunCapabilities.CustomRuntimeVersion, scope.RunCapabilities.ThinkingLevel,
-			source, scope.Owner, input.MessageID, source, scope.WorkerID).Scan(&created)
+		WHERE NOT EXISTS (SELECT 1 FROM agent_runs WHERE source=? AND owner_user_id=? AND request_key=? AND (?='api' OR worker_id=?))
+		AND EXISTS (SELECT 1`+eligible+`)
+		RETURNING id`, observedDefinitionArgs(scope, true, append([]any{r.ConversationID, scope.Owner, scope.WorkerID, input.DefinitionID, input.WorkspaceID,
+			source, scope.Owner, input.MessageID, source, scope.WorkerID}, match...)...)...).Scan(&created)
 		if errors.Is(err, sql.ErrNoRows) {
 			replay, err := replayConversationRun(ctx, tx, scope, cid, input, source)
+			if errors.Is(err, apperr.ErrNotFound) {
+				err = classifyAdmissionDenial(ctx, tx, scope, eligible, match, err)
+			}
 			return replay, false, err
 		}
 		if err == nil {
@@ -87,31 +144,33 @@ func acceptConversationRunTx(ctx context.Context, tx *sql.Tx, scope agentrun.Sco
 	} else {
 		// Preserve every receipt. Bypass only attempts with durable evidence
 		// that the runner could not have changed the conversation's SDK history.
-		var created string
-		err = tx.QueryRowContext(ctx, `INSERT INTO agent_runs (id,conversation_id,owner_user_id,request_key,worker_id,definition_id,input,source,previous_run_id,pod_uid,mode)
-		SELECT ?,c.id,c.owner_user_id,?,c.worker_id,c.definition_id,?,'continuation',COALESCE(r.id,''),?,'interactive'
-		FROM agent_conversations c LEFT JOIN agent_runs r ON r.rowid=(
+		const eligible = ` FROM agent_conversations c LEFT JOIN agent_runs r ON r.rowid=(
 		  SELECT rowid FROM agent_runs WHERE conversation_id=c.id
 		  AND NOT (
-		    (status='failed' AND ((revision IS NULL AND dispatch_at IS NULL) OR failure IN (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)))
+		    (status='failed' AND ((revision IS NULL AND dispatch_at IS NULL) OR failure IN (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)))
 		    OR (status='cancelled' AND ((revision IS NULL AND dispatch_at IS NULL AND failure='release') OR failure IN (?,?)))
 		  )
 		  ORDER BY rowid DESC LIMIT 1
 		)
 		WHERE c.id=? AND c.owner_user_id=? AND c.worker_id=? AND ?
-		AND EXISTS (SELECT 1`+assignedDefinitionFrom+` AND w.id=c.worker_id AND w.owner_user_id=c.owner_user_id AND d.definition_id=c.definition_id
-			AND w.status NOT IN ('released','deleting') AND (d.runtime_version='' OR d.runtime_version=?) AND (d.thinking_level='' OR ?))
 		AND (r.id IS NULL OR (r.status IN ('succeeded','cancelled','failed') AND r.revision IS NOT NULL))
 		AND (? <> '/compact' OR r.id IS NOT NULL)
 		AND NOT EXISTS (SELECT 1 FROM agent_runs WHERE conversation_id=c.id AND source='continuation' AND request_key=?)
-		RETURNING id`, r.RunID, input.MessageID, input.Input, scope.PodUID,
+		AND EXISTS (SELECT 1` + assignedDefinitionFrom + ` AND w.id=c.worker_id AND w.owner_user_id=c.owner_user_id AND d.definition_id=c.definition_id
+			AND w.status NOT IN ('released','deleting') AND ` + observedDefinition + `)`
+		match := []any{
 			agentrun.FailureStartUnclaimed, agentrun.FailureSaveReportUnavailable, agentrun.FailureRunCommandsUnavailable, agentrun.FailureCustomRuntimeUnavailable,
 			agentrun.FailureThinkingLevelUnavailable, wire.ThinkingLevelUnsupported,
+			agentrun.FailurePolicyOverridesUnavailable, wire.ReportApprovalRequiredBeforePrompt,
 			wire.RunCommandInvalid, wire.RunCommandNotSelected, wire.UnsupportedTransport, wire.MCPSourceUnavailable,
 			wire.MCPToolNotSelected, wire.MCPPolicyDenied, wire.MCPApprovalDenied, wire.MCPConnectionFailed,
 			wire.MCPToolUnavailable, wire.MCPCallFailed, wire.MCPEventUnavailable,
 			agentrun.FailureReleaseUnclaimed, wire.CancelledBeforePrompt,
-			cid, scope.Owner, scope.WorkerID, enabled, scope.RunCapabilities.CustomRuntimeVersion, scope.RunCapabilities.ThinkingLevel, input.Input, input.MessageID).Scan(&created)
+			cid, scope.Owner, scope.WorkerID, enabled, input.Input, input.MessageID}
+		var created string
+		err = tx.QueryRowContext(ctx, `INSERT INTO agent_runs (id,conversation_id,owner_user_id,request_key,worker_id,definition_id,input,source,previous_run_id,pod_uid,mode)
+		SELECT ?,c.id,c.owner_user_id,?,c.worker_id,c.definition_id,?,'continuation',COALESCE(r.id,''),?,'interactive'`+eligible+
+			` RETURNING id`, observedDefinitionArgs(scope, true, append([]any{r.RunID, input.MessageID, input.Input, scope.PodUID}, match...)...)...).Scan(&created)
 		if errors.Is(err, sql.ErrNoRows) {
 			replay, err := replayConversationRun(ctx, tx, scope, cid, input, "continuation")
 			if !errors.Is(err, apperr.ErrNotFound) {
@@ -123,7 +182,8 @@ func acceptConversationRunTx(ctx context.Context, tx *sql.Tx, scope agentrun.Sco
 			if !enabled {
 				return agentrun.Receipt{}, false, agentrun.ErrUnavailable
 			}
-			return agentrun.Receipt{}, false, fmt.Errorf("conversation is not eligible for a new turn: %w", apperr.ErrConflict)
+			conflict := fmt.Errorf("conversation is not eligible for a new turn: %w", apperr.ErrConflict)
+			return agentrun.Receipt{}, false, classifyAdmissionDenial(ctx, tx, scope, eligible, match, conflict)
 		}
 	}
 	if err != nil {
@@ -139,6 +199,37 @@ func acceptConversationRunTx(ctx context.Context, tx *sql.Tx, scope agentrun.Sco
 		return agentrun.Receipt{}, false, err
 	}
 	return r, true, nil
+}
+
+func classifyAdmissionDenial(ctx context.Context, tx *sql.Tx, scope agentrun.Scope, eligible string, args []any, rejection error) error {
+	if !scope.RunCapabilities.PolicyOverrides {
+		probe := scope
+		probe.RunCapabilities.PolicyOverrides = true
+		var found bool
+		if err := tx.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1`+eligible+`)`, observedDefinitionArgs(probe, true, args...)...).Scan(&found); err != nil {
+			return fmt.Errorf("classify tool policy capability: %w", err)
+		}
+		if found {
+			return agentrun.ErrPolicyOverridesUnavailable
+		}
+	}
+	return classifyCommandDenial(ctx, tx, scope, eligible, args, rejection)
+}
+
+// Classify a rejected command only if the same scoped turn would have been
+// eligible without requiring the requested tool to be selected.
+func classifyCommandDenial(ctx context.Context, tx *sql.Tx, scope agentrun.Scope, eligible string, args []any, rejection error) error {
+	if scope.RequiredCustomTool == "" && scope.RequiredMCPTool == "" && scope.RequiredSkill == "" {
+		return rejection
+	}
+	var found bool
+	if err := tx.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1`+eligible+`)`, observedDefinitionArgs(scope, false, args...)...).Scan(&found); err != nil {
+		return fmt.Errorf("classify command selection: %w", err)
+	}
+	if found {
+		return agentrun.ErrRunCommandNotSelected
+	}
+	return rejection
 }
 
 type conversationReader interface {
@@ -217,9 +308,10 @@ func conversation(ctx context.Context, db conversationReader, scope agentrun.Sco
 }
 
 func (s *Store) RunDefinitions(ctx context.Context, scope agentrun.Scope) ([]agentrun.DefinitionSummary, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT d.definition_id,d.model,d.thinking_level,d.runtime_version,d.tools,d.tool_policies,
+	rows, err := s.db.QueryContext(ctx, `SELECT d.definition_id,d.model,d.runtime_version,d.native_tools,d.tools,d.tool_policies,
 	(SELECT json_group_array(key) FROM json_each(d.skills) WHERE key IS NOT NULL),d.mcp_tools`+assignedDefinitionFrom+`
-	AND w.id=? AND w.owner_user_id=? AND (d.thinking_level='' OR ?) ORDER BY d.definition_id`, scope.WorkerID, scope.Owner, scope.RunCapabilities.ThinkingLevel)
+	AND w.id=? AND w.owner_user_id=? AND w.status NOT IN ('released','deleting') AND `+observedDefinition+` ORDER BY d.definition_id`,
+		observedDefinitionArgs(scope, true, scope.WorkerID, scope.Owner)...)
 	if err != nil {
 		return nil, fmt.Errorf("list Run definitions: %w", err)
 	}
@@ -228,14 +320,11 @@ func (s *Store) RunDefinitions(ctx context.Context, scope agentrun.Scope) ([]age
 	out := []agentrun.DefinitionSummary{}
 	for rows.Next() {
 		var d agentrun.DefinitionSummary
-		var tools, policies, skills, mcpTools []byte
-		if err := rows.Scan(&d.DefinitionID, &d.Model, &d.ThinkingLevel, &d.RuntimeVersion, &tools, &policies, &skills, &mcpTools); err != nil {
+		var native, tools, policies, skills, mcpTools []byte
+		if err := rows.Scan(&d.DefinitionID, &d.Model, &d.RuntimeVersion, &native, &tools, &policies, &skills, &mcpTools); err != nil {
 			return nil, fmt.Errorf("read Run definition: %w", err)
 		}
-		if d.RuntimeVersion != "" {
-			if d.RuntimeVersion != customruntime.Version || d.RuntimeVersion != scope.RunCapabilities.CustomRuntimeVersion {
-				continue
-			}
+		if d.RuntimeVersion == customruntime.LegacyVersion {
 			d.NeedsReport, d.NeedsSkills = true, true
 			d.Commands = []agentrun.Command{
 				{Name: "compact", Kind: "command", Description: "Compact the conversation history."},
@@ -265,15 +354,31 @@ func (s *Store) RunDefinitions(ctx context.Context, scope agentrun.Scope) ([]age
 		if err := json.Unmarshal(mcpTools, &refs); err != nil {
 			return nil, fmt.Errorf("read definition MCP tools: %w", err)
 		}
-		d.NeedsReport, d.NeedsSkills, d.NeedsMCP = len(toolNames) != 0, len(skillNames) != 0, len(refs) != 0
+		d.NeedsReport, d.NeedsSkills, d.NeedsMCP = slices.Contains(toolNames, wire.ReportTool), len(skillNames) != 0, len(refs) != 0
+		if d.RuntimeVersion == customruntime.Version {
+			d.NeedsReport = d.NeedsReport && toolPolicies[wire.ReportTool] != "deny"
+			d.NeedsMCP = slices.ContainsFunc(refs, func(ref wire.MCPToolRef) bool { return ref.Policy != "deny" })
+		}
 		d.Commands = []agentrun.Command{{Name: "compact", Kind: "command", Description: "Compact the conversation history."}}
+		var names []string
+		if err := json.Unmarshal(native, &names); err != nil {
+			return nil, fmt.Errorf("read definition native tools: %w", err)
+		}
+		for _, name := range names {
+			d.Commands = append(d.Commands, agentrun.Command{Name: "tool:" + name, Kind: "command",
+				Description: "Invoke the " + name + " native tool.", ArgumentHint: "<JSON object>"})
+		}
 		for _, name := range toolNames {
 			if toolPolicies[name] == "deny" {
 				continue
 			}
+			description, hint := "Invoke the "+name+" tool.", "[JSON object]"
+			if name == wire.ReportTool {
+				description, hint = "Write and save a Markdown report.", "<instructions>"
+			}
 			d.Commands = append(d.Commands, agentrun.Command{
 				Name: "tool:" + name, Kind: "command",
-				Description: "Write and save a Markdown report.", ArgumentHint: "<instructions>",
+				Description: description, ArgumentHint: hint,
 			})
 		}
 		sort.Strings(skillNames)
@@ -282,6 +387,17 @@ func (s *Store) RunDefinitions(ctx context.Context, scope agentrun.Scope) ([]age
 				Name: "skill:" + name, Kind: "skill",
 				Description: "Apply the " + name + " skill.", ArgumentHint: "[input]",
 			})
+		}
+		if d.RuntimeVersion == customruntime.Version {
+			d.ManagedMCP = refs
+			for _, ref := range refs {
+				if ref.Policy != "deny" {
+					d.Commands = append(d.Commands, agentrun.Command{Name: "mcp:" + ref.SourceID + ":" + ref.ToolName, Kind: "command",
+						Description: "Invoke the " + ref.ToolName + " MCP tool.", ArgumentHint: "[JSON object]"})
+				}
+			}
+			out = append(out, d)
+			continue
 		}
 		if d.NeedsMCP && scope.RunCapabilities.CommandsV2 {
 			if legacyMCP == nil {

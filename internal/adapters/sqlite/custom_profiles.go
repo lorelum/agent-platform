@@ -3,12 +3,14 @@ package sqlite
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"sort"
 
 	"github.com/lorelum/agent-platform/internal/agentrun"
 	"github.com/lorelum/agent-platform/internal/apperr"
+	"github.com/lorelum/agent-platform/internal/customruntime"
 )
 
 var _ agentrun.ProfileStore = (*Store)(nil)
@@ -19,20 +21,40 @@ const latestProfile = `d.revision=(SELECT max(v.revision) FROM agent_run_definit
 const profileColumns = `SELECT d.definition_id,` + profileName + `,` + profileSource + `,d.revision,d.model,d.thinking_level,d.official_version,d.content_id,
  (SELECT count(*) FROM custom_agent_assignments a JOIN containers c ON c.id=a.worker_id WHERE a.definition_id=d.definition_id AND c.owner_user_id=d.owner_user_id)`
 const profileFrom = ` FROM agent_run_definitions d WHERE d.owner_user_id=?`
-const profileSelect = profileColumns + `,d.system_instructions` + profileFrom
-const profileNotDeleted = `NOT EXISTS (SELECT 1 FROM custom_agent_profile_deletions x WHERE x.owner_user_id=d.owner_user_id AND x.definition_id=d.definition_id)`
+const profileSelect = profileColumns + `,d.system_instructions,d.runtime_version,d.native_tools,d.tools,d.tool_policies,d.skills,d.mcp_tools` + profileFrom
 
 func scanProfile(row rowScanner, full bool) (agentrun.Profile, error) {
 	var p agentrun.Profile
 	fields := []any{&p.ID, &p.Name, &p.Source, &p.Revision, &p.Model, &p.ThinkingLevel, &p.OfficialVersion, &p.ContentID, &p.WorkerCount}
+	var nativeTools, tools, policies, skills, mcpTools []byte
 	if full {
-		fields = append(fields, &p.SystemInstructions)
+		fields = append(fields, &p.SystemInstructions, &p.RuntimeVersion, &nativeTools, &tools, &policies, &skills, &mcpTools)
 	}
-	err := row.Scan(fields...)
+	if err := row.Scan(fields...); err != nil {
+		return p, err
+	}
+	if full {
+		if p.RuntimeVersion == customruntime.LegacyVersion {
+			b := customruntime.LegacyInventory()
+			p.ProfileCapabilities = agentrun.ProfileCapabilities{NativeTools: b.NativeTools, Tools: b.Tools, ToolPolicies: b.ToolPolicies, Skills: map[string]string{customruntime.SkillName: ""}, MCPTools: b.MCPTools}
+		} else {
+			for _, field := range []struct {
+				data []byte
+				into any
+			}{
+				{nativeTools, &p.NativeTools}, {tools, &p.Tools}, {policies, &p.ToolPolicies}, {skills, &p.Skills}, {mcpTools, &p.MCPTools},
+			} {
+				if err := json.Unmarshal(field.data, field.into); err != nil {
+					return p, fmt.Errorf("decode profile capabilities: %w", err)
+				}
+			}
+		}
+		p.ProfileCapabilities = p.ProfileCapabilities.Explicit()
+	}
 	if p.Source == "official" && agentrun.IsOfficialProfileID(p.ID) {
 		p.AvailableVersion = agentrun.DailyReportProfile().AvailableVersion
 	}
-	return p, err
+	return p, nil
 }
 
 func profilesFromRows(rows *sql.Rows) ([]agentrun.Profile, error) {
@@ -120,14 +142,25 @@ func (s *Store) ProfileVersions(ctx context.Context, owner, id string) ([]agentr
 }
 
 func insertProfile(ctx context.Context, q queryer, owner string, p agentrun.Profile) (agentrun.Profile, error) {
-	content := agentrun.ProfileContent{Name: p.Name, Model: p.Model, ThinkingLevel: p.ThinkingLevel, SystemInstructions: p.SystemInstructions}
-	d, err := content.Definition(p.ID)
+	content := agentrun.ProfileContent{Name: p.Name, Model: p.Model, ThinkingLevel: p.ThinkingLevel, SystemInstructions: p.SystemInstructions, ProfileCapabilities: p.ProfileCapabilities}
+	d, err := content.DefinitionForVersion(p.ID, p.RuntimeVersion)
 	if err != nil {
 		return agentrun.Profile{}, err
 	}
+	if d.RuntimeVersion == customruntime.Version {
+		p.Skills = d.Skills
+	}
 	p.ContentID = d.ContentID()
-	_, err = q.ExecContext(ctx, `INSERT INTO agent_run_definitions(owner_user_id,definition_id,revision,profile_name,model,system_instructions,content_id,runtime_version,official_version,thinking_level)
-	VALUES(?,?,?,?,?,?,?,?,?,?)`, owner, p.ID, p.Revision, p.Name, p.Model, p.SystemInstructions, p.ContentID, d.RuntimeVersion, p.OfficialVersion, d.ThinkingLevel)
+	values := []any{owner, p.ID, p.Revision, p.Name, p.Model, p.SystemInstructions, p.ContentID, d.RuntimeVersion, p.OfficialVersion, d.ThinkingLevel}
+	for _, field := range []any{d.NativeTools, d.Tools, d.ToolPolicies, d.Skills, d.MCPTools} {
+		data, err := json.Marshal(field)
+		if err != nil {
+			return agentrun.Profile{}, fmt.Errorf("encode profile capabilities: %w", err)
+		}
+		values = append(values, string(data))
+	}
+	_, err = q.ExecContext(ctx, `INSERT INTO agent_run_definitions(owner_user_id,definition_id,revision,profile_name,model,system_instructions,content_id,runtime_version,official_version,thinking_level,native_tools,tools,tool_policies,skills,mcp_tools)
+	VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`, values...)
 	if err != nil {
 		return agentrun.Profile{}, mapStorageError("publish profile revision", err)
 	}
@@ -140,6 +173,7 @@ func (s *Store) CreateProfile(ctx context.Context, owner, id, preset string, con
 		return p, fmt.Errorf("reserved official profile ID: %w", apperr.ErrConflict)
 	}
 	err := s.withImmediateTx(ctx, func(q queryer) error {
+		selected := content.ProfileCapabilities
 		if preset != "" {
 			from, err := readProfile(ctx, q, owner, preset, 0)
 			if err != nil {
@@ -148,11 +182,18 @@ func (s *Store) CreateProfile(ctx context.Context, owner, id, preset string, con
 			if from.Source != "official" {
 				return fmt.Errorf("source is not an official preset: %w", apperr.ErrInvalid)
 			}
+			if from.RuntimeVersion == customruntime.LegacyVersion {
+				// Derivation cannot promote a legacy command-only MCP grant.
+				from.MCPTools = nil
+			}
+			selected = selected.WithDefaults(from.ProfileCapabilities)
 		}
 		var err error
 		p, err = insertProfile(ctx, q, owner, agentrun.Profile{
-			ProfileSummary:     agentrun.ProfileSummary{ID: id, Name: content.Name, Source: "mine", Revision: 1, Model: content.Model, ThinkingLevel: content.ThinkingLevel},
-			SystemInstructions: content.SystemInstructions,
+			ProfileSummary:      agentrun.ProfileSummary{ID: id, Name: content.Name, Source: "mine", Revision: 1, Model: content.Model, ThinkingLevel: content.ThinkingLevel},
+			SystemInstructions:  content.SystemInstructions,
+			ProfileCapabilities: selected.Explicit(),
+			RuntimeVersion:      customruntime.Version,
 		})
 		return err
 	})
@@ -172,6 +213,12 @@ func (s *Store) PublishProfile(ctx context.Context, owner, id string, base int64
 		current.Revision++
 		current.Name, current.Model, current.SystemInstructions = content.Name, content.Model, content.SystemInstructions
 		current.ThinkingLevel = content.ThinkingLevel
+		if current.RuntimeVersion == customruntime.LegacyVersion && !content.ProfileCapabilities.Omitted() {
+			// Legacy MCP was explicit-command-only. A selection must opt in anew.
+			current.MCPTools = nil
+			current.RuntimeVersion = customruntime.Version
+		}
+		current.ProfileCapabilities = content.ProfileCapabilities.WithDefaults(current.ProfileCapabilities)
 		p, err = insertProfile(ctx, q, owner, current)
 		return err
 	})

@@ -1,0 +1,123 @@
+import assert from 'node:assert/strict';
+import { mkdtemp, mkdir, readFile, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { createInterface } from 'node:readline';
+import { Readable } from 'node:stream';
+import { type } from '@oh-my-pi/omptype';
+import { registeredTools, run } from './run';
+
+if (process.argv[3] === 'fixture-runner') {
+  await run({
+    ...registeredTools,
+    double: () => ({ tool: {
+      name: 'double', label: 'Double', description: 'Double the requested number',
+      parameters: type({ value: 'number' }), loadMode: 'essential',
+      async execute(_id, args) {
+        return { content: [{ type: 'text', text: String(Number(args.value) * 2) }], details: {} };
+      },
+    } }),
+  });
+} else {
+  // Run inside the OMP asset test container with a disposable model projection.
+  const root = await mkdtemp(join(tmpdir(), 'runner-capabilities-'));
+  const projection = '/etc/omp-config/models.yml';
+  const scenarios = new Map([
+    ['report-only', { tools: ['save_report'], commands: ['save_report'], policy: 'allow' }],
+    ['double-only', { tools: ['double'], commands: ['double'], policy: 'allow' }],
+    ['both', { tools: ['save_report', 'double'], commands: ['double', 'save_report'], policy: 'allow' }],
+    ['denied', { tools: ['double'], commands: ['double'], policy: 'deny' }],
+  ]);
+  const remote = Bun.serve({ port: 0, async fetch(req) {
+    const body = await req.json();
+    const input = JSON.stringify(body.messages.findLast(message => message.role === 'user'));
+    const scenario = [...scenarios].find(([name]) => input?.includes(`capability-fixture-${name}`))?.[1];
+    if (!scenario) return new Response(null, { status: 400 });
+    const tools = new Map(body.tools.map(({ function: tool }) => [tool.name, tool.parameters]));
+    assert.deepEqual([...tools.keys()].sort(), [...scenario.tools].sort());
+    if (scenario.tools.includes('double')) assert.equal(tools.get('double').properties.value.type, 'number');
+    if (scenario.tools.includes('save_report')) assert.equal(tools.get('save_report').properties.markdown.type, 'string');
+    const results = body.messages.filter(message => message.role === 'tool');
+    for (const result of results) {
+      if (result.tool_call_id === 'call_double') {
+        if (scenario.policy === 'allow') assert.equal(result.content, '42');
+        else assert.match(result.content, /fixture_denied/);
+      } else {
+        assert.match(result.content, /artifactId/);
+      }
+    }
+    const next = scenario.commands[results.length];
+    const args = next === 'double' ? { value: 21 } : { name: 'fixture.md', markdown: 'fixture report\n' };
+    const delta = next ? { role: 'assistant', tool_calls: [{ index: 0, id: `call_${next}`, type: 'function',
+      function: { name: next, arguments: JSON.stringify(args) } }] } : { role: 'assistant', content: 'fixture complete' };
+    const event = (delta, finish_reason) => `data: ${JSON.stringify({ id: 'fixture-capability', object: 'chat.completion.chunk',
+      created: 1, model: 'fixture', choices: [{ index: 0, delta, finish_reason }] })}\n\n`;
+    return new Response(event(delta, null) + event({}, next ? 'tool_calls' : 'stop') + 'data: [DONE]\n\n',
+      { headers: { 'content-type': 'text/event-stream' } });
+  } });
+  try {
+    await mkdir('/etc/omp-config', { recursive: true });
+    await mkdir('/run/agent/result', { recursive: true });
+    await Bun.write(projection, JSON.stringify({ providers: { offline: { api: 'openai-completions',
+      baseUrl: `http://127.0.0.1:${remote.port}/v1`, apiKey: 'fixture-only',
+      models: [{ id: 'fixture', name: 'Fixture model', contextWindow: 100_000, maxTokens: 4000 }],
+    } } }));
+    for (const [name, scenario] of [...scenarios, ['unknown', { tools: ['missing'], commands: [], policy: 'allow' }]] as const) {
+      const cwd = join(root, name);
+      const history = join(cwd, 'history');
+      await mkdir(history, { recursive: true });
+      const proc = Bun.spawn([process.execPath, 'run', '--no-env-file', import.meta.path, history, 'fixture-runner'], {
+        cwd, env: { ...process.env, HOME: cwd }, stdin: 'pipe', stdout: 'pipe', stderr: 'inherit',
+      });
+      const send = frame => { proc.stdin.write(JSON.stringify(frame) + '\n'); proc.stdin.flush(); };
+      try {
+        send({ model: 'offline/fixture', systemInstructions: 'Fixture instructions', runId: name, conversationId: 'fixture',
+          mode: 'interactive', nativeTools: [], tools: scenario.tools,
+          toolPolicies: Object.fromEntries(scenario.tools.map(tool => [tool, scenario.policy])) });
+        const lines = createInterface({ input: Readable.fromWeb(proc.stdout) });
+        let terminal;
+        const requested: string[] = [];
+        const timeout = setTimeout(() => proc.kill(), 8000);
+        try {
+          for await (const line of lines) {
+            const frame = JSON.parse(line);
+            switch (frame.type) {
+              case 'ready':
+                send(`${name === 'double-only' ? '/tool:double ' : ''}capability-fixture-${name}`);
+                break;
+              case 'tool_request':
+                assert.equal(frame.toolName, 'double');
+                requested.push(frame.toolName);
+                send({ action: 'tool_decision', callId: frame.callId, decision: scenario.policy, reason: 'fixture_denied' });
+                break;
+              case 'report_request':
+                requested.push('save_report');
+                send({ action: 'report_decision', callId: frame.artifact.callId, decision: 'allow', reason: '' });
+                break;
+              case 'report_committed':
+                assert.equal(await readFile(`/run/agent/result/${frame.artifact.artifactId}/report.md`, 'utf8'), 'fixture report\n');
+                break;
+              case 'succeeded':
+              case 'failed':
+                terminal = frame;
+                proc.stdin.end();
+                break;
+            }
+          }
+        } finally {
+          clearTimeout(timeout);
+        }
+        assert.deepEqual(terminal, name === 'unknown' ? { type: 'failed', failure: 'custom_tool_unsupported' }
+          : { type: 'succeeded', report: 'fixture complete' });
+        assert.deepEqual(requested, scenario.commands);
+      } finally {
+        proc.kill();
+        await proc.exited;
+      }
+    }
+    console.log('Real SDK custom tool schemas, executions, forced command, denial and unknown selection passed.');
+  } finally {
+    remote.stop(true);
+    await rm(root, { recursive: true, force: true });
+  }
+}

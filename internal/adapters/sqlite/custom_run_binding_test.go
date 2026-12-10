@@ -10,6 +10,12 @@ import (
 )
 
 func TestManagedRunKeepsBoundRevisionAndPodEvidence(t *testing.T) {
+	t.Run("report selected", func(t *testing.T) { checkManagedRunBinding(t, true, "original-volume") })
+	t.Run("empty selection", func(t *testing.T) { checkManagedRunBinding(t, false, "") })
+}
+
+func checkManagedRunBinding(t *testing.T, report bool, wantVolume string) {
+	t.Helper()
 	ctx, store := t.Context(), openTestStore(t)
 	const owner, worker, id = "custom-owner", "ctr-000000000492", "oncall"
 	if _, err := store.db.Exec(`INSERT INTO accounts(id,username,password_hash,admin,enabled,credential_revision) VALUES (?,?,'',0,1,1)`, owner, owner); err != nil {
@@ -24,11 +30,15 @@ func TestManagedRunKeepsBoundRevisionAndPodEvidence(t *testing.T) {
 	}
 	assignTestProfile(t, store, owner, worker, id)
 	req := agentrun.Submission{WorkerID: worker, DefinitionID: id, Input: "test", RequestKey: "managed"}
-	first, _, err := store.AcceptAgentRun(ctx, owner, req)
+	first, _, err := store.AcceptAgentRun(ctx, owner, req, false)
 	if err != nil {
 		t.Fatal(err)
 	}
 	p.ThinkingLevel = "high"
+	if report {
+		p.Tools = []string{"save_report"}
+		p.ToolPolicies = map[string]string{"save_report": "allow"}
+	}
 	second, err := store.PublishProfile(ctx, owner, id, 1, p)
 	if err != nil {
 		t.Fatal(err)
@@ -49,14 +59,14 @@ func TestManagedRunKeepsBoundRevisionAndPodEvidence(t *testing.T) {
 		t.Fatal(err)
 	}
 	r, err := store.GetAgentRun(ctx, owner, first.RunID)
-	if err != nil || r.Revision != second.Revision || r.ContentID != second.ContentID || r.RequiredRuntimeVersion != customruntime.Version || r.ObservedRuntimeVersion != "older-on-worker" || r.VolumeUID != "original-volume" {
+	if err != nil || r.Revision != second.Revision || r.ContentID != second.ContentID || r.RequiredRuntimeVersion != customruntime.Version || r.ObservedRuntimeVersion != "older-on-worker" || r.VolumeUID != wantVolume {
 		t.Fatalf("historical binding = %+v, %v", r, err)
 	}
 	jobs, err := store.PendingAgentRuns(ctx)
 	if err != nil || len(jobs) != 1 || jobs[0].RunID != r.RunID || jobs[0].RequiredRuntimeVersion != r.RequiredRuntimeVersion {
 		t.Fatalf("observation lost after removal = %+v, %v", jobs, err)
 	}
-	if replay, fresh, err := store.AcceptAgentRun(ctx, owner, req); err != nil || fresh || replay != first {
+	if replay, fresh, err := store.AcceptAgentRun(ctx, owner, req, false); err != nil || fresh || replay != first {
 		t.Fatalf("original receipt = %+v, %t, %v", replay, fresh, err)
 	}
 }

@@ -14,6 +14,7 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
 
 	wire "github.com/lorelum/agent-platform/contracts/agent-run/v1"
 )
@@ -34,6 +35,7 @@ type activeRun struct {
 	policy, mode string
 	mcp *mcpApproval
 	mcpDispatched bool
+	cancelModelMCP context.CancelFunc
 	calls     map[string]*toolCall
 	decisions chan wire.Control
 	reserved  int
@@ -119,18 +121,26 @@ func eventPath(dir string, seq int64) string {
 	return filepath.Join(dir, fmt.Sprintf("event-%d.json", seq))
 }
 
+var errInvalidRunnerFrame = errors.New("invalid runner frame")
+
 func (h *Host) appendEvent(dir string, run *activeRun, event wire.Event) error {
 	switch event.Type {
 	case "assistant", "user":
 		if event.Text == nil {
-			return errors.New("missing text event")
+			return fmt.Errorf("%w: missing text event", errInvalidRunnerFrame)
 		}
-	case "tool", "permission":
+	case "tool":
+		switch event.Status {
+		case "running", "completed", "failed":
+		default:
+			return fmt.Errorf("%w: unknown tool event status", errInvalidRunnerFrame)
+		}
+	case "permission":
 	default:
-		return errors.New("unknown runner event")
+		return fmt.Errorf("%w: unknown event type", errInvalidRunnerFrame)
 	}
 	if event.ID == "" {
-		return errors.New("missing event identity")
+		return fmt.Errorf("%w: missing event identity", errInvalidRunnerFrame)
 	}
 	h.mu.Lock()
 	defer h.mu.Unlock()
@@ -142,10 +152,10 @@ func (h *Host) appendEventLocked(dir string, run *activeRun, event wire.Event) e
 	event.Seq = run.EventCursor + 1
 	data, err := json.Marshal(event)
 	if err != nil {
-		return err
+		return fmt.Errorf("%w: encode event: %w", errInvalidRunnerFrame, err)
 	}
 	if len(data) > wire.MaxEventBytes {
-		return errors.New("runner event too large")
+		return fmt.Errorf("%w: event too large", errInvalidRunnerFrame)
 	}
 	if err := writeAtomic(eventPath(dir, event.Seq), data); err != nil {
 		return err
@@ -247,7 +257,7 @@ func (h *Host) control(id string, req wire.Control, revision int64, contentID st
 		return nil, http.StatusConflict
 	}
 	if req.Action == "permission" {
-		if req.CallID == mcpCallID(id) {
+		if req.CallID == mcpCallID(id) || strings.HasPrefix(req.CallID, modelMCPCallPrefix) || strings.HasPrefix(req.CallID, customToolCallPrefix) {
 			return nil, h.mcpPermission(rec, req)
 		}
 		return nil, h.reportPermission(rec, req)
@@ -290,6 +300,9 @@ func (h *Host) control(id string, req wire.Control, revision int64, contentID st
 			run.cancel()
 			return nil, http.StatusConflict
 		}
+	}
+	if req.Action == "cancel" && run.cancelModelMCP != nil {
+		run.cancelModelMCP()
 	}
 	p := &pendingControl{request: req, fingerprint: fingerprint, done: make(chan struct{})}
 	run.pending = p

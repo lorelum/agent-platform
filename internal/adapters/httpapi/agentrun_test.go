@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"log/slog"
 	"net/http"
+	"reflect"
 	"testing"
 
 	wire "github.com/lorelum/agent-platform/contracts/agent-run/v1"
@@ -42,16 +43,25 @@ func TestAgentRunRoutesUseAccountOwner(t *testing.T) {
 		}
 	}
 	assignHTTPTestProfile(t, store, alice.ID, worker, "handoff")
+	for _, value := range []any{nil, []string{}, []string{"bash"}} {
+		input := map[string]any{"model": definition.Model, "systemInstructions": definition.SystemInstructions, "tools": definition.Tools, "nativeTools": value}
+		if rec := accountRequestTest(s, http.MethodPost, def, aliceCookie, input); rec.Code != http.StatusBadRequest {
+			t.Fatalf("legacy nativeTools=%#v: %d %s", value, rec.Code, rec.Body)
+		}
+	}
 	ref := wire.MCPToolRef{SourceID: "mcp-aaaaaaaaaaaaaaaaaaaaaaaa", ToolName: "lookup", Policy: "ask"}
 	definition.MCPTools = []wire.MCPToolRef{ref, ref}
 	if rec := accountRequestTest(s, http.MethodPost, def, aliceCookie, definition); rec.Code != http.StatusUnprocessableEntity {
 		t.Fatalf("duplicate MCP reference published = %d %s", rec.Code, rec.Body)
 	}
 	definition.MCPTools = definition.MCPTools[:1]
+	definition.Tools = []string{wire.ReportTool}
+	definition.ToolPolicies = map[string]string{wire.ReportTool: "ask"}
+	definition.Skills = map[string]string{"summary": "Summarize this record."}
 	published := accountRequestTest(s, http.MethodPost, def, aliceCookie, definition)
 	var version agentrun.Version
 	if published.Code != http.StatusCreated || json.Unmarshal(published.Body.Bytes(), &version) != nil ||
-		version.Revision != 2 || len(version.MCPTools) != 1 || version.MCPTools[0] != ref {
+		version.Revision != 2 || !reflect.DeepEqual(version.Definition, definition) || version.ContentID != definition.ContentID() {
 		t.Fatalf("published MCP revision = %d %s", published.Code, published.Body)
 	}
 	const collection = "/v1/agent-runs"

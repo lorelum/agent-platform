@@ -3,18 +3,22 @@
 package runhost
 
 import (
+	"bytes"
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
 	wire "github.com/lorelum/agent-platform/contracts/agent-run/v1"
+	"github.com/lorelum/agent-platform/internal/customruntime"
 )
 
 func TestReportIndexRecoversPublicationAfterPodReplacement(t *testing.T) {
@@ -168,7 +172,8 @@ func TestOldOMPAssetRejectsSkillsBeforeClaim(t *testing.T) {
 		return out
 	}
 	if head := do(http.MethodHead, ""); head.Code != http.StatusNoContent ||
-		head.Header().Get(wire.ReportCapability) != "1" || head.Header().Get(wire.RunCommandsCapability) != "" {
+		head.Header().Get(wire.ReportCapability) != "1" || head.Header().Get(wire.RunCommandsCapability) != "" ||
+		head.Header().Get(wire.PolicyOverridesCapability) != "" {
 		t.Fatalf("old asset advertised unexpected capabilities: %d %v", head.Code, head.Header())
 	}
 	const base = `{"conversationId":"00000000-0000-0000-0000-000000000001","runId":"` + rid +
@@ -191,7 +196,152 @@ func TestOldOMPAssetRejectsSkillsBeforeClaim(t *testing.T) {
 	if head := do(http.MethodHead, ""); head.Header().Get(wire.RunCommandsV2Capability) != "1" {
 		t.Fatalf("v2 asset did not advertise explicit command support: %v", head.Header())
 	}
+	b := customruntime.Inventory()
+	h.customBundle = &b
+	if head := do(http.MethodHead, ""); head.Header().Get(wire.PolicyOverridesCapability) != "1" {
+		t.Fatalf("managed v2 Worker did not advertise policy override support: %v", head.Header())
+	}
 	if post := do(http.MethodPost, reserved); post.Code != http.StatusTooManyRequests {
 		t.Fatalf("v2 asset did not reach admission for a reserved explicit command: %d", post.Code)
+	}
+}
+
+func TestRunnerEventStatusIsDurableWithoutPromptReplay(t *testing.T) {
+	const invalid = "runner_result_invalid_after_prompt"
+	const tool = `{"type":"event","event":{"type":"tool","toolName":"read","id":"tool-1"`
+	for _, tc := range []struct {
+		name, frame, failure string
+		selected            bool
+		blockWrite          bool
+		wantEvents          []string
+	}{
+		{name: "unauthorized tool", frame: `{"type":"event","event":{"type":"tool","toolName":"read","id":"tool-1","status":"running"}}`, failure: invalid},
+		{name: "missing tool status", frame: tool + `}}`, selected: true, failure: invalid},
+		{name: "unknown tool status", frame: tool + `,"status":"pending"}}`, selected: true, failure: invalid},
+		{name: "valid tool statuses", frame: tool + `,"status":"running"}}` + "\n" +
+			tool + `,"status":"completed"}}` + "\n" + tool + `,"status":"failed"}}`,
+			selected: true, wantEvents: []string{"running", "completed", "failed"}},
+		{name: "missing event", frame: `{"type":"event"}`, failure: invalid},
+		{name: "missing text", frame: `{"type":"event","event":{"type":"assistant","id":"a-1"}}`, failure: invalid},
+		{name: "malformed NDJSON", frame: `{"type":"event"`, failure: invalid},
+		{name: "write failure", frame: `{"type":"event","event":{"type":"assistant","id":"a-1","text":"hello"}}`, failure: "event_write_failed", blockWrite: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			const cid = "00000000-0000-0000-0000-000000000001"
+			const rid = "00000000-0000-0000-0000-000000000002"
+			root := t.TempDir()
+			prompts := filepath.Join(root, "prompts")
+			writePath := ""
+			if tc.blockWrite {
+				writePath = eventPath(filepath.Join(root, rid), 1) + ".tmp"
+			}
+			command := func(ctx context.Context, _, _ string) *exec.Cmd {
+				return exec.CommandContext(ctx, "/bin/sh", "-ec", `
+					IFS= read -r bootstrap
+					printf '%s\n' '{"type":"ready"}'
+					IFS= read -r prompt
+					printf '%s\n' "$prompt" >> "$1"
+					if [ -n "$2" ]; then mkdir "$2"; fi
+					printf '%s\n' "$3" '{"type":"succeeded","report":"done"}'
+				`, "runner", prompts, writePath, tc.frame)
+			}
+			h := &Host{ctx: t.Context(), uid: "pod", root: root, active: make(map[string]*activeRun), command: command}
+			m := wire.Manifest{ConversationID: cid, RunID: rid, Revision: 1, ContentID: "bound", Input: "one prompt", Tools: []string{}}
+			if tc.selected {
+				m.RuntimeVersion = customruntime.Version
+				m.NativeTools = []string{"read"}
+			}
+			if _, status := h.start(m); status != http.StatusAccepted {
+				t.Fatalf("first Start = %d", status)
+			}
+			h.Wait()
+			reopened := &Host{ctx: t.Context(), uid: h.uid, root: root, command: command}
+			rec, status := reopened.start(m)
+			wantStatus := wire.Unknown
+			if tc.failure == "" {
+				wantStatus = wire.Succeeded
+			}
+			if status != http.StatusOK || rec.Status != wantStatus || rec.Failure != tc.failure || int(rec.EventCursor) != len(tc.wantEvents) {
+				t.Fatalf("replayed Start = %d %+v", status, rec)
+			}
+			observed, status := reopened.observe(rid, 0)
+			if status != http.StatusOK || len(observed.Events) != len(tc.wantEvents) {
+				t.Fatalf("persisted events = %+v (%d)", observed.Events, status)
+			}
+			for i, expected := range tc.wantEvents {
+				if got := observed.Events[i]; got.Type != "tool" || got.ToolName != "read" || got.Status != expected {
+					t.Fatalf("event %d = %+v; want read/%s", i, got, expected)
+				}
+			}
+			reopened.Wait()
+			if data, err := os.ReadFile(prompts); err != nil || string(data) != "\"one prompt\"\n" {
+				t.Fatalf("recorded prompts = %q (%v)", data, err)
+			}
+		})
+	}
+}
+
+func TestV2BlockedReportDoesNotReachRunnerHandler(t *testing.T) {
+	const rid = "00000000-0000-0000-0000-000000000002"
+	const cid = "00000000-0000-0000-0000-000000000001"
+	for _, tc := range []struct{ policy, mode, reason string }{
+		{"deny", wire.Interactive, wire.RunCommandNotSelected},
+		{"ask", wire.Unattended, wire.ReportApprovalRequiredBeforePrompt},
+	} {
+		t.Run(tc.policy, func(t *testing.T) {
+			for _, input := range []string{"hello", "/tool:save_report hello"} {
+				root := t.TempDir()
+				captured := filepath.Join(root, "bootstrap")
+				var launches int
+				h := &Host{ctx: t.Context(), uid: "pod", root: root, active: make(map[string]*activeRun)}
+				h.command = func(ctx context.Context, _, result string) *exec.Cmd {
+					launches++
+					return exec.CommandContext(ctx, "/bin/sh", "-ec", `
+						test -z "$2"
+						IFS= read -r bootstrap
+						printf '%s\n' "$bootstrap" > "$1"
+						printf '%s\n' '{"type":"ready"}'
+						IFS= read -r prompt
+						printf '%s\n' '{"type":"succeeded","report":"done"}'
+					`, "runner", captured, result)
+				}
+				b := customruntime.Inventory()
+				m := wire.Manifest{ConversationID: cid, RunID: rid, RuntimeVersion: customruntime.Version,
+					DefinitionID: "policy-agent", Model: "offline/test", SystemInstructions: "test", Revision: 5, ContentID: "bound", Input: input, Mode: tc.mode,
+					Tools: []string{wire.ReportTool}, ToolPolicies: map[string]string{wire.ReportTool: tc.policy}}
+				if tc.policy == "deny" {
+					m.MCPTools = []wire.MCPToolRef{{SourceID: customruntime.MCPSourceID, ToolName: customruntime.MCPToolName, Policy: "deny"}}
+				}
+				h.customBundle, h.reportTool, h.runCommands, h.runCommandsV2 = &b, true, true, true
+				body, err := json.Marshal(m)
+				if err != nil {
+					t.Fatal(err)
+				}
+				post := httptest.NewRequest(http.MethodPost, wire.Path+rid, bytes.NewReader(body))
+				post.Header.Set(wire.PodHeader, h.uid)
+				resp := httptest.NewRecorder()
+				h.ServeHTTP(resp, post)
+				if resp.Code != http.StatusAccepted {
+					t.Fatalf("HTTP Start = %d: %s", resp.Code, resp.Body)
+				}
+				h.Wait()
+				rec, status := h.observe(rid, 0)
+				if status != http.StatusOK {
+					t.Fatalf("observe = %d", status)
+				}
+				if input != "hello" {
+					if rec.Status != wire.Failed || rec.Failure != tc.reason || launches != 0 {
+						t.Fatalf("explicit blocked report: record=%+v launches=%d", rec, launches)
+					}
+					continue
+				}
+				var bootstrap wire.Manifest
+				data, err := os.ReadFile(captured)
+				if err != nil || json.Unmarshal(data, &bootstrap) != nil || bootstrap.Tools == nil ||
+					len(bootstrap.Tools) != 0 || len(bootstrap.ToolPolicies) != 0 || rec.Status != wire.Succeeded {
+					t.Fatalf("blocked report was passed to runner or failed ordinary turn: %s; %+v; %v", data, rec, err)
+				}
+			}
+		})
 	}
 }

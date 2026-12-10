@@ -7,11 +7,14 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"sync"
+	"time"
 
 	wire "github.com/lorelum/agent-platform/contracts/agent-run/v1"
 	"github.com/lorelum/agent-platform/internal/apperr"
+	"github.com/lorelum/agent-platform/internal/customruntime"
 )
 
 // FailureClaimUnconfirmed is CP's timed-out, unfenced missing-claim observation.
@@ -24,23 +27,30 @@ const FailureObservationUnavailable = "worker_observation_unavailable"
 type Scope struct {
 	Owner, WorkerID, PodUID string
 	RunCapabilities         RunCapabilities
+	RequiredCustomTool      string
+	RequiredSkill           string
+	RequiredMCPSource       string
+	RequiredMCPTool         string
+	DefinitionFilter        string
+	OmitCommands            bool
 }
 
 type RunCapabilities struct {
 	Report, Commands     bool
 	CommandsV2           bool
 	ThinkingLevel        bool
+	PolicyOverrides      bool
 	CustomRuntimeVersion string
 	CustomMCPConfigured  bool
 }
 
 type DefinitionSummary struct {
-	DefinitionID                       string    `json:"definitionId"`
-	Model                              string    `json:"model"`
-	ThinkingLevel                      string    `json:"thinkingLevel,omitempty"`
-	Commands                           []Command `json:"commands,omitempty"`
-	NeedsReport, NeedsSkills, NeedsMCP bool      `json:"-"`
-	RuntimeVersion                     string    `json:"-"`
+	DefinitionID                       string            `json:"definitionId"`
+	Model                              string            `json:"model"`
+	Commands                           []Command         `json:"commands,omitempty"`
+	NeedsReport, NeedsSkills, NeedsMCP bool              `json:"-"`
+	RuntimeVersion                     string            `json:"-"`
+	ManagedMCP                         []wire.MCPToolRef `json:"-"`
 }
 
 type Command struct {
@@ -133,17 +143,64 @@ func (s *Service) Definitions(ctx context.Context, scope Scope) ([]DefinitionSum
 	}
 	compatible := definitions[:0]
 	capabilities := scope.RunCapabilities
+	var selected map[wire.MCPToolRef]struct{}
 	for _, d := range definitions {
-		if d.RuntimeVersion != "" && d.RuntimeVersion != capabilities.CustomRuntimeVersion ||
+		if scope.DefinitionFilter != "" && scope.DefinitionFilter != d.DefinitionID {
+			continue
+		}
+		if d.RuntimeVersion != "" && !customruntime.Compatible(d.RuntimeVersion, capabilities.CustomRuntimeVersion) ||
 			d.NeedsReport && !capabilities.Report ||
 			d.NeedsSkills && !capabilities.Commands && !capabilities.CommandsV2 ||
 			d.NeedsMCP && !capabilities.CommandsV2 {
 			continue
 		}
-		if !capabilities.CommandsV2 {
+		if scope.OmitCommands || !capabilities.CommandsV2 {
 			d.Commands = nil
+		} else {
+			for _, ref := range d.ManagedMCP {
+				if ref.Policy == "allow" {
+					if selected == nil {
+						selected = make(map[wire.MCPToolRef]struct{})
+					}
+					selected[ref] = struct{}{}
+				}
+			}
 		}
 		compatible = append(compatible, d)
+	}
+	var published []wire.MCPToolRef
+	if len(selected) != 0 {
+		if worker, ok := s.workers.(interface {
+			DiscoverManagedMCP(context.Context, Scope, []wire.MCPToolRef) ([]wire.MCPToolRef, error)
+		}); ok {
+			refs := make([]wire.MCPToolRef, 0, len(selected))
+			for ref := range selected {
+				refs = append(refs, ref)
+			}
+			probeCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+			result, err := worker.DiscoverManagedMCP(probeCtx, scope, refs)
+			cancel()
+			if err == nil {
+				published = result
+			}
+		}
+	}
+	for i := range compatible {
+		d := &compatible[i]
+		if len(d.ManagedMCP) == 0 {
+			continue
+		}
+		d.Commands = slices.DeleteFunc(d.Commands, func(command Command) bool {
+			if !strings.HasPrefix(command.Name, "mcp:") {
+				return false
+			}
+			return !slices.ContainsFunc(d.ManagedMCP, func(ref wire.MCPToolRef) bool {
+				return command.Name == "mcp:"+ref.SourceID+":"+ref.ToolName &&
+					(ref.Policy == "ask" || ref.Policy == "allow" && slices.ContainsFunc(published, func(tool wire.MCPToolRef) bool {
+						return tool.SourceID == ref.SourceID && tool.ToolName == ref.ToolName
+					}))
+			})
+		})
 	}
 	return compatible, nil
 }
@@ -157,19 +214,42 @@ func (s *Service) ConversationRevisions(ctx context.Context) (map[string]int64, 
 }
 
 func (s *Service) StartConversation(ctx context.Context, scope Scope, cid string, input ConversationInput) (Receipt, error) {
+	if wire.ReservedRunCommand(input.Input) {
+		cmd, err := wire.ParseRunCommand(input.Input)
+		if strings.HasPrefix(input.Input, "/mcp") ||
+			strings.HasPrefix(input.Input, "/tool") && (err != nil || cmd.Name != wire.ReportTool) {
+			return Receipt{}, apperr.ErrInvalid
+		}
+		switch cmd.Kind {
+		case "tool":
+			scope.RequiredCustomTool = cmd.Name
+		case "skill":
+			scope.RequiredSkill = cmd.Name
+		}
+	}
 	return s.startConversation(ctx, scope, cid, input, s.Enabled())
 }
 
-var ErrRunCommandsUnavailable = errors.New(FailureRunCommandsUnavailable)
+var (
+	ErrRunCommandsUnavailable = errors.New(FailureRunCommandsUnavailable)
+	ErrRunCommandNotSelected  = errors.New(wire.RunCommandNotSelected)
+)
 
 func (s *Service) StartCommandConversation(ctx context.Context, scope Scope, cid string, input ConversationInput) (Receipt, error) {
 	cmd, err := wire.ParseRunCommand(input.Input)
-	if err != nil || cmd.Kind != "mcp" {
+	if err != nil || (cmd.Kind != "mcp" && (cmd.Kind != "tool" || cmd.Name == wire.ReportTool)) {
 		return Receipt{}, apperr.ErrInvalid
 	}
+	supported := scope.RunCapabilities.CommandsV2
+	if cmd.Kind == "tool" {
+		scope.RequiredCustomTool = cmd.Name
+		supported = supported && scope.RunCapabilities.CustomRuntimeVersion == customruntime.Version
+	} else {
+		scope.RequiredMCPSource, scope.RequiredMCPTool = cmd.SourceID, cmd.Name
+	}
 	// Disabled admission still resolves existing receipts, without inserting a turn.
-	r, err := s.startConversation(ctx, scope, cid, input, s.Enabled() && scope.RunCapabilities.CommandsV2)
-	if !scope.RunCapabilities.CommandsV2 && errors.Is(err, ErrUnavailable) {
+	r, err := s.startConversation(ctx, scope, cid, input, s.Enabled() && supported)
+	if !supported && errors.Is(err, ErrUnavailable) {
 		return Receipt{}, ErrRunCommandsUnavailable
 	}
 	return r, err

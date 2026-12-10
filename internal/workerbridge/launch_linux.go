@@ -129,6 +129,44 @@ func isolatedRunCommand(ctx context.Context, dir, result string) *exec.Cmd {
 	return cmd
 }
 
+// Launch from the bridge namespace so the tool can mount proc for its own
+// PID namespace. The Run sandbox never passes its proc or model mounts here.
+func isolatedNativeToolCommand(ctx context.Context, work, toolName string) *exec.Cmd {
+	const omp = "/opt/agents/omp"
+	const runner = omp + "/runner"
+	const entry = runner + "/native-tools.ts"
+	workspaceBind := "--bind"
+	switch toolName {
+	case "lsp", "glob", "grep", "ast_grep":
+		workspaceBind = "--ro-bind"
+	}
+	args := append(namespaceArgs(),
+		"--unshare-net", "--unshare-ipc", "--disable-userns",
+		"--dev", "/dev", "--proc", "/proc", "--tmpfs", "/tmp",
+		"--ro-bind", "/usr/bin", "/usr/bin", "--ro-bind", "/usr/lib", "/usr/lib",
+		"--symlink", "usr/lib", "/lib", "--symlink", "usr/lib64", "/lib64", "--symlink", "usr/bin", "/bin",
+		"--ro-bind", "/usr/lib64", "/usr/lib64",
+		"--ro-bind", omp+"/bin/bun", omp+"/bin/bun",
+		"--ro-bind", omp+"/node_modules", omp+"/node_modules",
+		"--ro-bind", runner, runner,
+		workspaceBind, work, "/run/agent/work",
+	)
+	if toolName == "lsp" {
+		args = append(args, "--ro-bind", "/usr/local/bin/node", "/usr/local/bin/node")
+	}
+	args = append(args,
+		"--chdir", "/run/agent/work", "--",
+		omp+"/bin/bun", "run", "--no-env-file", entry,
+	)
+	cmd := exec.CommandContext(ctx, bridgeBwrap, args...)
+	cmd.Env = []string{
+		"HOME=/tmp", "TMPDIR=/tmp", "LANG=C.UTF-8", "PATH=/usr/bin:/bin",
+		"XDG_CONFIG_HOME=/tmp/config", "XDG_DATA_HOME=/tmp/data",
+		"XDG_CACHE_HOME=/tmp/cache", "XDG_STATE_HOME=/tmp/state",
+	}
+	return cmd
+}
+
 func ompArgs(opts ompStart) ([]string, error) {
 	mode := opts.Mode
 	switch mode {

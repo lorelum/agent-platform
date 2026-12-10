@@ -319,6 +319,7 @@ func (c *Service) workerSpec(ctx context.Context, container Container) (WorkerSp
 		Image:                 ImageSpec{Repository: image.Repository, Tag: image.Tag},
 		AgentImages:           agentImages,
 		Bridge:                bridge,
+		CustomEnabled:         container.CustomEnabled,
 		WorkerContent:         savedTarget.VolumeClaims["worker-content"] != "",
 		WorkerContentPending:  savedTarget.WorkerContentPending,
 		GHVersion:             savedTarget.Combination.GHVersion,

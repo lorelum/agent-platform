@@ -347,27 +347,54 @@ func (c *mcpHTTP) readMCPSSE(ctx context.Context, r io.Reader, id string) (mcpEn
 	return mcpEnvelope{}, errMCPProtocol
 }
 
-func (c *mcpHTTP) findTool(ctx context.Context, name string) error {
+type remoteMCPTool struct {
+	Name string `json:"name"`
+	Description string `json:"description"`
+	InputSchema json.RawMessage `json:"inputSchema"`
+}
+
+func (c *mcpHTTP) listMCPTools(ctx context.Context, names map[string]remoteMCPTool) error {
 	params := map[string]string{}
+	remaining := len(names)
 	for range 16 {
 		var result struct {
-			Tools []struct{ Name string `json:"name"` } `json:"tools"`
+			Tools []remoteMCPTool `json:"tools"`
 			Next string `json:"nextCursor"`
 		}
 		if err := c.exchange(ctx, "tools/list", params, &result); err != nil {
 			return err
 		}
 		for _, tool := range result.Tools {
-			if tool.Name == name {
-				return nil
+			prior, selected := names[tool.Name]
+			if !selected {
+				continue
 			}
+			if prior.Name != "" {
+				return errMCPProtocol
+			}
+			names[tool.Name] = tool
+			remaining--
 		}
-		if result.Next == "" || result.Next == params["cursor"] {
+		if remaining == 0 {
+			return nil
+		}
+		if result.Next == "" {
+			return nil
+		}
+		if result.Next == params["cursor"] {
 			break
 		}
 		params["cursor"] = result.Next
 	}
 	return errMCPProtocol
+}
+
+func (c *mcpHTTP) findTool(ctx context.Context, name string) error {
+	names := map[string]remoteMCPTool{name: {}}
+	if err := c.listMCPTools(ctx, names); err != nil || names[name].Name == "" {
+		return errMCPProtocol
+	}
+	return nil
 }
 
 func (c *mcpHTTP) callTool(ctx context.Context, name string, arguments json.RawMessage) (string, string) {
@@ -413,6 +440,22 @@ func (c *mcpHTTP) callTool(ctx context.Context, name string, arguments json.RawM
 		}
 		return r
 	}, clean)
+	clean = c.redactMCPSecrets(clean)
+	if len(clean) > maxMCPResult {
+		for i := maxMCPResult; i > 0; i-- {
+			if clean[i]&0xc0 != 0x80 {
+				clean = clean[:i] + "\n[result truncated]"
+				break
+			}
+		}
+	}
+	if strings.TrimSpace(clean) == "" {
+		clean = "[Tool returned no displayable text.]"
+	}
+	return clean, ""
+}
+
+func (c *mcpHTTP) redactMCPSecrets(clean string) string {
 	var replacements []string
 	for _, secret := range c.secrets {
 		if secret == "" {
@@ -430,16 +473,5 @@ func (c *mcpHTTP) callTool(ctx context.Context, name string, arguments json.RawM
 	if len(replacements) != 0 {
 		clean = strings.NewReplacer(replacements...).Replace(clean)
 	}
-	if len(clean) > maxMCPResult {
-		for i := maxMCPResult; i > 0; i-- {
-			if clean[i]&0xc0 != 0x80 {
-				clean = clean[:i] + "\n[result truncated]"
-				break
-			}
-		}
-	}
-	if strings.TrimSpace(clean) == "" {
-		clean = "[Tool returned no displayable text.]"
-	}
-	return clean, ""
+	return clean
 }

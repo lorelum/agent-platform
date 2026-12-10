@@ -41,26 +41,42 @@ func retainOMPAssetCopy(live, want *corev1.PodSpec) {
 			if init.Name != ompAssetContainer || init.Image != volume.Image.Reference {
 				continue
 			}
-			want.InitContainers = append(want.InitContainers, corev1.Container{
-				Name: ompAssetContainer, Image: init.Image,
-				Command: []string{"/usr/local/bin/export-agent-assets"},
-				Args:    []string{ompProgramPath},
-				VolumeMounts: []corev1.VolumeMount{
-					{Name: ompProgramVolume, MountPath: ompProgramPath},
-				},
-				Resources: *want.Containers[0].Resources.DeepCopy(),
-			})
-			volume.VolumeSource = corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{}}
-			for j := range want.Containers[0].VolumeMounts {
-				mount := &want.Containers[0].VolumeMounts[j]
-				if mount.Name == ompProgramVolume {
-					mount.SubPath = ""
-					mount.ReadOnly = false
-					break
-				}
-			}
+			useOMPAssetCopy(want, false)
 			return
 		}
+	}
+}
+
+func useOMPAssetCopy(pod *corev1.PodSpec, customEnabled bool) {
+	for i := range pod.Volumes {
+		volume := &pod.Volumes[i]
+		if volume.Name != ompProgramVolume || volume.Image == nil {
+			continue
+		}
+		args := []string{ompProgramPath}
+		if customEnabled {
+			args = append(args, "--custom-enabled")
+		}
+		worker := &pod.Containers[0]
+		pod.InitContainers = append(pod.InitContainers, corev1.Container{
+			Name: ompAssetContainer, Image: volume.Image.Reference,
+			Command: []string{"/usr/local/bin/export-agent-assets"},
+			Args:    args,
+			VolumeMounts: []corev1.VolumeMount{
+				{Name: ompProgramVolume, MountPath: ompProgramPath},
+			},
+			Resources: *worker.Resources.DeepCopy(),
+		})
+		volume.VolumeSource = corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{}}
+		for j := range worker.VolumeMounts {
+			mount := &worker.VolumeMounts[j]
+			if mount.Name == ompProgramVolume {
+				mount.SubPath = ""
+				mount.ReadOnly = customEnabled
+				break
+			}
+		}
+		return
 	}
 }
 

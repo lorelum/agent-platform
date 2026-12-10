@@ -12,46 +12,51 @@ import (
 )
 
 const (
-	Path                     = "/v1/agent-runs/"
-	PodHeader                = "X-AP-Pod-UID"
-	UnclaimedHeader          = "X-AP-Run-Unclaimed"
-	ControlRevisionHeader    = "X-AP-Run-Revision"
-	ControlContentHeader     = "X-AP-Run-Content"
-	CancelledBeforePrompt    = "cancelled_before_prompt"
-	IdentityPrefix           = "spiffe://agent-platform/worker-bridge/"
-	RunIdentity              = IdentityPrefix + "run-control-plane"
-	MaxManifest              = 640 << 10 // includes JSON escaping of input and instructions
-	MaxReport                = 128 << 10
-	RunTimeout               = 10 * time.Minute
-	MaxEventBytes            = 800 << 10 // fits a fully escaped report plus metadata
-	EventPageBytes           = 1 << 20
-	EventPageCount           = 64
-	MaxArtifactSize          = 1 << 20
-	MaxArtifacts             = 8
-	ReportTool               = "save_report"
-	ReportCapability         = "X-AP-Save-Report"
-	RunCommandsCapability    = "X-AP-Run-Commands"
-	RunCommandsV2Capability  = "X-AP-Run-Commands-V2"
-	CustomRuntimeCapability  = "X-AP-Custom-Runtime-Version"
-	CustomMCPCapability      = "X-AP-Custom-MCP-Configured"
-	ThinkingLevelCapability  = "X-AP-Thinking-Level"
-	ThinkingLevelUnsupported = "thinking_level_unsupported"
-	RunCommandInvalid        = "run_command_invalid"
-	RunCommandNotSelected    = "run_command_not_selected"
-	UnsupportedTransport     = "unsupported_transport"
-	MCPSourceUnavailable     = "mcp_source_unavailable"
-	MCPToolNotSelected       = "mcp_tool_not_selected"
-	MCPPolicyDenied          = "mcp_policy_denied"
-	MCPApprovalDenied        = "mcp_approval_denied"
-	MCPConnectionFailed      = "mcp_connection_failed"
-	MCPToolUnavailable       = "mcp_tool_unavailable"
-	MCPCallFailed            = "mcp_call_failed"
-	MCPEventUnavailable      = "mcp_event_unavailable"
-	MCPResultUnknown         = "mcp_result_unknown"
-	MCPSummaryUnavailable    = "mcp_summary_unavailable"
-	Interactive              = "interactive"
-	Unattended               = "unattended"
+	Path                      = "/v1/agent-runs/"
+	PodHeader                 = "X-AP-Pod-UID"
+	UnclaimedHeader           = "X-AP-Run-Unclaimed"
+	ControlRevisionHeader     = "X-AP-Run-Revision"
+	ControlContentHeader      = "X-AP-Run-Content"
+	CancelledBeforePrompt     = "cancelled_before_prompt"
+	IdentityPrefix            = "spiffe://agent-platform/worker-bridge/"
+	RunIdentity               = IdentityPrefix + "run-control-plane"
+	MaxManifest               = 640 << 10 // includes JSON escaping of input and instructions
+	MaxReport                 = 128 << 10
+	RunTimeout                = 10 * time.Minute
+	MaxEventBytes             = 800 << 10 // fits a fully escaped report plus metadata
+	EventPageBytes            = 1 << 20
+	EventPageCount            = 64
+	MaxArtifactSize           = 1 << 20
+	MaxArtifacts              = 8
+	ReportTool                = "save_report"
+	ReportCapability          = "X-AP-Save-Report"
+	RunCommandsCapability     = "X-AP-Run-Commands"
+	RunCommandsV2Capability   = "X-AP-Run-Commands-V2"
+	CustomRuntimeCapability   = "X-AP-Custom-Runtime-Version"
+	CustomMCPCapability       = "X-AP-Custom-MCP-Configured"
+	ThinkingLevelCapability   = "X-AP-Thinking-Level"
+	PolicyOverridesCapability = "X-AP-Tool-Policy-Overrides"
+	ThinkingLevelUnsupported  = "thinking_level_unsupported"
+	RunCommandInvalid         = "run_command_invalid"
+	RunCommandNotSelected     = "run_command_not_selected"
+	UnsupportedTransport      = "unsupported_transport"
+	MCPSourceUnavailable      = "mcp_source_unavailable"
+	MCPToolNotSelected        = "mcp_tool_not_selected"
+	MCPPolicyDenied           = "mcp_policy_denied"
+	MCPApprovalDenied         = "mcp_approval_denied"
+	MCPConnectionFailed       = "mcp_connection_failed"
+	MCPToolUnavailable        = "mcp_tool_unavailable"
+	MCPCallFailed             = "mcp_call_failed"
+	MCPEventUnavailable       = "mcp_event_unavailable"
+	MCPResultUnknown          = "mcp_result_unknown"
+	MCPSummaryUnavailable     = "mcp_summary_unavailable"
+	Interactive               = "interactive"
+	Unattended                = "unattended"
 )
+
+// ReportApprovalRequiredBeforePrompt means an explicit unattended report
+// command was refused before the runner could change conversation history.
+const ReportApprovalRequiredBeforePrompt = "save_report_approval_required_before_prompt"
 
 var identifier = regexp.MustCompile(`^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$`)
 
@@ -68,6 +73,7 @@ type Manifest struct {
 	SystemInstructions string            `json:"systemInstructions"`
 	Input              string            `json:"input"`
 	Tools              []string          `json:"tools"`
+	NativeTools        []string          `json:"nativeTools,omitempty"`
 	ToolPolicies       map[string]string `json:"toolPolicies,omitempty"`
 	Skills             map[string]string `json:"skills,omitempty"`
 	MCPTools           []MCPToolRef      `json:"mcpTools,omitempty"`
@@ -92,15 +98,49 @@ func (m Manifest) RequiresRunCommands() bool {
 	return len(m.Skills) != 0 || m.Input == "/compact" || len(m.Tools) != 0 && explicitReport.MatchString(m.Input)
 }
 
+const ManagedSelectionVersion = "ap-custom/v2"
+
+func ToolAvailableForMode(policy, mode string) bool {
+	return policy == "allow" || policy == "ask" && mode == Interactive
+}
+
+func ReportVolumeRequired(runtimeVersion, reportPolicy, mode string) bool {
+	if runtimeVersion == ManagedSelectionVersion {
+		return ToolAvailableForMode(reportPolicy, mode)
+	}
+	return reportPolicy != ""
+}
+
 // RequiresRunCommandsV2 covers every reserved command, including malformed input.
 func (m Manifest) RequiresRunCommandsV2() bool {
-	return len(m.MCPTools) != 0 || ReservedRunCommand(m.Input)
+	if m.RuntimeVersion != ManagedSelectionVersion {
+		return len(m.MCPTools) != 0 || ReservedRunCommand(m.Input)
+	}
+	for _, ref := range m.MCPTools {
+		if ToolAvailableForMode(ref.Policy, m.Mode) {
+			return true
+		}
+	}
+	return ReservedRunCommand(m.Input)
 }
 
 type MCPToolRef struct {
 	SourceID string `json:"sourceId"`
 	ToolName string `json:"toolName"`
 	Policy   string `json:"policy"`
+}
+
+func RegisteredMCPTool(registered []MCPToolRef, ref MCPToolRef) bool {
+	for _, entry := range registered {
+		if entry.SourceID == ref.SourceID && entry.ToolName == ref.ToolName {
+			return true
+		}
+	}
+	return false
+}
+
+func ValidToolPolicy(policy string) bool {
+	return policy == "allow" || policy == "ask" || policy == "deny"
 }
 
 var mcpSourceID = regexp.MustCompile(`^mcp-[0-9a-f]{24}$`)
@@ -116,7 +156,7 @@ func ValidMCPTools(refs []MCPToolRef) bool {
 	seen := make(map[[2]string]struct{}, len(refs))
 	for _, ref := range refs {
 		if !mcpSourceID.MatchString(ref.SourceID) || !mcpToolName.MatchString(ref.ToolName) ||
-			(ref.Policy != "allow" && ref.Policy != "ask" && ref.Policy != "deny") {
+			!ValidToolPolicy(ref.Policy) {
 			return false
 		}
 		key := [2]string{ref.SourceID, ref.ToolName}
@@ -172,7 +212,7 @@ func ParseRunCommand(input string) (RunCommand, error) {
 			return RunCommand{Kind: kind, Name: name, Text: text}, nil
 		}
 	case "tool":
-		if name == ReportTool && text != "" {
+		if customToolName.MatchString(name) && text != "" {
 			return RunCommand{Kind: kind, Name: name, Text: text}, nil
 		}
 	case "mcp":
@@ -192,22 +232,27 @@ func ParseRunCommand(input string) (RunCommand, error) {
 // Match the runner's ECMAScript whitespace semantics.
 var explicitReport = regexp.MustCompile("^/tool:save_report[\\t\\n\\v\\f\\r\\p{Zs}\\x{2028}\\x{2029}\\x{FEFF}]+[^\\t\\n\\v\\f\\r\\p{Zs}\\x{2028}\\x{2029}\\x{FEFF}]")
 
+var customToolName = regexp.MustCompile(`^[a-z][a-z0-9_]{0,63}$`)
+
+func ValidLegacyTools(tools []string, policies map[string]string) bool {
+	return (len(tools) == 0 || len(tools) == 1 && tools[0] == ReportTool) && ValidTools(tools, policies)
+}
+
 func ValidTools(tools []string, policies map[string]string) bool {
-	if tools == nil || len(tools) != len(policies) {
+	if tools == nil || len(tools) != len(policies) || len(tools) > 32 {
 		return false
 	}
-	if len(tools) == 0 {
-		return true
+	seen := make(map[string]bool, len(tools))
+	for _, name := range tools {
+		if seen[name] || !customToolName.MatchString(name) {
+			return false
+		}
+		if !ValidToolPolicy(policies[name]) {
+			return false
+		}
+		seen[name] = true
 	}
-	if len(tools) != 1 || tools[0] != ReportTool {
-		return false
-	}
-	switch policies[ReportTool] {
-	case "allow", "ask", "deny":
-		return true
-	default:
-		return false
-	}
+	return true
 }
 
 type Artifact struct {

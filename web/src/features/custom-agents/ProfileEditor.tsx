@@ -4,7 +4,7 @@ import { Link, Navigate, useNavigate, useParams, useSearchParams } from 'react-r
 import { Dialog, ErrorBanner, Icon, Loading, SelectMenu, useUnsavedChanges } from '../../shared/ui';
 import { getSession } from '../../shared/auth';
 import { ApiError } from '../../api/client';
-import { adoptVersion, canDeleteProfile, createProfile, profileDetail, profileRoute, publishVersion, revisionLabel, sourceLabel, versions, type Profile } from './api';
+import { adoptVersion, catalog, createProfile, profileDetail, profileRoute, publishVersion, revisionLabel, sourceLabel, versions, type Profile, type Catalog } from './api';
 import { ProfileWorkers } from './Assignments';
 import { DeleteProfileDialog } from './DeleteProfileDialog';
 import '../assembly/config-pages.css';
@@ -60,7 +60,55 @@ export default function ProfileEditor() {
   </div>;
 }
 
-type Draft = Pick<Profile, 'id' | 'name' | 'model' | 'thinkingLevel' | 'systemInstructions'> & { baseRevision: number };
+type Selections = Required<Pick<Profile, 'nativeTools' | 'tools' | 'toolPolicies' | 'skills' | 'mcpTools'>>;
+const emptySelections: Selections = { nativeTools: [], tools: [], toolPolicies: {}, skills: {}, mcpTools: [] };
+type Capability = Catalog['capabilities'][number];
+type Policy = NonNullable<Capability['policy']>;
+const policyLabels = { allow: '直接允许', ask: '需审批', deny: '直接拒绝' } satisfies Record<Policy, string>;
+const policyOptions = (['allow', 'ask', 'deny'] as const).map(value => ({ value, label: policyLabels[value] }));
+const capabilityKinds = [
+  { kind: 'nativeTool', label: '原生工具' }, { kind: 'tool', label: '自定义工具' },
+  { kind: 'skill', label: 'Skills' }, { kind: 'mcp', label: 'MCP 工具' },
+] as const;
+type Draft = Pick<Profile, 'id' | 'name' | 'model' | 'thinkingLevel' | 'systemInstructions'> & { baseRevision: number; selections?: Selections };
+
+function toggleCapability(selected: Selections, cap: Capability, checked: boolean): Selections {
+  const toggle = (items: string[]) => checked ? [...items, cap.name] : items.filter(item => item !== cap.name);
+  if (cap.kind === 'nativeTool') return { ...selected, nativeTools: toggle(selected.nativeTools) };
+  if (cap.kind === 'skill') {
+    const skills = { ...selected.skills };
+    if (checked) skills[cap.name] = '';
+    else delete skills[cap.name];
+    return { ...selected, skills };
+  }
+  if (cap.kind === 'tool' && cap.policy) {
+    const toolPolicies = { ...selected.toolPolicies };
+    if (checked) toolPolicies[cap.name] = cap.policy;
+    else delete toolPolicies[cap.name];
+    return { ...selected, tools: toggle(selected.tools), toolPolicies };
+  }
+  if (cap.kind === 'mcp' && cap.sourceId && cap.policy) {
+    const mcpTools = checked ? [...selected.mcpTools, { sourceId: cap.sourceId, toolName: cap.name, policy: cap.policy }]
+      : selected.mcpTools.filter(tool => tool.sourceId !== cap.sourceId || tool.toolName !== cap.name);
+    return { ...selected, mcpTools };
+  }
+  return selected;
+}
+
+function changePolicy(selected: Selections, cap: Capability, policy: Policy): Selections {
+  if (cap.kind === 'tool') return { ...selected, toolPolicies: { ...selected.toolPolicies, [cap.name]: policy } };
+  return { ...selected, mcpTools: selected.mcpTools.map(tool =>
+    tool.sourceId === cap.sourceId && tool.toolName === cap.name ? { ...tool, policy } : tool) };
+}
+
+function isSelected(selected: Selections, cap: Capability): boolean {
+  switch (cap.kind) {
+    case 'nativeTool': return selected.nativeTools.includes(cap.name);
+    case 'tool': return selected.tools.includes(cap.name);
+    case 'skill': return Object.prototype.hasOwnProperty.call(selected.skills, cap.name);
+    case 'mcp': return selected.mcpTools.some(tool => tool.sourceId === cap.sourceId && tool.toolName === cap.name);
+  }
+}
 function ProfileForm({ profile, creating }: { profile?: Profile; creating: boolean }) {
   const client = useQueryClient();
   const go = useNavigate();
@@ -69,9 +117,16 @@ function ProfileForm({ profile, creating }: { profile?: Profile; creating: boole
     model: profile?.model ?? '', thinkingLevel: profile?.thinkingLevel, systemInstructions: profile?.systemInstructions ?? '', baseRevision: profile?.revision ?? 0 };
   const values = draft ?? original;
   const readOnly = !creating && profile?.source !== 'mine';
-  const dirty = draft !== null && (values.id !== original.id || values.name !== original.name || values.model !== original.model || values.thinkingLevel !== original.thinkingLevel || values.systemInstructions !== original.systemInstructions);
+  const inventory = useQuery({ ...catalog(), enabled: !readOnly });
+  const legacyCopy = creating && profile?.source === 'legacy';
+  const selected = values.selections ?? (legacyCopy ? emptySelections : {
+    nativeTools: profile?.nativeTools ?? [], tools: profile?.tools ?? [], toolPolicies: profile?.toolPolicies ?? {},
+    skills: profile?.skills ?? {}, mcpTools: profile?.runtimeVersion === 'ap-custom/v1' ? [] : profile?.mcpTools ?? [],
+  });
+  const dirty = draft !== null && (values.id !== original.id || values.name !== original.name || values.model !== original.model || values.thinkingLevel !== original.thinkingLevel || values.systemInstructions !== original.systemInstructions || values.selections !== undefined);
   const save = useMutation({ mutationFn: () => {
-    const fields = { name: values.name.trim(), model: values.model.trim(), thinkingLevel: values.thinkingLevel, systemInstructions: values.systemInstructions };
+    const fields = { name: values.name.trim(), model: values.model.trim(), thinkingLevel: values.thinkingLevel, systemInstructions: values.systemInstructions,
+      ...(legacyCopy || creating && profile?.runtimeVersion === 'ap-custom/v2' ? selected : values.selections) };
     if (creating) return createProfile({ id: values.id.trim(), ...fields, ...(profile?.source === 'official' ? { fromPresetId: profile.id } : {}) });
     return publishVersion(values.id, { ...fields, baseRevision: values.baseRevision });
   }, onSuccess: (saved) => {
@@ -112,6 +167,30 @@ function ProfileForm({ profile, creating }: { profile?: Profile; creating: boole
           <div className="form-field"><span>思考强度</span><SelectMenu ariaLabel="思考强度" options={thinkingOptions} value={values.thinkingLevel ?? ''} disabled={save.isPending}
             onChange={value => change('thinkingLevel', levels.find(level => level === value))} /></div></div>}
     </div>
+    {readOnly && profile ? <ProfileSelectionSummary profile={profile} /> : <section aria-label="能力选择">
+      <ErrorBanner error={inventory.error} />
+      {inventory.data && capabilityKinds.map(group => {
+        const items = inventory.data.capabilities.filter(cap => cap.kind === group.kind);
+        return items.length > 0 && <fieldset key={group.kind} disabled={disabled}><legend>{group.label}</legend>
+          {items.map(cap => {
+            const checked = isSelected(selected, cap);
+            const policy = cap.kind === 'tool' ? selected.toolPolicies[cap.name]
+              : cap.kind === 'mcp' ? selected.mcpTools.find(tool => tool.sourceId === cap.sourceId && tool.toolName === cap.name)?.policy : undefined;
+            return <div key={`${cap.sourceId ?? ''}:${cap.name}`}>
+              <label><input type="checkbox" checked={checked} onChange={e => change('selections', toggleCapability(selected, cap, e.target.checked))} />
+                {cap.name}{cap.sourceId && <small> · {cap.sourceId}</small>}</label>
+              {checked && policy && <select aria-label={`${cap.sourceId ? `${cap.sourceId} / ` : ''}${cap.name} 执行策略`}
+                value={policy} onChange={e => {
+                  const choice = policyOptions.find(option => option.value === e.target.value);
+                  if (choice) change('selections', changePolicy(selected, cap, choice.value));
+                }}>{policyOptions.map(option => <option key={option.value} value={option.value}>{option.label}</option>)}</select>}
+            </div>;
+          })}
+        </fieldset>;
+      })}
+      {legacyCopy ? <p>新配置使用 v2，不继承旧版内联 Skill 或仅供指令调用的 MCP 工具。需要的能力请在这里选择。</p>
+        : profile?.runtimeVersion === 'ap-custom/v1' && <p>更改能力选择会发布 v2。旧版仅供指令调用的 MCP 工具需要重新选择。</p>}
+    </section>}
     {!readOnly && <div className="section-head"><div className="profile-origin" role="status">
       {dirty && !creating ? `未发布 · 基于 r${values.baseRevision} · ${profile?.workerCount} 台 Worker` : creating && profile ? `源自 ${profile.name} · ${revisionLabel(profile)}` : save.isSuccess && !dirty && save.data.revision === profile?.revision ? `已发布 r${profile.revision}` : null}
     </div><div className="profile-actions">
@@ -121,13 +200,24 @@ function ProfileForm({ profile, creating }: { profile?: Profile; creating: boole
   </form></>;
 }
 
+function ProfileSelectionSummary({ profile }: { profile: Profile }) {
+  const choices = [
+    ...(profile.nativeTools ?? []), ...(profile.tools ?? []).map(name => {
+      const policy = profile.toolPolicies?.[name];
+      return policy ? `${name}（${policyLabels[policy]}）` : name;
+    }), ...Object.keys(profile.skills ?? {}),
+    ...(profile.mcpTools ?? []).map(tool => `${tool.sourceId}:${tool.toolName}（${policyLabels[tool.policy]}）`),
+  ];
+  return <div><h3>所选能力</h3><p>{choices.join(' · ') || '无'}</p></div>;
+}
+
 function RevisionHistory({ id, onClose }: { id: string; onClose: () => void }) {
   const list = useQuery(versions(id));
   const [snapshot, setSnapshot] = useState<Profile | null>(null);
   return <Dialog title={snapshot ? `版本快照 · r${snapshot.revision}` : '版本记录'} onDismiss={onClose}>
     {snapshot ? <div className="stack"><button className="back-link" onClick={() => setSnapshot(null)}><Icon name="arrow-left" size={14} /> 版本记录</button>
       <dl className="profile-specs"><div><dt>模型</dt><dd className="mono">{snapshot.model}</dd></div><div><dt>思考强度</dt><dd>{snapshot.thinkingLevel ?? 'default'}</dd></div></dl>
-      <div className="profile-prompt"><h3>{snapshot.name} · 系统指令</h3><p>{snapshot.systemInstructions}</p></div></div> : <>
+      <div className="profile-prompt"><h3>{snapshot.name} · 系统指令</h3><p>{snapshot.systemInstructions}</p></div><ProfileSelectionSummary profile={snapshot} /></div> : <>
       <ErrorBanner error={list.error} />{list.isPending ? <Loading /> : list.data?.length ? <ol className="profile-history">{list.data.map((p, i, entries) => {
         const prev = entries[i + 1];
         const changes = prev && [p.name !== prev.name && '名称已修改', p.model !== prev.model && `模型：${p.model}`,
