@@ -3,6 +3,7 @@
 package runhost
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -300,13 +301,24 @@ func TestV2BlockedReportDoesNotReachRunnerHandler(t *testing.T) {
 				}
 				b := customruntime.Inventory()
 				m := wire.Manifest{ConversationID: cid, RunID: rid, RuntimeVersion: customruntime.Version,
-					Revision: 1, ContentID: "bound", Input: input, Mode: tc.mode, VolumeUID: "volume",
+					DefinitionID: "policy-agent", Model: "offline/test", SystemInstructions: "test", Revision: 5, ContentID: "bound", Input: input, Mode: tc.mode,
 					Tools: []string{wire.ReportTool}, ToolPolicies: map[string]string{wire.ReportTool: tc.policy}}
-				if !selectRuntime(&b, &m) {
-					t.Fatal("binding policy override rejected by installed inventory")
+				if tc.policy == "deny" {
+					m.MCPTools = []wire.MCPToolRef{{SourceID: customruntime.MCPSourceID, ToolName: customruntime.MCPToolName, Policy: "deny"}}
+				} else {
+					m.VolumeUID = "volume"
 				}
-				if _, status := h.start(m); status != http.StatusAccepted {
-					t.Fatalf("Start = %d", status)
+				h.customBundle, h.reportTool, h.runCommands, h.runCommandsV2 = &b, true, true, true
+				body, err := json.Marshal(m)
+				if err != nil {
+					t.Fatal(err)
+				}
+				post := httptest.NewRequest(http.MethodPost, wire.Path+rid, bytes.NewReader(body))
+				post.Header.Set(wire.PodHeader, h.uid)
+				resp := httptest.NewRecorder()
+				h.ServeHTTP(resp, post)
+				if resp.Code != http.StatusAccepted {
+					t.Fatalf("HTTP Start = %d: %s", resp.Code, resp.Body)
 				}
 				h.Wait()
 				rec, status := h.observe(rid, 0)

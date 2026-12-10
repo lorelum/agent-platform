@@ -395,7 +395,8 @@ const model = createServer(async (req, res) => {
   if (reportLabel) {
     const callId = `call_${reportLabel}`;
     const toolResponse = body.messages.find(message => message.role === 'tool' && message.tool_call_id === callId);
-    if (!toolResponse || body.tools) assert.deepEqual(body.tools.map(tool => tool.function.name), ['save_report']);
+    const expectedTools = reportLabel === 'policydisabled' ? [] : ['save_report'];
+    assert.deepEqual((body.tools ?? []).map(tool => tool.function.name), expectedTools);
     if (!toolResponse && reportLabel === 'ask') {
       assert.deepEqual(body.tool_choice, { type: 'function', function: { name: 'save_report' } });
       assert.ok(!JSON.stringify(lastUser.content).includes('/tool:'));
@@ -823,6 +824,16 @@ try {
   const saved = managedRun('/tool:save_report ap-save-report-managed');
   await startMCP(saved);
   assertReportTool(await runReports(saved, '# managed\n你好\n'), 'call_managed', 'completed');
+  // CP binds no report PVC when a v2 Profile denies save_report.
+  const blockedReport = {
+    ...reportRun('policydisabled', 'deny', 'interactive'), runtimeVersion: 'ap-custom/v2', volumeUid: undefined,
+  };
+  await startMCP(blockedReport);
+  const blockedReportDone = await terminal(blockedReport);
+  assert.equal(blockedReportDone.status, 'succeeded', JSON.stringify(blockedReportDone));
+  assert.match(blockedReportDone.report, /Tool save_report not found/);
+  assert.equal(blockedReportDone.artifacts, undefined);
+  assert.ok(!blockedReportDone.events.some(event => event.type === 'permission' || event.toolName === 'save_report'));
   const lookup = managedRun('/mcp:mcp-000000000000000000000492:lookup {"label":"custom"}');
   await startMCP(lookup);
   const lookedUp = await successfulMCP(lookup, 'custom');

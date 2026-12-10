@@ -8,7 +8,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"regexp"
-	"slices"
 	"strings"
 	"time"
 
@@ -51,8 +50,7 @@ type Definition struct {
 }
 
 func (d Definition) NeedsReportVolume() bool {
-	return d.RuntimeVersion == customruntime.LegacyVersion ||
-		slices.Contains(d.Tools, wire.ReportTool) && (d.RuntimeVersion != customruntime.Version || d.ToolPolicies[wire.ReportTool] != "deny")
+	return d.RuntimeVersion == customruntime.LegacyVersion || wire.ReportVolumeRequired(d.RuntimeVersion, d.ToolPolicies[wire.ReportTool])
 }
 
 func (d Definition) Validate(id string) error {

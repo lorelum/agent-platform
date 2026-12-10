@@ -95,6 +95,10 @@ func (m Manifest) RequiresRunCommands() bool {
 
 const ManagedSelectionVersion = "ap-custom/v2"
 
+func ReportVolumeRequired(runtimeVersion, reportPolicy string) bool {
+	return reportPolicy != "" && (runtimeVersion != ManagedSelectionVersion || reportPolicy != "deny")
+}
+
 // RequiresRunCommandsV2 covers every reserved command, including malformed input.
 func (m Manifest) RequiresRunCommandsV2() bool {
 	if m.RuntimeVersion != ManagedSelectionVersion {

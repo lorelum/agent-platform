@@ -193,7 +193,8 @@ func (h *Host) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			(!h.runCommands && m.RequiresRunCommands()) ||
 			(!h.runCommandsV2 && m.RequiresRunCommandsV2()) ||
 			!wire.ValidMCPTools(m.MCPTools) ||
-			(m.ToolPolicies[wire.ReportTool] != "" && (!h.reportTool || m.VolumeUID == "" || (m.Mode != wire.Interactive && m.Mode != wire.Unattended))) {
+			(m.ToolPolicies[wire.ReportTool] != "" && m.Mode != wire.Interactive && m.Mode != wire.Unattended) ||
+			(wire.ReportVolumeRequired(m.RuntimeVersion, m.ToolPolicies[wire.ReportTool]) && (!h.reportTool || m.VolumeUID == "")) {
 			http.Error(w, "invalid Agent Run manifest", http.StatusUnprocessableEntity)
 			return
 		}
