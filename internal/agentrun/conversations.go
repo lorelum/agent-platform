@@ -28,6 +28,7 @@ type Scope struct {
 	Owner, WorkerID, PodUID string
 	RunCapabilities         RunCapabilities
 	RequiredCustomTool      string
+	RequiredSkill           string
 	RequiredMCPSource       string
 	RequiredMCPTool         string
 	DefinitionFilter        string
@@ -215,6 +216,12 @@ func (s *Service) StartConversation(ctx context.Context, scope Scope, cid string
 		if strings.HasPrefix(input.Input, "/mcp") ||
 			strings.HasPrefix(input.Input, "/tool") && (err != nil || cmd.Name != wire.ReportTool) {
 			return Receipt{}, apperr.ErrInvalid
+		}
+		switch cmd.Kind {
+		case "tool":
+			scope.RequiredCustomTool = cmd.Name
+		case "skill":
+			scope.RequiredSkill = cmd.Name
 		}
 	}
 	return s.startConversation(ctx, scope, cid, input, s.Enabled())

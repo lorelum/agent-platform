@@ -12,6 +12,7 @@ import (
 	wire "github.com/lorelum/agent-platform/contracts/agent-run/v1"
 	"github.com/lorelum/agent-platform/internal/agentrun"
 	"github.com/lorelum/agent-platform/internal/apperr"
+	"github.com/lorelum/agent-platform/internal/customruntime"
 )
 
 func assignTestProfile(t *testing.T, store *Store, owner, worker, profile string) {
@@ -136,4 +137,135 @@ func (w *lostRunStart) Observe(ctx context.Context, id string) (wire.Observation
 	case <-w.mayComplete:
 	}
 	return wire.Observation{RunID: id, PodUID: w.PodUID(), Revision: w.manifest.Revision, ContentID: w.manifest.ContentID, Status: wire.Succeeded, Report: "verified"}, nil
+}
+
+func TestConversationDispatchUsesLatestCommandSelection(t *testing.T) {
+	for _, tc := range []struct {
+		name, input          string
+		continuation, legacy bool
+	}{
+		{"revoked report on first turn", "/tool:save_report summarize", false, false},
+		{"revoked skill on continuation", "/skill:daily-report summarize", true, false},
+		{"legacy report remains executable", "/tool:save_report summarize", false, true},
+		{"legacy skill remains executable", "/skill:daily-report summarize", true, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx, store := t.Context(), openTestStore(t)
+			const owner, worker, id = "owner", "ctr-000000000019", "daily"
+			if _, err := store.db.Exec(`INSERT INTO accounts(id,username,password_hash,admin,enabled,credential_revision)
+				VALUES ('owner','owner','',0,1,1);
+				INSERT INTO containers(id,name,framework,status,owner_user_id,custom_enabled)
+				VALUES ('ctr-000000000019','worker','omp','running','owner',1)`); err != nil {
+				t.Fatal(err)
+			}
+			p := agentrun.ProfileContent{Name: "Daily", Model: "offline/summary", SystemInstructions: "Summarize the record."}
+			p.Tools, p.ToolPolicies = []string{wire.ReportTool}, map[string]string{wire.ReportTool: "allow"}
+			p.Skills = map[string]string{customruntime.SkillName: ""}
+			runtime := customruntime.Version
+			if tc.legacy {
+				// The released v1 rows have no per-definition selection columns.
+				if _, err := store.db.Exec(`INSERT INTO agent_run_definitions(owner_user_id,definition_id,revision,model,system_instructions,content_id,runtime_version)
+					VALUES (?,?,1,?,?,'legacy-content',?)`, owner, id, p.Model, p.SystemInstructions, customruntime.LegacyVersion); err != nil {
+					t.Fatal(err)
+				}
+				runtime = customruntime.LegacyVersion
+			} else if _, err := store.CreateProfile(ctx, owner, id, "", p); err != nil {
+				t.Fatal(err)
+			}
+			assignTestProfile(t, store, owner, worker, id)
+			target := &commandDispatchWorker{starts: make(chan wire.Manifest, 2)}
+			svc := agentrun.New(store, target, slog.New(slog.DiscardHandler))
+			scope := agentrun.Scope{Owner: owner, WorkerID: worker, PodUID: target.PodUID(),
+				RunCapabilities: agentrun.RunCapabilities{CustomRuntimeVersion: customruntime.Version, Report: true, CommandsV2: true}}
+			dispatch := func(receipt agentrun.Receipt) agentrun.Run {
+				t.Helper()
+				wait, stop := context.WithTimeout(ctx, 3*time.Second)
+				done := make(chan struct{})
+				go func() { defer close(done); svc.Serve(wait) }()
+				defer func() { stop(); <-done }()
+				tick := time.NewTicker(10 * time.Millisecond)
+				defer tick.Stop()
+				for {
+					run, err := svc.Get(ctx, owner, receipt.RunID)
+					if err != nil {
+						t.Fatal(err)
+					}
+					if run.Status == agentrun.Succeeded || run.Status == agentrun.Failed {
+						return run
+					}
+					select {
+					case <-wait.Done():
+						t.Fatalf("dispatch did not reach a terminal state: %+v", run)
+					case <-tick.C:
+					}
+				}
+			}
+			var previous agentrun.Receipt
+			input := agentrun.ConversationInput{DefinitionID: id, WorkspaceID: "repo", MessageID: "command", Input: tc.input}
+			if tc.continuation {
+				first, err := svc.StartConversation(ctx, scope, "", agentrun.ConversationInput{
+					DefinitionID: id, WorkspaceID: "repo", MessageID: "original", Input: "Establish context.",
+				})
+				if err != nil {
+					t.Fatal(err)
+				}
+				if got := dispatch(first); got.Status != agentrun.Succeeded {
+					t.Fatalf("initial turn: %+v", got)
+				}
+				<-target.starts
+				previous = first
+				input.DefinitionID, input.WorkspaceID = "", ""
+			}
+			receipt, err := svc.StartConversation(ctx, scope, previous.ConversationID, input)
+			if err != nil {
+				t.Fatalf("command should be accepted against its original selection: %v", err)
+			}
+			if !tc.legacy {
+				p.Tools, p.ToolPolicies, p.Skills = []string{}, map[string]string{}, map[string]string{}
+				if _, err := store.PublishProfile(ctx, owner, id, 1, p); err != nil {
+					t.Fatal(err)
+				}
+			}
+			run := dispatch(receipt)
+			if !tc.legacy {
+				if run.Status != agentrun.Failed || run.Failure != wire.RunCommandNotSelected || run.Revision != 2 || len(target.starts) != 0 {
+					t.Fatalf("revoked command reached Worker or had wrong failure: %+v, %d Start calls", run, len(target.starts))
+				}
+				return
+			}
+			if run.Status != agentrun.Succeeded || run.Revision != 1 || len(target.starts) != 1 {
+				t.Fatalf("legacy command did not reach Worker: %+v, %d Start calls", run, len(target.starts))
+			}
+			m := <-target.starts
+			if m.RuntimeVersion != runtime || m.Input != tc.input || m.PreviousRunID != previous.RunID {
+				t.Fatalf("wrong legacy manifest: %+v", m)
+			}
+		})
+	}
+}
+
+type commandDispatchWorker struct {
+	starts chan wire.Manifest
+}
+
+func (w *commandDispatchWorker) Target(context.Context, agentrun.Job) (agentrun.Target, error) {
+	return w, nil
+}
+func (*commandDispatchWorker) PodUID() string { return "pod-accepted" }
+func (*commandDispatchWorker) Observe(context.Context, string) (wire.Observation, error) {
+	return wire.Observation{}, agentrun.ErrUnclaimed
+}
+func (*commandDispatchWorker) Artifacts(context.Context, string, wire.ArtifactQuery) ([]wire.Artifact, error) {
+	return nil, agentrun.ErrArtifactUnavailable
+}
+func (*commandDispatchWorker) Artifact(context.Context, string, string, wire.ArtifactQuery) ([]byte, error) {
+	return nil, agentrun.ErrArtifactUnavailable
+}
+func (*commandDispatchWorker) CustomRuntimeVersion() string { return customruntime.Version }
+func (*commandDispatchWorker) SupportsRunCommandsV2() bool  { return true }
+func (*commandDispatchWorker) ReportVolumeUID() string      { return "volume" }
+func (w *commandDispatchWorker) Start(_ context.Context, m wire.Manifest) (wire.Observation, error) {
+	w.starts <- m
+	return wire.Observation{RunID: m.RunID, PodUID: w.PodUID(), Revision: m.Revision, ContentID: m.ContentID,
+		RuntimeVersion: m.RuntimeVersion, Status: wire.Succeeded}, nil
 }

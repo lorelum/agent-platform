@@ -108,9 +108,9 @@ func TestPaseoUnselectedNativeToolMTLS(t *testing.T) {
 		call(worker, pod, "", agentrun.ConversationInput{DefinitionID: profile, WorkspaceID: workspace, MessageID: key, Input: "seed"}, http.StatusAccepted, &receipt)
 		return receipt
 	}
-	bind := func(receipt agentrun.Receipt, status string) {
+	bind := func(definition string, receipt agentrun.Receipt, status string) {
 		t.Helper()
-		job := agentrun.Job{Run: agentrun.Run{Receipt: receipt, DefinitionID: profile, Status: agentrun.Accepted}, Owner: owner.ID}
+		job := agentrun.Job{Run: agentrun.Run{Receipt: receipt, DefinitionID: definition, Status: agentrun.Accepted}, Owner: owner.ID}
 		bound, ok, err := store.BindAgentRun(ctx, job, pod)
 		if err != nil || !ok {
 			t.Fatalf("bind fixture Run: %t, %v", ok, err)
@@ -121,9 +121,9 @@ func TestPaseoUnselectedNativeToolMTLS(t *testing.T) {
 		}
 	}
 	eligible := seed("existing")
-	bind(eligible, agentrun.Succeeded)
+	bind(profile, eligible, agentrun.Succeeded)
 	active := seed("active")
-	bind(active, agentrun.Running)
+	bind(profile, active, agentrun.Running)
 	runCtx, stop := context.WithCancel(ctx)
 	done := make(chan struct{})
 	go func() {
@@ -228,6 +228,84 @@ func TestPaseoUnselectedNativeToolMTLS(t *testing.T) {
 		case <-tick.C:
 		case <-deadline.C:
 			t.Fatalf("withdrawn MCP tool never reached terminal state: %+v", run)
+		}
+	}
+
+	// Test admission without letting the dispatcher change the persisted Run
+	// state while the ordinary-route replay and conflict cases are exercised.
+	stop()
+	<-done
+	daily := agentrun.DailyReportProfile().ID
+	assignHTTPTestProfile(t, store, owner.ID, worker, daily)
+	initial := func(definition, key, input string) agentrun.ConversationInput {
+		return agentrun.ConversationInput{DefinitionID: definition, WorkspaceID: workspace, MessageID: key, Input: input}
+	}
+	next := func(key, input string) map[string]string {
+		return map[string]string{"messageId": key, "input": input}
+	}
+	commands := []struct{ key, input string }{
+		{"report", "/tool:save_report Daily report"},
+		{"skill", "/skill:" + customruntime.SkillName + " Daily report"},
+	}
+	for _, command := range commands {
+		input := command.input
+		call(worker, pod, "", initial(profile, "ordinary-denied-first", input), http.StatusConflict, wire.RunCommandNotSelected)
+		call(worker, pod, "/"+eligible.ConversationID+"/runs", next("ordinary-denied-follow", input), http.StatusConflict, wire.RunCommandNotSelected)
+		call(worker, pod, "/"+active.ConversationID+"/runs", next("ordinary-active", input), http.StatusConflict, "conflict")
+		call(otherWorker, otherPod, "", initial(profile, "ordinary-cross-first", input), http.StatusNotFound, "not_found")
+		call(otherWorker, otherPod, "/"+eligible.ConversationID+"/runs", next("ordinary-cross-follow", input), http.StatusNotFound, "not_found")
+	}
+	convs, err = store.RunConversations(ctx, scope)
+	if err != nil || len(convs) != 3 {
+		t.Fatalf("ordinary command refusal changed the conversation set: %+v, %v", convs, err)
+	}
+	for _, receipt := range []agentrun.Receipt{eligible, active} {
+		snapshot, err := store.ConversationSnapshot(ctx, scope, receipt.ConversationID)
+		if err != nil || len(snapshot.Runs) != 1 || snapshot.Runs[0].RunID != receipt.RunID {
+			t.Fatalf("ordinary command refusal changed Run history: %+v, %v", snapshot.Runs, err)
+		}
+	}
+	accept := func(definition, key, input string) {
+		t.Helper()
+		firstBody := initial(definition, key+"-first", input)
+		var first, follow, replay agentrun.Receipt
+		call(worker, pod, "", firstBody, http.StatusAccepted, &first)
+		followPath := "/" + first.ConversationID + "/runs"
+		followBody := next(key+"-follow", input)
+		call(worker, pod, followPath, followBody, http.StatusConflict, "conflict")
+		// Finish the predecessor without dispatching it.
+		bind(definition, first, agentrun.Succeeded)
+		call(worker, pod, followPath, followBody, http.StatusAccepted, &follow)
+		if first.RunID == follow.RunID || first.ConversationID != follow.ConversationID {
+			t.Fatalf("ordinary continuation not bound to a new Run: first=%+v follow=%+v", first, follow)
+		}
+		runtimeVersion := pods.runtimeVersion
+		if definition == daily {
+			pods.runtimeVersion = customruntime.LegacyVersion
+		}
+		defer func() { pods.runtimeVersion = runtimeVersion }()
+		call(worker, pod, "", firstBody, http.StatusAccepted, &replay)
+		if replay != first {
+			t.Fatalf("ordinary first replay changed receipt: %+v -> %+v", first, replay)
+		}
+		call(worker, pod, followPath, followBody, http.StatusAccepted, &replay)
+		if replay != follow {
+			t.Fatalf("ordinary continuation replay changed receipt: %+v -> %+v", follow, replay)
+		}
+	}
+	for _, command := range commands {
+		accept(daily, "selected-"+command.key, command.input)
+	}
+	pods.runtimeVersion, pods.commandsV2 = customruntime.LegacyVersion, false
+	for _, legacy := range []struct{ name, version string }{{"ordinary-v1", customruntime.LegacyVersion}, {"ordinary-legacy", ""}} {
+		if _, err := store.PublishRunDefinition(ctx, owner.ID, legacy.name, agentrun.Definition{
+			Model: "offline/smoke", SystemInstructions: "Summarize", Tools: []string{}, RuntimeVersion: legacy.version,
+		}); err != nil {
+			t.Fatal(err)
+		}
+		assignHTTPTestProfile(t, store, owner.ID, worker, legacy.name)
+		for _, command := range commands {
+			accept(legacy.name, legacy.name+"-"+command.key, command.input)
 		}
 	}
 }

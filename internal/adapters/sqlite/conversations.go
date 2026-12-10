@@ -31,7 +31,9 @@ const observedDefinition = `(d.thinking_level='' OR :thinking)
 		(NOT EXISTS (SELECT 1 FROM json_each(d.tools) WHERE value='save_report') OR :report)
 		AND (NOT EXISTS (SELECT 1 FROM json_each(d.skills)) OR :commands OR :commandsV2)
 		AND (json_array_length(d.mcp_tools)=0 OR (:commandsV2 AND :mcp))))
-	AND (:customTool='' OR (d.runtime_version='` + customruntime.Version + `'
+	AND (:skill='' OR d.runtime_version<>'` + customruntime.Version + `' OR NOT :checkSelection
+		OR EXISTS (SELECT 1 FROM json_each(d.skills) WHERE key=:skill))
+	AND (:customTool='' OR (:customTool='save_report' AND d.runtime_version<>'` + customruntime.Version + `') OR (d.runtime_version='` + customruntime.Version + `'
 		AND (NOT :checkSelection OR EXISTS (SELECT 1 FROM json_each(d.native_tools) WHERE value=:customTool)
 			OR (EXISTS (SELECT 1 FROM json_each(d.tools) WHERE value=:customTool)
 				AND EXISTS (SELECT 1 FROM json_each(d.tool_policies) WHERE key=:customTool AND value IN ('allow','ask'))))))
@@ -45,6 +47,7 @@ func observedDefinitionArgs(scope agentrun.Scope, checkSelection bool, args ...a
 	return append(args, sql.Named("thinking", c.ThinkingLevel), sql.Named("runtime", c.CustomRuntimeVersion),
 		sql.Named("report", c.Report), sql.Named("commands", c.Commands), sql.Named("commandsV2", c.CommandsV2),
 		sql.Named("mcp", c.CustomMCPConfigured), sql.Named("customTool", scope.RequiredCustomTool),
+		sql.Named("skill", scope.RequiredSkill),
 		sql.Named("mcpSource", scope.RequiredMCPSource), sql.Named("mcpTool", scope.RequiredMCPTool), sql.Named("checkSelection", checkSelection))
 }
 
@@ -174,7 +177,7 @@ func acceptConversationRunTx(ctx context.Context, tx *sql.Tx, scope agentrun.Sco
 // Classify a rejected command only if the same scoped turn would have been
 // eligible without requiring the requested tool to be selected.
 func classifyCommandDenial(ctx context.Context, tx *sql.Tx, scope agentrun.Scope, eligible string, args []any, rejection error) error {
-	if scope.RequiredCustomTool == "" && scope.RequiredMCPTool == "" {
+	if scope.RequiredCustomTool == "" && scope.RequiredMCPTool == "" && scope.RequiredSkill == "" {
 		return rejection
 	}
 	var found bool

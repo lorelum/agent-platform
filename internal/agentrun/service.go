@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"log/slog"
 	"slices"
-	"strings"
 	"time"
 
 	wire "github.com/lorelum/agent-platform/contracts/agent-run/v1"
@@ -221,11 +220,23 @@ func (s *Service) step(parent context.Context, job Job) error {
 				}
 			}
 		}
-		if strings.HasPrefix(job.Input, "/tool") {
-			cmd, err := wire.ParseRunCommand(job.Input)
-			if err == nil && cmd.Kind == "tool" && cmd.Name != wire.ReportTool &&
-				(version.RuntimeVersion != customruntime.Version || (!slices.Contains(version.NativeTools, cmd.Name) &&
-					(!slices.Contains(version.Tools, cmd.Name) || version.ToolPolicies[cmd.Name] == "deny"))) {
+		if cmd, err := wire.ParseRunCommand(job.Input); err == nil {
+			selected := true
+			switch cmd.Kind {
+			case "tool":
+				if version.RuntimeVersion != customruntime.Version {
+					selected = cmd.Name == wire.ReportTool
+				} else {
+					policy := version.ToolPolicies[cmd.Name]
+					selected = slices.Contains(version.NativeTools, cmd.Name) ||
+						slices.Contains(version.Tools, cmd.Name) && (policy == "allow" || policy == "ask")
+				}
+			case "skill":
+				if version.RuntimeVersion == customruntime.Version {
+					_, selected = version.Skills[cmd.Name]
+				}
+			}
+			if !selected {
 				return s.store.RecordAgentRun(parent, job, Failed, "", wire.RunCommandNotSelected)
 			}
 		}
