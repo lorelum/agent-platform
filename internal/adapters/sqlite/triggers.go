@@ -154,7 +154,31 @@ func (s *Store) listSchedules(ctx context.Context, query string, args ...any) ([
 	return out, rows.Err()
 }
 
-func (s *Store) AcceptWebhook(ctx context.Context, owner string, r agentrun.EventRule, eventID, digest string, body []byte, dispatch bool) (agentrun.Trigger, bool, error) {
+type triggerPolicyEvidence struct {
+	worker    string
+	supported bool
+}
+
+type triggerProbeRequired struct{ worker string }
+
+func (triggerProbeRequired) Error() string {
+	return "trigger requires authenticated Worker policy evidence"
+}
+
+func (s *Store) AcceptWebhook(ctx context.Context, owner string, r agentrun.EventRule, eventID, digest string, body []byte, dispatch bool, probe agentrun.TriggerPolicyProbe) (agentrun.Trigger, bool, error) {
+	var evidence triggerPolicyEvidence
+	for {
+		t, fresh, err := s.acceptWebhook(ctx, owner, r, eventID, digest, body, dispatch, evidence)
+		var required triggerProbeRequired
+		if !errors.As(err, &required) {
+			return t, fresh, err
+		}
+		evidence = triggerPolicyEvidence{worker: required.worker,
+			supported: probe != nil && probe(ctx, agentrun.Scope{Owner: owner, WorkerID: required.worker})}
+	}
+}
+
+func (s *Store) acceptWebhook(ctx context.Context, owner string, r agentrun.EventRule, eventID, digest string, body []byte, dispatch bool, evidence triggerPolicyEvidence) (agentrun.Trigger, bool, error) {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return agentrun.Trigger{}, false, fmt.Errorf("begin webhook intake: %w", err)
@@ -187,7 +211,7 @@ func (s *Store) AcceptWebhook(ctx context.Context, owner string, r agentrun.Even
 		if err != nil {
 			return t, false, err
 		}
-		if err := acceptTriggeredRun(ctx, tx, owner, &t, input, dispatch); err != nil {
+		if err := acceptTriggeredRun(ctx, tx, owner, &t, input, dispatch, evidence); err != nil {
 			return t, false, err
 		}
 	}
@@ -200,7 +224,20 @@ func (s *Store) AcceptWebhook(ctx context.Context, owner string, r agentrun.Even
 	return t, true, nil
 }
 
-func (s *Store) AcceptSchedule(ctx context.Context, r agentrun.Schedule, due time.Time, missedUntil *time.Time, next time.Time) (bool, error) {
+func (s *Store) AcceptSchedule(ctx context.Context, r agentrun.Schedule, due time.Time, missedUntil *time.Time, next time.Time, probe agentrun.TriggerPolicyProbe) (bool, error) {
+	changed, err := s.acceptSchedule(ctx, r, due, missedUntil, next, triggerPolicyEvidence{})
+	var required triggerProbeRequired
+	if !errors.As(err, &required) {
+		return changed, err
+	}
+	// The first transaction rolled back, including its attempted schedule advance.
+	// The retry rechecks the schedule version and occurrence before writing anything.
+	evidence := triggerPolicyEvidence{worker: required.worker,
+		supported: probe != nil && probe(ctx, agentrun.Scope{Owner: r.Owner, WorkerID: required.worker})}
+	return s.acceptSchedule(ctx, r, due, missedUntil, next, evidence)
+}
+
+func (s *Store) acceptSchedule(ctx context.Context, r agentrun.Schedule, due time.Time, missedUntil *time.Time, next time.Time, evidence triggerPolicyEvidence) (bool, error) {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return false, fmt.Errorf("begin scheduled intake: %w", err)
@@ -218,7 +255,7 @@ func (s *Store) AcceptSchedule(ctx context.Context, r agentrun.Schedule, due tim
 	t.ScheduledAt, t.MissedUntil = &due, missedUntil
 	if missedUntil != nil {
 		t.Status, t.Reason = "not_dispatched", "missed_while_offline"
-	} else if err := acceptTriggeredRun(ctx, tx, r.Owner, &t, r.Input, true); err != nil {
+	} else if err := acceptTriggeredRun(ctx, tx, r.Owner, &t, r.Input, true, evidence); err != nil {
 		return false, err
 	}
 	if err := insertTrigger(ctx, tx, r.Owner, t, ""); err != nil {
@@ -235,7 +272,7 @@ func newTrigger(target agentrun.TriggerTarget) agentrun.Trigger {
 		RequiresReport: target.RequiresReport, RecordedAt: time.Now().UTC()}
 }
 
-func acceptTriggeredRun(ctx context.Context, tx *sql.Tx, owner string, t *agentrun.Trigger, input string, dispatch bool) error {
+func acceptTriggeredRun(ctx context.Context, tx *sql.Tx, owner string, t *agentrun.Trigger, input string, dispatch bool, evidence triggerPolicyEvidence) error {
 	hash := sha256.Sum256([]byte(input))
 	t.InputSHA256 = hex.EncodeToString(hash[:])
 	t.Status = "not_dispatched"
@@ -244,17 +281,20 @@ func acceptTriggeredRun(ctx context.Context, tx *sql.Tx, owner string, t *agentr
 		return nil
 	}
 	var status string
+	var requiresOverrides bool
 	err := tx.QueryRowContext(ctx, `SELECT CASE WHEN a.enabled=0 THEN 'account_disabled' WHEN c.id IS NULL THEN 'worker_unavailable'
 		WHEN c.status='released' THEN 'worker_released' WHEN c.status<>'running' THEN 'worker_unavailable'
 		WHEN c.custom_enabled=0 THEN 'custom_runtime_disabled'
 		WHEN d.definition_id IS NULL THEN 'definition_unavailable'
 		WHEN assignment.worker_id IS NULL THEN 'profile_not_assigned'
-		WHEN ? AND NOT `+reportPolicyAvailable+` THEN 'report_policy_unavailable' ELSE '' END
-		FROM accounts a LEFT JOIN containers c ON c.id=? AND c.owner_user_id=a.id
-		LEFT JOIN agent_run_definitions d ON d.owner_user_id=a.id AND d.definition_id=?
+		WHEN :requiresReport AND NOT `+reportPolicyAvailable+` THEN 'report_policy_unavailable' ELSE '' END
+		,COALESCE((`+definitionRequiresPolicyOverrides+`),0)
+		FROM accounts a LEFT JOIN containers c ON c.id=:worker AND c.owner_user_id=a.id
+		LEFT JOIN agent_run_definitions d ON d.owner_user_id=a.id AND d.definition_id=:definition
 			AND d.revision=(SELECT MAX(revision) FROM agent_run_definitions WHERE owner_user_id=a.id AND definition_id=d.definition_id)
 		LEFT JOIN custom_agent_assignments assignment ON assignment.worker_id=c.id AND assignment.definition_id=d.definition_id
-		WHERE a.id=?`, t.RequiresReport, t.WorkerID, t.DefinitionID, owner).Scan(&status)
+		WHERE a.id=:owner`, policyOverrideArgs(sql.Named("requiresReport", t.RequiresReport),
+		sql.Named("worker", t.WorkerID), sql.Named("definition", t.DefinitionID), sql.Named("owner", owner))...).Scan(&status, &requiresOverrides)
 	if err != nil {
 		return fmt.Errorf("check trigger target: %w", err)
 	}
@@ -266,7 +306,16 @@ func acceptTriggeredRun(ctx context.Context, tx *sql.Tx, owner string, t *agentr
 		t.Reason = "dispatch_unavailable"
 		return nil
 	}
-	r, fresh, err := acceptConversationRunTx(ctx, tx, agentrun.Scope{Owner: owner, WorkerID: t.WorkerID}, "",
+	if requiresOverrides {
+		if evidence.worker != t.WorkerID {
+			return triggerProbeRequired{worker: t.WorkerID}
+		}
+		if !evidence.supported {
+			t.Reason = agentrun.FailurePolicyOverridesUnavailable
+			return nil
+		}
+	}
+	r, fresh, err := acceptConversationRunTx(ctx, tx, agentrun.Scope{Owner: owner, WorkerID: t.WorkerID, RunCapabilities: agentrun.RunCapabilities{PolicyOverrides: evidence.supported}}, "",
 		agentrun.ConversationInput{DefinitionID: t.DefinitionID, MessageID: t.ID, Input: input}, "trigger", true)
 	if err != nil || !fresh {
 		return fmt.Errorf("create triggered Run: %w", errors.Join(err, apperr.ErrConflict))

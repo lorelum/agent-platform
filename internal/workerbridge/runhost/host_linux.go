@@ -161,6 +161,9 @@ func (h *Host) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		if h.customBundle != nil {
 			w.Header().Set(wire.CustomRuntimeCapability, h.customBundle.Version)
+			if h.customBundle.Version == customruntime.Version {
+				w.Header().Set(wire.PolicyOverridesCapability, "1")
+			}
 			if len(configuredManagedMCP(customMCPFile, h.customBundle.MCPTools)) != 0 {
 				w.Header().Set(wire.CustomMCPCapability, "1")
 			}
@@ -194,7 +197,7 @@ func (h *Host) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			(!h.runCommandsV2 && m.RequiresRunCommandsV2()) ||
 			!wire.ValidMCPTools(m.MCPTools) ||
 			(m.ToolPolicies[wire.ReportTool] != "" && m.Mode != wire.Interactive && m.Mode != wire.Unattended) ||
-			(wire.ReportVolumeRequired(m.RuntimeVersion, m.ToolPolicies[wire.ReportTool]) && (!h.reportTool || m.VolumeUID == "")) {
+			(wire.ReportVolumeRequired(m.RuntimeVersion, m.ToolPolicies[wire.ReportTool], m.Mode) && (!h.reportTool || m.VolumeUID == "")) {
 			http.Error(w, "invalid Agent Run manifest", http.StatusUnprocessableEntity)
 			return
 		}
@@ -420,6 +423,9 @@ func (h *Host) execute(ctx context.Context, dir string, m wire.Manifest, run *ac
 		return wire.Failed, "", wire.RunCommandNotSelected
 	}
 	if command.Kind == "tool" && m.RuntimeVersion == customruntime.Version {
+		if command.Name == wire.ReportTool && m.Mode == wire.Unattended && m.ToolPolicies[wire.ReportTool] == "ask" {
+			return wire.Failed, "", wire.ReportApprovalRequiredBeforePrompt
+		}
 		if reason := blockedCustomTool(m.ToolPolicies[command.Name], m.Mode); reason != "" {
 			return wire.Failed, "", reason
 		}

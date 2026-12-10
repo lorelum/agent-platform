@@ -265,6 +265,7 @@ func TestCustomProfileSelectionsShapeDirectoryAndBoundRevision(t *testing.T) {
 		t.Fatal(err)
 	}
 	scope.RunCapabilities.Report, scope.RunCapabilities.CustomMCPConfigured = false, false
+	scope.RunCapabilities.PolicyOverrides = true
 	scope.DefinitionFilter = "c"
 	menu, err := agentrun.New(s, nil, nil).Definitions(ctx, scope)
 	if err != nil || len(menu) != 1 || menu[0].DefinitionID != "c" || len(menu[0].Commands) != 1 || menu[0].Commands[0].Name != "compact" {

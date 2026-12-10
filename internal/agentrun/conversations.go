@@ -39,6 +39,7 @@ type RunCapabilities struct {
 	Report, Commands     bool
 	CommandsV2           bool
 	ThinkingLevel        bool
+	PolicyOverrides      bool
 	CustomRuntimeVersion string
 	CustomMCPConfigured  bool
 }

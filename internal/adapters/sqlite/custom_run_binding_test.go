@@ -30,7 +30,7 @@ func checkManagedRunBinding(t *testing.T, report bool, wantVolume string) {
 	}
 	assignTestProfile(t, store, owner, worker, id)
 	req := agentrun.Submission{WorkerID: worker, DefinitionID: id, Input: "test", RequestKey: "managed"}
-	first, _, err := store.AcceptAgentRun(ctx, owner, req)
+	first, _, err := store.AcceptAgentRun(ctx, owner, req, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -66,7 +66,7 @@ func checkManagedRunBinding(t *testing.T, report bool, wantVolume string) {
 	if err != nil || len(jobs) != 1 || jobs[0].RunID != r.RunID || jobs[0].RequiredRuntimeVersion != r.RequiredRuntimeVersion {
 		t.Fatalf("observation lost after removal = %+v, %v", jobs, err)
 	}
-	if replay, fresh, err := store.AcceptAgentRun(ctx, owner, req); err != nil || fresh || replay != first {
+	if replay, fresh, err := store.AcceptAgentRun(ctx, owner, req, false); err != nil || fresh || replay != first {
 		t.Fatalf("original receipt = %+v, %t, %v", replay, fresh, err)
 	}
 }

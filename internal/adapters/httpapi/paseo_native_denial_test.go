@@ -78,7 +78,11 @@ func TestPaseoUnselectedNativeToolMTLS(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		req, err := http.NewRequestWithContext(ctx, http.MethodPost, listener.URL+"/internal/paseo/v1/workers/"+id+"/agent-conversations"+suffix, bytes.NewReader(data))
+		method := http.MethodPost
+		if body == nil {
+			method = http.MethodGet
+		}
+		req, err := http.NewRequestWithContext(ctx, method, listener.URL+"/internal/paseo/v1/workers/"+id+"/agent-conversations"+suffix, bytes.NewReader(data))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -308,11 +312,109 @@ func TestPaseoUnselectedNativeToolMTLS(t *testing.T) {
 			accept(legacy.name, legacy.name+"-"+command.key, command.input)
 		}
 	}
+
+	pods.runtimeVersion, pods.commandsV2 = customruntime.Version, true
+	server.SetAgentRuns(runs)
+	ownerCookie, otherCookie := authenticatedFixtureCookie(t, server, owner), authenticatedFixtureCookie(t, server, other)
+	sub := agentrun.Submission{WorkerID: worker, DefinitionID: profile, RequestKey: "direct-default", Input: "Summarize"}
+	direct := func(cookie *http.Cookie, status int, code string) (receipt agentrun.Receipt) {
+		t.Helper()
+		res := accountRequestTest(server, http.MethodPost, "/v1/agent-runs", cookie, sub)
+		if res.Code != status || code != "" && !bytes.Contains(res.Body.Bytes(), []byte(`"code":"`+code+`"`)) {
+			t.Fatalf("direct %s = %d %s; want %d %s", sub.RequestKey, res.Code, res.Body, status, code)
+		}
+		if status == http.StatusAccepted {
+			if err := json.Unmarshal(res.Body.Bytes(), &receipt); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return receipt
+	}
+	defaultReceipt := direct(ownerCookie, http.StatusAccepted, "")
+	original, err := store.GetProfile(ctx, owner.ID, profile, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.PublishProfile(ctx, owner.ID, profile, original.Revision, agentrun.ProfileContent{
+		Name: "Report approval", Model: "offline/smoke", SystemInstructions: "Summarize",
+		ProfileCapabilities: agentrun.ProfileCapabilities{
+			Tools: []string{wire.ReportTool}, ToolPolicies: map[string]string{wire.ReportTool: "ask"},
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	const denied = agentrun.FailurePolicyOverridesUnavailable
+	if replay := direct(ownerCookie, http.StatusAccepted, ""); replay != defaultReceipt || pods.directProbes != 0 {
+		t.Fatalf("default submission/replay should not probe: receipt=%+v probes=%d", replay, pods.directProbes)
+	}
+	pendingBeforeOverride, err := store.PendingAgentRuns(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sub.RequestKey = "direct-override"
+	direct(otherCookie, http.StatusNotFound, "")
+	if pods.directProbes != 0 {
+		t.Fatal("foreign direct submission probed Worker")
+	}
+	direct(ownerCookie, http.StatusConflict, denied)
+	var replay agentrun.Receipt
+	call(worker, pod, "", initial(profile, "existing", "seed"), http.StatusAccepted, &replay)
+	if replay != eligible {
+		t.Fatalf("manual first replay changed after profile edit: %+v", replay)
+	}
+	call(worker, pod, "", initial(profile, "override-first", "Summarize"), http.StatusConflict, denied)
+	call(worker, pod, "/"+eligible.ConversationID+"/runs", next("override-next", "Summarize"), http.StatusConflict, denied)
+	call(worker, pod, "/"+active.ConversationID+"/runs", next("override-active", "Summarize"), http.StatusConflict, "conflict")
+	call(otherWorker, otherPod, "/"+eligible.ConversationID+"/runs", next("override-next", "Summarize"), http.StatusNotFound, "not_found")
+	if pendingAfter, err := store.PendingAgentRuns(ctx); err != nil || len(pendingAfter) != len(pendingBeforeOverride) {
+		t.Fatalf("refused policy override created a Run: before=%d after=%d (%v)", len(pendingBeforeOverride), len(pendingAfter), err)
+	}
+	var definitions struct{ Definitions []agentrun.DefinitionSummary }
+	call(worker, pod, "/definitions?includeCommands=false", nil, http.StatusOK, &definitions)
+	has := func(id string) bool {
+		return slices.ContainsFunc(definitions.Definitions, func(d agentrun.DefinitionSummary) bool { return d.DefinitionID == id })
+	}
+	if has(profile) || !has(daily) {
+		t.Fatalf("older Worker directory should omit the override profile but keep defaults: %+v", definitions.Definitions)
+	}
+	pods.policyOverrides = true
+	directReceipt := direct(ownerCookie, http.StatusAccepted, "")
+	if pods.directProbes != 2 {
+		t.Fatalf("direct override submissions did not probe exactly once each: %d", pods.directProbes)
+	}
+	call(worker, pod, "/definitions?includeCommands=false", nil, http.StatusOK, &definitions)
+	if !has(profile) || !has(daily) {
+		t.Fatalf("capable Worker directory should include default and override profiles: %+v", definitions.Definitions)
+	}
+	var manualFirst, manualFollow agentrun.Receipt
+	call(worker, pod, "", initial(profile, "override-first", "Summarize"), http.StatusAccepted, &manualFirst)
+	call(worker, pod, "/"+eligible.ConversationID+"/runs", next("override-next", "Summarize"), http.StatusAccepted, &manualFollow)
+	pods.policyOverrides = false
+	if replay := direct(ownerCookie, http.StatusAccepted, ""); replay != directReceipt || pods.directProbes != 2 {
+		t.Fatalf("direct override replay re-probed or changed receipt: %+v, probes=%d", replay, pods.directProbes)
+	}
+	call(worker, pod, "", initial(profile, "override-first", "Summarize"), http.StatusAccepted, &replay)
+	if replay != manualFirst {
+		t.Fatalf("manual override replay changed receipt: %+v", replay)
+	}
+	call(worker, pod, "/"+eligible.ConversationID+"/runs", next("override-next", "Summarize"), http.StatusAccepted, &replay)
+	if replay != manualFollow {
+		t.Fatalf("manual continuation replay changed receipt: %+v", replay)
+	}
 }
 
 type nativeDenialPods struct {
 	fixtureConversationPods
-	target *nativeDenialTarget
+	target       *nativeDenialTarget
+	directProbes int
+}
+
+func (p *nativeDenialPods) ConversationCapabilities(ctx context.Context, scope agentrun.Scope) (agentrun.RunCapabilities, error) {
+	if scope.PodUID == "" {
+		p.directProbes++
+		scope.PodUID = p.uids[scope.WorkerID]
+	}
+	return p.fixtureConversationPods.ConversationCapabilities(ctx, scope)
 }
 
 func (p *nativeDenialPods) Target(context.Context, agentrun.Job) (agentrun.Target, error) {

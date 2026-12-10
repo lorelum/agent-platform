@@ -56,6 +56,10 @@ func (s *Server) submitAgentRun(w http.ResponseWriter, r *http.Request) {
 			writeAPIError(w, http.StatusServiceUnavailable, "INTERNAL", "Agent Run dispatch unavailable")
 			return
 		}
+		if errors.Is(err, agentrun.ErrPolicyOverridesUnavailable) {
+			writeAPIError(w, http.StatusConflict, agentrun.FailurePolicyOverridesUnavailable, "Worker does not support tool policy overrides")
+			return
+		}
 		writeMappedAPIError(w, err)
 		return
 	}

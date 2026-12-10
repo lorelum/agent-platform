@@ -243,6 +243,12 @@ func TestPaseoAgentConversationRoutesScopeToCurrentWorker(t *testing.T) {
 	assertDefinitions(b, "pod-b", daily)
 	call(http.MethodPost, b, "pod-b", "", managed, http.StatusNotFound)
 	pods.thinkingLevel = true
+	assertDefinitions(b, "pod-b", daily)
+	overridden := call(http.MethodPost, b, "pod-b", "", managed, http.StatusConflict)
+	if strings.TrimSpace(overridden.Body.String()) != `{"code":"worker_tool_policy_overrides_unavailable"}` {
+		t.Fatalf("MCP policy override error = %s", overridden.Body)
+	}
+	pods.policyOverrides = true
 	askOnly, err := store.CreateProfile(ctx, owner.ID, "ask-only", "", agentrun.ProfileContent{
 		Name: "Ask only", Model: "offline/smoke", SystemInstructions: "Check the inventory.",
 		ProfileCapabilities: agentrun.ProfileCapabilities{MCPTools: []wire.MCPToolRef{askOverride}},
@@ -379,13 +385,14 @@ func TestPaseoAgentConversationRoutesScopeToCurrentWorker(t *testing.T) {
 }
 
 type fixtureConversationPods struct {
-	uids           map[string]string
-	commandsV2     bool
-	runtimeVersion string
-	customMCP      bool
-	thinkingLevel  bool
-	publishedMCP   []wire.MCPToolRef
-	discoveries    [][]wire.MCPToolRef
+	uids            map[string]string
+	commandsV2      bool
+	runtimeVersion  string
+	customMCP       bool
+	thinkingLevel   bool
+	policyOverrides bool
+	publishedMCP    []wire.MCPToolRef
+	discoveries     [][]wire.MCPToolRef
 }
 
 func (p *fixtureConversationPods) Target(context.Context, agentrun.Job) (agentrun.Target, error) {
@@ -396,7 +403,7 @@ func (p *fixtureConversationPods) ConversationCapabilities(_ context.Context, sc
 	if p.uids[scope.WorkerID] != scope.PodUID {
 		return agentrun.RunCapabilities{}, agentrun.ErrPodReplaced
 	}
-	return agentrun.RunCapabilities{Report: true, CommandsV2: p.commandsV2, CustomRuntimeVersion: p.runtimeVersion, CustomMCPConfigured: p.customMCP, ThinkingLevel: p.thinkingLevel}, nil
+	return agentrun.RunCapabilities{Report: true, CommandsV2: p.commandsV2, CustomRuntimeVersion: p.runtimeVersion, CustomMCPConfigured: p.customMCP, ThinkingLevel: p.thinkingLevel, PolicyOverrides: p.policyOverrides}, nil
 }
 
 func (p *fixtureConversationPods) DiscoverManagedMCP(ctx context.Context, scope agentrun.Scope, refs []wire.MCPToolRef) ([]wire.MCPToolRef, error) {

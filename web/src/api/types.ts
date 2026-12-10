@@ -2336,7 +2336,7 @@ export interface components {
             inputSha256?: string;
             /** @enum {string} */
             status: "accepted" | "not_dispatched";
-            /** @description A legacy plan with input exactly `/compact` records `compaction_requires_history` without creating a Run. */
+            /** @description A legacy plan with input exactly `/compact` records `compaction_requires_history`. A webhook or scheduled occurrence targeting a revision that overrides tool policy records `worker_tool_policy_overrides_unavailable` if the authenticated Worker has not confirmed support. Neither outcome creates a Run. */
             reason?: string;
             /** Format: uuid */
             conversationId?: string;
@@ -4494,7 +4494,7 @@ export interface operations {
             };
         };
         responses: {
-            /** @description Durable original/new receipt, or a queryable reason why the delivery did not start a Run. */
+            /** @description Durable original/new receipt. A replay returns the original result, even if Worker policy support has changed. */
             202: {
                 headers: {
                     [name: string]: unknown;

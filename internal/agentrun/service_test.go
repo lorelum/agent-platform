@@ -66,7 +66,7 @@ func TestDeniedManagedSelectionsDoNotRequireWorkerToolSupply(t *testing.T) {
 		Tools: []string{wire.ReportTool}, ToolPolicies: map[string]string{wire.ReportTool: "deny"},
 		MCPTools: []wire.MCPToolRef{{SourceID: customruntime.MCPSourceID, ToolName: customruntime.MCPToolName, Policy: "deny"}},
 	}}
-	worker := &managedMissingClaimWorker{}
+	worker := &managedMissingClaimWorker{overrides: true}
 	s := New(store, worker, slog.New(slog.DiscardHandler))
 	job := Job{Run: Run{Status: Accepted}, Input: "hello", AcceptedAt: time.Now()}
 	if err := s.step(t.Context(), job); err != nil || worker.starts != 1 || store.failure != FailureStartUnclaimed {
@@ -75,10 +75,33 @@ func TestDeniedManagedSelectionsDoNotRequireWorkerToolSupply(t *testing.T) {
 	}
 }
 
-type managedMissingClaimWorker struct{ missingClaimWorker }
+type managedMissingClaimWorker struct {
+	missingClaimWorker
+	overrides bool
+}
 
 func (w *managedMissingClaimWorker) Target(context.Context, Job) (Target, error) { return w, nil }
 func (*managedMissingClaimWorker) CustomRuntimeVersion() string                  { return customruntime.Version }
+func (w *managedMissingClaimWorker) SupportsPolicyOverrides() bool               { return w.overrides }
+
+func TestBindChecksPolicyOverridesOnActualPod(t *testing.T) {
+	for _, tc := range []struct {
+		policy, failure string
+		starts          int
+	}{
+		{"allow", FailureStartUnclaimed, 1},
+		{"deny", FailurePolicyOverridesUnavailable, 0},
+	} {
+		store := &dispatchResultStore{definition: Definition{RuntimeVersion: customruntime.Version,
+			Tools: []string{wire.ReportTool}, ToolPolicies: map[string]string{wire.ReportTool: tc.policy}}}
+		worker := &managedMissingClaimWorker{}
+		service := New(store, worker, slog.New(slog.DiscardHandler))
+		job := Job{Run: Run{Status: Accepted, Mode: wire.Interactive, VolumeUID: "volume"}, AcceptedAt: time.Now(), Input: "hello"}
+		if err := service.step(t.Context(), job); err != nil || store.failure != tc.failure || worker.starts != tc.starts {
+			t.Fatalf("policy=%s starts=%d failure=%s err=%v", tc.policy, worker.starts, store.failure, err)
+		}
+	}
+}
 
 func TestUnfencedMissingClaimRemainsUncertain(t *testing.T) {
 	ctx := t.Context()

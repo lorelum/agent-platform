@@ -149,6 +149,8 @@ func writeConversationError(w http.ResponseWriter, err error) {
 		status, code = http.StatusConflict, "conflict"
 	case errors.Is(err, agentrun.ErrRunCommandsUnavailable):
 		status, code = http.StatusConflict, agentrun.FailureRunCommandsUnavailable
+	case errors.Is(err, agentrun.ErrPolicyOverridesUnavailable):
+		status, code = http.StatusConflict, agentrun.FailurePolicyOverridesUnavailable
 	case errors.Is(err, agentrun.ErrRunCommandNotSelected):
 		status, code = http.StatusConflict, wire.RunCommandNotSelected
 	case errors.Is(err, agentrun.ErrUnavailable):

@@ -12,46 +12,51 @@ import (
 )
 
 const (
-	Path                     = "/v1/agent-runs/"
-	PodHeader                = "X-AP-Pod-UID"
-	UnclaimedHeader          = "X-AP-Run-Unclaimed"
-	ControlRevisionHeader    = "X-AP-Run-Revision"
-	ControlContentHeader     = "X-AP-Run-Content"
-	CancelledBeforePrompt    = "cancelled_before_prompt"
-	IdentityPrefix           = "spiffe://agent-platform/worker-bridge/"
-	RunIdentity              = IdentityPrefix + "run-control-plane"
-	MaxManifest              = 640 << 10 // includes JSON escaping of input and instructions
-	MaxReport                = 128 << 10
-	RunTimeout               = 10 * time.Minute
-	MaxEventBytes            = 800 << 10 // fits a fully escaped report plus metadata
-	EventPageBytes           = 1 << 20
-	EventPageCount           = 64
-	MaxArtifactSize          = 1 << 20
-	MaxArtifacts             = 8
-	ReportTool               = "save_report"
-	ReportCapability         = "X-AP-Save-Report"
-	RunCommandsCapability    = "X-AP-Run-Commands"
-	RunCommandsV2Capability  = "X-AP-Run-Commands-V2"
-	CustomRuntimeCapability  = "X-AP-Custom-Runtime-Version"
-	CustomMCPCapability      = "X-AP-Custom-MCP-Configured"
-	ThinkingLevelCapability  = "X-AP-Thinking-Level"
-	ThinkingLevelUnsupported = "thinking_level_unsupported"
-	RunCommandInvalid        = "run_command_invalid"
-	RunCommandNotSelected    = "run_command_not_selected"
-	UnsupportedTransport     = "unsupported_transport"
-	MCPSourceUnavailable     = "mcp_source_unavailable"
-	MCPToolNotSelected       = "mcp_tool_not_selected"
-	MCPPolicyDenied          = "mcp_policy_denied"
-	MCPApprovalDenied        = "mcp_approval_denied"
-	MCPConnectionFailed      = "mcp_connection_failed"
-	MCPToolUnavailable       = "mcp_tool_unavailable"
-	MCPCallFailed            = "mcp_call_failed"
-	MCPEventUnavailable      = "mcp_event_unavailable"
-	MCPResultUnknown         = "mcp_result_unknown"
-	MCPSummaryUnavailable    = "mcp_summary_unavailable"
-	Interactive              = "interactive"
-	Unattended               = "unattended"
+	Path                      = "/v1/agent-runs/"
+	PodHeader                 = "X-AP-Pod-UID"
+	UnclaimedHeader           = "X-AP-Run-Unclaimed"
+	ControlRevisionHeader     = "X-AP-Run-Revision"
+	ControlContentHeader      = "X-AP-Run-Content"
+	CancelledBeforePrompt     = "cancelled_before_prompt"
+	IdentityPrefix            = "spiffe://agent-platform/worker-bridge/"
+	RunIdentity               = IdentityPrefix + "run-control-plane"
+	MaxManifest               = 640 << 10 // includes JSON escaping of input and instructions
+	MaxReport                 = 128 << 10
+	RunTimeout                = 10 * time.Minute
+	MaxEventBytes             = 800 << 10 // fits a fully escaped report plus metadata
+	EventPageBytes            = 1 << 20
+	EventPageCount            = 64
+	MaxArtifactSize           = 1 << 20
+	MaxArtifacts              = 8
+	ReportTool                = "save_report"
+	ReportCapability          = "X-AP-Save-Report"
+	RunCommandsCapability     = "X-AP-Run-Commands"
+	RunCommandsV2Capability   = "X-AP-Run-Commands-V2"
+	CustomRuntimeCapability   = "X-AP-Custom-Runtime-Version"
+	CustomMCPCapability       = "X-AP-Custom-MCP-Configured"
+	ThinkingLevelCapability   = "X-AP-Thinking-Level"
+	PolicyOverridesCapability = "X-AP-Tool-Policy-Overrides"
+	ThinkingLevelUnsupported  = "thinking_level_unsupported"
+	RunCommandInvalid         = "run_command_invalid"
+	RunCommandNotSelected     = "run_command_not_selected"
+	UnsupportedTransport      = "unsupported_transport"
+	MCPSourceUnavailable      = "mcp_source_unavailable"
+	MCPToolNotSelected        = "mcp_tool_not_selected"
+	MCPPolicyDenied           = "mcp_policy_denied"
+	MCPApprovalDenied         = "mcp_approval_denied"
+	MCPConnectionFailed       = "mcp_connection_failed"
+	MCPToolUnavailable        = "mcp_tool_unavailable"
+	MCPCallFailed             = "mcp_call_failed"
+	MCPEventUnavailable       = "mcp_event_unavailable"
+	MCPResultUnknown          = "mcp_result_unknown"
+	MCPSummaryUnavailable     = "mcp_summary_unavailable"
+	Interactive               = "interactive"
+	Unattended                = "unattended"
 )
+
+// ReportApprovalRequiredBeforePrompt means an explicit unattended report
+// command was refused before the runner could change conversation history.
+const ReportApprovalRequiredBeforePrompt = "save_report_approval_required_before_prompt"
 
 var identifier = regexp.MustCompile(`^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$`)
 
@@ -95,8 +100,15 @@ func (m Manifest) RequiresRunCommands() bool {
 
 const ManagedSelectionVersion = "ap-custom/v2"
 
-func ReportVolumeRequired(runtimeVersion, reportPolicy string) bool {
-	return reportPolicy != "" && (runtimeVersion != ManagedSelectionVersion || reportPolicy != "deny")
+func ToolAvailableForMode(policy, mode string) bool {
+	return policy == "allow" || policy == "ask" && mode == Interactive
+}
+
+func ReportVolumeRequired(runtimeVersion, reportPolicy, mode string) bool {
+	if runtimeVersion == ManagedSelectionVersion {
+		return ToolAvailableForMode(reportPolicy, mode)
+	}
+	return reportPolicy != ""
 }
 
 // RequiresRunCommandsV2 covers every reserved command, including malformed input.
@@ -105,7 +117,7 @@ func (m Manifest) RequiresRunCommandsV2() bool {
 		return len(m.MCPTools) != 0 || ReservedRunCommand(m.Input)
 	}
 	for _, ref := range m.MCPTools {
-		if ref.Policy != "deny" {
+		if ToolAvailableForMode(ref.Policy, m.Mode) {
 			return true
 		}
 	}

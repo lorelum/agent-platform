@@ -66,6 +66,23 @@ func decode(data []byte) Bundle {
 func Inventory() Bundle       { return decode(installed) }
 func LegacyInventory() Bundle { return decode(legacy) }
 
+var policyDefaults = Inventory()
+
+// RequiresPolicyOverrides compares selected v2 policies with the release defaults.
+func RequiresPolicyOverrides(policies map[string]string, refs []wire.MCPToolRef) bool {
+	for name, policy := range policies {
+		if policyDefaults.ToolPolicies[name] != policy {
+			return true
+		}
+	}
+	for _, ref := range refs {
+		if !slices.Contains(policyDefaults.MCPTools, ref) {
+			return true
+		}
+	}
+	return false
+}
+
 func ParseInstalled(data []byte) (Bundle, error) {
 	if bytes.Equal(data, legacy) {
 		return LegacyInventory(), nil

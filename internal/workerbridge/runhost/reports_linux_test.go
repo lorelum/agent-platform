@@ -172,7 +172,8 @@ func TestOldOMPAssetRejectsSkillsBeforeClaim(t *testing.T) {
 		return out
 	}
 	if head := do(http.MethodHead, ""); head.Code != http.StatusNoContent ||
-		head.Header().Get(wire.ReportCapability) != "1" || head.Header().Get(wire.RunCommandsCapability) != "" {
+		head.Header().Get(wire.ReportCapability) != "1" || head.Header().Get(wire.RunCommandsCapability) != "" ||
+		head.Header().Get(wire.PolicyOverridesCapability) != "" {
 		t.Fatalf("old asset advertised unexpected capabilities: %d %v", head.Code, head.Header())
 	}
 	const base = `{"conversationId":"00000000-0000-0000-0000-000000000001","runId":"` + rid +
@@ -194,6 +195,11 @@ func TestOldOMPAssetRejectsSkillsBeforeClaim(t *testing.T) {
 	h.runCommandsV2 = true
 	if head := do(http.MethodHead, ""); head.Header().Get(wire.RunCommandsV2Capability) != "1" {
 		t.Fatalf("v2 asset did not advertise explicit command support: %v", head.Header())
+	}
+	b := customruntime.Inventory()
+	h.customBundle = &b
+	if head := do(http.MethodHead, ""); head.Header().Get(wire.PolicyOverridesCapability) != "1" {
+		t.Fatalf("managed v2 Worker did not advertise policy override support: %v", head.Header())
 	}
 	if post := do(http.MethodPost, reserved); post.Code != http.StatusTooManyRequests {
 		t.Fatalf("v2 asset did not reach admission for a reserved explicit command: %d", post.Code)
@@ -280,7 +286,7 @@ func TestV2BlockedReportDoesNotReachRunnerHandler(t *testing.T) {
 	const cid = "00000000-0000-0000-0000-000000000001"
 	for _, tc := range []struct{ policy, mode, reason string }{
 		{"deny", wire.Interactive, wire.RunCommandNotSelected},
-		{"ask", wire.Unattended, "unattended_approval_required"},
+		{"ask", wire.Unattended, wire.ReportApprovalRequiredBeforePrompt},
 	} {
 		t.Run(tc.policy, func(t *testing.T) {
 			for _, input := range []string{"hello", "/tool:save_report hello"} {
@@ -305,8 +311,6 @@ func TestV2BlockedReportDoesNotReachRunnerHandler(t *testing.T) {
 					Tools: []string{wire.ReportTool}, ToolPolicies: map[string]string{wire.ReportTool: tc.policy}}
 				if tc.policy == "deny" {
 					m.MCPTools = []wire.MCPToolRef{{SourceID: customruntime.MCPSourceID, ToolName: customruntime.MCPToolName, Policy: "deny"}}
-				} else {
-					m.VolumeUID = "volume"
 				}
 				h.customBundle, h.reportTool, h.runCommands, h.runCommandsV2 = &b, true, true, true
 				body, err := json.Marshal(m)
