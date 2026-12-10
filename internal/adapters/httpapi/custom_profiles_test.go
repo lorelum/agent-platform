@@ -163,12 +163,47 @@ func TestCustomProfileHTTPRevisionAssignmentAndProbe(t *testing.T) {
 	if got := string(request(cookie, "GET", profile+"/workers", nil, 200)); !strings.Contains(got, worker) {
 		t.Fatalf("rejected runtime change discarded assignment: %s", got)
 	}
+	const impactPath = profile + "/deletion-impact"
+	const deletePath = profile + "?baseRevision=3"
+	request(nil, "DELETE", deletePath, nil, 401)
+	request(other, "GET", impactPath, nil, 404)
+	request(other, "DELETE", deletePath, nil, 404)
+	request(cookie, "DELETE", profile, nil, 422)
+	var impact agentrun.ProfileDeletionImpact
+	if err := json.Unmarshal(request(cookie, "GET", impactPath, nil, 200), &impact); err != nil || impact.Revision != updated.Revision || len(impact.Workers) != 1 || impact.Workers[0].WorkerID != worker {
+		t.Fatalf("deletion impact: %+v, %v", impact, err)
+	}
+	request(cookie, "DELETE", deletePath, nil, 409)
 	for range 2 {
 		request(cookie, "DELETE", assigned+"/"+id, nil, 204)
 	}
 	if got := strings.TrimSpace(string(request(cookie, "GET", profile+"/workers", nil, 200))); got != "[]" {
 		t.Fatalf("removed assignment still listed: %s", got)
 	}
+	request(cookie, "DELETE", profile+"?baseRevision=1", nil, 409)
+	request(cookie, "DELETE", deletePath, nil, 204)
+	request(cookie, "GET", profile, nil, 404)
+	request(cookie, "GET", impactPath, nil, 404)
+	request(cookie, "PUT", assigned+"/"+id, nil, 404)
+	request(cookie, "POST", profile+"/versions", update, 404)
+	request(cookie, "POST", profiles, input, 409)
+	if deletedList := strings.TrimSpace(string(request(cookie, "GET", profiles+"?source=mine", nil, 200))); deletedList != "[]" {
+		t.Fatalf("deleted profile still listed: %s", deletedList)
+	}
+	// The count is live assignment state, not part of the revision evidence.
+	historical.WorkerCount = 0
+	var evidence agentrun.Profile
+	if err := json.Unmarshal(request(cookie, "GET", profile+"/versions/1", nil, 200), &evidence); err != nil || !reflect.DeepEqual(evidence, historical) {
+		t.Fatalf("deletion changed immutable revision: %+v, %v", evidence, err)
+	}
+	request(other, "GET", profile+"/versions/1", nil, 404)
+	request(other, "POST", profiles, input, 201)
+
+	official := profiles + "/ap-daily-report"
+	request(cookie, "GET", official+"/deletion-impact", nil, 409)
+	request(cookie, "DELETE", official+"?baseRevision=1", nil, 409)
+	request(cookie, "POST", official+"/adopt", map[string]any{"baseRevision": 0, "officialVersion": agentrun.DailyReportProfile().AvailableVersion}, 200)
+	request(cookie, "DELETE", official+"?baseRevision=1", nil, 409)
 }
 
 func TestProfileHTTPSelectionNullOmittedAndEmpty(t *testing.T) {

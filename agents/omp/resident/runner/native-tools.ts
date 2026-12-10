@@ -15,6 +15,8 @@ import { webSearchTool } from './native-web-search';
 
 const work = '/run/agent/work';
 
+export class UnsupportedNativeTool extends Error {}
+
 function sdkTool(name: string): AgentTool {
   const session = {
     cwd: work, hasUI: false, enableLsp: false,
@@ -31,7 +33,7 @@ function sdkTool(name: string): AgentTool {
     case 'grep': return new GrepTool(session);
     case 'ast_grep': return new AstGrepTool(session);
     case 'lsp': return createReadonlyLsp(session);
-    default: throw new Error('Unsupported native tool');
+    default: throw new UnsupportedNativeTool('Unsupported native tool');
   }
 }
 

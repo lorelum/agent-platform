@@ -22,6 +22,7 @@ const profileColumns = `SELECT d.definition_id,` + profileName + `,` + profileSo
  (SELECT count(*) FROM custom_agent_assignments a JOIN containers c ON c.id=a.worker_id WHERE a.definition_id=d.definition_id AND c.owner_user_id=d.owner_user_id)`
 const profileFrom = ` FROM agent_run_definitions d WHERE d.owner_user_id=?`
 const profileSelect = profileColumns + `,d.system_instructions,d.runtime_version,d.native_tools,d.tools,d.tool_policies,d.skills,d.mcp_tools` + profileFrom
+const profileNotDeleted = `NOT EXISTS (SELECT 1 FROM custom_agent_profile_deletions x WHERE x.owner_user_id=d.owner_user_id AND x.definition_id=d.definition_id)`
 
 func scanProfile(row rowScanner, full bool) (agentrun.Profile, error) {
 	var p agentrun.Profile
@@ -76,7 +77,7 @@ func (s *Store) ListProfiles(ctx context.Context, owner, source string) ([]agent
 	default:
 		return nil, fmt.Errorf("invalid profile source: %w", apperr.ErrInvalid)
 	}
-	rows, err := s.db.QueryContext(ctx, profileColumns+profileFrom+` AND `+latestProfile+` ORDER BY d.definition_id`, owner)
+	rows, err := s.db.QueryContext(ctx, profileColumns+profileFrom+` AND `+latestProfile+` AND `+profileNotDeleted+` ORDER BY d.definition_id`, owner)
 	if err != nil {
 		return nil, fmt.Errorf("list account profiles: %w", err)
 	}
@@ -107,7 +108,7 @@ func readProfile(ctx context.Context, q queryer, owner, id string, revision int6
 	stmt := profileSelect + ` AND d.definition_id=?`
 	args := []any{owner, id}
 	if revision == 0 {
-		stmt += ` ORDER BY d.revision DESC LIMIT 1`
+		stmt += ` AND ` + profileNotDeleted + ` ORDER BY d.revision DESC LIMIT 1`
 	} else {
 		stmt += ` AND d.revision=?`
 		args = append(args, revision)
@@ -302,23 +303,27 @@ func (s *Store) SetProfileAssignment(ctx context.Context, owner, worker, id stri
 }
 
 func (s *Store) ProfileAssignments(ctx context.Context, owner, worker, id string) ([]agentrun.Assignment, error) {
-	stmt := `SELECT c.id,c.name,d.definition_id,` + profileName + `,` + profileSource + `,d.revision
-	FROM custom_agent_assignments a JOIN containers c ON c.id=a.worker_id
-	JOIN agent_run_definitions d ON d.owner_user_id=c.owner_user_id AND d.definition_id=a.definition_id
-	WHERE c.owner_user_id=? AND ` + latestProfile
-	var filter string
+	const byWorker = ` AND c.id=? ORDER BY d.definition_id`
 	if worker != "" {
 		if _, err := s.RuntimeEnabled(ctx, owner, worker); err != nil {
 			return nil, err
 		}
-		stmt, filter = stmt+` AND c.id=? ORDER BY d.definition_id`, worker
-	} else {
-		if _, err := s.GetProfile(ctx, owner, id, 0); err != nil {
-			return nil, err
-		}
-		stmt, filter = stmt+` AND d.definition_id=? ORDER BY c.name,c.id`, id
+		return readProfileAssignments(ctx, s.db, byWorker, owner, worker)
 	}
-	rows, err := s.db.QueryContext(ctx, stmt, owner, filter)
+	if _, err := s.GetProfile(ctx, owner, id, 0); err != nil {
+		return nil, err
+	}
+	return readProfileAssignments(ctx, s.db, profileAssignmentByProfile, owner, id)
+}
+
+const profileAssignmentByProfile = ` AND d.definition_id=? ORDER BY c.name,c.id`
+
+func readProfileAssignments(ctx context.Context, q queryer, clause, owner, filter string) ([]agentrun.Assignment, error) {
+	const stmt = `SELECT c.id,c.name,d.definition_id,` + profileName + `,` + profileSource + `,d.revision
+	FROM custom_agent_assignments a JOIN containers c ON c.id=a.worker_id
+	JOIN agent_run_definitions d ON d.owner_user_id=c.owner_user_id AND d.definition_id=a.definition_id
+	WHERE c.owner_user_id=? AND ` + latestProfile + ` AND ` + profileNotDeleted
+	rows, err := q.QueryContext(ctx, stmt+clause, owner, filter)
 	if err != nil {
 		return nil, fmt.Errorf("list Worker assignments: %w", err)
 	}
@@ -332,4 +337,92 @@ func (s *Store) ProfileAssignments(ctx context.Context, owner, worker, id string
 		out = append(out, a)
 	}
 	return out, rows.Err()
+}
+
+func (s *Store) ProfileDeletionImpact(ctx context.Context, owner, id string) (agentrun.ProfileDeletionImpact, error) {
+	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		return agentrun.ProfileDeletionImpact{}, fmt.Errorf("read profile deletion impact: %w", err)
+	}
+	defer tx.Rollback()
+	p, err := deletableProfile(ctx, tx, owner, id)
+	if err != nil {
+		return agentrun.ProfileDeletionImpact{}, err
+	}
+	return readProfileDeletionImpact(ctx, tx, owner, p)
+}
+
+func deletableProfile(ctx context.Context, q queryer, owner, id string) (agentrun.Profile, error) {
+	p, err := readProfile(ctx, q, owner, id, 0)
+	if err != nil {
+		return p, err
+	}
+	if p.Source == "official" || agentrun.IsOfficialProfileID(id) {
+		return p, fmt.Errorf("official and reserved profile IDs cannot be deleted: %w", apperr.ErrConflict)
+	}
+	return p, nil
+}
+
+func readProfileDeletionImpact(ctx context.Context, q queryer, owner string, p agentrun.Profile) (agentrun.ProfileDeletionImpact, error) {
+	impact := agentrun.ProfileDeletionImpact{
+		Revision: p.Revision, EventRuleIDs: []string{}, ScheduleIDs: []string{}, ActiveRunIDs: []string{},
+	}
+	var err error
+	impact.Workers, err = readProfileAssignments(ctx, q, profileAssignmentByProfile, owner, p.ID)
+	if err != nil {
+		return impact, err
+	}
+	rows, err := q.QueryContext(ctx, `
+		SELECT 0 AS kind,id FROM agent_event_rules WHERE owner_user_id=?1 AND definition_id=?2 AND enabled=1
+		UNION ALL
+		SELECT 1,id FROM agent_schedules WHERE owner_user_id=?1 AND definition_id=?2 AND enabled=1
+		UNION ALL
+		SELECT 2,id FROM agent_runs WHERE owner_user_id=?1 AND definition_id=?2 AND status IN ('accepted','dispatching','running')
+		ORDER BY kind,id`, owner, p.ID)
+	if err != nil {
+		return impact, fmt.Errorf("read profile deletion dependencies: %w", err)
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var kind int
+		var id string
+		if err := rows.Scan(&kind, &id); err != nil {
+			return impact, fmt.Errorf("read profile dependency: %w", err)
+		}
+		switch kind {
+		case 0:
+			impact.EventRuleIDs = append(impact.EventRuleIDs, id)
+		case 1:
+			impact.ScheduleIDs = append(impact.ScheduleIDs, id)
+		case 2:
+			impact.ActiveRunIDs = append(impact.ActiveRunIDs, id)
+		}
+	}
+	return impact, rows.Err()
+}
+
+func (s *Store) DeleteProfile(ctx context.Context, owner, id string, base int64) error {
+	return s.withImmediateTx(ctx, func(q queryer) error {
+		p, err := deletableProfile(ctx, q, owner, id)
+		if err != nil {
+			return err
+		}
+		if p.Revision != base {
+			return fmt.Errorf("profile revision changed: %w", apperr.ErrConflict)
+		}
+		impact, err := readProfileDeletionImpact(ctx, q, owner, p)
+		if err != nil {
+			return err
+		}
+		if len(impact.Workers)+len(impact.EventRuleIDs)+len(impact.ScheduleIDs)+len(impact.ActiveRunIDs) != 0 {
+			return fmt.Errorf("profile has Worker assignments, enabled automation or active Runs: %w", apperr.ErrConflict)
+		}
+		// Keep revisions addressable and reserve the ID permanently; neither
+		// historical Runs nor disabled automation should bind to a new profile.
+		_, err = q.ExecContext(ctx, `INSERT INTO custom_agent_profile_deletions(owner_user_id,definition_id) VALUES(?,?)`, owner, id)
+		if err != nil {
+			return mapStorageError("delete profile", err)
+		}
+		return nil
+	})
 }

@@ -111,6 +111,23 @@ type Receipt struct {
 	RunID          string `json:"runId"`
 }
 
+type RunHistoryItem struct {
+	Receipt
+	DefinitionID string     `json:"definitionId"`
+	ProfileID    string     `json:"profileId,omitempty"`
+	WorkerID     string     `json:"workerId"`
+	Status       string     `json:"status"`
+	Source       string     `json:"source"`
+	TriggerKind  string     `json:"triggerKind,omitempty"`
+	AcceptedAt   time.Time  `json:"acceptedAt"`
+	DispatchAt   *time.Time `json:"dispatchAt,omitempty"`
+}
+
+type RunPage struct {
+	Items      []RunHistoryItem `json:"items"`
+	NextCursor string           `json:"nextCursor,omitempty"`
+}
+
 type Run struct {
 	Receipt
 	DefinitionID           string          `json:"definitionId"`
@@ -124,6 +141,9 @@ type Run struct {
 	Failure                string          `json:"failure,omitempty"`
 	Mode                   string          `json:"mode"`
 	Source                 string          `json:"source"`
+	ProfileID              string          `json:"profileId,omitempty"`
+	AcceptedTime           time.Time       `json:"acceptedAt"`
+	DispatchTime           *time.Time      `json:"dispatchAt,omitempty"`
 	Artifacts              []wire.Artifact `json:"artifacts"`
 	Trigger                *Trigger        `json:"trigger,omitempty"`
 	VolumeUID              string          `json:"-"`
@@ -146,6 +166,7 @@ type Store interface {
 	AcceptAgentRun(context.Context, string, Submission, bool) (Receipt, bool, error)
 	ReplayAgentRun(context.Context, string, Submission) (Receipt, error)
 	GetAgentRun(context.Context, string, string) (Run, error)
+	ListAgentRuns(context.Context, string, string, string, int) (RunPage, error)
 	PendingAgentRuns(context.Context) ([]Job, error)
 	BindAgentRun(context.Context, Job, string) (Version, bool, error)
 	RecordAgentRun(context.Context, Job, string, string, string) error

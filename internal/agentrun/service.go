@@ -119,6 +119,13 @@ func (s *Service) Get(ctx context.Context, owner, id string) (Run, error) {
 	return r, err
 }
 
+func (s *Service) ListRuns(ctx context.Context, owner, worker, cursor string, limit int) (RunPage, error) {
+	if limit < 1 || limit > 100 || (cursor != "" && !wire.ValidID(cursor)) {
+		return RunPage{}, fmt.Errorf("invalid Run history cursor or limit: %w", apperr.ErrInvalid)
+	}
+	return s.store.ListAgentRuns(ctx, owner, worker, cursor, limit)
+}
+
 // Serve owns dispatch and observation independently of public HTTP requests.
 // It joins all in-flight work before returning to the process owner.
 func (s *Service) Serve(ctx context.Context) {

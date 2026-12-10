@@ -37,13 +37,15 @@ import { ConnectionInfo } from './ConnectionInfo';
 import { OwnerBadge, useOwnerNames } from './OwnerBadge';
 import { formatNativeLogin } from './native-login';
 import { WorkerAgents } from '../custom-agents/Assignments';
+import RunHistory from '../custom-agents/RunHistory';
 
-const TABS = ['overview', 'agents', 'resources', 'diagnostics'] as const;
+const TABS = ['overview', 'agents', 'resources', 'runs', 'diagnostics'] as const;
 type Tab = (typeof TABS)[number];
 const TAB_LABELS: Record<Tab, string> = {
   overview: '概览',
   agents: 'Agents',
   resources: '资源',
+  runs: '运行',
   diagnostics: '诊断',
 };
 type ConfirmAction = 'restart' | 'release' | 'purge';
@@ -82,6 +84,8 @@ export default function ContainerDetail({ id }: { id: string }) {
     const params = new URLSearchParams(searchParams);
     params.set('tab', next);
     params.delete('resource');
+    params.delete('runId');
+    params.delete('cursor');
     setSearchParams(params, { replace: true });
   }
 
@@ -289,6 +293,7 @@ export default function ContainerDetail({ id }: { id: string }) {
           {tab === 'agents' && searchParams.get('scope') !== 'management' && ownerNames.has(detail.ownerUserId)
             && (detail.framework === 'omp' || detail.agents?.includes('omp')) ? <WorkerAgents workerId={id} /> : null}
           {tab === 'resources' ? <ResourcesTab detail={detail} /> : null}
+          {tab === 'runs' && <RunHistory key={id} workerId={id} />}
           {tab === 'diagnostics' ? <DiagnosticsTab id={id} detail={detail} /> : null}
         </div>
       )}

@@ -21,3 +21,37 @@
 .run-history-back { margin-bottom: 16px; }
 .run-receipt-list li { justify-content: space-between; padding-block: 9px; }
 .run-receipt-list li + li { border-block-start: 1px solid var(--border); }
+
+.worker-runs, .run-history-detail { min-width: 0; }
+.run-toolbar, .run-history-heading, .run-pager { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 12px; }
+.run-toolbar { padding-bottom: 16px; }
+.run-toolbar h3, .run-history-heading h3 { margin: 0; font-size: 16px; font-weight: 500; }
+.run-lookup { display: flex; align-items: center; gap: 6px; padding: 2px 4px 2px 10px; max-width: 100%; color: var(--muted); border: 1px solid var(--input-border); border-radius: 8px; background: var(--elevated); }
+.run-lookup:focus-within { outline: 2px solid var(--signal); outline-offset: 1px; }
+.run-lookup input[type=search] { width: 14rem; min-width: 0; min-height: 30px; padding: 0; border: 0; box-shadow: none; background: transparent; outline: 0; font-size: 13px; }
+.run-lookup .btn { min-height: 26px; padding: 4px; }
+.run-history-scroll { border: 1px solid var(--border); border-radius: 10px; }
+.run-history-table { margin: 0; }
+.run-history-table th { white-space: nowrap; background: var(--surface); }
+.run-history-table td { vertical-align: middle; }
+.run-history-table tr:last-child td { border-bottom: 0; }
+.run-history-table time { white-space: nowrap; font-size: 13px; font-variant-numeric: tabular-nums; }
+.run-identity { display: grid; justify-items: start; gap: 2px; }
+.run-identity strong { font-size: 14px; font-weight: 550; overflow-wrap: anywhere; }
+.run-identity a { color: var(--muted); font-size: 12px; white-space: nowrap; }
+.run-history-table tbody tr { position: relative; }
+.run-identity a::after { content: ''; position: absolute; inset: 0; }
+.run-identity a:is(:hover, :focus, :active) { color: var(--muted); text-decoration: none; outline: none; }
+.run-history-table tbody tr:is(:hover, :focus-within) td { background: var(--surface); }
+.run-identity a:focus-visible::after { outline: 2px solid var(--signal); outline-offset: -2px; border-radius: 4px; }
+.run-status { display: inline-flex; align-items: center; gap: 6px; font-size: 13px; white-space: nowrap; }
+.run-status::before { content: ''; width: 6px; height: 6px; border-radius: 50%; background: var(--muted); }
+.run-status[data-status=succeeded]::before { background: var(--success); }
+.run-status[data-status=failed]::before { background: var(--danger); }
+.run-status[data-status=unknown]::before { background: var(--warning); }
+.run-status:is([data-status=running], [data-status=dispatching])::before { background: var(--info); }
+.run-pager { justify-content: flex-end; padding-top: 10px; }
+.run-history-heading { justify-content: flex-start; }
+.run-history-heading span { font-size: 12px; color: var(--muted); overflow-wrap: anywhere; }
+.run-history-detail .run-delivery { padding: 18px 20px; border: 1px solid var(--border); border-radius: 10px; }
+.run-history-detail .run-delivery-meta { display: grid; gap: 4px; border-top: 1px solid var(--border); padding-top: 12px; overflow-wrap: anywhere; }

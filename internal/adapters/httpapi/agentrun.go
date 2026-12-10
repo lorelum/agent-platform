@@ -4,16 +4,21 @@ import (
 	"errors"
 	"mime"
 	"net/http"
+	"strconv"
 
 	wire "github.com/lorelum/agent-platform/contracts/agent-run/v1"
 	"github.com/lorelum/agent-platform/internal/agentrun"
+	"github.com/lorelum/agent-platform/internal/apperr"
 )
 
 func (s *Server) SetAgentRuns(service *agentrun.Service) { s.agentRuns = service }
 
 func (s *Server) agentRunRoutes() {
 	s.mux.Handle("/v1/agent-definitions/{definitionId}/versions", s.requireUser(methodHandler(http.MethodPost, s.publishAgentDefinition)))
-	s.mux.Handle("/v1/agent-runs", s.requireUser(methodHandler(http.MethodPost, s.submitAgentRun)))
+	s.mux.Handle("/v1/agent-runs", s.requireUser(methodHandlers(map[string]http.HandlerFunc{
+		http.MethodGet:  s.listAgentRuns,
+		http.MethodPost: s.submitAgentRun,
+	})))
 	s.mux.Handle("/v1/agent-runs/{runId}", s.requireUser(methodHandler(http.MethodGet, s.getAgentRun)))
 	s.mux.Handle("/v1/agent-runs/{runId}/artifacts/{artifactId}", s.requireUser(methodHandler(http.MethodGet, s.downloadAgentArtifact)))
 	s.customProfileRoutes()
@@ -65,6 +70,30 @@ func (s *Server) submitAgentRun(w http.ResponseWriter, r *http.Request) {
 	}
 	w.Header().Set("Location", "/v1/agent-runs/"+receipt.RunID)
 	writeJSON(w, http.StatusAccepted, receipt)
+}
+
+func (s *Server) listAgentRuns(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
+	query := r.URL.Query()
+	limit := 25
+	if query.Has("limit") {
+		var err error
+		limit, err = strconv.Atoi(query.Get("limit"))
+		if err != nil {
+			writeAPIError(w, http.StatusBadRequest, "INVALID", "invalid Run history limit")
+			return
+		}
+	}
+	page, err := s.agentRuns.ListRuns(r.Context(), currentAccount(r).ID, query.Get("workerId"), query.Get("cursor"), limit)
+	if err != nil {
+		if errors.Is(err, apperr.ErrInvalid) {
+			writeAPIError(w, http.StatusBadRequest, "INVALID", err.Error())
+			return
+		}
+		writeMappedAPIError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, page)
 }
 
 func (s *Server) getAgentRun(w http.ResponseWriter, r *http.Request) {

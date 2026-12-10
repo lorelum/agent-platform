@@ -91,6 +91,10 @@ func TestAgentScheduleTransactionsFencePauseAndRecordReleasedTarget(t *testing.T
 	if err != nil || len(jobs) != 1 || jobs[0].Input != cfg.Input {
 		t.Fatalf("two plans produced %+v, %v; want only the normal Run once", jobs, err)
 	}
+	page, err := store.ListAgentRuns(ctx, owner, worker, "", 10)
+	if err != nil || len(page.Items) != 1 || page.Items[0].TriggerKind != "schedule" {
+		t.Fatalf("scheduled Run history: %+v, %v", page, err)
+	}
 	apply(plan, secondFold, afterFold, true)
 	p, err := store.Triggers(ctx, owner, "", plan.ID, 0)
 	if err != nil || len(p.Triggers) != 2 || p.Triggers[0].RunID == p.Triggers[1].RunID || p.Triggers[0].ConversationID == p.Triggers[1].ConversationID ||

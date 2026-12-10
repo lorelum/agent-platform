@@ -7,6 +7,14 @@ export const runStatus: Record<Schemas['AgentRun']['status'], string> = {
   accepted: '已受理', dispatching: '派发中', running: '运行中', succeeded: '已完成',
   failed: '失败', unknown: '结果未知', cancelled: '已取消',
 };
+export function triggerLabel(source: Schemas['AgentRun']['source'], kind?: Schemas['AgentRunSummary']['triggerKind']) {
+  switch (source) {
+    case 'manual':
+    case 'continuation': return '会话';
+    case 'api': return 'API';
+    case 'trigger': return kind === 'schedule' ? '定时' : kind === 'event' ? '事件' : '自动触发';
+  }
+}
 const reasons: Record<string, string> = {
   rule_disabled: '规则已停用', missed_while_offline: '控制面离线，未补发', worker_released: 'Worker 已释放',
   worker_unavailable: 'Worker 不可用', account_disabled: '账号已禁用', definition_unavailable: '定义不可用',

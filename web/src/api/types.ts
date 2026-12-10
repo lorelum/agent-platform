@@ -35,6 +35,23 @@ export interface paths {
         get: operations["getCustomAgentProfile"];
         put?: never;
         post?: never;
+        /** @description Retire the account's configuration. Its ID remains reserved and its version history, runs and registered artifacts remain readable by the owner. */
+        delete: operations["deleteCustomAgentProfile"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/custom-agent-profiles/{profileId}/deletion-impact": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["getCustomAgentProfileDeletionImpact"];
+        put?: never;
+        post?: never;
         delete?: never;
         options?: never;
         head?: never;
@@ -238,7 +255,8 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        get?: never;
+        /** @description List this account's manual, continuation, API and triggered runs, newest first. */
+        get: operations["listAgentRuns"];
         put?: never;
         /** @description Accept a one-shot Run for an account-owned definition and Worker. Each account has its own request-key space. The management Bearer uses the administrator's own resources. A replay with the same key, Worker, definition and input returns the original receipt. The latest published revision is bound when dispatch starts. Public submissions always run unattended. */
         post: operations["submitAgentRun"];
@@ -2245,11 +2263,51 @@ export interface components {
             /** Format: uuid */
             runId: string;
         };
+        CustomAgentProfileDeletionImpact: {
+            /** Format: int64 */
+            revision: number;
+            workers: components["schemas"]["CustomAgentAssignment"][];
+            eventRuleIds: string[];
+            scheduleIds: string[];
+            activeRunIds: string[];
+        };
+        /** @enum {string} */
+        AgentRunStatus: "accepted" | "dispatching" | "running" | "succeeded" | "failed" | "unknown" | "cancelled";
+        AgentRunSummary: {
+            /** Format: uuid */
+            runId: string;
+            /** Format: uuid */
+            conversationId: string;
+            workerId: string;
+            definitionId: string;
+            profileId?: string;
+            status: components["schemas"]["AgentRunStatus"];
+            /** @enum {string} */
+            source: "api" | "manual" | "continuation" | "trigger";
+            /**
+             * @description Kind of the recorded trigger when available.
+             * @enum {string}
+             */
+            triggerKind?: "event" | "schedule";
+            /** Format: date-time */
+            acceptedAt: string;
+            /** Format: date-time */
+            dispatchAt?: string;
+        };
+        AgentRunPage: {
+            items: components["schemas"]["AgentRunSummary"][];
+            /** Format: uuid */
+            nextCursor?: string;
+        };
         AgentRun: components["schemas"]["AgentRunReceipt"] & {
             definitionId: string;
             workerId: string;
-            /** @enum {string} */
-            status: "accepted" | "dispatching" | "running" | "succeeded" | "failed" | "unknown" | "cancelled";
+            profileId?: string;
+            /** Format: date-time */
+            acceptedAt: string;
+            /** Format: date-time */
+            dispatchAt?: string;
+            status: components["schemas"]["AgentRunStatus"];
             /** @description Present once dispatch binds the revision. */
             revision?: number;
             contentId?: string;
@@ -3962,6 +4020,55 @@ export interface operations {
             404: components["responses"]["NotFound"];
         };
     };
+    deleteCustomAgentProfile: {
+        parameters: {
+            query: {
+                baseRevision: number;
+            };
+            header?: never;
+            path: {
+                profileId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Configuration deleted. */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            422: components["responses"]["InvalidArgument"];
+        };
+    };
+    getCustomAgentProfileDeletionImpact: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                profileId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Current revision and account-owned references relevant to deletion. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CustomAgentProfileDeletionImpact"];
+                };
+            };
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+        };
+    };
     listCustomAgentProfileVersions: {
         parameters: {
             query?: never;
@@ -4256,6 +4363,32 @@ export interface operations {
             400: components["responses"]["InvalidArgument"];
             422: components["responses"]["InvalidArgument"];
             default: components["responses"]["Internal"];
+        };
+    };
+    listAgentRuns: {
+        parameters: {
+            query?: {
+                /** @description Restrict both results and the cursor to this Worker. */
+                workerId?: string;
+                cursor?: string;
+                limit?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description A page of historical run summaries. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AgentRunPage"];
+                };
+            };
+            400: components["responses"]["InvalidArgument"];
         };
     };
     submitAgentRun: {

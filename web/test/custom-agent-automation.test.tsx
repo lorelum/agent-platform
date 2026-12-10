@@ -63,7 +63,7 @@ it('shows the newest non-dispatch instead of presenting an older successful Run,
   await visible(history, '未派发：此配置已从 Worker 移除');
   expect(history.textContent).not.toContain('文本已交付');
   await click('关闭', history);
-  const nextDue = new Intl.DateTimeFormat('zh-CN', { timeZone: schedule.timezone, dateStyle: 'medium', timeStyle: 'short' }).format(new Date(schedule.nextDue));
+  const nextDue = '2026/12/10 09:00';
   expect(host.textContent).toContain(nextDue);
   const pause = Array.from(host.querySelectorAll('button')).find(b => b.textContent === '暂停');
   if (!pause) throw new Error('缺少暂停入口');
@@ -75,7 +75,7 @@ it('keeps the actual bound revision and missing required original distinct from 
   const { host } = await mount([{ status: 'accepted', runId: 'old-run', requiresReport: true }], true);
   await visible(host, '已完成 · 缺少原件');
   const latest = host.querySelector<HTMLElement>('section[aria-label="上次触发"]')!;
-  const expectedTime = new Intl.DateTimeFormat('zh-CN', { timeZone: 'Asia/Shanghai', dateStyle: 'medium', timeStyle: 'short' }).format(new Date('2026-12-09T01:00:00Z'));
+  const expectedTime = '2026/12/09 09:00';
   expect(latest.querySelector('time')?.textContent).toBe(expectedTime);
   expect(latest.textContent).not.toContain(schedule.input);
   expect(latest.textContent).not.toContain('r1');

@@ -99,6 +99,24 @@ func TestAgentRunRoutesUseAccountOwner(t *testing.T) {
 		}
 	}
 
+	rec = accountRequestTest(s, http.MethodGet, collection, aliceCookie, nil)
+	var history agentrun.RunPage
+	if rec.Code != http.StatusOK || rec.Header().Get("Cache-Control") != "no-store" ||
+		json.Unmarshal(rec.Body.Bytes(), &history) != nil || len(history.Items) != 1 ||
+		history.Items[0].Receipt != receipt || history.Items[0].AcceptedAt.IsZero() || history.Items[0].DispatchAt != nil {
+		t.Fatalf("owner Run history = %d %s", rec.Code, rec.Body)
+	}
+	rec = accountRequestTest(s, http.MethodGet, collection, bobCookie, nil)
+	history = agentrun.RunPage{}
+	if rec.Code != http.StatusOK || json.Unmarshal(rec.Body.Bytes(), &history) != nil || history.Items == nil || len(history.Items) != 0 {
+		t.Fatalf("other account's Run history = %d %s", rec.Code, rec.Body)
+	}
+	for _, query := range []string{"?cursor=not-a-run-id", "?limit=101", "?limit=invalid"} {
+		if rec := accountRequestTest(s, http.MethodGet, collection+query, aliceCookie, nil); rec.Code != http.StatusBadRequest {
+			t.Fatalf("invalid Run history query %s = %d %s", query, rec.Code, rec.Body)
+		}
+	}
+
 	s.SetAgentRuns(agentrun.New(store, nil, slog.New(slog.DiscardHandler)))
 	rec = accountRequestTest(s, http.MethodPost, collection, aliceCookie, submission)
 	var replay agentrun.Receipt

@@ -24,10 +24,11 @@ func (s *Store) PublishRunDefinition(ctx context.Context, owner, id string, d ag
   SELECT ?, ?, COALESCE(MAX(revision), 0)+1, ?, ?, ?, ?, ?, ?, ? FROM agent_run_definitions
   WHERE owner_user_id=? AND definition_id=?
   HAVING NOT EXISTS (SELECT 1 FROM agent_run_definitions WHERE owner_user_id=? AND definition_id=? AND runtime_version<>'')
+    AND NOT EXISTS (SELECT 1 FROM custom_agent_profile_deletions WHERE owner_user_id=? AND definition_id=?)
     AND (NOT ? OR COUNT(*)>0)
-  RETURNING revision`, owner, id, d.Model, d.SystemInstructions, v.ContentID, string(tools), string(policies), string(skills), string(mcpTools), owner, id, owner, id, agentrun.IsOfficialProfileID(id)).Scan(&v.Revision)
+  RETURNING revision`, owner, id, d.Model, d.SystemInstructions, v.ContentID, string(tools), string(policies), string(skills), string(mcpTools), owner, id, owner, id, owner, id, agentrun.IsOfficialProfileID(id)).Scan(&v.Revision)
 	if errors.Is(err, sql.ErrNoRows) {
-		return agentrun.Version{}, fmt.Errorf("managed profile cannot be overwritten through the legacy definition API: %w", apperr.ErrConflict)
+		return agentrun.Version{}, fmt.Errorf("protected or deleted profile cannot be published through the legacy definition API: %w", apperr.ErrConflict)
 	}
 	if err != nil {
 		return agentrun.Version{}, fmt.Errorf("publish Run definition: %w", err)
@@ -49,15 +50,84 @@ const agentRunSelect = `SELECT r.id,r.conversation_id,r.definition_id,r.worker_i
 const agentRunFrom = ` FROM agent_runs r LEFT JOIN agent_run_definitions d
  ON (d.owner_user_id,d.definition_id,d.revision)=(r.owner_user_id,r.definition_id,r.revision)`
 
+// Profile versions are retained even after removal; current assignments are not historical facts.
+const historicalProfile = `CASE WHEN EXISTS (
+ SELECT 1 FROM agent_run_definitions p
+ WHERE p.owner_user_id=r.owner_user_id AND p.definition_id=r.definition_id
+ AND p.profile_name<>'' AND (r.revision IS NULL OR p.revision=r.revision)
+) THEN r.definition_id ELSE '' END`
+
+func (s *Store) ListAgentRuns(ctx context.Context, owner, worker, cursor string, limit int) (agentrun.RunPage, error) {
+	query := `SELECT r.id,r.conversation_id,r.definition_id,r.worker_id,r.status,r.source,r.accepted_at,r.dispatch_at,` +
+		historicalProfile + `,CASE WHEN t.rule_id IS NOT NULL THEN 'event' WHEN t.schedule_id IS NOT NULL THEN 'schedule' ELSE '' END
+		FROM agent_runs r LEFT JOIN agent_triggers t ON t.run_id=r.id AND t.owner_user_id=r.owner_user_id WHERE r.owner_user_id=?`
+	args := []any{owner}
+	if worker != "" {
+		query += ` AND r.worker_id=?`
+		args = append(args, worker)
+	}
+	if cursor != "" {
+		query += ` AND (r.accepted_at,r.id)<(SELECT accepted_at,id FROM agent_runs WHERE owner_user_id=? AND id=?`
+		args = append(args, owner, cursor)
+		if worker != "" {
+			query += ` AND worker_id=?`
+			args = append(args, worker)
+		}
+		query += `)`
+	}
+	query += ` ORDER BY r.accepted_at DESC,r.id DESC LIMIT ?`
+	rows, err := s.db.QueryContext(ctx, query, append(args, limit+1)...)
+	if err != nil {
+		return agentrun.RunPage{}, mapStorageError("list Agent Runs", err)
+	}
+	defer rows.Close()
+	page := agentrun.RunPage{Items: make([]agentrun.RunHistoryItem, 0, limit)}
+	for rows.Next() {
+		if len(page.Items) == limit {
+			page.NextCursor = page.Items[limit-1].RunID
+			break
+		}
+		var item agentrun.RunHistoryItem
+		var accepted int64
+		var dispatched sql.NullInt64
+		if err := rows.Scan(&item.RunID, &item.ConversationID, &item.DefinitionID, &item.WorkerID, &item.Status,
+			&item.Source, &accepted, &dispatched, &item.ProfileID, &item.TriggerKind); err != nil {
+			return agentrun.RunPage{}, mapStorageError("scan Agent Run history", err)
+		}
+		item.AcceptedAt = time.Unix(accepted, 0).UTC()
+		item.DispatchAt = runDispatchTime(dispatched)
+		if agentrun.IsOfficialProfileID(item.DefinitionID) {
+			item.ProfileID = item.DefinitionID
+		}
+		page.Items = append(page.Items, item)
+	}
+	return page, rows.Err()
+}
+
+func runDispatchTime(value sql.NullInt64) *time.Time {
+	if !value.Valid {
+		return nil
+	}
+	stamp := time.Unix(value.Int64, 0).UTC()
+	return &stamp
+}
+
 func (s *Store) GetAgentRun(ctx context.Context, owner, id string) (agentrun.Run, error) {
 	var r agentrun.Run
-	err := s.db.QueryRowContext(ctx, agentRunSelect+`,r.report,r.failure,r.mode,r.source,r.volume_uid,COALESCE(d.runtime_version,''),r.observed_runtime_version`+agentRunFrom+` WHERE r.owner_user_id=? AND r.id=?`, owner, id).
-		Scan(&r.RunID, &r.ConversationID, &r.DefinitionID, &r.WorkerID, &r.Status, &r.Revision, &r.ContentID, &r.Report, &r.Failure, &r.Mode, &r.Source, &r.VolumeUID, &r.RequiredRuntimeVersion, &r.ObservedRuntimeVersion)
+	var accepted int64
+	var dispatched sql.NullInt64
+	err := s.db.QueryRowContext(ctx, agentRunSelect+`,r.report,r.failure,r.mode,r.source,r.volume_uid,COALESCE(d.runtime_version,''),r.observed_runtime_version,r.accepted_at,r.dispatch_at,`+historicalProfile+agentRunFrom+` WHERE r.owner_user_id=? AND r.id=?`, owner, id).
+		Scan(&r.RunID, &r.ConversationID, &r.DefinitionID, &r.WorkerID, &r.Status, &r.Revision, &r.ContentID, &r.Report, &r.Failure, &r.Mode, &r.Source, &r.VolumeUID, &r.RequiredRuntimeVersion, &r.ObservedRuntimeVersion, &accepted, &dispatched, &r.ProfileID)
 	if errors.Is(err, sql.ErrNoRows) {
 		return agentrun.Run{}, apperr.ErrNotFound
 	}
 	if err != nil {
 		return agentrun.Run{}, mapStorageError("get Agent Run", err)
+	}
+	r.AcceptedTime = time.Unix(accepted, 0).UTC()
+	r.DispatchTime = runDispatchTime(dispatched)
+	if agentrun.IsOfficialProfileID(r.DefinitionID) {
+		r.ProfileID = r.DefinitionID
 	}
 	r.Artifacts = []wire.Artifact{}
 	rows, err := s.db.QueryContext(ctx, `SELECT artifact_id,name,size,sha256 FROM agent_run_artifacts WHERE run_id=? ORDER BY artifact_id`, id)

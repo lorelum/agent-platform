@@ -134,6 +134,7 @@ func TestPaseoAgentConversationRoutesScopeToCurrentWorker(t *testing.T) {
 	const a = "ctr-000000000001"
 	const b = "ctr-000000000002"
 	const c = "ctr-000000000003"
+	const otherWorker = "ctr-000000000004"
 	const refs = `{"complete":true,"service":"worker","combination":{"agents":{"omp":{"repository":"fixture"}}}}`
 	for _, id := range []string{a, b, c} {
 		if err := store.RegisterEnvironment(ctx, &environment.Container{
@@ -142,7 +143,13 @@ func TestPaseoAgentConversationRoutesScopeToCurrentWorker(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	pods := &fixtureConversationPods{uids: map[string]string{a: "pod-a", b: "pod-b", c: "pod-c"}}
+	otherOwner := createSessionFixtureUser(t, server, ctx, "conversation-route-other")
+	if err := store.RegisterEnvironment(ctx, &environment.Container{
+		ID: otherWorker, Name: otherWorker, Framework: "omp", CustomEnabled: true, Status: "running", OwnerUserID: otherOwner.ID, K8sRefsJSON: refs,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	pods := &fixtureConversationPods{uids: map[string]string{a: "pod-a", b: "pod-b", c: "pod-c", otherWorker: "pod-other"}}
 	admission, err := controlplane.NewPaseoAdmission(ctx, server.lifecycle, store, pods, "example.test", "agents")
 	if err != nil {
 		t.Fatal(err)
@@ -177,6 +184,17 @@ func TestPaseoAgentConversationRoutesScopeToCurrentWorker(t *testing.T) {
 		t.Fatal(err)
 	}
 	assignHTTPTestProfile(t, store, owner.ID, b, personal.ID)
+	otherContent := agentrun.ProfileContent{
+		Name: "Other on call", Model: "offline/smoke", ThinkingLevel: "high", SystemInstructions: "Summarize incidents.",
+	}
+	otherProfile, err := store.CreateProfile(ctx, otherOwner.ID, personal.ID, "", otherContent)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.PublishProfile(ctx, otherOwner.ID, otherProfile.ID, otherProfile.Revision, otherContent); err != nil {
+		t.Fatal(err)
+	}
+	assignHTTPTestProfile(t, store, otherOwner.ID, otherWorker, otherProfile.ID)
 	uri, err := url.Parse(paseoCentralIdentity)
 	if err != nil {
 		t.Fatal(err)
@@ -201,16 +219,29 @@ func TestPaseoAgentConversationRoutesScopeToCurrentWorker(t *testing.T) {
 	call(http.MethodGet, a, "pod-b", "/definitions", "", http.StatusConflict)
 	lookupCommand := "mcp:" + lookup.SourceID + ":" + lookup.ToolName
 	askCommand := "mcp:" + ask.SourceID + ":" + ask.ToolName
+	wantThinking := map[string]json.RawMessage{b: json.RawMessage(`"low"`), otherWorker: json.RawMessage(`"high"`)}
 	assertDefinitions := func(id, pod string, want ...string) {
 		t.Helper()
 		res := call(http.MethodGet, id, pod, "/definitions", "", http.StatusOK)
-		var result struct{ Definitions []agentrun.DefinitionSummary }
+		var result struct {
+			Definitions []struct {
+				agentrun.DefinitionSummary
+				ConfiguredLevel json.RawMessage `json:"thinkingLevel"`
+			}
+		}
 		if err := json.Unmarshal(res.Body.Bytes(), &result); err != nil {
 			t.Fatal(err)
 		}
 		var ids []string
 		for _, def := range result.Definitions {
 			ids = append(ids, def.DefinitionID)
+			var wantLevel json.RawMessage
+			if def.DefinitionID == personal.ID {
+				wantLevel = wantThinking[id]
+			}
+			if string(def.ConfiguredLevel) != string(wantLevel) {
+				t.Fatalf("%s definition %s thinkingLevel = %q, want %q", id, def.DefinitionID, def.ConfiguredLevel, wantLevel)
+			}
 			if def.DefinitionID == daily {
 				hasCommand := func(name string) bool {
 					return slices.ContainsFunc(def.Commands, func(cmd agentrun.Command) bool { return cmd.Name == name })
@@ -224,7 +255,7 @@ func TestPaseoAgentConversationRoutesScopeToCurrentWorker(t *testing.T) {
 				has := func(name string) bool {
 					return slices.ContainsFunc(def.Commands, func(c agentrun.Command) bool { return c.Name == name })
 				}
-				if has(askCommand) != slices.Contains(pods.publishedMCP, ask) || !has(lookupCommand) {
+				if has(askCommand) != (id == b && slices.Contains(pods.publishedMCP, ask)) || has(lookupCommand) != (id == b) {
 					t.Fatalf("menu must reflect current publication of allow and local config for ask: %+v", def.Commands)
 				}
 			}
@@ -279,6 +310,8 @@ func TestPaseoAgentConversationRoutesScopeToCurrentWorker(t *testing.T) {
 	}
 	pods.publishedMCP = []wire.MCPToolRef{lookup}
 	assertDefinitions(b, "pod-b", daily, personal.ID)
+	assertDefinitions(a, "pod-a", daily, "summary")
+	assertDefinitions(otherWorker, "pod-other", personal.ID)
 	assertDefinitions(c, "pod-c")
 	call(http.MethodPost, c, "pod-c", "", managed, http.StatusNotFound)
 	if len(pods.discoveries) != 2 || !slices.Equal(pods.discoveries[0], []wire.MCPToolRef{allowOverride}) ||
@@ -301,6 +334,24 @@ func TestPaseoAgentConversationRoutesScopeToCurrentWorker(t *testing.T) {
 	if replay := call(http.MethodPost, b, "pod-b", "", managed, http.StatusAccepted); replay.Body.String() != accepted.Body.String() {
 		t.Fatalf("lost receipt after thinking capability changed: %s", replay.Body)
 	}
+	updatedContent := agentrun.ProfileContent{
+		Name: personal.Name, Model: personal.Model, ThinkingLevel: "auto", SystemInstructions: personal.SystemInstructions,
+	}
+	updated, err := store.PublishProfile(ctx, owner.ID, personal.ID, personal.Revision, updatedContent)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pods.thinkingLevel = true
+	wantThinking[b] = json.RawMessage(`"auto"`)
+	assertDefinitions(b, "pod-b", daily, personal.ID)
+	assertDefinitions(otherWorker, "pod-other", personal.ID)
+	updatedContent.ThinkingLevel = ""
+	if _, err := store.PublishProfile(ctx, owner.ID, personal.ID, updated.Revision, updatedContent); err != nil {
+		t.Fatal(err)
+	}
+	pods.thinkingLevel = false
+	delete(wantThinking, b)
+	assertDefinitions(b, "pod-b", daily, personal.ID)
 	if err := store.SetProfileAssignment(ctx, owner.ID, b, personal.ID, false); err != nil {
 		t.Fatal(err)
 	}
