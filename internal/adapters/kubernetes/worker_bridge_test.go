@@ -6,6 +6,7 @@ import (
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
+	"crypto/sha256"
 	"crypto/tls"
 	"crypto/x509"
 	"crypto/x509/pkix"
@@ -148,15 +149,38 @@ func TestBridgeWorkerReleaseWakeAndTargetIsolation(t *testing.T) {
 	var fixtureRefs = map[string]environment.ObjectRefs{}
 	for _, id := range []string{workerA, workerB} {
 		spec := testSpec()
+		var ompInput *agentconfig.AppliedOMPInput
+		if id == workerA {
+			spec = bothAgentSpec()
+			spec.CustomEnabled = true
+			models := []byte("providers: {}\n")
+			spec.OMP.ConfigSHA256 = fmt.Sprintf("%x", sha256.Sum256([]byte(spec.OMP.ConfigYAML)))
+			spec.OMP.ModelsSHA256 = fmt.Sprintf("%x", sha256.Sum256(models))
+			profile := &agentconfig.OMPConfig{ID: "fixture-omp", Name: "fixture-omp", ConfigYAML: spec.OMP.ConfigYAML, ModelsYAML: string(models)}
+			if err := store.CreateOMPConfig(ownerCtx, profile); err != nil {
+				t.Fatal(err)
+			}
+			ompInput = &agentconfig.AppliedOMPInput{ConfigID: profile.ID, Version: 1, ConfigYAML: profile.ConfigYAML, ModelsYAML: profile.ModelsYAML,
+				ConfigSHA256: spec.OMP.ConfigSHA256, ModelsSHA256: spec.OMP.ModelsSHA256}
+			modelsStore := bridgeMust(NewOMPSecrets(operator))
+			bridgeMust(modelsStore.EnsureInstanceModels(ctx, id, models))
+		}
 		spec.ContainerID, spec.Name = id, id
 		spec.SecretRefs[0].SecretName = id + "-paseo-password"
 		bridge := bridgeMust(workerBridge(id, environment.ResidentCombination{}))
 		spec.Bridge = &bridge
+		agents := []string{"codex"}
+		if spec.CustomEnabled {
+			agents = append(agents, "omp")
+		}
 		if id == workerB {
 			spec.WorkerTerminalVersion = "1"
 			spec.WorkerSkillsVersion = "1"
 		}
-		combination := environment.ResidentCombination{Base: environment.ResidentImage(spec.Image), Agents: map[string]environment.ResidentImage{"codex": environment.ResidentImage(spec.AgentImages["codex"])}}
+		combination := environment.ResidentCombination{Base: environment.ResidentImage(spec.Image), Agents: make(map[string]environment.ResidentImage, len(agents))}
+		for _, agent := range agents {
+			combination.Agents[agent] = environment.ResidentImage(spec.AgentImages[agent])
+		}
 		combination.WorkerTerminalVersion = spec.WorkerTerminalVersion
 		combination.WorkerSkillsVersion = spec.WorkerSkillsVersion
 		if err := store.SetResidentCandidate(ctx, combination); err != nil {
@@ -165,7 +189,8 @@ func TestBridgeWorkerReleaseWakeAndTargetIsolation(t *testing.T) {
 		if _, _, err := store.CreateContainerIdempotent(ownerCtx, &controlplane.CreateEnvironmentInput{Container: environment.Container{
 			ID: id, Name: id, Framework: "codex", CatalogSnapshotJSON: string(catalog), ConfigJSON: `{}`,
 			ResourcesJSON: `{"requests":{"cpu":"250m","memory":"512Mi"},"limits":{"cpu":"2","memory":"4Gi"}}`,
-		}, ResidentAgents: []string{"codex"}, CentralEnabled: true}, id, id, 0); err != nil {
+			CustomEnabled: spec.CustomEnabled,
+		}, ResidentAgents: agents, CentralEnabled: true, OMPConfig: ompInput}, id, id, 0); err != nil {
 			t.Fatal(err)
 		}
 		refs := bridgeMust(operator.Provision(ctx, spec))
@@ -316,7 +341,13 @@ func TestBridgeWorkerReleaseWakeAndTargetIsolation(t *testing.T) {
 	passwordA := bridgeMust(operator.ReadPaseoPassword(ctx, workerA))
 	passwordB := bridgeMust(operator.ReadPaseoPassword(ctx, workerB))
 	hostA, hostB := workerA+".example.test", workerB+".example.test"
-	leaseA := bridgeMust(admission.Admit(ctx, hostA, passwordA, false))
+	leaseA, err := admission.Admit(ctx, hostA, passwordA, false)
+	if err != nil {
+		if failure, ok := err.(*controlplane.PaseoAdmissionError); ok {
+			t.Fatalf("admit Custom-enabled Worker: %s (%s: %s)", failure.Code, failure.Stage, failure.Reason)
+		}
+		t.Fatalf("admit Custom-enabled Worker: %+v", err)
+	}
 	leaseB := bridgeMust(admission.Admit(ctx, hostB, passwordB, false))
 	requireRejected := func(err error, code string) {
 		t.Helper()
@@ -329,7 +360,7 @@ func TestBridgeWorkerReleaseWakeAndTargetIsolation(t *testing.T) {
 		leaseA.Target.PodUID != "pod-a" || leaseB.Target.PodUID != "pod-b-old" {
 		t.Fatal("unregistered Workers did not receive distinct identity and execution bindings")
 	}
-	if !slices.Equal(leaseA.WorkerProviders, []string{"codex"}) || !slices.Equal(leaseB.WorkerProviders, []string{"codex"}) {
+	if !slices.Equal(leaseA.WorkerProviders, []string{"codex", "omp"}) || !slices.Equal(leaseB.WorkerProviders, []string{"codex"}) {
 		t.Fatal("admission did not return only the providers installed on each Worker")
 	}
 	older := bridgeMust(admission.Admit(ctx, hostA, passwordA, true))
@@ -338,7 +369,7 @@ func TestBridgeWorkerReleaseWakeAndTargetIsolation(t *testing.T) {
 		t.Fatalf("Skills capability should require a pinned combination, a client offer, and current Pod evidence: %q, %q, %q",
 			older.WorkerSkillsVersion, leaseB.WorkerSkillsVersion, supported.WorkerSkillsVersion)
 	}
-	_, err := admission.Admit(ctx, hostB, passwordA, false)
+	_, err = admission.Admit(ctx, hostB, passwordA, false)
 	requireRejected(err, controlplane.PaseoInvalidCredentials)
 
 	var publishedReadError error
@@ -595,6 +626,14 @@ func TestBridgeWorkerReleaseWakeAndTargetIsolation(t *testing.T) {
 	if auditText == "" || strings.Contains(auditText+cmText, "BEGIN PRIVATE KEY") || strings.Contains(auditText+cmText, "BEGIN CERTIFICATE") {
 		t.Fatal("missing lifecycle audit or credentials entered audit/ConfigMap")
 	}
+	// Replace the actual Custom Pod while WorkerOps and the published target
+	// still identify the previous Pod. Neither can authorize the replacement.
+	if err := pods.Delete(ctx, podA.Name, metav1.DeleteOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	ready(createPod(workerA, "pod-a-replacement"))
+	_, err = admission.Admit(ctx, hostA, passwordA, false)
+	requireRejected(err, controlplane.PaseoTargetChanged)
 }
 
 func bridgeMust[T any](val T, err error) T {
