@@ -51,7 +51,8 @@ type Definition struct {
 }
 
 func (d Definition) NeedsReportVolume() bool {
-	return d.RuntimeVersion == customruntime.LegacyVersion || slices.Contains(d.Tools, wire.ReportTool)
+	return d.RuntimeVersion == customruntime.LegacyVersion ||
+		slices.Contains(d.Tools, wire.ReportTool) && (d.RuntimeVersion != customruntime.Version || d.ToolPolicies[wire.ReportTool] != "deny")
 }
 
 func (d Definition) Validate(id string) error {

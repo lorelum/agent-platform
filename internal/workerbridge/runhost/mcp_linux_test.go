@@ -302,7 +302,7 @@ func TestManagedMCPProjectsAndDispatchesOnlySelectedAndApproved(t *testing.T) {
 		t.Fatalf("configured lookup contacted MCP or lost sources: %v", refs)
 	}
 	unregistered := second
-	unregistered.Policy = "deny"
+	unregistered.ToolName = "not-registered"
 	if refs := refreshedManagedMCP(t.Context(), sourceFile, []wire.MCPToolRef{first, second, ask}, []wire.MCPToolRef{ask, unregistered}); len(refs) != 1 || refs[0] != ask || requests.Load() != 0 {
 		t.Fatalf("ask-only refresh contacted MCP or returned unregistered refs: %v", refs)
 	}
@@ -445,5 +445,34 @@ func TestManagedMCPProjectsAndDispatchesOnlySelectedAndApproved(t *testing.T) {
 	_, _, failure = h.executeMCP(t.Context(), dir, run, mcpCallID(runID), command, invocation)
 	if failure != wire.MCPToolUnavailable || calls.Load() != 3 {
 		t.Fatalf("explicit dispatch did not reject removed tool: %s, calls=%d", failure, calls.Load())
+	}
+	// Bind policies opposite to the inventory in both directions.
+	registered = []wire.MCPToolRef{first, ask}
+	upgraded := ask
+	upgraded.Policy = "allow"
+	downgraded := first
+	downgraded.Policy = "deny"
+	beforeRefresh = requests.Load()
+	available = refreshedManagedMCP(t.Context(), sourceFile, registered, []wire.MCPToolRef{downgraded, upgraded})
+	if len(available) != 2 || available[0] != downgraded || available[1] != upgraded || requests.Load()-beforeRefresh != 3 {
+		t.Fatalf("refresh did not preserve binding policies: %+v; requests=%d", available, requests.Load()-beforeRefresh)
+	}
+	frame.SourceID, frame.ToolName = first.SourceID, first.ToolName
+	command = wire.RunCommand{Kind: "mcp", SourceID: frame.SourceID, Name: frame.ToolName, Arguments: frame.Arguments}
+	for _, tc := range []struct{ policy, mode, failure string }{
+		{"deny", wire.Interactive, wire.MCPPolicyDenied},
+		{"ask", wire.Unattended, wire.MCPApprovalDenied},
+	} {
+		selected := first
+		selected.Policy = tc.policy
+		m.MCPTools, m.Mode = []wire.MCPToolRef{selected}, tc.mode
+		beforeDispatch = requests.Load()
+		tools, _, failure = discoverManagedMCP(t.Context(), sourceFile, m)
+		reply, unknown = h.executeRunnerTool(t.Context(), dir, run, m, frame, sourceFile, digest)
+		_, explicitFailure := prepareMCP(m, command, sourceFile)
+		if failure != "" || len(tools) != 0 || unknown || reply.Error != tc.failure || explicitFailure != tc.failure || requests.Load() != beforeDispatch {
+			t.Fatalf("%s/%s ran MCP: bootstrap=%+v/%s model=%+v explicit=%s requests=%d",
+				tc.policy, tc.mode, tools, failure, reply, explicitFailure, requests.Load()-beforeDispatch)
+		}
 	}
 }

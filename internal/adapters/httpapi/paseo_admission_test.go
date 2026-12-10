@@ -167,9 +167,11 @@ func TestPaseoAgentConversationRoutesScopeToCurrentWorker(t *testing.T) {
 			ask = ref
 		}
 	}
+	askOverride, allowOverride := lookup, ask
+	askOverride.Policy, allowOverride.Policy = "ask", "allow"
 	personal, err := store.CreateProfile(ctx, owner.ID, "on-call", "", agentrun.ProfileContent{
 		Name: "On call", Model: "offline/smoke", ThinkingLevel: "low", SystemInstructions: "Summarize incidents.",
-		ProfileCapabilities: agentrun.ProfileCapabilities{NativeTools: []string{"read"}, MCPTools: []wire.MCPToolRef{lookup, ask}},
+		ProfileCapabilities: agentrun.ProfileCapabilities{NativeTools: []string{"read"}, MCPTools: []wire.MCPToolRef{askOverride, allowOverride}},
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -222,7 +224,7 @@ func TestPaseoAgentConversationRoutesScopeToCurrentWorker(t *testing.T) {
 				has := func(name string) bool {
 					return slices.ContainsFunc(def.Commands, func(c agentrun.Command) bool { return c.Name == name })
 				}
-				if has(lookupCommand) != slices.Contains(pods.publishedMCP, lookup) || !has(askCommand) {
+				if has(askCommand) != slices.Contains(pods.publishedMCP, ask) || !has(lookupCommand) {
 					t.Fatalf("menu must reflect current publication of allow and local config for ask: %+v", def.Commands)
 				}
 			}
@@ -243,7 +245,7 @@ func TestPaseoAgentConversationRoutesScopeToCurrentWorker(t *testing.T) {
 	pods.thinkingLevel = true
 	askOnly, err := store.CreateProfile(ctx, owner.ID, "ask-only", "", agentrun.ProfileContent{
 		Name: "Ask only", Model: "offline/smoke", SystemInstructions: "Check the inventory.",
-		ProfileCapabilities: agentrun.ProfileCapabilities{MCPTools: []wire.MCPToolRef{ask}},
+		ProfileCapabilities: agentrun.ProfileCapabilities{MCPTools: []wire.MCPToolRef{askOverride}},
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -258,23 +260,23 @@ func TestPaseoAgentConversationRoutesScopeToCurrentWorker(t *testing.T) {
 		t.Fatalf("other definition fetched unrelated MCP selections: %s", filtered.Body)
 	}
 	askMenu := call(http.MethodGet, b, "pod-b", "/definitions?definitionId="+askOnly.ID, "", http.StatusOK)
-	if !strings.Contains(askMenu.Body.String(), askCommand) || strings.Contains(askMenu.Body.String(), lookupCommand) || len(pods.discoveries) != 0 {
+	if !strings.Contains(askMenu.Body.String(), lookupCommand) || strings.Contains(askMenu.Body.String(), askCommand) || len(pods.discoveries) != 0 {
 		t.Fatalf("ask menu must use local config alone: %s", askMenu.Body)
 	}
-	pods.publishedMCP = []wire.MCPToolRef{lookup}
+	pods.publishedMCP = []wire.MCPToolRef{ask}
 	aMenu := call(http.MethodGet, b, "pod-b", "/definitions?definitionId="+personal.ID, "", http.StatusOK)
-	if !strings.Contains(aMenu.Body.String(), lookupCommand) || strings.Contains(aMenu.Body.String(), askOnly.ID) {
+	if !strings.Contains(aMenu.Body.String(), askCommand) || strings.Contains(aMenu.Body.String(), askOnly.ID) {
 		t.Fatalf("selected model's menu did not use the filtered publication: %s", aMenu.Body)
 	}
 	if err := store.SetProfileAssignment(ctx, owner.ID, b, askOnly.ID, false); err != nil {
 		t.Fatal(err)
 	}
-	pods.publishedMCP = []wire.MCPToolRef{ask}
+	pods.publishedMCP = []wire.MCPToolRef{lookup}
 	assertDefinitions(b, "pod-b", daily, personal.ID)
 	assertDefinitions(c, "pod-c")
 	call(http.MethodPost, c, "pod-c", "", managed, http.StatusNotFound)
-	if len(pods.discoveries) != 2 || !slices.Equal(pods.discoveries[0], []wire.MCPToolRef{lookup}) ||
-		!slices.Equal(pods.discoveries[1], []wire.MCPToolRef{lookup}) {
+	if len(pods.discoveries) != 2 || !slices.Equal(pods.discoveries[0], []wire.MCPToolRef{allowOverride}) ||
+		!slices.Equal(pods.discoveries[1], []wire.MCPToolRef{allowOverride}) {
 		t.Fatalf("only selected allow should be probed once per compatible menu: %+v", pods.discoveries)
 	}
 	accepted := call(http.MethodPost, b, "pod-b", "", managed, http.StatusAccepted)

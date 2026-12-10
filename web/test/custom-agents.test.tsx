@@ -95,7 +95,9 @@ it('can explicitly clear the last selected tool when publishing a revision', asy
 });
 
 it('derives a new personal identity from an official preset', async () => {
-  profile = { ...profile, source: 'official', workerCount: 2 };
+  const inherited = { nativeTools: ['glob'], tools: ['save_report'], toolPolicies: { save_report: 'ask' as const },
+    skills: {}, mcpTools: [{ sourceId: 'source-a', toolName: 'lookup', policy: 'deny' as const }] };
+  profile = { ...profile, ...inherited, source: 'official', runtimeVersion: 'ap-custom/v2', workerCount: 2 };
   let created: unknown;
   request = (path, init) => {
     if (path === base && init?.method === 'POST') {
@@ -104,8 +106,38 @@ it('derives a new personal identity from an official preset', async () => {
   };
   await mount('/custom-agents/new?from=daily');
   await fill('配置 ID', 'my-daily'); await fill('名称', '个人日报'); await click('创建并发布 r1');
-  expect(created).toEqual({ id: 'my-daily', name: '个人日报', model: initial.model, systemInstructions: initial.systemInstructions, fromPresetId: 'daily' });
+  expect(created).toEqual({ id: 'my-daily', name: '个人日报', model: initial.model, systemInstructions: initial.systemInstructions, fromPresetId: 'daily', ...inherited });
   expect(router.state.location.pathname).toBe('/custom-agents/p/my-daily');
+});
+
+it('publishes independent tool policies for two MCP sources with the same tool name', async () => {
+  const refs = ['source-a', 'source-b'].map(sourceId => ({ sourceId, toolName: 'lookup', policy: 'ask' as const }));
+  profile = { ...profile, runtimeVersion: 'ap-custom/v2', mcpTools: [refs[0]], nativeTools: ['read'] };
+  let submitted: unknown;
+  request = (path, init) => {
+    if (path === '/v1/custom-agent-runtime/catalog') return Response.json({ capabilities: [
+      { kind: 'nativeTool', name: 'read' },
+      { kind: 'tool', name: 'save_report', policy: 'allow' },
+      ...refs.map(ref => ({ kind: 'mcp', name: ref.toolName, sourceId: ref.sourceId, policy: 'allow' })),
+    ] });
+    if (path === `${base}/daily/versions` && init?.method === 'POST') {
+      submitted = JSON.parse(String(init.body));
+      return Response.json({ ...profile, revision: 2 });
+    }
+  };
+  await mount('/custom-agents/p/daily');
+  const policySelect = (label: string) => host.querySelector<HTMLSelectElement>(`select[aria-label="${label} 执行策略"]`)!;
+  await vi.waitFor(() => expect(policySelect('source-a / lookup')?.value).toBe('ask'));
+  expect(host.querySelector('[aria-label="read 执行策略"]')).toBeNull();
+  await act(async () => { input('save_report').click(); input('lookup · source-b').click(); });
+  expect(policySelect('source-b / lookup').value).toBe('allow');
+  for (const [control, value] of [['save_report', 'ask'], ['source-a / lookup', 'allow'], ['source-b / lookup', 'deny']]) {
+    const select = policySelect(control);
+    await act(async () => { select.value = value; select.dispatchEvent(new Event('change', { bubbles: true })); });
+  }
+  await click('发布新版本');
+  expect(submitted).toMatchObject({ baseRevision: 1, nativeTools: ['read'], tools: ['save_report'], toolPolicies: { save_report: 'ask' },
+    mcpTools: [{ ...refs[0], policy: 'allow' }, { ...refs[1], policy: 'deny' }] });
 });
 
 it.each([

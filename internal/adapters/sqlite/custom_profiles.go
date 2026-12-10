@@ -173,6 +173,7 @@ func (s *Store) CreateProfile(ctx context.Context, owner, id, preset string, con
 		return p, fmt.Errorf("reserved official profile ID: %w", apperr.ErrConflict)
 	}
 	err := s.withImmediateTx(ctx, func(q queryer) error {
+		selected := content.ProfileCapabilities
 		if preset != "" {
 			from, err := readProfile(ctx, q, owner, preset, 0)
 			if err != nil {
@@ -181,10 +182,11 @@ func (s *Store) CreateProfile(ctx context.Context, owner, id, preset string, con
 			if from.Source != "official" {
 				return fmt.Errorf("source is not an official preset: %w", apperr.ErrInvalid)
 			}
-		}
-		selected := content.ProfileCapabilities
-		if preset != "" {
-			selected = selected.WithDefaults(agentrun.DailyReportProfile().ProfileCapabilities)
+			if from.RuntimeVersion == customruntime.LegacyVersion {
+				// Derivation cannot promote a legacy command-only MCP grant.
+				from.MCPTools = nil
+			}
+			selected = selected.WithDefaults(from.ProfileCapabilities)
 		}
 		var err error
 		p, err = insertProfile(ctx, q, owner, agentrun.Profile{

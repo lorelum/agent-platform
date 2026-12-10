@@ -253,4 +253,31 @@ func TestCustomProfileSelectionsShapeDirectoryAndBoundRevision(t *testing.T) {
 		len(version.Tools) != 0 || len(version.MCPTools) != 0 {
 		t.Fatalf("A received another revision's authority: %+v, %v", version, err)
 	}
+
+	denied := mcp
+	denied.Policy = "deny"
+	p, err := s.PublishProfile(ctx, owner, "c", 1, agentrun.ProfileContent{
+		Name: "Denied capabilities", Model: "offline/model", SystemInstructions: "Answer without tools.",
+		ProfileCapabilities: agentrun.ProfileCapabilities{Tools: []string{wire.ReportTool},
+			ToolPolicies: map[string]string{wire.ReportTool: "deny"}, MCPTools: []wire.MCPToolRef{denied}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	scope.RunCapabilities.Report, scope.RunCapabilities.CustomMCPConfigured = false, false
+	scope.DefinitionFilter = "c"
+	menu, err := agentrun.New(s, nil, nil).Definitions(ctx, scope)
+	if err != nil || len(menu) != 1 || menu[0].DefinitionID != "c" || len(menu[0].Commands) != 1 || menu[0].Commands[0].Name != "compact" {
+		t.Fatalf("denied capabilities polluted the menu or blocked the profile: %+v, %v", menu, err)
+	}
+	receipt, fresh, err = s.AcceptConversationRun(ctx, scope, "", agentrun.ConversationInput{DefinitionID: "c", MessageID: "chat", WorkspaceID: "repo", Input: "hello"}, true)
+	if err != nil || !fresh {
+		t.Fatalf("denied capabilities blocked ordinary chat: %+v, %v", receipt, err)
+	}
+	version, bound, err = s.BindAgentRun(ctx, agentrun.Job{Run: agentrun.Run{Receipt: receipt, DefinitionID: "c", WorkerID: worker, VolumeUID: "volume"}, Owner: owner}, "pod")
+	run, runErr := s.GetAgentRun(ctx, owner, receipt.RunID)
+	if err != nil || runErr != nil || !bound || version.ContentID != p.ContentID || version.ToolPolicies[wire.ReportTool] != "deny" ||
+		!reflect.DeepEqual(version.MCPTools, []wire.MCPToolRef{denied}) || run.VolumeUID != "" {
+		t.Fatalf("bound denied selections or report volume = %+v, %+v; %v, %v", version, run, err, runErr)
+	}
 }

@@ -28,9 +28,9 @@ const observedDefinition = `(d.thinking_level='' OR :thinking)
 	AND (d.runtime_version='' OR d.runtime_version=:runtime
 		OR (d.runtime_version='` + customruntime.LegacyVersion + `' AND :runtime='` + customruntime.Version + `'))
 	AND (d.runtime_version<>'` + customruntime.Version + `' OR (
-		(NOT EXISTS (SELECT 1 FROM json_each(d.tools) WHERE value='save_report') OR :report)
+		(NOT EXISTS (SELECT 1 FROM json_each(d.tools) WHERE value='save_report' AND json_extract(d.tool_policies,'$.save_report')<>'deny') OR :report)
 		AND (NOT EXISTS (SELECT 1 FROM json_each(d.skills)) OR :commands OR :commandsV2)
-		AND (json_array_length(d.mcp_tools)=0 OR (:commandsV2 AND :mcp))))
+		AND (NOT EXISTS (SELECT 1 FROM json_each(d.mcp_tools) WHERE json_extract(value,'$.policy')<>'deny') OR (:commandsV2 AND :mcp))))
 	AND (:skill='' OR d.runtime_version<>'` + customruntime.Version + `' OR NOT :checkSelection
 		OR EXISTS (SELECT 1 FROM json_each(d.skills) WHERE key=:skill))
 	AND (:customTool='' OR (:customTool='save_report' AND d.runtime_version<>'` + customruntime.Version + `') OR (d.runtime_version='` + customruntime.Version + `'
@@ -313,6 +313,10 @@ func (s *Store) RunDefinitions(ctx context.Context, scope agentrun.Scope) ([]age
 			return nil, fmt.Errorf("read definition MCP tools: %w", err)
 		}
 		d.NeedsReport, d.NeedsSkills, d.NeedsMCP = slices.Contains(toolNames, wire.ReportTool), len(skillNames) != 0, len(refs) != 0
+		if d.RuntimeVersion == customruntime.Version {
+			d.NeedsReport = d.NeedsReport && toolPolicies[wire.ReportTool] != "deny"
+			d.NeedsMCP = slices.ContainsFunc(refs, func(ref wire.MCPToolRef) bool { return ref.Policy != "deny" })
+		}
 		d.Commands = []agentrun.Command{{Name: "compact", Kind: "command", Description: "Compact the conversation history."}}
 		var names []string
 		if err := json.Unmarshal(native, &names); err != nil {

@@ -265,8 +265,9 @@ func TestAgentScheduleUsesLatestReportSelection(t *testing.T) {
 		INSERT INTO containers(id,name,framework,status,owner_user_id,custom_enabled) VALUES ('ctr-000000000019','scheduler','omp','running','schedule-owner',1)`); err != nil {
 		t.Fatal(err)
 	}
-	d := agentrun.Definition{Model: "offline/demo", SystemInstructions: "Summarize", Tools: []string{wire.ReportTool}, ToolPolicies: map[string]string{wire.ReportTool: "allow"}}
-	if _, err := store.PublishRunDefinition(ctx, owner, "daily", d); err != nil {
+	d := agentrun.ProfileContent{Name: "Daily", Model: "offline/demo", SystemInstructions: "Summarize",
+		ProfileCapabilities: agentrun.ProfileCapabilities{Tools: []string{wire.ReportTool}, ToolPolicies: map[string]string{wire.ReportTool: "allow"}}}
+	if _, err := store.CreateProfile(ctx, owner, "daily", "", d); err != nil {
 		t.Fatal(err)
 	}
 	assignTestProfile(t, store, owner, worker, "daily")
@@ -278,7 +279,7 @@ func TestAgentScheduleUsesLatestReportSelection(t *testing.T) {
 		t.Fatal(err)
 	}
 	d.ToolPolicies[wire.ReportTool] = "ask"
-	if _, err := store.PublishRunDefinition(ctx, owner, "daily", d); err != nil {
+	if _, err := store.PublishProfile(ctx, owner, "daily", 1, d); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := store.SaveSchedule(ctx, owner, "", cfg); !errors.Is(err, apperr.ErrNotFound) {

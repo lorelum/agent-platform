@@ -273,3 +273,59 @@ func TestRunnerEventStatusIsDurableWithoutPromptReplay(t *testing.T) {
 		})
 	}
 }
+
+func TestV2BlockedReportDoesNotReachRunnerHandler(t *testing.T) {
+	const rid = "00000000-0000-0000-0000-000000000002"
+	const cid = "00000000-0000-0000-0000-000000000001"
+	for _, tc := range []struct{ policy, mode, reason string }{
+		{"deny", wire.Interactive, wire.RunCommandNotSelected},
+		{"ask", wire.Unattended, "unattended_approval_required"},
+	} {
+		t.Run(tc.policy, func(t *testing.T) {
+			for _, input := range []string{"hello", "/tool:save_report hello"} {
+				root := t.TempDir()
+				captured := filepath.Join(root, "bootstrap")
+				var launches int
+				h := &Host{ctx: t.Context(), uid: "pod", root: root, active: make(map[string]*activeRun)}
+				h.command = func(ctx context.Context, _, result string) *exec.Cmd {
+					launches++
+					return exec.CommandContext(ctx, "/bin/sh", "-ec", `
+						test -z "$2"
+						IFS= read -r bootstrap
+						printf '%s\n' "$bootstrap" > "$1"
+						printf '%s\n' '{"type":"ready"}'
+						IFS= read -r prompt
+						printf '%s\n' '{"type":"succeeded","report":"done"}'
+					`, "runner", captured, result)
+				}
+				b := customruntime.Inventory()
+				m := wire.Manifest{ConversationID: cid, RunID: rid, RuntimeVersion: customruntime.Version,
+					Revision: 1, ContentID: "bound", Input: input, Mode: tc.mode, VolumeUID: "volume",
+					Tools: []string{wire.ReportTool}, ToolPolicies: map[string]string{wire.ReportTool: tc.policy}}
+				if !selectRuntime(&b, &m) {
+					t.Fatal("binding policy override rejected by installed inventory")
+				}
+				if _, status := h.start(m); status != http.StatusAccepted {
+					t.Fatalf("Start = %d", status)
+				}
+				h.Wait()
+				rec, status := h.observe(rid, 0)
+				if status != http.StatusOK {
+					t.Fatalf("observe = %d", status)
+				}
+				if input != "hello" {
+					if rec.Status != wire.Failed || rec.Failure != tc.reason || launches != 0 {
+						t.Fatalf("explicit blocked report: record=%+v launches=%d", rec, launches)
+					}
+					continue
+				}
+				var bootstrap wire.Manifest
+				data, err := os.ReadFile(captured)
+				if err != nil || json.Unmarshal(data, &bootstrap) != nil || bootstrap.Tools == nil ||
+					len(bootstrap.Tools) != 0 || len(bootstrap.ToolPolicies) != 0 || rec.Status != wire.Succeeded {
+					t.Fatalf("blocked report was passed to runner or failed ordinary turn: %s; %+v; %v", data, rec, err)
+				}
+			}
+		})
+	}
+}

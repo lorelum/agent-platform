@@ -212,12 +212,12 @@ func (s *Service) step(parent context.Context, job Job) error {
 		if job.RequiresReport && (!version.NeedsReportVolume() || version.RuntimeVersion != customruntime.LegacyVersion && version.ToolPolicies[wire.ReportTool] != "allow") {
 			return s.store.RecordAgentRun(parent, job, Failed, "", FailureSaveReportUnavailable)
 		}
-		if version.RuntimeVersion == customruntime.Version {
-			if len(version.MCPTools) != 0 {
-				capable, ok := target.(interface{ CustomMCPConfigured() bool })
-				if !ok || !capable.CustomMCPConfigured() {
-					return s.store.RecordAgentRun(parent, job, Failed, "", wire.MCPSourceUnavailable)
-				}
+		if version.RuntimeVersion == customruntime.Version && slices.ContainsFunc(version.MCPTools, func(ref wire.MCPToolRef) bool {
+			return ref.Policy != "deny"
+		}) {
+			capable, ok := target.(interface{ CustomMCPConfigured() bool })
+			if !ok || !capable.CustomMCPConfigured() {
+				return s.store.RecordAgentRun(parent, job, Failed, "", wire.MCPSourceUnavailable)
 			}
 		}
 		if cmd, err := wire.ParseRunCommand(job.Input); err == nil {

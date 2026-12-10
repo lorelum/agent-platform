@@ -3880,6 +3880,7 @@ components:
       enum: [allow, ask, deny]
     CustomAgentToolPolicies:
       type: object
+      description: Effective revision policies keyed by selected managed tool name. Each selected tool requires a policy. All three values can override the catalog default.
       additionalProperties: { $ref: '#/components/schemas/CustomAgentToolPolicy' }
     CustomAgentSkills:
       type: object
@@ -3887,6 +3888,7 @@ components:
       additionalProperties: { type: string }
     CustomAgentMCPTools:
       type: array
+      description: Each selected sourceId and toolName pair carries its effective revision policy. The catalog policy supplies its initial default.
       items:
         type: object
         additionalProperties: false
@@ -3950,7 +3952,7 @@ components:
         name: { type: string }
         sourceId: { type: string }
         version: { type: string }
-        policy: { type: string, enum: [allow, ask, deny] }
+        policy: { type: string, enum: [allow, ask, deny], description: Initial policy offered for this catalog entry. }
         status: { type: string }
         reason: { type: string }
     CustomAgentCatalog:

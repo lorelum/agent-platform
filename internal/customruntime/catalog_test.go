@@ -21,6 +21,8 @@ func TestBoundReleaseSelections(t *testing.T) {
 		{NativeTools: []string{"read"}, Skills: map[string]string{SkillName: ""}},
 		{NativeTools: []string{"bash"}, Tools: []string{wire.ReportTool}, ToolPolicies: map[string]string{wire.ReportTool: "allow"}, MCPTools: []wire.MCPToolRef{{SourceID: MCPSourceID, ToolName: MCPToolName, Policy: "allow"}}},
 		{}, {Skills: map[string]string{"handoff-summary": ""}},
+		{MCPTools: []wire.MCPToolRef{{SourceID: MCPSourceID, ToolName: "search", Policy: "allow"}}},
+		{Tools: []string{wire.ReportTool}, ToolPolicies: map[string]string{wire.ReportTool: "deny"}},
 	} {
 		if !b.Allows(m) {
 			t.Fatalf("selection unavailable: %+v", m)
@@ -29,7 +31,9 @@ func TestBoundReleaseSelections(t *testing.T) {
 	for _, m := range []wire.Manifest{
 		{NativeTools: []string{"read", "read"}}, {NativeTools: []string{"python"}},
 		{Skills: map[string]string{SkillName: "replaced skill"}},
-		{MCPTools: []wire.MCPToolRef{{SourceID: MCPSourceID, ToolName: "search", Policy: "allow"}}},
+		{MCPTools: []wire.MCPToolRef{{SourceID: MCPSourceID, ToolName: "search", Policy: "invalid"}}},
+		{MCPTools: []wire.MCPToolRef{{SourceID: "mcp-000000000000000000000493", ToolName: MCPToolName, Policy: "allow"}}},
+		{Tools: []string{wire.ReportTool}, ToolPolicies: map[string]string{wire.ReportTool: ""}},
 	} {
 		if b.Allows(m) {
 			t.Fatalf("unauthorized selection admitted: %+v", m)
