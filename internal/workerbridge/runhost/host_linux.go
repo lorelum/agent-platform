@@ -38,6 +38,7 @@ type Host struct {
 	ctx       context.Context
 	uid, root string
 	command   func(context.Context, string, string) *exec.Cmd
+	nativeCommand func(context.Context, string) *exec.Cmd
 	mu        sync.Mutex // serializes durable claims and the process registry
 	active    map[string]*activeRun
 	work      sync.WaitGroup
@@ -58,7 +59,7 @@ type record struct {
 }
 
 // Resident opens the Run host only on a Worker with the OMP assets and state.
-func Resident(ctx context.Context, uid string, command func(context.Context, string, string) *exec.Cmd) (*Host, error) {
+func Resident(ctx context.Context, uid string, command func(context.Context, string, string) *exec.Cmd, nativeCommand func(context.Context, string) *exec.Cmd) (*Host, error) {
 	if _, err := os.Stat(residentRunner); errors.Is(err, os.ErrNotExist) {
 		return nil, nil
 	} else if err != nil {
@@ -77,6 +78,7 @@ func Resident(ctx context.Context, uid string, command func(context.Context, str
 	commandsV2, _ := os.ReadFile(filepath.Join(assetDir, "run-commands-v2"))
 	thinking, _ := os.ReadFile(filepath.Join(assetDir, "thinking-level-v1"))
 	h := &Host{ctx: ctx, uid: uid, root: root, command: command, active: make(map[string]*activeRun),
+		nativeCommand: nativeCommand,
 		thinkingLevel: string(thinking) == "thinking_level/v1\n",
 		reportTool: string(report) == "save_report/v1\n", runCommands: string(commands) == "run_commands/v1\n",
 		runCommandsV2: string(commandsV2) == "run_commands/v2\n"}
@@ -451,7 +453,16 @@ func (h *Host) execute(ctx context.Context, dir string, m wire.Manifest, run *ac
 				case <-mcpCtx.Done():
 					return
 				case frame := <-modelCalls:
-					reply, unknown := h.executeRunnerTool(mcpCtx, dir, run, m, frame, customMCPFile, managedDigests[[2]string{frame.SourceID, frame.ToolName}])
+					if mcpCtx.Err() != nil {
+						return
+					}
+					var reply runnerToolReply
+					var unknown bool
+					if frame.Type == "native_call" {
+						reply = h.executeNativeTool(mcpCtx, state, m, frame)
+					} else {
+						reply, unknown = h.executeRunnerTool(mcpCtx, dir, run, m, frame, customMCPFile, managedDigests[[2]string{frame.SourceID, frame.ToolName}])
+					}
 					if unknown {
 						modelFailure = reply.Error
 						run.cancel()
@@ -606,7 +617,7 @@ func (h *Host) execute(ctx context.Context, dir string, m wire.Manifest, run *ac
 			return wire.Unknown, "", "runner_result_missing_after_prompt"
 		}
 		switch frame.Type {
-		case "mcp_call", "tool_request":
+		case "mcp_call", "tool_request", "native_call":
 			if !modelMCP || !wire.ValidCallID(frame.CallID) || len(seenMCPCalls) >= maxRunnerRequests {
 				return wire.Unknown, "", "runner_result_invalid_after_prompt"
 			}

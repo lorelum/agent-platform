@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict';
 import { createHash, randomUUID } from 'node:crypto';
 import { once } from 'node:events';
-import { readFile, readdir, writeFile } from 'node:fs/promises';
+import { readFile, readdir, readlink, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import { request } from 'node:https';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -70,6 +70,7 @@ const profileCases = {
   'fixture-b': ['bash', 'save_report', managedLookup],
   'fixture-c': [],
   'fixture-d': [],
+  'fixture-native-isolation': ['read', 'write', 'edit', 'bash', 'save_report'],
 };
 const profileSelections = {
   'fixture-a': { nativeTools: ['read'], skills: { 'daily-report': '' } },
@@ -77,6 +78,8 @@ const profileSelections = {
     mcpTools: [{ sourceId: managedSource, toolName: 'lookup', policy: 'allow' }] },
   'fixture-c': {},
   'fixture-d': { skills: { 'handoff-summary': '' } },
+  'fixture-native-isolation': { nativeTools: ['read', 'write', 'edit', 'bash'],
+    tools: ['save_report'], toolPolicies: { save_report: 'allow' } },
 };
 const profileRuns = new Map();
 const deniedBashMarker = 'profile-c-denied-bash';
@@ -169,9 +172,9 @@ function modelReply(res, model, content) {
   }
   res.end('data: [DONE]\n\n');
 }
-function modelToolCall(res, model, name, args) {
+function modelToolCall(res, model, name, args, call = name) {
   res.writeHead(200, { 'content-type': 'text/event-stream' });
-  const toolCall = { index: 0, id: `call_${name}`, type: 'function', function: { name, arguments: JSON.stringify(args) } };
+  const toolCall = { index: 0, id: `call_${call}`, type: 'function', function: { name, arguments: JSON.stringify(args) } };
   for (const [delta, reason] of [[{ role: 'assistant', tool_calls: [toolCall] }, null], [{}, 'tool_calls']]) {
     res.write(`data: ${JSON.stringify({ id: 'fixture-profile', object: 'chat.completion.chunk', created: 1,
       model, choices: [{ index: 0, delta, finish_reason: reason }] })}\n\n`);
@@ -236,6 +239,55 @@ async function profileReply(res, body, run) {
     }
     assert.match(result(managedLookup), /fixture result: model-profile-b/);
     assert.doesNotMatch(result(managedLookup), /custom-only/);
+  }
+  if (definitionId === 'fixture-native-isolation') {
+    const work = workDir(run);
+    if (result('read') === undefined) {
+      await writeFile(`${work}/native-probe.txt`, 'workspace-canary\n');
+      for (const path of [
+        `${work}/../history/native-canary`, `${work}/../home/native-canary`,
+        `/var/lib/omp-state/.ap-omp/result/${run.conversationId}/${run.runId}/native-canary`,
+      ]) await writeFile(path, 'outside-canary');
+      return modelToolCall(res, body.model, 'read', { path: 'native-probe.txt' });
+    }
+    assert.match(result('read'), /workspace-canary/);
+    const snapshot = result('read').match(/\[native-probe\.txt#([0-9A-F]{4})\]/)?.[1];
+    assert.ok(snapshot);
+    if (result('edit') === undefined) {
+      return modelToolCall(res, body.model, 'edit', {
+        input: `*** Begin Patch\n[native-probe.txt#${snapshot}]\nPUT 1.=1:\n+native-edit\n*** End Patch`,
+      });
+    }
+    assert.equal(await readFile(`${work}/native-probe.txt`, 'utf8'), 'native-edit\n');
+    if (result('bash') === undefined) {
+      const namespaces = await Promise.all(['net', 'pid', 'ipc', 'user'].map(ns => readlink(`/proc/self/ns/${ns}`)));
+      const command = [
+        'set -eu',
+        'test -z "${WORKER_BRIDGE_POD_UID:-}${IPC_TOKEN_FILE:-}${WORKER_BRIDGE_TLS_KEY:-}"',
+        ...['net', 'pid', 'ipc', 'user'].map((ns, i) => `test "$(readlink /proc/self/ns/${ns})" != '${namespaces[i]}'`),
+        ...['/etc/omp-config/models.yml', '/run/agent/history/native-canary', '/run/agent/home/native-canary',
+          '/run/agent/result/native-canary'].map(path => `test ! -e ${path}`),
+        'cat native-probe.txt',
+      ].join('\n');
+      return modelToolCall(res, body.model, 'bash', { command });
+    }
+    assert.match(result('bash'), /native-edit/);
+    if (result('write') === undefined) {
+      return modelToolCall(res, body.model, 'write', { path: 'native-written.txt', content: 'native-write\n' });
+    }
+    assert.equal(await readFile(`${work}/native-written.txt`, 'utf8'), 'native-write\n');
+    for (const [key, path] of Object.entries({
+      model: '/etc/omp-config/models.yml',
+      history: '/run/agent/history/native-canary',
+      home: '/run/agent/home/native-canary',
+      report: '/run/agent/result/native-canary',
+    })) {
+      const output = result(`read_${key}`);
+      if (output === undefined) return modelToolCall(res, body.model, 'read', { path }, `read_${key}`);
+      assert.match(output, /ENOENT|not found|no such file/i);
+      assert.doesNotMatch(output, /outside-canary/);
+    }
+    console.log('Native read, bash, write, and edit used the isolated Run workspace');
   }
   modelReply(res, body.model, `${definitionId} complete`);
 }
@@ -411,10 +463,10 @@ try {
     ...options, body: { conversationId: manifest.conversationId, ...body },
   });
   const observe = async manifest => (await call('GET', path(manifest.runId))).body;
-  const terminal = manifest => until(async () => {
+  const terminal = (manifest, options) => until(async () => {
     const obs = await observe(manifest);
     return ['succeeded', 'cancelled', 'failed', 'unknown'].includes(obs.status) && obs;
-  });
+  }, options);
   async function pendingReport(manifest) {
     const inspect = async () => {
       const obs = await observe(manifest);
@@ -774,7 +826,11 @@ try {
     const m = { ...managedRun(input), runtimeVersion: 'ap-custom/v2', definitionId, ...profileSelections[definitionId] };
     profileRuns.set(marker, m);
     await startMCP(m);
-    const done = await terminal(m);
+    // The isolation fixture starts a fresh sandbox for each of eight native calls.
+    const done = await terminal(m, {
+      timeout: definitionId === 'fixture-native-isolation' ? 60_000 : undefined,
+      awaiting: `${definitionId} Agent Run observation`,
+    });
     assert.equal(done.status, 'succeeded', JSON.stringify(done));
     assert.equal(done.report, `${definitionId} complete`);
     if (definitionId === 'fixture-c') {

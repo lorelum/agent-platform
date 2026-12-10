@@ -13,7 +13,7 @@ import { resolveModelCompactionSettings } from '@oh-my-pi/pi-coding-agent/sessio
 import { SessionManager } from '@oh-my-pi/pi-coding-agent/session/session-manager';
 import { cfgRetryFallbackChains } from '@oh-my-pi/pi-coding-agent/session/settings';
 import { parseCliThinkingLevel, resolveConfiguredThinkingLevel } from '@oh-my-pi/pi-tui/thinking';
-import { nativeTools as isolatedNativeTools } from './native-tools';
+import { nativeTools as selectedNativeTools } from './native-tools';
 import { reportTool, type ReportTool } from './tools/save-report';
 
 // The real bridge owns stdin and the process. Stdout is reserved for frames.
@@ -219,7 +219,18 @@ export async function run(factories = registeredTools) {
     if (!capabilitySelection && manifest.managedMCPTools !== undefined) throw new Error('managed MCP requires capability selection');
     const mcp = managedMCP(manifest.managedMCPTools ?? []);
     const mcpNames = new Set(mcp.tools.map(tool => tool.name));
-    const customTools = [...isolatedNativeTools(nativeTools), ...selectedCustomTools, ...mcp.tools];
+    const nativeCalls = new BridgeRequests<{ result?: string; error?: string }>();
+    const native = selectedNativeTools(nativeTools, async (toolName, callId, args, signal) => {
+      const reply = await nativeCalls.request(callId, { type: 'native_call', callId, toolName, arguments: args }, signal);
+      if (reply.error || !reply.result) throw new Error(reply.error || 'Invalid native tool executor response');
+      const body: unknown = JSON.parse(reply.result);
+      if (object(body) && typeof body.error === 'string') throw new Error(body.error);
+      if (object(body) && object(body.result) && Array.isArray(body.result.content)) {
+        return { content: body.result.content, details: body.result.details };
+      }
+      throw new Error('Invalid native tool executor response');
+    });
+    const customTools = [...native, ...selectedCustomTools, ...mcp.tools];
     const toolNames = customTools.map(tool => tool.name);
     const selectedNames = new Set(toolNames);
     if (selectedNames.size !== toolNames.length) throw new Error('duplicate runner tool selection');
@@ -393,6 +404,13 @@ export async function run(factories = registeredTools) {
             }
             if (request.action === 'mcp_result' && typeof request.callId === 'string') {
               mcp.calls.receive(request.callId, {
+                result: typeof request.result === 'string' ? request.result : undefined,
+                error: typeof request.error === 'string' ? request.error : undefined,
+              });
+              continue;
+            }
+            if (request.action === 'native_result' && typeof request.callId === 'string') {
+              nativeCalls.receive(request.callId, {
                 result: typeof request.result === 'string' ? request.result : undefined,
                 error: typeof request.error === 'string' ? request.error : undefined,
               });

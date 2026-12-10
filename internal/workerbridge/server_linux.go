@@ -109,7 +109,7 @@ func Run(ctx context.Context) error {
 	}
 	var runHost *runhost.Host
 	if runEnabled {
-		runHost, err = runhost.Resident(ctx, uid, isolatedRunCommand)
+		runHost, err = runhost.Resident(ctx, uid, isolatedRunCommand, isolatedNativeToolCommand)
 		if err != nil {
 			return err
 		}
