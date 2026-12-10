@@ -255,7 +255,7 @@ func TestPaseoAgentConversationRoutesScopeToCurrentWorker(t *testing.T) {
 				has := func(name string) bool {
 					return slices.ContainsFunc(def.Commands, func(c agentrun.Command) bool { return c.Name == name })
 				}
-				if has(askCommand) != (id == b && slices.Contains(pods.publishedMCP, ask)) || has(lookupCommand) != (id == b) {
+				if has(askCommand) != (id == b && pods.customMCP && slices.Contains(pods.publishedMCP, ask)) || has(lookupCommand) != (id == b && pods.customMCP) {
 					t.Fatalf("menu must reflect current publication of allow and local config for ask: %+v", def.Commands)
 				}
 			}
@@ -270,6 +270,7 @@ func TestPaseoAgentConversationRoutesScopeToCurrentWorker(t *testing.T) {
 	call(http.MethodPost, b, "pod-b", "", managed, http.StatusNotFound)
 	pods.runtimeVersion = customruntime.Version
 	assertDefinitions(a, "pod-a", daily, "summary")
+	pods.configuredMCP = []wire.MCPToolRef{lookup}
 	pods.customMCP = true
 	assertDefinitions(b, "pod-b", daily)
 	call(http.MethodPost, b, "pod-b", "", managed, http.StatusNotFound)
@@ -318,6 +319,10 @@ func TestPaseoAgentConversationRoutesScopeToCurrentWorker(t *testing.T) {
 		!slices.Equal(pods.discoveries[1], []wire.MCPToolRef{allowOverride}) {
 		t.Fatalf("only selected allow should be probed once per compatible menu: %+v", pods.discoveries)
 	}
+	pods.customMCP = false
+	assertDefinitions(b, "pod-b", daily, personal.ID)
+	command := `{"definitionId":"on-call","messageId":"unavailable-mcp","input":"/` + lookupCommand + `","workspaceId":"work"}`
+	call(http.MethodPost, b, "pod-b", "/command-turns", command, http.StatusAccepted)
 	accepted := call(http.MethodPost, b, "pod-b", "", managed, http.StatusAccepted)
 	if len(pods.discoveries) != 2 {
 		t.Fatal("ordinary admission performed MCP discovery")
@@ -442,6 +447,7 @@ type fixtureConversationPods struct {
 	customMCP       bool
 	thinkingLevel   bool
 	policyOverrides bool
+	configuredMCP   []wire.MCPToolRef
 	publishedMCP    []wire.MCPToolRef
 	discoveries     [][]wire.MCPToolRef
 }
@@ -455,6 +461,13 @@ func (p *fixtureConversationPods) ConversationCapabilities(_ context.Context, sc
 		return agentrun.RunCapabilities{}, agentrun.ErrPodReplaced
 	}
 	return agentrun.RunCapabilities{Report: true, CommandsV2: p.commandsV2, CustomRuntimeVersion: p.runtimeVersion, CustomMCPConfigured: p.customMCP, ThinkingLevel: p.thinkingLevel, PolicyOverrides: p.policyOverrides}, nil
+}
+
+func (p *fixtureConversationPods) AvailableManagedMCP(ctx context.Context, scope agentrun.Scope) ([]wire.MCPToolRef, error) {
+	if _, err := p.ConversationCapabilities(ctx, scope); err != nil {
+		return nil, err
+	}
+	return p.configuredMCP, nil
 }
 
 func (p *fixtureConversationPods) DiscoverManagedMCP(ctx context.Context, scope agentrun.Scope, refs []wire.MCPToolRef) ([]wire.MCPToolRef, error) {

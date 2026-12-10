@@ -177,8 +177,6 @@ func (t *target) SupportsRunCommandsV2() bool { return t.capabilities.CommandsV2
 
 func (t *target) CustomRuntimeVersion() string { return t.capabilities.CustomRuntimeVersion }
 
-func (t *target) CustomMCPConfigured() bool { return t.capabilities.CustomMCPConfigured }
-
 func (t *target) SupportsThinkingLevel() bool { return t.capabilities.ThinkingLevel }
 
 func (t *target) SupportsPolicyOverrides() bool { return t.capabilities.PolicyOverrides }

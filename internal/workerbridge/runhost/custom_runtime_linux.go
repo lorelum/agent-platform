@@ -7,6 +7,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/url"
 	"os"
@@ -17,7 +18,7 @@ import (
 	"github.com/lorelum/agent-platform/internal/customruntime"
 )
 
-// The bridge reads the optional per-Worker Secret. Neither the recipe nor the
+// The bridge reads the optional private MCP projection. Neither the recipe nor the
 // SDK bootstrap contains its URL or headers.
 const customMCPFile = "/etc/worker-bridge/custom-mcp/source.json"
 
@@ -74,8 +75,11 @@ type managedSource struct {
 
 func customMCPSource(path, id string) (mcp.Source, string, string) {
 	raw, err := mcpReadBounded(path, 32<<10)
-	if err != nil {
+	if errors.Is(err, os.ErrNotExist) {
 		return mcp.Source{}, "", wire.MCPSourceUnavailable
+	}
+	if err != nil {
+		return mcp.Source{}, "", wire.MCPSourceInvalid
 	}
 	var config struct {
 		managedSource
@@ -84,26 +88,27 @@ func customMCPSource(path, id string) (mcp.Source, string, string) {
 	dec := json.NewDecoder(bytes.NewReader(raw))
 	dec.DisallowUnknownFields()
 	if dec.Decode(&config) != nil || dec.Decode(new(json.RawMessage)) != io.EOF {
-		return mcp.Source{}, "", wire.MCPSourceUnavailable
+		return mcp.Source{}, "", wire.MCPSourceInvalid
 	}
 	source := config.managedSource
 	if config.Sources != nil {
 		if source.URL != "" || source.Headers != nil || source.Transport != "" {
-			return mcp.Source{}, "", wire.MCPSourceUnavailable
+			return mcp.Source{}, "", wire.MCPSourceInvalid
 		}
 		var ok bool
 		source, ok = config.Sources[id]
 		if !ok {
 			return mcp.Source{}, "", wire.MCPSourceUnavailable
 		}
-	} else if id != customruntime.MCPSourceID {
-		return mcp.Source{}, "", wire.MCPSourceUnavailable
 	}
 	if source.Transport != "" && source.Transport != "http" {
 		return mcp.Source{}, "", wire.UnsupportedTransport
 	}
 	u, err := url.Parse(source.URL)
 	if err != nil || u.User != nil || u.Hostname() == "" || u.Fragment != "" || (u.Scheme != "http" && u.Scheme != "https") {
+		return mcp.Source{}, "", wire.MCPSourceInvalid
+	}
+	if config.Sources == nil && id != customruntime.MCPSourceID {
 		return mcp.Source{}, "", wire.MCPSourceUnavailable
 	}
 	selected, _ := json.Marshal(source)

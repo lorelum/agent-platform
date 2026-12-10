@@ -25,8 +25,8 @@ func TestCustomMCPProjectionPreservesTLSOnlyWorker(t *testing.T) {
 	}
 	tls, source := projection.Sources[0].Secret, projection.Sources[1].Secret
 	if tls == nil || tls.Name != bridgeSecretName(id) || tls.Optional != nil && *tls.Optional || source == nil || source.Name != customMCPSecret ||
-		source.Optional != nil && *source.Optional || len(source.Items) != 1 || source.Items[0].Key != "source.json" || bridgeTLSDir+"/"+source.Items[0].Path != "/etc/worker-bridge/custom-mcp/source.json" {
-		t.Fatal("both the namespace MCP source and this Worker's TLS identity must be mandatory")
+		source.Optional == nil || !*source.Optional || len(source.Items) != 1 || source.Items[0].Key != "source.json" || bridgeTLSDir+"/"+source.Items[0].Path != "/etc/worker-bridge/custom-mcp/source.json" {
+		t.Fatal("the shared MCP source must be optional without relaxing the Worker's TLS identity")
 	}
 	source.Name = "another-worker-custom-mcp"
 	if !volumesDrift(legacy, current) {

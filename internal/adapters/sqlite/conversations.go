@@ -52,14 +52,14 @@ const observedRuntimeDefinition = `(d.thinking_level='' OR :thinking)
 	AND (d.runtime_version<>'` + customruntime.Version + `' OR (
 		(NOT EXISTS (SELECT 1 FROM json_each(d.tools) WHERE value='save_report' AND json_extract(d.tool_policies,'$.save_report')<>'deny') OR :report)
 		AND (NOT EXISTS (SELECT 1 FROM json_each(d.skills)) OR :commands OR :commandsV2)
-		AND (NOT EXISTS (SELECT 1 FROM json_each(d.mcp_tools) WHERE json_extract(value,'$.policy')<>'deny') OR (:commandsV2 AND :mcp))))
+		AND (NOT EXISTS (SELECT 1 FROM json_each(d.mcp_tools) WHERE json_extract(value,'$.policy')<>'deny') OR :commandsV2)))
 	AND (:skill='' OR d.runtime_version<>'` + customruntime.Version + `' OR NOT :checkSelection
 		OR EXISTS (SELECT 1 FROM json_each(d.skills) WHERE key=:skill))
 	AND (:customTool='' OR (:customTool='save_report' AND d.runtime_version<>'` + customruntime.Version + `') OR (d.runtime_version='` + customruntime.Version + `'
 		AND (NOT :checkSelection OR EXISTS (SELECT 1 FROM json_each(d.native_tools) WHERE value=:customTool)
 			OR (EXISTS (SELECT 1 FROM json_each(d.tools) WHERE value=:customTool)
 				AND EXISTS (SELECT 1 FROM json_each(d.tool_policies) WHERE key=:customTool AND value IN ('allow','ask'))))))
-	AND (:mcpTool='' OR d.runtime_version<>'` + customruntime.Version + `' OR (:mcp AND (NOT :checkSelection OR EXISTS (
+	AND (:mcpTool='' OR d.runtime_version<>'` + customruntime.Version + `' OR (:commandsV2 AND (NOT :checkSelection OR EXISTS (
 		SELECT 1 FROM json_each(d.mcp_tools) m
 		WHERE json_extract(m.value,'$.sourceId')=:mcpSource AND json_extract(m.value,'$.toolName')=:mcpTool
 			AND json_extract(m.value,'$.policy') IN ('allow','ask')))))`
@@ -70,7 +70,7 @@ func observedDefinitionArgs(scope agentrun.Scope, checkSelection bool, args ...a
 	c := scope.RunCapabilities
 	return policyOverrideArgs(append(args, sql.Named("thinking", c.ThinkingLevel), sql.Named("runtime", c.CustomRuntimeVersion),
 		sql.Named("report", c.Report), sql.Named("commands", c.Commands), sql.Named("commandsV2", c.CommandsV2),
-		sql.Named("mcp", c.CustomMCPConfigured), sql.Named("customTool", scope.RequiredCustomTool),
+		sql.Named("customTool", scope.RequiredCustomTool),
 		sql.Named("skill", scope.RequiredSkill),
 		sql.Named("mcpSource", scope.RequiredMCPSource), sql.Named("mcpTool", scope.RequiredMCPTool), sql.Named("checkSelection", checkSelection),
 		sql.Named("policyOverrides", c.PolicyOverrides))...)
@@ -147,7 +147,7 @@ func acceptConversationRunTx(ctx context.Context, tx *sql.Tx, scope agentrun.Sco
 		const eligible = ` FROM agent_conversations c LEFT JOIN agent_runs r ON r.rowid=(
 		  SELECT rowid FROM agent_runs WHERE conversation_id=c.id
 		  AND NOT (
-		    (status='failed' AND ((revision IS NULL AND dispatch_at IS NULL) OR failure IN (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)))
+		    (status='failed' AND ((revision IS NULL AND dispatch_at IS NULL) OR failure IN (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)))
 		    OR (status='cancelled' AND ((revision IS NULL AND dispatch_at IS NULL AND failure='release') OR failure IN (?,?)))
 		  )
 		  ORDER BY rowid DESC LIMIT 1
@@ -162,7 +162,7 @@ func acceptConversationRunTx(ctx context.Context, tx *sql.Tx, scope agentrun.Sco
 			agentrun.FailureStartUnclaimed, agentrun.FailureSaveReportUnavailable, agentrun.FailureRunCommandsUnavailable, agentrun.FailureCustomRuntimeUnavailable,
 			agentrun.FailureThinkingLevelUnavailable, wire.ThinkingLevelUnsupported,
 			agentrun.FailurePolicyOverridesUnavailable, wire.ReportApprovalRequiredBeforePrompt,
-			wire.RunCommandInvalid, wire.RunCommandNotSelected, wire.UnsupportedTransport, wire.MCPSourceUnavailable,
+			wire.RunCommandInvalid, wire.RunCommandNotSelected, wire.UnsupportedTransport, wire.MCPSourceUnavailable, wire.MCPSourceInvalid,
 			wire.MCPToolNotSelected, wire.MCPPolicyDenied, wire.MCPApprovalDenied, wire.MCPConnectionFailed,
 			wire.MCPToolUnavailable, wire.MCPCallFailed, wire.MCPEventUnavailable,
 			agentrun.FailureReleaseUnclaimed, wire.CancelledBeforePrompt,
