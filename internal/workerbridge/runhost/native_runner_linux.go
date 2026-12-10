@@ -30,6 +30,9 @@ func (h *Host) executeNativeTool(ctx context.Context, state string, m wire.Manif
 		reply.Error = wire.RunCommandInvalid
 		return reply
 	}
+	if frame.ToolName == "web_search" {
+		return executeWebSearch(ctx, reply, arguments)
+	}
 	reply.Error = "Native tool executor unavailable"
 	input, err := json.Marshal(struct {
 		Name       string          `json:"name"`
@@ -41,7 +44,7 @@ func (h *Host) executeNativeTool(ctx context.Context, state string, m wire.Manif
 	}
 	ctx, cancel := context.WithTimeout(ctx, 120*time.Second)
 	defer cancel()
-	cmd := h.nativeCommand(ctx, filepath.Join(state, "work"))
+	cmd := h.nativeCommand(ctx, filepath.Join(state, "work"), frame.ToolName)
 	cmd.Stdin = bytes.NewReader(input)
 	cmd.WaitDelay = 2 * time.Second
 	stdout, err := cmd.StdoutPipe()

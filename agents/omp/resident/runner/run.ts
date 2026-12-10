@@ -84,7 +84,9 @@ function textOf(message: AssistantMessage) {
 
 const skillName = /^[a-z0-9][a-z0-9_-]*$/;
 const reservedCommand = /^(?:\/(?:skill|tool|mcp):|\/compact(?:\s|$))/;
-const supportedNativeTools: Readonly<Record<string, true>> = { read: true, write: true, edit: true, bash: true };
+const supportedNativeTools: Readonly<Record<string, true>> = {
+  read: true, write: true, edit: true, bash: true, glob: true, grep: true, web_search: true, ast_grep: true, lsp: true,
+};
 type FactoryContext = { conversationId: string; runId: string; send: typeof send };
 type FactoryTool = { tool: CustomTool; decide?: ReportTool['decide'] };
 type ToolFactory = (context: FactoryContext) => FactoryTool;
