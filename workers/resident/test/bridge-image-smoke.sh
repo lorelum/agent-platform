@@ -158,7 +158,7 @@ docker exec -w /workspace "$container" sh -eu -c '
 '
 timeout 60s docker exec "$container" node /fixture/probe.mjs
 # Covers multiple independent SDK processes for both interactive turns and report delivery.
-timeout 180s docker exec "$container" node /fixture/run-probe.mjs
+timeout 300s docker exec "$container" node /fixture/run-probe.mjs
 docker exec "$container" sh -c 'kill -KILL "$(supervisorctl -c /etc/supervisor/supervisord.conf pid worker-bridge)"'
 exit_code=$(timeout 20s docker wait "$container")
 test "$(docker inspect --format '{{.State.Running}} {{.State.Pid}}' "$container")" = 'false 0'

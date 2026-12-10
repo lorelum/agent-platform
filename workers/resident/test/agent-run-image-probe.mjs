@@ -206,6 +206,7 @@ async function profileReply(res, body, run) {
   const result = name => body.messages.find(message => message.role === 'tool' && message.tool_call_id === `call_${name}`)?.content;
   if (definitionId === 'fixture-navigation') {
     if (result('lsp') === undefined) {
+      await writeFile(`${workDir(run)}/tsconfig.json`, JSON.stringify({ files: ['lib.ts', 'main.ts'] }));
       await writeFile(`${workDir(run)}/lib.ts`, 'export function answer() { return 42 }\n');
       await writeFile(`${workDir(run)}/main.ts`, 'import { answer } from "./lib";\nanswer();\n');
       return modelToolCall(res, body.model, 'lsp', { action: 'definition', file: 'main.ts', line: 2, symbol: 'answer' });
@@ -868,9 +869,9 @@ try {
     const m = { ...managedRun(input), runtimeVersion: 'ap-custom/v2', definitionId, ...profileSelections[definitionId] };
     profileRuns.set(marker, m);
     await startMCP(m);
-    // The isolation fixture starts a fresh sandbox for each of eight native calls.
+    // Navigation starts a cold language server. Isolation starts eight tool sandboxes.
     const done = await terminal(m, {
-      timeout: definitionId === 'fixture-native-isolation' ? 60_000 : undefined,
+      timeout: ['fixture-navigation', 'fixture-native-isolation'].includes(definitionId) ? 60_000 : undefined,
       awaiting: `${definitionId} Agent Run observation`,
     });
     assert.equal(done.status, 'succeeded', JSON.stringify(done));
