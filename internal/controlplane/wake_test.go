@@ -4,13 +4,13 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"path/filepath"
 	"reflect"
 	"testing"
 	"time"
 
 	"github.com/lorelum/agent-platform/internal/adapters/kubernetes/k8stest"
 	storage "github.com/lorelum/agent-platform/internal/adapters/sqlite"
+	"github.com/lorelum/agent-platform/internal/adapters/sqlite/sqlitetest"
 	"github.com/lorelum/agent-platform/internal/apperr"
 	"github.com/lorelum/agent-platform/internal/assembly/agentconfig"
 	"github.com/lorelum/agent-platform/internal/assembly/connections"
@@ -123,11 +123,7 @@ func TestRetainedRecoverySurvivesRestartAndRetry(t *testing.T) {
 	for _, failure := range []string{"canceled", "quota", "runtime", "missing"} {
 		t.Run(failure, func(t *testing.T) {
 			ctx := context.Background()
-			path := filepath.Join(t.TempDir(), "persistent.db")
-			store, err := storage.Open(ctx, path)
-			if err != nil {
-				t.Fatal(err)
-			}
+			store, path := sqlitetest.New(t)
 			if err := createFixtureContainer(store, ctx, &environment.Container{ID: "ctr-original", Name: "display-not-id", Framework: "codex", Status: "released"}); err != nil {
 				t.Fatal(err)
 			}
@@ -152,8 +148,7 @@ func TestRetainedRecoverySurvivesRestartAndRetry(t *testing.T) {
 				op.resumeErr = environment.ErrObjectNotFound
 			}
 			_, creator := newLifecycleServices(store, op, waiter, &fakeRegistrar{}, lifecycleConfig(), nil)
-			_, err = creator.RequestWake(ctx, "ctr-original")
-			if err != nil {
+			if _, err := creator.RequestWake(ctx, "ctr-original"); err != nil {
 				t.Fatal(err)
 			}
 			_, creator = newLifecycleServices(store, op, waiter, reg, lifecycleConfig(), nil)

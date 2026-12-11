@@ -1,4 +1,4 @@
-# syntax=docker/dockerfile:1
+# syntax=docker/dockerfile:1.19
 # 生产运行 Go、固定原生 gh 和编译后的控制台；Node 仅用于构建静态资源。
 FROM node:24-trixie-slim@sha256:8ec5d7557396cfe32d21c3f9c13072355ceab22b584578ca4bb28af31120cffe AS web-builder
 WORKDIR /web
@@ -7,21 +7,25 @@ RUN npm ci --ignore-scripts
 COPY web/ ./
 RUN npm run build
 
-FROM golang:1.26-alpine AS go-builder
-# GOPROXY 走国内镜像（#150）；go.sum 校验保证模块内容不变。
-ENV GOPROXY=https://goproxy.cn,direct
-WORKDIR /src
-COPY go.mod go.sum ./
-RUN go mod download
+FROM golang:1.26-alpine@sha256:5cb67f19c5e7994dcb80c074f7cfca8aeeada45bbdca035f73df269cefdcce61 AS go-base
+
+FROM go-base AS gh-builder
 # Same pinned native CLI as the resident base; never downloaded at runtime.
 RUN wget -q https://github.com/cli/cli/releases/download/v2.97.0/gh_2.97.0_linux_amd64.tar.gz -O /tmp/gh.tar.gz \
     && echo 'a2c9b8497e1f85b1ad0dfcb78b5a622e098801b8e461e459e88e1ee12f018112  /tmp/gh.tar.gz' | sha256sum -c - \
     && tar -xzf /tmp/gh.tar.gz -C /tmp \
     && mkdir -p /out \
     && cp /tmp/gh_2.97.0_linux_amd64/bin/gh /out/gh
-COPY cmd/ cmd/
+
+FROM go-base AS go-builder
+# GOPROXY 走国内镜像（#150）；go.sum 校验保证模块内容不变。
+ENV GOPROXY=https://goproxy.cn,direct
+WORKDIR /src
+COPY go.mod go.sum ./
+RUN go mod download
+COPY cmd/control-plane/ cmd/control-plane/
 COPY contracts/agent-run/v1/*.go contracts/agent-run/v1/
-COPY internal/ internal/
+COPY --exclude=gateway --exclude=workerbridge internal/ internal/
 # modernc SQLite 为纯 Go；同时准备无 PVC 挂载时的可写 DB 目录。
 RUN --mount=type=cache,target=/root/.cache/go-build CGO_ENABLED=0 go build -ldflags="-s -w" -o /out/control-plane ./cmd/control-plane \
     && mkdir -p /out/data
@@ -32,7 +36,7 @@ RUN --mount=type=cache,target=/root/.cache/go-build CGO_ENABLED=0 go build -ldfl
 FROM gcr.io/distroless/static-debian13:nonroot@sha256:d62067879de890a1def9da0e7766b7d20810a5e5555cef8506b752437d7a3e88
 WORKDIR /app
 COPY --from=go-builder /out/control-plane /usr/local/bin/control-plane
-COPY --from=go-builder /out/gh /usr/local/bin/gh
+COPY --from=gh-builder /out/gh /usr/local/bin/gh
 COPY --from=web-builder /web/dist /app/console
 COPY --from=go-builder --chown=1000:1000 /out/data /data
 

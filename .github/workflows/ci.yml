@@ -106,15 +106,13 @@ jobs:
           filters: |
             production-ci:
               - .github/workflows/ci.yml
-            # 网关 v2 源码（cmd/llm-gateway + internal/gateway）不进 control-plane
-            # 镜像（Dockerfile 只 COPY 各自目录），排除以免无谓联动重建
+              - scripts/ci-measure.py
+            # Match the production COPY inputs and retain checkout-only acceptance triggers.
             control-plane:
               - .dockerignore
               - go.mod
               - go.sum
-              - cmd/**
-              - '!cmd/llm-gateway/**'
-              - '!cmd/worker-bridge/**'
+              - cmd/control-plane/**
               - internal/**
               - '!internal/gateway/**'
               - '!internal/workerbridge/**'
@@ -125,6 +123,7 @@ jobs:
               - contracts/agent-run/v1/*.go
               # 控制台由 CP 镜像构建并同源提供，包含生成类型在内的 web 输入变更需重建。
               - web/**
+              - '!web/test/**'
               # OpenAPI 源不直接进入镜像；生成类型变化已由 web/** 覆盖。
               - deploy/platform/Dockerfile.control-plane
               # 验收用例变化也需构建，以便实际执行镜像回归。
@@ -151,6 +150,7 @@ jobs:
             # Paseo identity and catalog inputs are used by the offline protocol fixture only.
             resident-smoke:
               - workers/resident/test/**
+              - agents/omp/resident/runner/capability-test.ts
               - scripts/ci-resident-images.sh
               - scripts/ci-fetch-resident-proof.sh
               - internal/native/paseo/**
@@ -186,16 +186,17 @@ jobs:
             omp-assets:
               - .dockerignore
               - agents/omp/resident/**
+              - '!agents/omp/resident/runner/capability-test.ts'
               - internal/customruntime/custom-runtime.json
             llm-gateway-v2:
               - .dockerignore
-              # 网关二进制由 go.mod/go.sum 参与构建（Dockerfile 先 COPY 两者再
-              # go mod download）：依赖升级即镜像内容变更，必须触发重建（#296）
+              # Keep module metadata in the build and invalidate on toolchain or module updates.
               - go.mod
               - go.sum
               - deploy/platform/Dockerfile.llm-gateway-v2
               - cmd/llm-gateway/**
               - internal/gateway/**
+              - '!**/*_test.go'
             pi-runtime:
               - agents/pi/execution/**
             # 排除已确认不参与 Go 构建/测试的独立目录；未知输入仍跑全量。
@@ -300,7 +301,8 @@ jobs:
             echo '>> Go race: all preparation checks passed'
             # runner 可见 22 核，但自托管 slot 只有 4 核 / 6 GiB。
             # 限制包并发及每个测试进程的并行度，避免 race 测试相互挤占调度预算。
-            time GOMAXPROCS=2 go test -race -p 2 -v ./... > "$RUNNER_TEMP/race.log" || {
+            GOMAXPROCS=2 python3 scripts/ci-measure.py 'Go race' \
+              go test -race -p 2 -v ./... > "$RUNNER_TEMP/race.log" || {
               cat "$RUNNER_TEMP/race.log"
               exit 1
             }
@@ -456,7 +458,9 @@ jobs:
           if [[ "$CHECK_CONNECTORS" == true ]]; then args+=(connectors); fi
           if [[ "$PLUGIN_MATRIX" == true ]]; then args+=(--plugin-matrix); fi
           if [[ "$CHECK_IDENTITY" == true ]]; then args+=(--identity); fi
-          python3 workers/resident/test/image-smoke.py "$BASE_IMAGE" "$CODEX_IMAGE" "$OMP_IMAGE" "${args[@]}"
+          # Docker daemon workloads run separately from the measured processes.
+          python3 scripts/ci-measure.py 'Resident smoke harness' \
+            python3 workers/resident/test/image-smoke.py "$BASE_IMAGE" "$CODEX_IMAGE" "$OMP_IMAGE" "${args[@]}"
 
       - name: Build llm-gateway-v2 image
         if: needs.verify.outputs.llm-gateway-v2 == 'true'
@@ -712,7 +716,8 @@ jobs:
           if [[ "$PLUGIN_MATRIX" == true ]]; then
             proof+=(--plugin-matrix)
           fi
-          python3 workers/resident/test/image-smoke.py \
+          python3 scripts/ci-measure.py 'Published resident verification harness' \
+            python3 workers/resident/test/image-smoke.py \
             "ghcr.io/${IMAGE_REPOSITORY}/resident-worker:sha-${SHORT_SHA}" \
             "ghcr.io/${IMAGE_REPOSITORY}/codex-assets:sha-${SHORT_SHA}" \
             "ghcr.io/${IMAGE_REPOSITORY}/omp-assets:sha-${SHORT_SHA}" \
@@ -792,7 +797,8 @@ jobs:
           if [[ -f "$dir/resident-proof.json" ]]; then
             proof=(--reuse-proof "$dir/resident-proof.json" --proof-source-commit "$COMMIT_SHA")
           fi
-          python3 workers/resident/test/image-smoke.py \
+          python3 scripts/ci-measure.py 'Release resident verification harness' \
+            python3 workers/resident/test/image-smoke.py \
             "ghcr.io/${IMAGE_REPOSITORY}/resident-worker:${RELEASE_TAG}" \
             "ghcr.io/${IMAGE_REPOSITORY}/codex-assets:${RELEASE_TAG}" \
             "ghcr.io/${IMAGE_REPOSITORY}/omp-assets:${RELEASE_TAG}" \

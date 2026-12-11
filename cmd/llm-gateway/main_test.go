@@ -1,8 +1,14 @@
 package main
 
 import (
+	"context"
+	"errors"
+	"io"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestEnvPrefixes(t *testing.T) {
@@ -39,5 +45,82 @@ func TestEnvPrefixes(t *testing.T) {
 				t.Fatalf("envPrefixes() err = %v, want contains %q", err, tc.wantErr)
 			}
 		})
+	}
+}
+
+func TestGatewayListenersDrainTogether(t *testing.T) {
+	const frame = "data: opening\n\n"
+	finish := make(chan struct{})
+	dataExited := make(chan struct{})
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	var servers []*http.Server
+	var responses []*http.Response
+	var stopped []chan struct{}
+	for i := range 3 {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "text/event-stream")
+			io.WriteString(w, frame)
+			w.(http.Flusher).Flush()
+			if i == 0 {
+				<-r.Context().Done()
+				close(dataExited)
+				return
+			}
+			select {
+			case <-finish:
+				io.WriteString(w, "done")
+			case <-r.Context().Done():
+			}
+		}))
+		defer srv.Close()
+		defer srv.CloseClientConnections()
+		servers = append(servers, srv.Config)
+		closing := make(chan struct{})
+		stopped = append(stopped, closing)
+		srv.Config.RegisterOnShutdown(func() { close(closing) })
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, srv.URL, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp, err := srv.Client().Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		responses = append(responses, resp)
+		opening := make([]byte, len(frame))
+		if _, err := io.ReadFull(resp.Body, opening); err != nil || string(opening) != frame {
+			t.Fatalf("listener %d: %q %v", i, opening, err)
+		}
+	}
+	window, stop := context.WithTimeout(ctx, time.Second)
+	defer stop()
+	done := make(chan error, 1)
+	go func() { done <- shutdownServers(window, servers...) }()
+	for i, closing := range stopped {
+		select {
+		case <-closing:
+		case <-window.Done():
+			t.Fatalf("listener %d did not begin shutdown during data stream", i)
+		}
+	}
+	close(finish)
+	for i, resp := range responses[1:] {
+		body, err := io.ReadAll(resp.Body)
+		if err != nil || string(body) != "done" {
+			t.Fatalf("listener %d failed to drain: %q %v", i+1, body, err)
+		}
+	}
+	if err := <-done; !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("shutdown: %v", err)
+	}
+	if _, err := io.ReadAll(responses[0].Body); !errors.Is(err, io.ErrUnexpectedEOF) {
+		t.Fatalf("data stream was not force-closed: %v", err)
+	}
+	select {
+	case <-dataExited:
+	case <-ctx.Done():
+		t.Fatal("data handler still active after force-close")
 	}
 }

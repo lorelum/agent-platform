@@ -77,8 +77,8 @@ export function PluginPanel({ id, running, agents }: { id: string; running: bool
 function NativeCards({ id, running, agents }: { id: string; running: boolean; agents: string[] }) {
   const installed = (['codex', 'omp'] as const).filter((agent) => agents.includes(agent));
   const inventories = useQueries({ queries: installed.map((agent) => ({ queryKey: ['native-plugins', id, agent], queryFn: () => listNativePlugins(id, agent), enabled: running, refetchOnWindowFocus: false })) });
-  const libraries = useQueries({ queries: installed.map((agent) => ({ queryKey: ['plugin-sources', agent], queryFn: () => listPluginSources(agent) })) });
   const [choosing, setChoosing] = useState(false);
+  const libraries = useQueries({ queries: installed.map((agent) => ({ queryKey: ['plugin-sources', agent], queryFn: () => listPluginSources(agent), enabled: choosing })) });
   const [keyword, setKeyword] = useState('');
   const [applying, setApplying] = useState<{ source: PluginSource; plugin: PluginEntry } | null>(null);
   const [draft, setDraft] = useState<HookChange | null>(null);

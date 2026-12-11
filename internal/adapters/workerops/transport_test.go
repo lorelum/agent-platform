@@ -82,6 +82,10 @@ type errWriter struct{}
 
 func (errWriter) Write([]byte) (int, error) { return 0, errors.New("write boom") }
 
+type nopWriteCloser struct{ io.Writer }
+
+func (nopWriteCloser) Close() error { return nil }
+
 func TestTCPHelloSuccess(t *testing.T) {
 	addr, _ := startFakeTS(t, func(conn net.Conn, line []byte) bool {
 		req := parseFakeReq(line)
@@ -249,7 +253,7 @@ func TestReadLoopFrameTooLargeError(t *testing.T) {
 
 func TestCallPendingCleanupPaths(t *testing.T) {
 	e := newFrameEngine(testLogger())
-	e.attach(io.Discard)
+	e.attach(nopWriteCloser{io.Discard})
 
 	// marshal 失败路径
 	if _, err := e.Call(context.Background(), "x", make(chan int)); err == nil {
@@ -267,7 +271,7 @@ func TestCallPendingCleanupPaths(t *testing.T) {
 
 	// write 失败路径
 	e2 := newFrameEngine(testLogger())
-	e2.attach(errWriter{})
+	e2.attach(nopWriteCloser{errWriter{}})
 	if _, err := e2.Call(context.Background(), "x", map[string]any{}); err == nil {
 		t.Fatal("写失败应报错")
 	}
@@ -309,8 +313,8 @@ func TestDetachFailsPending(t *testing.T) {
 
 func TestDetachGenerationGuard(t *testing.T) {
 	e := newFrameEngine(testLogger())
-	g1 := e.attach(io.Discard)
-	g2 := e.attach(io.Discard)
+	g1 := e.attach(nopWriteCloser{io.Discard})
+	g2 := e.attach(nopWriteCloser{io.Discard})
 	e.detach(g1, io.EOF) // 迟到的旧连接断开
 
 	ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
@@ -338,7 +342,7 @@ func TestDetachGenerationGuard(t *testing.T) {
 		errCh <- err
 	}()
 	time.Sleep(100 * time.Millisecond)
-	e3.attach(io.Discard) // 新连接接管 → 旧在途立即失败
+	e3.attach(nopWriteCloser{io.Discard}) // 新连接接管 → 旧在途立即失败
 	select {
 	case err := <-errCh:
 		if !errors.Is(err, ErrConnectionLost) {
@@ -346,5 +350,155 @@ func TestDetachGenerationGuard(t *testing.T) {
 		}
 	case <-time.After(time.Second):
 		t.Fatal("attach 新连接未失败旧代在途请求")
+	}
+}
+
+func TestIPCCancelledQueueLeavesConnectionUsable(t *testing.T) {
+	e := newFrameEngine(testLogger())
+	conn, peer := net.Pipe()
+	defer conn.Close()
+	defer peer.Close()
+	gen := e.attach(conn)
+	go func() { _ = e.readLoop(conn, gen) }()
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	call := func(ctx context.Context, method string) <-chan error {
+		done := make(chan error, 1)
+		go func() {
+			_, err := e.Call(ctx, method, nil)
+			done <- err
+		}()
+		return done
+	}
+	active := call(ctx, "active")
+	_ = peer.SetDeadline(time.Now().Add(time.Second))
+	reader := bufio.NewReaderSize(peer, 16)
+	first, err := reader.ReadByte()
+	if err != nil {
+		t.Fatal(err)
+	}
+	queuedCtx, cancelQueued := context.WithCancel(ctx)
+	defer cancelQueued()
+	queued := call(queuedCtx, "cancelled")
+	waitForRPCCount(t, e, 2)
+	cancelQueued()
+	requireRPCError(t, queued, context.Canceled)
+	reply := func(prefix []byte, method string) {
+		t.Helper()
+		line, err := reader.ReadBytes('\n')
+		if err != nil {
+			t.Fatal(err)
+		}
+		req := parseFakeReq(append(prefix, line...))
+		if req.ID == nil || req.Method != method {
+			t.Fatalf("got %q, want %q", req.Method, method)
+		}
+		respondFake(peer, *req.ID, true)
+	}
+	reply([]byte{first}, "active")
+	requireRPCError(t, active, nil)
+	following := call(ctx, "following")
+	reply(nil, "following")
+	requireRPCError(t, following, nil)
+}
+
+func TestIPCWriteCancellation(t *testing.T) {
+	for _, replace := range []bool{false, true} {
+		name := "cancel blocked write"
+		if replace {
+			name = "replace blocked connection"
+		}
+		t.Run(name, func(t *testing.T) {
+			e := newFrameEngine(testLogger())
+			old, peer := net.Pipe()
+			defer old.Close()
+			defer peer.Close()
+			gen := e.attach(old)
+			activeCtx, cancelActive := context.WithCancel(context.Background())
+			defer cancelActive()
+			active := make(chan error, 1)
+			go func() {
+				_, err := e.Call(activeCtx, "active", nil)
+				active <- err
+			}()
+			// Read only one byte. The frame has started and its Write cannot complete.
+			_ = peer.SetReadDeadline(time.Now().Add(time.Second))
+			if _, err := io.ReadFull(peer, make([]byte, 1)); err != nil {
+				t.Fatal(err)
+			}
+			queuedCtx, cancelQueued := context.WithCancel(context.Background())
+			defer cancelQueued()
+			queued := make(chan error, 1)
+			go func() {
+				_, err := e.Call(queuedCtx, "queued", nil)
+				queued <- err
+			}()
+			waitForRPCCount(t, e, 2)
+			wantActive, wantQueued := error(context.Canceled), error(context.Canceled)
+			if replace {
+				wantActive, wantQueued = ErrConnectionLost, ErrConnectionLost
+			} else {
+				cancelQueued()
+				requireRPCError(t, queued, wantQueued)
+				cancelActive()
+			}
+			fresh, next := net.Pipe()
+			defer fresh.Close()
+			defer next.Close()
+			if !replace {
+				requireRPCError(t, active, wantActive)
+			}
+			newGen := e.attach(fresh)
+			if replace {
+				requireRPCError(t, active, wantActive)
+				requireRPCError(t, queued, wantQueued)
+			}
+			e.detach(gen, io.EOF)
+			go func() { _ = e.readLoop(fresh, newGen) }()
+			ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+			defer cancel()
+			done := make(chan error, 1)
+			go func() {
+				_, err := e.Call(ctx, "fresh", nil)
+				done <- err
+			}()
+			_ = next.SetDeadline(time.Now().Add(time.Second))
+			line, err := bufio.NewReader(next).ReadBytes('\n')
+			if err != nil {
+				t.Fatal(err)
+			}
+			req := parseFakeReq(line)
+			if req.ID == nil || req.Method != "fresh" {
+				t.Fatalf("replacement received unexpected frame %q", line)
+			}
+			respondFake(next, *req.ID, true)
+			requireRPCError(t, done, nil)
+			if n := e.pendingCount(); n != 0 {
+				t.Fatalf("pending calls after recovery: %d", n)
+			}
+		})
+	}
+}
+
+func waitForRPCCount(t *testing.T, e *frameEngine, count int) {
+	t.Helper()
+	deadline := time.Now().Add(time.Second)
+	for e.pendingCount() != count {
+		if time.Now().After(deadline) {
+			t.Fatalf("expected %d pending calls, got %d", count, e.pendingCount())
+		}
+		time.Sleep(time.Millisecond)
+	}
+}
+
+func requireRPCError(t *testing.T, done <-chan error, want error) {
+	t.Helper()
+	select {
+	case err := <-done:
+		if !errors.Is(err, want) {
+			t.Fatalf("RPC error=%v, want %v", err, want)
+		}
+	case <-time.After(time.Second):
+		t.Fatalf("RPC did not return %v", want)
 	}
 }

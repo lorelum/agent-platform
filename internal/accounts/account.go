@@ -38,11 +38,11 @@ func ValidateUsername(name string) error {
 	}
 	return nil
 }
-func hashPassword(password string) (string, error) {
+func hashPassword(password string, cost int) (string, error) {
 	if len(password) < 12 || len(password) > 72 {
 		return "", fmt.Errorf("password must be 12-72 bytes: %w", apperr.ErrInvalid)
 	}
-	hash, err := bcrypt.GenerateFromPassword([]byte(password), bcrypt.DefaultCost)
+	hash, err := bcrypt.GenerateFromPassword([]byte(password), cost)
 	if err != nil {
 		return "", fmt.Errorf("hash password: %w", err)
 	}

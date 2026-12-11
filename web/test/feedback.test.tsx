@@ -121,6 +121,9 @@ it('locks Codex application to the current environment and waits for operation-s
   expect(document.querySelector('[aria-label="选择目标环境"]')).toBeNull();
   expect(document.querySelector('[role="dialog"]')).toBeNull();
   expect(host.querySelector('.env-apply-result')?.textContent).toContain('previous-agent');
+  expect(vi.mocked(fetch).mock.calls.some(([path]) => String(path).startsWith('/v1/provided-models'))).toBe(false);
+  await click(button('开始应用模型目录')); await flush();
+  expect(vi.mocked(fetch).mock.calls.filter(([path]) => String(path).startsWith('/v1/provided-models'))).toHaveLength(1);
   await click(host.querySelector<HTMLInputElement>('.confirm-check input[type="checkbox"]')!);
   await click(button('应用模型目录')); await flush();
   expect(writes).toEqual([{ path: '/v1/containers/example/catalog-profile', body: { profileId: 'catalog-a' } }]);
@@ -167,6 +170,11 @@ it('shows per-protocol discovery results without calling retired diagnostics or 
   vi.stubGlobal('fetch', fetchMock);
   await mount(<Gateway />); await flush();
   const row = (protocol: string) => [...host.querySelectorAll('tbody tr')].find(x => x.textContent?.startsWith(protocol))!;
+  expect(row('Responses').textContent).toContain('待探测');
+  expect(fetchMock.mock.calls.filter(([path]) => path.startsWith('/v1/catalog/upstream-models'))).toEqual([]);
+  const probe = (protocol: string) => [...row(protocol).querySelectorAll<HTMLButtonElement>('button')].find(x => x.textContent === '探测')!;
+  await click(probe('Responses')); await flush();
+  await click(probe('Messages')); await flush();
   expect(row('Responses').textContent).toContain('目录可达');
   expect(row('Messages').textContent).toContain('失败');
   expect(row('Chat Completions').textContent).toContain('未配置');
@@ -175,5 +183,8 @@ it('shows per-protocol discovery results without calling retired diagnostics or 
   ]);
   fetchMock.mockImplementation(async () => Response.json({error: {code: 'UPSTREAM_UNREACHABLE', message: 'unreachable'}}, {status: 502}));
   await act(async () => client.setQueryData(gatewayKeys.config('responses'), {...slot, generation: 2})); await flush(); await flush();
+  expect(row('Responses').textContent).toContain('待探测');
+  expect(fetchMock.mock.calls.filter(([path]) => path.startsWith('/v1/catalog/upstream-models'))).toHaveLength(2);
+  await click(probe('Responses')); await flush();
   expect(row('Responses').textContent).toContain('失败');
 });

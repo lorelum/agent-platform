@@ -119,10 +119,11 @@ func (s *Service) drainPod(ctx context.Context, worker environment.Container, ui
 			if obs.Status == wire.Unknown && obs.Failure == "worker_supervisor_interrupted" {
 				obs.Failure = "release"
 			}
-			if err := s.recordObservation(ctx, job, obs); err != nil {
+			committed, err := s.recordObservation(ctx, job, obs)
+			if err != nil {
 				return err
 			}
-			if !obs.MoreEvents {
+			if !committed || !obs.MoreEvents {
 				break
 			}
 			job.WorkerCursor = obs.EventCursor

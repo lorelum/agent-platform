@@ -66,6 +66,51 @@ func TestPublicHTTPAuthenticatedReleaseAndManagementCopyOwnership(t *testing.T) 
 	if err = json.Unmarshal(published.Body.Bytes(), &v); err != nil {
 		t.Fatal(err)
 	}
+	worker := &environment.Container{ID: "public-worker", Name: "public-worker", Framework: "codex", Status: "running", OwnerUserID: admin.ID}
+	if err := store.RegisterEnvironment(ctx, worker); err != nil {
+		t.Fatal(err)
+	}
+	for _, endpoint := range []struct {
+		path  string
+		limit int
+	}{
+		{"/v1/public-resources", 32 << 10},
+		{"/v1/public-resources/" + v.ID + "/withdraw", 4096},
+		{"/v1/public-resources/" + v.ID + "/copy", mcp.MaxBytes},
+		{"/v1/containers/" + worker.ID + "/public-resources/" + v.ID + "/preview", mcp.MaxBytes},
+		{"/v1/containers/" + worker.ID + "/public-resources/" + v.ID + "/apply", mcp.MaxBytes},
+		{"/v1/public-copies/instruction/" + adminSource.ID, mcp.MaxBytes},
+	} {
+		t.Run(endpoint.path, func(t *testing.T) {
+			for _, tc := range []struct {
+				name, body string
+				stream     bool
+			}{
+				{"malformed", "{", false},
+				{"unknown field", `{"unknown":1}`, false},
+				{"multiple documents", "{} {}", false},
+				{"known length over limit", "{}" + strings.Repeat(" ", endpoint.limit), false},
+				{"unknown length over limit", "{}" + strings.Repeat(" ", endpoint.limit), true},
+			} {
+				t.Run(tc.name, func(t *testing.T) {
+					req := httptest.NewRequest(http.MethodPost, endpoint.path, strings.NewReader(tc.body))
+					if tc.stream {
+						req.ContentLength = -1
+					}
+					req.AddCookie(adminCookie)
+					req.Header.Set("Origin", "http://example.com")
+					req.Header.Set("Content-Type", "application/json")
+					rec := httptest.NewRecorder()
+					s.Handler().ServeHTTP(rec, req)
+					body := decodeError(t, rec)
+					assertAPIErrorContract(t, rec, body)
+					if rec.Code != http.StatusBadRequest || body.Error.Code != "INVALID_ARGUMENT" {
+						t.Fatalf("%d %s", rec.Code, rec.Body)
+					}
+				})
+			}
+		})
+	}
 	if rec := serveSession(s, "GET", "/v1/public-resources/"+v.ID, authorCookie, ""); rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "fixed original") {
 		t.Fatalf("authenticated public read: %d %s", rec.Code, rec.Body.String())
 	}
@@ -182,6 +227,41 @@ func TestPublicMCPCopyUpdateKeepsAcceptedWorkerSnapshot(t *testing.T) {
 		t.Fatal(err)
 	}
 	v2 := publish(source)
+	ordinary, err := service.Save(memberCtx, mcp.Source{Name: "Ordinary MCP", Transport: "http", URL: "https://example.invalid/ordinary"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	listed := serveSession(s, "GET", "/v1/mcp-sources", cookie, "")
+	var result struct {
+		Items []struct {
+			ID         string
+			PublicCopy bool
+		}
+	}
+	if listed.Code != http.StatusOK || json.Unmarshal(listed.Body.Bytes(), &result) != nil || len(result.Items) != 2 {
+		t.Fatalf("owner list: %d %s", listed.Code, listed.Body)
+	}
+	marks := map[string]bool{}
+	for _, item := range result.Items {
+		marks[item.ID] = item.PublicCopy
+	}
+	if !marks[copy.ID] || marks[ordinary.ID] || marks[source.ID] || strings.Contains(listed.Body.String(), v1.ID) {
+		t.Fatalf("incorrect copy projection: %s", listed.Body)
+	}
+	for _, invalid := range []map[string]any{
+		{"revision": before.Revision, "versionId": v2.ID},
+		{"revision": before.Revision, "confirmed": true},
+		{"versionId": v2.ID, "confirmed": true},
+	} {
+		rec := accountRequestTest(s, "POST", "/v1/public-copies/mcp/"+copy.ID, cookie, invalid)
+		body := decodeError(t, rec)
+		if rec.Code != 422 || body.Error.Code != "CONFIG_INVALID" {
+			t.Fatalf("invalid copy acceptance: %d %s", rec.Code, rec.Body)
+		}
+	}
+	if unchanged, err := store.GetMCPSource(memberCtx, copy.ID); err != nil || !reflect.DeepEqual(unchanged, before) {
+		t.Fatal("invalid copy acceptance changed the copy")
+	}
 	rec = accountRequestTest(s, "POST", "/v1/public-copies/mcp/"+copy.ID, cookie, map[string]any{
 		"revision": before.Revision, "versionId": v2.ID, "confirmed": true, "binding": binding(newValue),
 	})

@@ -3,7 +3,9 @@ package agentrun
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
+	"sync"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -47,9 +49,9 @@ func (s *dispatchResultStore) BindAgentRun(context.Context, Job, string) (Versio
 	return Version{Revision: 1, ContentID: "bound", Definition: s.definition}, true, nil
 }
 
-func (s *dispatchResultStore) RecordRunObservation(_ context.Context, _ Job, status, _, _ string, _ []wire.Event, _ ...wire.Artifact) error {
+func (s *dispatchResultStore) RecordRunObservation(_ context.Context, _ Job, status, _, _ string, _ []wire.Event, _ ...wire.Artifact) (bool, error) {
 	s.status = status
-	return nil
+	return true, nil
 }
 
 func TestReportTriggerDoesNotDispatchAgainstRevisionWithoutReport(t *testing.T) {
@@ -152,4 +154,60 @@ func TestLegacyPublishCannotSelectManagedRuntime(t *testing.T) {
 	if !errors.Is(err, apperr.ErrInvalid) {
 		t.Fatalf("legacy caller selected the managed runtime: %v", err)
 	}
+}
+
+// Both Runs share a worker. The high-volume Run must advance multiple durable
+// pages without monopolizing a pass or replaying its cursor on the next pass.
+func TestEventBacklogAndShortRunSharePass(t *testing.T) {
+	store := &pagedRuns{cursor: map[string]int64{"long": 0, "short": 0}}
+	svc := New(store, store, slog.New(slog.DiscardHandler))
+	svc.reconcile(t.Context())
+	if store.cursor["short"] != 1 || store.cursor["long"] <= 1 || store.cursor["long"] >= 12 {
+		t.Fatalf("after first pass: %v", store.cursor)
+	}
+	for range 12 {
+		svc.reconcile(t.Context())
+	}
+	if store.cursor["long"] != 12 || store.cursor["short"] != 1 || store.badCursor {
+		t.Fatalf("final cursors %v, replay or gap: %v", store.cursor, store.badCursor)
+	}
+}
+
+type pagedRuns struct {
+	Store
+	mu        sync.Mutex
+	cursor    map[string]int64
+	badCursor bool
+}
+
+func (p *pagedRuns) PendingAgentRuns(context.Context) ([]Job, error) {
+	var result []Job
+	for id, cursor := range p.cursor {
+		if cursor == 12 || id == "short" && cursor == 1 {
+			continue
+		}
+		result = append(result, Job{Run: Run{Receipt: Receipt{RunID: id}, Status: Running}, WorkerCursor: cursor, DispatchAt: time.Now()})
+	}
+	return result, nil
+}
+
+type pagedTarget struct{ Target }
+
+func (p *pagedRuns) Target(context.Context, Job) (Target, error) { return pagedTarget{}, nil }
+
+func (pagedTarget) ObserveEvents(_ context.Context, id string, after int64) (wire.Observation, error) {
+	seq := after + 1
+	return wire.Observation{RunID: id, Status: wire.Succeeded, EventCursor: seq, MoreEvents: id == "long" && seq < 12,
+		Events: []wire.Event{{RunID: id, Seq: seq, Type: "assistant", ID: fmt.Sprint(seq)}}}, nil
+}
+
+func (p *pagedRuns) RecordRunObservation(_ context.Context, j Job, _, _, _ string, events []wire.Event, _ ...wire.Artifact) (bool, error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if len(events) != 1 || events[0].Seq != p.cursor[j.RunID]+1 || j.WorkerCursor != p.cursor[j.RunID] {
+		p.badCursor = true
+		return false, fmt.Errorf("cursor mismatch for %s", j.RunID)
+	}
+	p.cursor[j.RunID] = events[0].Seq
+	return true, nil
 }

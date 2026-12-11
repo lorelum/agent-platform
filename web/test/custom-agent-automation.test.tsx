@@ -124,6 +124,7 @@ it('opens older event receipts in place, reindexes originals and downloads only 
   const result = { runId: 'event-run', definitionId: 'daily', workerId: worker.workerId, conversationId: 'event-conversation',
     source: 'trigger', mode: 'unattended', status: 'succeeded', revision: 2, contentId: 'event-digest', report: '部署报告', trigger: prior };
   let indexed = false;
+  let plainReads = 0;
   let downloadStatus = 503;
   const path = '/v1/agent-runs/event-run';
   const { host } = await mount([], true, url => {
@@ -131,6 +132,7 @@ it('opens older event receipts in place, reindexes originals and downloads only 
     if (url === '/v1/agent-triggers?ruleId=delivery') return Response.json({ triggers: [recent], nextCursor: 7 });
     if (url === '/v1/agent-triggers?ruleId=delivery&cursor=7') return Response.json({ triggers: [prior] });
     if (url === `${path}?refreshArtifacts=true`) indexed = true;
+    if (url === path) plainReads++;
     if (url === path || url === `${path}?refreshArtifacts=true`) return Response.json({ ...result, artifacts: indexed ? [artifact] : [] });
     if (url === `${path}/artifacts/report-id`) return new Response(downloadStatus === 200 ? '# report\n' : '', { status: downloadStatus });
   });
@@ -153,6 +155,7 @@ it('opens older event receipts in place, reindexes originals and downloads only 
   expect(disclosure.open).toBe(true);
   await click('刷新原件索引', dialog);
   await visible(dialog, '已刷新，当前登记原件 1 个');
+  expect(plainReads).toBe(1);
   expect(dialog.textContent).not.toContain('未登记要求的原件');
   await click('下载 report.md', dialog);
   await visible(dialog, 'Worker 暂离线');

@@ -226,16 +226,21 @@ func (b *cancelReadCloser) Close() error {
 func doWithHeaderTimeout(client *http.Client, req *http.Request, timeout time.Duration) (*http.Response, error) {
 	ctx, cancel := context.WithCancel(req.Context())
 	req = req.WithContext(ctx)
-	result := make(chan struct {
+	type headerResult struct {
 		resp *http.Response
 		err  error
-	}, 1)
+	}
+	// Ownership transfers only when a receiver accepts the result.
+	result := make(chan headerResult)
 	go func() {
 		resp, err := client.Do(req)
-		result <- struct {
-			resp *http.Response
-			err  error
-		}{resp: resp, err: err}
+		select {
+		case result <- headerResult{resp: resp, err: err}:
+		case <-ctx.Done():
+			if err == nil {
+				_ = resp.Body.Close()
+			}
+		}
 	}()
 	timer := time.NewTimer(timeout)
 	defer timer.Stop()
@@ -250,5 +255,8 @@ func doWithHeaderTimeout(client *http.Client, req *http.Request, timeout time.Du
 	case <-timer.C:
 		cancel()
 		return nil, fmt.Errorf("%w: %s", ErrRequestTimeout, req.URL.Path)
+	case <-ctx.Done():
+		cancel()
+		return nil, ctx.Err()
 	}
 }

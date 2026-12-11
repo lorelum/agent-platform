@@ -28,6 +28,15 @@ func (s *Server) publicReady(w http.ResponseWriter) bool {
 	writeAPIError(w, 503, "INTERNAL", "Public resource library unavailable")
 	return false
 }
+
+func decodePublicJSON(w http.ResponseWriter, r *http.Request, dst any, limit int64) bool {
+	if err := decodeLimitedJSON(w, r, dst, limit); err != nil {
+		writeAPIError(w, http.StatusBadRequest, "INVALID_ARGUMENT", "invalid request body")
+		return false
+	}
+	return true
+}
+
 func (s *Server) handlePublicCopy(w http.ResponseWriter, r *http.Request) {
 	if !s.publicReady(w) {
 		return
@@ -50,7 +59,10 @@ func (s *Server) handlePublicCopy(w http.ResponseWriter, r *http.Request) {
 		Confirmed bool        `json:"confirmed"`
 		Binding   mcp.Binding `json:"binding"`
 	}
-	if decodeLimitedJSON(w, r, &req, mcp.MaxBytes) != nil || !req.Confirmed || req.Revision < 1 || req.VersionID == "" {
+	if !decodePublicJSON(w, r, &req, mcp.MaxBytes) {
+		return
+	}
+	if !req.Confirmed || req.Revision < 1 || strings.TrimSpace(req.VersionID) == "" {
 		writeMappedAPIError(w, apperr.ErrInvalid)
 		return
 	}
@@ -120,7 +132,7 @@ func (s *Server) handlePublishPublic(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var in controlplane.PublishResource
-	if decodeLimitedJSON(w, r, &in, 32<<10) != nil {
+	if !decodePublicJSON(w, r, &in, 32<<10) {
 		return
 	}
 	ctx := accounts.WithAccess(r.Context(), accounts.Access{ActorID: admin.ID, OwnerID: admin.ID})
@@ -147,7 +159,7 @@ func (s *Server) handlePublicAction(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		var req struct{}
-		if decodeLimitedJSON(w, r, &req, 4096) != nil {
+		if !decodePublicJSON(w, r, &req, 4096) {
 			return
 		}
 		id := r.PathValue("versionID")
@@ -158,16 +170,16 @@ func (s *Server) handlePublicAction(w http.ResponseWriter, r *http.Request) {
 		s.recordAudit(r.Context(), "public.withdraw", "public:"+id, nil)
 		w.WriteHeader(204)
 	case "copy":
-		v, err := s.publicLibrary.GetPublicVersion(r.Context(), r.PathValue("versionID"))
-		if err != nil {
-			writeMappedAPIError(w, err)
-			return
-		}
 		var req struct {
 			Name    string      `json:"name"`
 			Binding mcp.Binding `json:"binding"`
 		}
-		if decodeLimitedJSON(w, r, &req, mcp.MaxBytes) != nil {
+		if !decodePublicJSON(w, r, &req, mcp.MaxBytes) {
+			return
+		}
+		v, err := s.publicLibrary.GetPublicVersion(r.Context(), r.PathValue("versionID"))
+		if err != nil {
+			writeMappedAPIError(w, err)
 			return
 		}
 		// "Copy to my resources" belongs to the actor, including explicit management reads.
@@ -214,7 +226,7 @@ func (s *Server) handleApplyPublic(w http.ResponseWriter, r *http.Request) {
 		Confirmation string      `json:"confirmation"`
 		Binding      mcp.Binding `json:"binding"`
 	}
-	if decodeLimitedJSON(w, r, &req, mcp.MaxBytes) != nil {
+	if !decodePublicJSON(w, r, &req, mcp.MaxBytes) {
 		return
 	}
 	action := r.PathValue("action")

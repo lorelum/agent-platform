@@ -1,6 +1,7 @@
 package gateway
 
 import (
+	"context"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -216,6 +217,69 @@ func TestAdminOverlongPutBody(t *testing.T) {
 	code, _ := adminDo(t, srv, "PUT", "/admin/protocols/responses/config", `{"apiKey": "`+strings.Repeat("k", 128)+`"}`, true)
 	if code != http.StatusRequestEntityTooLarge {
 		t.Fatalf("超限 PUT body: %d", code)
+	}
+}
+
+type failedAdminBody struct {
+	read func() error
+}
+
+func (b failedAdminBody) Read([]byte) (int, error) { return 0, b.read() }
+func (failedAdminBody) Close() error               { return nil }
+
+func TestAdminBodyReadFailures(t *testing.T) {
+	for method, path := range map[string]string{http.MethodPut: "/admin/protocols/responses/config", http.MethodPost: "/admin/upstreams/relay"} {
+		t.Run(path, func(t *testing.T) {
+			fake := NewFakeSecretStore(testFields())
+			store := startTestStore(t, fake)
+			handler := NewAdminPlane(store, AdminOptions{Exec: NewExecAuth(nil), MaxUpdateBytes: 64}).Handler()
+			before := store.Load()
+			_, beforeRV, err := fake.Get(context.Background())
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, tc := range []struct {
+				name   string
+				body   func(context.CancelFunc) io.ReadCloser
+				status int
+				code   string
+			}{
+				{"oversize", func(context.CancelFunc) io.ReadCloser {
+					return io.NopCloser(strings.NewReader(strings.Repeat("x", 65)))
+				}, 413, "payload_too_large"},
+				{"read_error", func(context.CancelFunc) io.ReadCloser {
+					return failedAdminBody{func() error { return io.ErrUnexpectedEOF }}
+				}, 400, "invalid_argument"},
+				{"canceled", func(cancel context.CancelFunc) io.ReadCloser {
+					return failedAdminBody{func() error { cancel(); return io.ErrUnexpectedEOF }}
+				}, 200, ""},
+			} {
+				t.Run(tc.name, func(t *testing.T) {
+					ctx, cancel := context.WithCancel(context.Background())
+					defer cancel()
+					req := httptest.NewRequest(method, path, tc.body(cancel)).WithContext(ctx)
+					req.Header.Set("Authorization", "Bearer "+testAdminToken)
+					w := httptest.NewRecorder()
+					handler.ServeHTTP(w, req)
+					if tc.code == "" {
+						if w.Code != tc.status || w.Body.Len() != 0 || w.Header().Get("Content-Type") != "" {
+							t.Fatalf("canceled handler wrote a response: %d %s", w.Code, w.Body.String())
+						}
+					} else {
+						var result map[string]string
+						if err := json.Unmarshal(w.Body.Bytes(), &result); err != nil || w.Code != tc.status || result["code"] != tc.code {
+							t.Fatalf("response %d %s (decode: %v)", w.Code, w.Body.String(), err)
+						}
+					}
+					if store.Load() != before {
+						t.Fatal("body read failure changed configuration")
+					}
+					if _, rv, err := fake.Get(context.Background()); err != nil || rv != beforeRV {
+						t.Fatalf("body read failure affected persistence, resource version %q → %q: %v", beforeRV, rv, err)
+					}
+				})
+			}
+		})
 	}
 }
 

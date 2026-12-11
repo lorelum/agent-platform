@@ -5,10 +5,13 @@
 # 大头是 npmjs 国际链路下载）。lockfile 的 integrity 字段由 npm ci 逐包校验，
 # 换源只改下载通道、不改安装内容（镜像 bytes 不受影响）。
 # Debian 13；builder/runtime 使用同一基础镜像，避免发行版漂移。
-FROM node:24-trixie-slim@sha256:8ec5d7557396cfe32d21c3f9c13072355ceab22b584578ca4bb28af31120cffe AS ts-builder
+FROM node:24-trixie-slim@sha256:8ec5d7557396cfe32d21c3f9c13072355ceab22b584578ca4bb28af31120cffe AS node-builder
+FROM node-builder AS ops-dependencies
 WORKDIR /src
 COPY workers/ops-runtime/package.json workers/ops-runtime/package-lock.json ./agent-runtime/
 RUN cd agent-runtime && npm ci --registry=https://registry.npmmirror.com
+
+FROM ops-dependencies AS ts-builder
 COPY workers/ops-runtime/tsconfig.json agent-runtime/
 COPY workers/ops-runtime/src/ agent-runtime/src/
 RUN cd agent-runtime && npx tsc && npm ci --omit=dev --registry=https://registry.npmmirror.com
@@ -33,14 +36,14 @@ RUN curl -fsSL https://github.com/cli/cli/releases/download/v2.97.0/gh_2.97.0_li
     && mv /tmp/gh_2.97.0_linux_amd64/bin/gh /opt/managed-github/gh \
     && rm -rf /tmp/gh.tar.gz /tmp/gh_2.97.0_linux_amd64 \
     && /opt/managed-github/gh --version
-COPY --chmod=755 workers/resident/gh /usr/local/bin/gh
-COPY --chmod=755 workers/resident/git-credential-platform-github /usr/local/bin/git-credential-platform-github
 RUN curl -fsSL https://github.com/larksuite/cli/releases/download/v1.0.99/lark-cli-1.0.99-linux-amd64.tar.gz -o /tmp/lark.tar.gz \
     && echo 'fd29f51030dde6919b6ca9173bc87852d3846f253d198022ea2d9ee63527b945  /tmp/lark.tar.gz' | sha256sum -c - \
     && mkdir -p /opt/managed-lark \
     && tar -xzf /tmp/lark.tar.gz -C /opt/managed-lark lark-cli \
     && rm /tmp/lark.tar.gz \
     && /opt/managed-lark/lark-cli --version
+COPY --chmod=755 workers/resident/gh /usr/local/bin/gh
+COPY --chmod=755 workers/resident/git-credential-platform-github /usr/local/bin/git-credential-platform-github
 COPY --chmod=755 workers/resident/lark-cli /usr/local/bin/lark-cli
 # Host-scoped reset: native gh is the only managed GitHub HTTPS credential source.
 RUN git config --system --add credential.https://github.com.helper '' \
@@ -72,7 +75,7 @@ COPY internal/apperr/ internal/apperr/
 COPY internal/secretpolicy/ internal/secretpolicy/
 RUN CGO_ENABLED=0 go build -trimpath -o /worker-bridge ./cmd/worker-bridge
 
-FROM ts-builder AS omp-extension-builder
+FROM ops-dependencies AS omp-extension-builder
 WORKDIR /src/agent-runtime
 ADD https://raw.githubusercontent.com/OutsrYingq/paseo/7762ce06398a365a31befd507da9319d0175b6b6/packages/server/src/server/agent/providers/omp/background-work-extension.ts ./background-work-extension.ts
 RUN mkdir /extension \
@@ -84,7 +87,7 @@ RUN mkdir /extension \
       finally { await asset.cleanup(); }' \
     && echo '49084960a54de6bd4f49231b0c724392020949f0ee620f18076bcf27c293c0b7  /extension/paseo-background-work.mjs' | sha256sum -c -
 
-FROM ts-builder AS terminal-builder
+FROM node-builder AS terminal-builder
 WORKDIR /terminal
 COPY workers/resident/terminal/package*.json ./runtime/
 RUN cd runtime && npm ci --omit=dev --registry=https://registry.npmjs.org

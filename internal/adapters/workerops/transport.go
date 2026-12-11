@@ -56,8 +56,6 @@ func DialTCP(ctx context.Context, logger *slog.Logger, addr string) (*TCPClient,
 func (c *TCPClient) serve() {
 	err := c.engine.readLoop(c.conn, c.gen)
 	c.engine.detach(c.gen, err)
-	// 读循环结束即物理断开：协议错误（帧超限）与正常 EOF 都不留半开连接（review F3）
-	_ = c.conn.Close()
 	close(c.done)
 }
 

@@ -583,12 +583,14 @@ paths:
           content:
             application/json:
               schema: { $ref: '#/components/schemas/PublicVersion' }
+        '400': { $ref: '#/components/responses/InvalidArgument' }
         '403': { $ref: '#/components/responses/Forbidden' }
         '409':
           description: Stale source revision or PUBLIC_RESOURCE_UNCHANGED. An unchanged publication keeps its ID, version and publication time.
           content:
             application/json:
               schema: { $ref: '#/components/schemas/ErrorResponse' }
+        '422': { $ref: '#/components/responses/ConfigInvalid' }
         default: { $ref: '#/components/responses/Internal' }
   /v1/public-resources/{versionID}:
     parameters:
@@ -629,7 +631,9 @@ paths:
                   id: { type: string }
                   kind: { type: string }
         '204': { description: Withdrawn. }
+        '400': { $ref: '#/components/responses/InvalidArgument' }
         '403': { $ref: '#/components/responses/Forbidden' }
+        '422': { $ref: '#/components/responses/ConfigInvalid' }
         default: { $ref: '#/components/responses/Internal' }
   /v1/public-copies/{kind}/{copyID}:
     parameters:
@@ -663,7 +667,9 @@ paths:
                 binding: { $ref: '#/components/schemas/MCPBinding' }
       responses:
         '204': { description: Private copy updated. }
+        '400': { $ref: '#/components/responses/InvalidArgument' }
         '409': { $ref: '#/components/responses/Conflict' }
+        '422': { $ref: '#/components/responses/ConfigInvalid' }
         default: { $ref: '#/components/responses/Internal' }
   /v1/containers/{containerID}/public-resources/{versionID}/{action}:
     parameters:
@@ -695,6 +701,8 @@ paths:
                 oneOf:
                   - { $ref: '#/components/schemas/InjectionOperation' }
                   - { $ref: '#/components/schemas/MCPOperation' }
+        '400': { $ref: '#/components/responses/InvalidArgument' }
+        '422': { $ref: '#/components/responses/ConfigInvalid' }
         default: { $ref: '#/components/responses/Internal' }
   /v1/model-bindings:
     get:
@@ -1005,7 +1013,7 @@ paths:
           description: Masked shared sources; saving never applies to workers.
           content:
             application/json:
-              schema: { type: object, required: [items], properties: { items: { type: array, items: { $ref: '#/components/schemas/MCPSource' } } } }
+              schema: { type: object, required: [items], properties: { items: { type: array, items: { $ref: '#/components/schemas/MCPSourceListItem' } } } }
         default: { $ref: '#/components/responses/Internal' }
     post:
       operationId: createMCPSource
@@ -4624,8 +4632,11 @@ components:
               content: { type: string }
         contentComplete: { type: boolean }
     MCPSource:
+      allOf:
+        - $ref: '#/components/schemas/MCPSourceFields'
+      unevaluatedProperties: false
+    MCPSourceFields:
       type: object
-      additionalProperties: false
       required: [name, enabled, transport]
       description: One shared connection. id/revision omitted on create; current revision required on update. All env/header values persist only in Secret; readback is ********. On update that mask preserves an existing key; remove a key to delete it. Source changes never implicitly apply.
       properties:
@@ -4640,6 +4651,13 @@ components:
         cwd: { type: string, description: Native worker working directory. }
         url: { type: string, description: Streamable HTTP only; no legacy SSE adaptation. }
         headers: { type: object, additionalProperties: { type: string } }
+    MCPSourceListItem:
+      allOf:
+        - $ref: '#/components/schemas/MCPSourceFields'
+        - type: object
+          properties:
+            publicCopy: { type: boolean, readOnly: true, description: This private source is tracked as a copy of a public resource. Omitted for ordinary sources. }
+      unevaluatedProperties: false
     MCPApplyRequest:
       type: object
       additionalProperties: false

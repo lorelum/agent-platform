@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
 	"github.com/lorelum/agent-platform/internal/accounts"
 	apperr "github.com/lorelum/agent-platform/internal/apperr"
 	agentconfig "github.com/lorelum/agent-platform/internal/assembly/agentconfig"
@@ -16,6 +17,7 @@ import (
 	environment "github.com/lorelum/agent-platform/internal/environment"
 	secretpolicy "github.com/lorelum/agent-platform/internal/secretpolicy"
 	"github.com/pressly/goose/v3"
+	goosedb "github.com/pressly/goose/v3/database"
 	modernsqlite "modernc.org/sqlite"
 	sqlite3 "modernc.org/sqlite/lib"
 	"strings"
@@ -38,17 +40,45 @@ func Open(ctx context.Context, path string) (*Store, error) {
 		return nil, fmt.Errorf("ping sqlite: %w", err)
 	}
 	db.SetMaxOpenConns(1)
-	goose.SetBaseFS(migrationsFS)
-	if err := goose.SetDialect("sqlite"); err != nil {
+	migrations, err := migrationProvider(db)
+	if err != nil {
 		_ = db.Close()
-		return nil, fmt.Errorf("goose dialect: %w", err)
+		return nil, err
 	}
-	if err := goose.Up(db, "migrations"); err != nil {
+	if _, err := migrations.Up(ctx); err != nil {
 		_ = db.Close()
 		return nil, fmt.Errorf("goose up: %w", err)
 	}
 	db.SetMaxOpenConns(0)
 	return &Store{db: db}, nil
+}
+
+func migrationProvider(db *sql.DB) (*goose.Provider, error) {
+	migrations, err := fs.Sub(migrationsFS, "migrations")
+	if err != nil {
+		return nil, fmt.Errorf("open embedded migrations: %w", err)
+	}
+	store, err := goosedb.NewStore(goosedb.DialectSQLite3, "goose_db_version")
+	if err != nil {
+		return nil, fmt.Errorf("configure SQLite migration store: %w", err)
+	}
+	provider, err := goose.NewProvider(goose.DialectCustom, db, migrations,
+		goose.WithStore(sqliteMigrationStore{Store: store}), goose.WithDisableGlobalRegistry(true))
+	if err != nil {
+		return nil, fmt.Errorf("configure SQLite migrations: %w", err)
+	}
+	return provider, nil
+}
+
+type sqliteMigrationStore struct{ goosedb.Store }
+
+// Historical databases can have a version table without Goose's version-zero row.
+func (s sqliteMigrationStore) TableExists(ctx context.Context, db goosedb.DBTxConn) (bool, error) {
+	var exists bool
+	err := db.QueryRowContext(ctx, `SELECT EXISTS (
+		SELECT 1 FROM main.sqlite_schema WHERE type = 'table' AND name = ? COLLATE NOCASE
+	)`, s.Tablename()).Scan(&exists)
+	return exists, err
 }
 
 // Close 关闭存储。

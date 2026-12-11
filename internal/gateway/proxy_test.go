@@ -3,6 +3,8 @@ package gateway
 import (
 	"bufio"
 	"context"
+	"crypto/tls"
+	"crypto/x509"
 	"encoding/json"
 	"errors"
 	"io"
@@ -278,6 +280,84 @@ func TestSSEFirstChunkFlushedAndNoTotalLimit(t *testing.T) {
 	rest, err := io.ReadAll(br)
 	if err != nil || !strings.Contains(string(rest), "chunk2") {
 		t.Fatalf("流式响应无总时长上限，第二块应完整到达: %q err=%v", rest, err)
+	}
+}
+
+func TestUpstreamHTTP2NegotiationAndSSEFallback(t *testing.T) {
+	for _, tc := range []struct {
+		name                  string
+		upstreamH2, attemptH2 bool
+		wantProto             string
+	}{
+		{"current_transport", true, false, "HTTP/1.1"},
+		{"candidate_h2", true, true, "HTTP/2.0"},
+		{"candidate_h1_fallback", false, true, "HTTP/1.1"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			const frame = "data: chunk\n\n"
+			ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+			defer cancel()
+			advance := make(chan struct{})
+			proto := make(chan string, 1)
+			up := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				proto <- r.Proto
+				w.Header().Set("Content-Type", "text/event-stream")
+				for range 2 {
+					io.WriteString(w, frame)
+					w.(http.Flusher).Flush()
+					select {
+					case <-advance:
+					case <-r.Context().Done():
+						return
+					}
+				}
+			}))
+			up.EnableHTTP2 = tc.upstreamH2
+			up.StartTLS()
+			defer up.Close()
+			dp := NewDataPlane(startTestStore(t, NewFakeSecretStore(upstreamFields(up.URL))), DataPlaneOptions{IdleTimeout: time.Second})
+			tr := dp.transport.(*idleWatchRT).base.(*http.Transport)
+			roots := x509.NewCertPool()
+			roots.AddCert(up.Certificate())
+			tr.TLSClientConfig = &tls.Config{RootCAs: roots}
+			if tc.attemptH2 {
+				tr.ForceAttemptHTTP2 = true
+			}
+			defer tr.CloseIdleConnections()
+			srv := httptest.NewServer(dp)
+			defer srv.Close()
+			req, err := http.NewRequestWithContext(ctx, http.MethodPost, srv.URL+"/v1/responses", nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			resp, err := srv.Client().Do(req)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer resp.Body.Close()
+			if resp.StatusCode != http.StatusOK {
+				t.Fatalf("proxy status: %d", resp.StatusCode)
+			}
+			if got := <-proto; got != tc.wantProto {
+				t.Fatalf("negotiated %s, want %s", got, tc.wantProto)
+			} else {
+				t.Logf("negotiated %s", got)
+			}
+			for i := range 2 {
+				chunk := make([]byte, len(frame))
+				if _, err := io.ReadFull(resp.Body, chunk); err != nil || string(chunk) != frame {
+					t.Fatalf("frame %d: %q %v", i, chunk, err)
+				}
+				select {
+				case advance <- struct{}{}:
+				case <-ctx.Done():
+					t.Fatal(ctx.Err())
+				}
+			}
+			if _, err := io.ReadAll(resp.Body); err != nil {
+				t.Fatal(err)
+			}
+		})
 	}
 }
 

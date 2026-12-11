@@ -329,7 +329,26 @@ func (s *Service) step(parent context.Context, job Job) error {
 			return nil
 		}
 	}
-	return s.recordObservation(parent, job, obs)
+	const maxPages = 4
+	for page := 1; ; page++ {
+		committed, err := s.recordObservation(parent, job, obs)
+		if err != nil || !committed || !obs.MoreEvents || page == maxPages {
+			return err
+		}
+		reader, ok := target.(interface {
+			ObserveEvents(context.Context, string, int64) (wire.Observation, error)
+		})
+		if !ok {
+			return fmt.Errorf("paginated observation requires Worker event reader")
+		}
+		job.WorkerCursor = obs.EventCursor
+		ctx, cancel = context.WithTimeout(parent, phaseTimeout)
+		obs, err = reader.ObserveEvents(ctx, job.RunID, job.WorkerCursor)
+		cancel()
+		if err != nil {
+			return err
+		}
+	}
 }
 
 func supportsRunCommandsV2(target Target) bool {
@@ -337,26 +356,26 @@ func supportsRunCommandsV2(target Target) bool {
 	return ok && capable.SupportsRunCommandsV2()
 }
 
-func (s *Service) recordObservation(parent context.Context, job Job, obs wire.Observation) error {
+func (s *Service) recordObservation(parent context.Context, job Job, obs wire.Observation) (bool, error) {
 	if obs.RunID != job.RunID || obs.PodUID != job.PodUID || obs.Revision != job.Revision || obs.ContentID != job.ContentID || obs.RuntimeVersion != job.RequiredRuntimeVersion {
 		if time.Since(job.DispatchAt) > wire.RunTimeout+time.Minute {
-			return s.store.RecordAgentRun(parent, job, Unknown, "", "worker_observation_identity_mismatch")
+			return false, s.store.RecordAgentRun(parent, job, Unknown, "", "worker_observation_identity_mismatch")
 		}
-		return fmt.Errorf("worker observation differs from bound Run identity")
+		return false, fmt.Errorf("worker observation differs from bound Run identity")
 	}
 	if len(obs.Artifacts) != 0 && (job.VolumeUID == "" || !validArtifacts(obs.Artifacts)) {
-		return fmt.Errorf("invalid Worker artifact list: %w", ErrArtifactUnavailable)
+		return false, fmt.Errorf("%w: invalid Worker artifact list", ErrArtifactUnavailable)
 	}
 	cursor := job.WorkerCursor
 	for _, e := range obs.Events {
 		cursor++
 		if e.Seq != cursor || e.RunID != job.RunID || e.ID == "" ||
 			(e.Type != "user" && e.Type != "assistant" && e.Type != "tool" && e.Type != "permission") {
-			return fmt.Errorf("invalid Worker transcript event")
+			return false, fmt.Errorf("invalid Worker transcript event")
 		}
 	}
 	if (obs.EventCursor != 0 || len(obs.Events) > 0) && obs.EventCursor != cursor || obs.MoreEvents && cursor == job.WorkerCursor {
-		return fmt.Errorf("invalid Worker transcript cursor")
+		return false, fmt.Errorf("invalid Worker transcript cursor")
 	}
 	if obs.MoreEvents {
 		return s.store.RecordRunObservation(parent, job, job.Status, "", "", obs.Events, obs.Artifacts...)
@@ -364,7 +383,7 @@ func (s *Service) recordObservation(parent context.Context, job Job, obs wire.Ob
 	switch obs.Status {
 	case wire.Starting, wire.Running:
 		if time.Since(job.DispatchAt) > wire.RunTimeout+time.Minute {
-			return s.store.RecordAgentRun(parent, job, Unknown, "", "worker_completion_unconfirmed")
+			return false, s.store.RecordAgentRun(parent, job, Unknown, "", "worker_completion_unconfirmed")
 		}
 		status := job.Status
 		if obs.Status == wire.Running {
@@ -381,8 +400,8 @@ func (s *Service) recordObservation(parent context.Context, job Job, obs wire.Ob
 		return s.store.RecordRunObservation(parent, job, obs.Status, "", obs.Failure, obs.Events, obs.Artifacts...)
 	default:
 		if time.Since(job.DispatchAt) > wire.RunTimeout+time.Minute {
-			return s.store.RecordAgentRun(parent, job, Unknown, "", "worker_observation_invalid")
+			return false, s.store.RecordAgentRun(parent, job, Unknown, "", "worker_observation_invalid")
 		}
-		return fmt.Errorf("invalid Worker observation state")
+		return false, fmt.Errorf("invalid Worker observation state")
 	}
 }

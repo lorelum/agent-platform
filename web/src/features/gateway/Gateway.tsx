@@ -149,8 +149,7 @@ function ProtocolRow({
   const health = useQuery({
     queryKey: ['gateway', 'protocol-models', protocol, config?.generation],
     queryFn: () => withNetworkGuard(() => listUpstreamModels(undefined, protocol)),
-    enabled: configured,
-    staleTime: 30_000,
+    enabled: false,
     retry: false,
   });
 
@@ -216,8 +215,9 @@ function ProtocolRow({
                 <span className="muted">无法唯一确定</span>
               )}
               <div className="gateway-protocol-status" title={health.error instanceof Error ? health.error.message : '模型目录探测结果，不代表推理调用成功'}>
-                {health.isSuccess && configured ? <span>目录可达</span> : <StatusBadge value={!configured ? '未配置' : health.isError ? 'failed' : '探测中'} />}
+                {health.isSuccess && configured ? <span>目录可达</span> : <StatusBadge value={!configured ? '未配置' : health.isFetching ? '探测中' : health.isError ? 'failed' : '待探测'} />}
                 {health.isSuccess ? <small className="muted">{health.data.models.length} 个模型</small> : null}
+                {configured ? <button type="button" className="btn btn-ghost btn-small" disabled={health.isFetching} onClick={() => void health.refetch()}>探测</button> : null}
               </div>
             </td>
             <td className="table-actions">
