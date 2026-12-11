@@ -28,7 +28,8 @@ import (
 // 从 config.Config 做字段映射即可，不需要 import client-go。
 type Client struct {
 	clientset       kubernetes.Interface
-	runReads         kubernetes.Interface
+	runReads        kubernetes.Interface
+	bridgeReads     kubernetes.Interface
 	namespace       string
 	bridge          *bridgeTrust
 	bridgeDial      func(context.Context, string, string) (net.Conn, error)
@@ -96,7 +97,15 @@ func NewClient(apiURL string, auth ClientAuth, caFile, namespace string) (*Clien
 	if err != nil {
 		return nil, fmt.Errorf("build kubernetes Agent Run reader: %w", err)
 	}
-	return &Client{clientset: cs, runReads: runReads, namespace: namespace}, nil
+	// A cold admission needs nine live evidence reads and its own publication
+	// read. Leave burst room for two admissions and a concurrent publisher.
+	bridgeConfig := rest.CopyConfig(cfg)
+	bridgeConfig.QPS, bridgeConfig.Burst = 10, 30
+	bridgeReads, err := kubernetes.NewForConfigAndClient(bridgeConfig, httpClient)
+	if err != nil {
+		return nil, fmt.Errorf("build kubernetes Worker bridge reader: %w", err)
+	}
+	return &Client{clientset: cs, runReads: runReads, bridgeReads: bridgeReads, namespace: namespace}, nil
 }
 
 // NewClientWithClientset 以注入的 clientset 构造 Client（官方 fake 测试用；生产装配使用 NewClient）。
