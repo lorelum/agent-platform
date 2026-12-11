@@ -12,10 +12,8 @@ var testDummyPasswordHash = sync.OnceValues(func() (string, error) {
 })
 
 // NewForTesting uses real bcrypt at its minimum cost for behavior tests.
-func NewForTesting(store Store) (*Service, error) {
-	if !testing.Testing() {
-		panic("low-cost account hashing is only available in test binaries")
-	}
+func NewForTesting(t testing.TB, store Store) (*Service, error) {
+	t.Helper()
 	hash, err := testDummyPasswordHash()
 	if err != nil {
 		return nil, err

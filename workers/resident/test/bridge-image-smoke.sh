@@ -95,8 +95,9 @@ if [ -z "$shared_volume" ]; then
     --mount "$programs" "$omp_assets" /opt/agents/omp --custom-enabled
 else
   programs="type=volume,src=$shared_volume,dst=/opt/agents"
-  docker run --rm --pull=never --network none --read-only --entrypoint sh \
-    --mount "$programs" "$image" -ec 'mv /opt/agents/.bridge-runner /opt/agents/omp/runner'
+  # Ordinary readers have finished with the shared program payload.
+  docker run --rm --pull=never --network none --read-only --entrypoint cp \
+    --mount "$programs" "$omp_assets" -a /opt/agent-assets/omp-custom/runner /opt/agents/omp/
 fi
 docker run --rm --pull=never --network none --entrypoint sh \
   --mount "$programs,readonly" \

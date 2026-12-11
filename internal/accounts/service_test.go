@@ -32,7 +32,7 @@ func TestRevocationRejectsLateCredentials(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer store.Close()
-	service, err := accounts.NewForTesting(store)
+	service, err := accounts.NewForTesting(t, store)
 	if err != nil {
 		t.Fatal(err)
 	}

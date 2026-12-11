@@ -198,11 +198,6 @@ func TestLoginProtectsOriginAndRejectsTokenExchange(t *testing.T) {
 }
 func TestAccountCredentialRevocationAndTemporaryPasswordGate(t *testing.T) {
 	s := newTestServer(t, "test-token")
-	accountService, err := accounts.NewForTesting(fixtureStore(s))
-	if err != nil {
-		t.Fatal(err)
-	}
-	s.accounts = accountService
 	adminCookie := loginSession(t, s.Handler(), "")
 	rec := accountRequestTest(s, "POST", "/v1/users", adminCookie, map[string]string{"username": "reader"})
 	var issued accounts.PasswordIssue

@@ -80,14 +80,7 @@ def smoke(base, fixture, codex, omp, plugins_only, http_test, identity, pr_smoke
         asset_start = monotonic()
         export = ("docker", "run", "--rm", "--network", "none", "--read-only", "--mount", program_mount)
         run(*export, codex, "/opt/agents/codex")
-        if plugins_only:
-            run(*export, omp, "/opt/agents/omp")
-        else:
-            # Export once through the real custom init. Keep its optional subtree
-            # outside OMP's ordinary program path until all ordinary readers finish.
-            run(*export, "--entrypoint", "sh", omp, "-ec",
-                "export-agent-assets /opt/agents/omp --custom-enabled; "
-                "mv /opt/agents/omp/runner /opt/agents/.bridge-runner")
+        run(*export, omp, "/opt/agents/omp")
         print(f"Initial program volume: {monotonic() - asset_start:.1f}s", flush=True)
         if plugins_only:
             for command in plugin_phases(fixture, program_mount, name, volumes, containers, http_test):
