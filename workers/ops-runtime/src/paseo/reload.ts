@@ -19,6 +19,8 @@ export type NativeReloadDeps = {
   operationWaitMs: number;
   requestWaitMs: number;
 };
+export type SessionReloadClient = ReloadClient & { isReloadConnectionOpen(): boolean };
+export type SessionReloadDeps = Omit<NativeReloadDeps, 'connect'> & { connect: () => Promise<SessionReloadClient> };
 class Deadline extends Error {}
 function eligible(agent: Agent, provider: string): boolean {
   return agent.provider === provider && !agent.archivedAt && !agent.internal &&
@@ -70,9 +72,27 @@ export async function reloadProvider(
   return reload(deps, provider, confirmDirectory, current);
 }
 
-/** Skills need native reload, not model catalog visibility confirmation. */
+/** Refresh sessions without model catalog visibility confirmation. */
 export async function reloadSessions(deps: NativeReloadDeps, provider: 'codex' | 'omp'): Promise<ReloadResult> {
   return reload(deps, provider);
+}
+
+/** Own one connection for a serial Skills or MCP operation, with a fresh discovery and budget per provider. */
+export async function withSessionReload<T>(deps: SessionReloadDeps, run: (refresh: (provider: 'codex' | 'omp') => Promise<ReloadResult>) => Promise<T>): Promise<T> {
+  let connection: SessionReloadClient | undefined;
+  const shared = { ...deps, connect: async () => {
+    if (connection?.isReloadConnectionOpen()) return connection;
+    const disconnected = connection;
+    connection = undefined;
+    await disconnected?.close();
+    connection = await deps.connect();
+    return connection;
+  } };
+  try { return await run((provider) => reload(shared, provider, undefined, undefined, false)); }
+  finally {
+    try { await connection?.close(); }
+    catch { process.stderr.write('[paseo] native reload connection close failed\n'); }
+  }
 }
 
 export type ReloadStatus = 'completed' | 'partial' | 'unknown';
@@ -96,6 +116,7 @@ async function reload(
   provider: 'codex' | 'omp',
   confirmDirectory?: (client: ReloadClient, cwd: string, call: <T>(op: () => Promise<T>) => Promise<T>) => Promise<boolean>,
   current?: () => boolean,
+  closeClient = true,
 ): Promise<ReloadResult & { projectionChanged?: boolean }> {
   const result: ReloadResult & { projectionChanged?: boolean } = { discovery: { status: 'skipped' }, directories: [], sessions: [] };
   const deadline = Date.now() + deps.operationWaitMs;
@@ -177,7 +198,7 @@ async function reload(
     if (!projectionCurrent()) result.projectionChanged = true;
     return result;
   } finally {
-    try { await client?.close(); }
+    try { if (closeClient) await client?.close(); }
     finally {
       const fields = Object.entries(timing).map(([stage, ms]) => `${stage}=${Math.round(ms)}`);
       process.stderr.write(`[paseo] native reload timing provider=${provider} ${fields.join(' ')}\n`);

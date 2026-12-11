@@ -15,18 +15,27 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
 
+type reconcileMode uint8
+
+const (
+	reconcileWorker reconcileMode = iota
+	reconcileConfigOnly
+	reconcileResume
+)
+
 // Reconcile 对平台归属一致的 worker 做有限 drift 修复；不可变字段漂移直接报错。
 // 不删除对象，不修改 Deployment selector、Service clusterIP 或 PVC 不可变字段。
 func (c *Client) Reconcile(ctx context.Context, spec environment.WorkerSpec) (environment.ReconcileResult, error) {
-	return c.reconcile(ctx, spec, false)
+	return c.reconcile(ctx, spec, reconcileWorker)
 }
 
 // ReconcileConfig changes only the owned ConfigMap, never the Pod template or Service.
 func (c *Client) ReconcileConfig(ctx context.Context, spec environment.WorkerSpec) (environment.ReconcileResult, error) {
-	return c.reconcile(ctx, spec, true)
+	return c.reconcile(ctx, spec, reconcileConfigOnly)
 }
 
-func (c *Client) reconcile(ctx context.Context, spec environment.WorkerSpec, configOnly bool) (environment.ReconcileResult, error) {
+func (c *Client) reconcile(ctx context.Context, spec environment.WorkerSpec, mode reconcileMode) (environment.ReconcileResult, error) {
+	configOnly := mode == reconcileConfigOnly
 	if spec.Namespace != c.namespace {
 		return environment.ReconcileResult{}, fmt.Errorf("%w: spec namespace %q 与 client 绑定的 %q 不符", environment.ErrInvalidSpec, spec.Namespace, c.namespace)
 	}
@@ -34,8 +43,10 @@ func (c *Client) reconcile(ctx context.Context, spec environment.WorkerSpec, con
 	if err != nil {
 		return environment.ReconcileResult{}, err
 	}
+	var retained retainedResources
 	if spec.ExistingRefs != nil {
-		if _, err := c.validateRetained(ctx, spec, bundle); err != nil {
+		retained, err = c.validateRetained(ctx, spec, bundle, configOnly)
+		if err != nil {
 			return environment.ReconcileResult{}, err
 		}
 	}
@@ -57,7 +68,17 @@ func (c *Client) reconcile(ctx context.Context, spec environment.WorkerSpec, con
 	// 这些标签用于归属和 selector 身份；漂移不能安全地自动修复。
 	ownership := map[string]string{LabelManagedBy: ManagedByValue, LabelContainerID: spec.ContainerID, LabelWorker: bundle.Deployment.Name}
 
-	dep, err := c.clientset.AppsV1().Deployments(c.namespace).Get(ctx, bundle.Deployment.Name, metav1.GetOptions{})
+	if configOnly && retained.deployment != nil {
+		return c.finishReconcile(ctx, bundle, retained.configMap, ownership, result, configOnly)
+	}
+
+	// The Resume preflight ran after token recovery. Use the exact Deployment
+	// (including resourceVersion) it validated while no writes have intervened.
+	dep := retained.deployment
+	reuseDeployment := mode == reconcileResume && dep != nil
+	if !reuseDeployment {
+		dep, err = c.clientset.AppsV1().Deployments(c.namespace).Get(ctx, bundle.Deployment.Name, metav1.GetOptions{})
+	}
 	if !configOnly && bridgeTarget && apierrors.IsNotFound(err) && spec.ExistingRefs != nil {
 		if revokeErr := c.revokeBridgeWorker(ctx, refs); revokeErr != nil {
 			return result, revokeErr
@@ -79,19 +100,23 @@ func (c *Client) reconcile(ctx context.Context, spec environment.WorkerSpec, con
 	if err != nil {
 		return result, fmt.Errorf("get deployment for reconcile: %w", err)
 	}
-	if err := validatePaseoPasswordRef(dep, spec.ContainerID); err != nil {
-		return result, err
-	}
-	if err := verifyOwnership("deployment", dep.Name, dep.Labels, ownership); err != nil {
-		return result, err
+	if !reuseDeployment {
+		if err := validatePaseoPasswordRef(dep, spec.ContainerID); err != nil {
+			return result, err
+		}
+		if err := verifyOwnership("deployment", dep.Name, dep.Labels, ownership); err != nil {
+			return result, err
+		}
+		if !selectorMatches(dep.Spec.Selector, bundle.Deployment.Spec.Selector) || !selectorTemplateMatches(dep.Spec.Selector, dep.Spec.Template.Labels) {
+			return result, fmt.Errorf("%w: deployment selector or selector label drift", environment.ErrSpecDrift)
+		}
 	}
 	oldBridge := isBridgeDeployment(dep)
-	if !selectorMatches(dep.Spec.Selector, bundle.Deployment.Spec.Selector) || !selectorTemplateMatches(dep.Spec.Selector, dep.Spec.Template.Labels) {
-		return result, fmt.Errorf("%w: deployment selector or selector label drift", environment.ErrSpecDrift)
-	}
 	if spec.ExistingRefs != nil {
-		if err := validateRetainedDeployment(spec, bundle, dep); err != nil {
-			return result, err
+		if !reuseDeployment {
+			if err := validateRetainedDeployment(spec, bundle, dep); err != nil {
+				return result, err
+			}
 		}
 		// Keep non-platform scratch mounts while adding the selected program volume.
 		wantPod := &bundle.Deployment.Spec.Template.Spec
@@ -128,36 +153,40 @@ func (c *Client) reconcile(ctx context.Context, spec environment.WorkerSpec, con
 			return result, err
 		}
 	}
-	// Classify roles against the untouched live template before changing its target.
-	mountedRoles, err := residentVolumeClaims(dep.Spec.Template.Spec)
-	if err != nil {
-		return result, err
-	}
-	defs := selectedPVCs(spec)
-	for i := range bundle.PVCs {
-		wantPVC := &bundle.PVCs[i]
-		pvc, err := c.clientset.CoreV1().PersistentVolumeClaims(c.namespace).Get(ctx, wantPVC.Name, metav1.GetOptions{})
-		if apierrors.IsNotFound(err) {
-			if _, mounted := mountedRoles[defs[i].role]; mounted || configOnly || (defs[i].role == "worker-content" && !spec.WorkerContentPending) {
-				return result, fmt.Errorf("%w: pvc %s", environment.ErrObjectNotFound, wantPVC.Name)
-			}
-			// First supply of a newly selected role (for example omp-state) on an
-			// explicit whole-group target. A role the live Pod already mounts is
-			// data loss and fails above.
-			if _, createErr := c.clientset.CoreV1().PersistentVolumeClaims(c.namespace).Create(ctx, wantPVC, metav1.CreateOptions{}); createErr != nil {
-				return result, fmt.Errorf("create newly selected pvc %s: %w", wantPVC.Name, classifyProvisionError("pvc "+wantPVC.Name, createErr))
-			}
-			result.Changed = true
-			continue
-		}
+	// Reuse PVC checks only if the Resume preflight found all selected claims
+	// and no Deployment had to be restored since that observation.
+	if !reuseDeployment || retained.missingPVC {
+		// Classify roles against the untouched live template before changing its target.
+		mountedRoles, err := residentVolumeClaims(dep.Spec.Template.Spec)
 		if err != nil {
-			return result, fmt.Errorf("get pvc for reconcile: %w", err)
+			return result, err
 		}
-		if err := verifyOwnership("pvc", pvc.Name, pvc.Labels, ownership); err != nil {
-			return result, classifyProvisionError("pvc "+pvc.Name, err)
-		}
-		if spec.ExistingRefs == nil && (!reflect.DeepEqual(pvc.Spec.AccessModes, wantPVC.Spec.AccessModes) || !reflect.DeepEqual(pvc.Spec.Resources.Requests, wantPVC.Spec.Resources.Requests)) {
-			return result, fmt.Errorf("%w: pvc %s immutable spec drift", environment.ErrSpecDrift, pvc.Name)
+		defs := selectedPVCs(spec)
+		for i := range bundle.PVCs {
+			wantPVC := &bundle.PVCs[i]
+			pvc, err := c.clientset.CoreV1().PersistentVolumeClaims(c.namespace).Get(ctx, wantPVC.Name, metav1.GetOptions{})
+			if apierrors.IsNotFound(err) {
+				if _, mounted := mountedRoles[defs[i].role]; mounted || configOnly || (defs[i].role == "worker-content" && !spec.WorkerContentPending) {
+					return result, fmt.Errorf("%w: pvc %s", environment.ErrObjectNotFound, wantPVC.Name)
+				}
+				// First supply of a newly selected role (for example omp-state) on an
+				// explicit whole-group target. A role the live Pod already mounts is
+				// data loss and fails above.
+				if _, createErr := c.clientset.CoreV1().PersistentVolumeClaims(c.namespace).Create(ctx, wantPVC, metav1.CreateOptions{}); createErr != nil {
+					return result, fmt.Errorf("create newly selected pvc %s: %w", wantPVC.Name, classifyProvisionError("pvc "+wantPVC.Name, createErr))
+				}
+				result.Changed = true
+				continue
+			}
+			if err != nil {
+				return result, fmt.Errorf("get pvc for reconcile: %w", err)
+			}
+			if err := verifyOwnership("pvc", pvc.Name, pvc.Labels, ownership); err != nil {
+				return result, classifyProvisionError("pvc "+pvc.Name, err)
+			}
+			if spec.ExistingRefs == nil && (!reflect.DeepEqual(pvc.Spec.AccessModes, wantPVC.Spec.AccessModes) || !reflect.DeepEqual(pvc.Spec.Resources.Requests, wantPVC.Spec.Resources.Requests)) {
+				return result, fmt.Errorf("%w: pvc %s immutable spec drift", environment.ErrSpecDrift, pvc.Name)
+			}
 		}
 	}
 	depChanged := false
@@ -263,15 +292,23 @@ func (c *Client) reconcile(ctx context.Context, spec environment.WorkerSpec, con
 		result.Changed = true
 	}
 
-	cm, err := c.clientset.CoreV1().ConfigMaps(c.namespace).Get(ctx, bundle.ConfigMap.Name, metav1.GetOptions{})
-	if apierrors.IsNotFound(err) {
-		return result, fmt.Errorf("%w: configmap %s", environment.ErrObjectNotFound, bundle.ConfigMap.Name)
-	}
-	if err != nil {
-		return result, fmt.Errorf("get configmap for reconcile: %w", err)
-	}
-	if err := verifyOwnership("configmap", cm.Name, cm.Labels, ownership); err != nil {
-		return result, err
+	return c.finishReconcile(ctx, bundle, nil, ownership, result, configOnly)
+}
+
+func (c *Client) finishReconcile(ctx context.Context, bundle *renderedBundle, cm *corev1.ConfigMap, ownership map[string]string, result environment.ReconcileResult, configOnly bool) (environment.ReconcileResult, error) {
+	if cm == nil {
+		// A Pod or Service write may have intervened since the retained preflight.
+		var err error
+		cm, err = c.clientset.CoreV1().ConfigMaps(c.namespace).Get(ctx, bundle.ConfigMap.Name, metav1.GetOptions{})
+		if apierrors.IsNotFound(err) {
+			return result, fmt.Errorf("%w: configmap %s", environment.ErrObjectNotFound, bundle.ConfigMap.Name)
+		}
+		if err != nil {
+			return result, fmt.Errorf("get configmap for reconcile: %w", err)
+		}
+		if err := verifyOwnership("configmap", cm.Name, cm.Labels, ownership); err != nil {
+			return result, err
+		}
 	}
 	configMapChanged := mergeLabelsInto(&cm.Labels, bundle.ConfigMap.Labels)
 	if !reflect.DeepEqual(cm.Data, bundle.ConfigMap.Data) {
@@ -284,6 +321,10 @@ func (c *Client) reconcile(ctx context.Context, spec environment.WorkerSpec, con
 		}
 		result.Changed = true
 		result.ConfigMapChanged = true
+	}
+
+	if configOnly && !result.ConfigMapChanged {
+		return result, nil
 	}
 
 	// Preserve the final loss/ownership observation after external writes. Never

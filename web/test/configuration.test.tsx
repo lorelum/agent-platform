@@ -12,8 +12,10 @@ import Gateway from '../src/features/gateway/Gateway';
 import OmpConfigEditor from '../src/features/assembly/OmpConfigEditor';
 import MCP from '../src/features/assembly/MCP';
 import { PluginPanel } from '../src/features/assembly/PluginPanel';
+import Plugins from '../src/features/assembly/Plugins';
 import YamlEditor from '../src/shared/YamlEditor';
 import { EditorView } from '@codemirror/view';
+import { undo } from '@codemirror/commands';
 import { gatewayKeys, PROTOCOLS } from '../src/features/gateway/gateway-helpers';
 
 // Only replace visual primitives; forms, routing, queries and HTTP parsing stay real.
@@ -145,6 +147,67 @@ it.each(['codex', 'omp'] as const)('uninstalls only the selected %s copy of a pl
   const path = `/v1/containers/example/plugins/${agent}`;
   expect(calls).toEqual([[path, { action: 'uninstall', target: 'shared-id', confirmed: true }], [path, null]]);
   await vi.waitFor(() => expect(dialog.textContent).toContain('未安装'));
+});
+
+it.each([200, 503])('reads back only the changed Hook Agent after HTTP %i and still refreshes both manually', async status => {
+  const hook = { pluginId: 'fixture', key: 'hook-1', eventName: 'SessionStart', trustStatus: 'trusted', currentHash: 'fixture-hash', enabled: true };
+  const codex = '/v1/containers/example/plugins/codex';
+  const omp = '/v1/containers/example/plugins/omp';
+  const inventory = { plugins: [{ id: 'fixture', name: 'Fixture', enabled: true }], hooks: [hook], sources: [] };
+  client.setQueryData(['native-plugins', 'example', 'codex'], inventory);
+  client.setQueryData(['native-plugins', 'example', 'omp'], { ...inventory, hooks: [] });
+  let enabled = true;
+  const fetcher = vi.fn(async (url: string, init?: RequestInit) => {
+    if (url === codex && init?.method === 'POST') {
+      const request = JSON.parse(String(init.body));
+      expect(request).toEqual({ action: 'disable', key: hook.key, currentHash: hook.currentHash, confirmed: true });
+      enabled = status !== 200;
+      return Response.json(status === 200 ? { status: 'completed', native: 'succeeded', persistence: 'succeeded' } : { error: { code: 'INTERNAL', message: 'fixture failure' } }, { status });
+    }
+    if (url === codex) return Response.json({ ...inventory, hooks: [{ ...hook, enabled }] });
+    if (url === omp) return Response.json({ ...inventory, hooks: [] });
+    throw new Error(`Unexpected request: ${url}`);
+  });
+  vi.stubGlobal('fetch', fetcher);
+
+  await mount(<PluginPanel id="example" running agents={['codex', 'omp']} />);
+  const refresh = host.querySelector<HTMLButtonElement>('[aria-label="刷新 Plugin 和 Hook"]')!;
+  await click('查看', host);
+  const toggle = document.querySelector<HTMLElement>('[role="switch"][aria-label="启用"]')!;
+  await act(async () => toggle.click());
+  await vi.waitFor(async () => {
+    await act(async () => { await delay(0); });
+    expect(toggle.getAttribute('aria-disabled')).not.toBe('true');
+    expect(toggle.getAttribute('aria-checked')).toBe(String(enabled));
+  });
+  expect(fetcher.mock.calls.map(([url, init]) => [url, init?.method ?? 'GET'])).toEqual([[codex, 'POST'], [codex, 'GET']]);
+
+  fetcher.mockClear();
+  await act(async () => refresh.click());
+  await act(async () => { await delay(0); });
+  expect(fetcher.mock.calls.map(([url]) => url).sort()).toEqual([codex, omp]);
+});
+
+it.each([['MCP', MCP], ['Plugin', Plugins]])('shows all paginated environments in the top-level %s picker', async (label, Page) => {
+  const workers = Array.from({ length: 102 }, (_, i) => ({ id: `worker-${i}`, name: `环境 ${i}`, status: 'released' }));
+  const pages: string[] = [];
+  vi.stubGlobal('fetch', async (path: string) => {
+    if (path === '/v1/mcp-sources' || path.startsWith('/v1/plugin-sources?')) return Response.json({ items: [] });
+    if (path.startsWith('/v1/containers?')) {
+      pages.push(path);
+      if (pages.length === 1) return Response.json({ items: workers.slice(0, 100), next_page_token: '+next/100=' });
+      if (pages.length === 2) return Response.json({ items: workers.slice(100) });
+    }
+    throw new Error(`Unexpected request: ${path}`);
+  });
+  await mount(<Page />);
+  await vi.waitFor(async () => {
+    await act(async () => { await delay(0); });
+    expect(pages).toEqual(['/v1/containers?page_size=100', '/v1/containers?page_token=%2Bnext%2F100%3D&page_size=100']);
+  });
+  const picker = host.querySelector<HTMLButtonElement>(`[aria-label="${label} 环境"]`)!;
+  await act(async () => picker.click());
+  expect([...document.querySelectorAll('[role="option"]')].map((item) => item.textContent?.trim())).toEqual(['资源库', ...workers.map(({ name }) => name)]);
 });
 
 function editor() {
@@ -483,6 +546,28 @@ it('does not treat external YAML synchronization as a user edit', async () => {
   await act(async () => view!.dispatch({ changes: { from: 3, to: 4, insert: '2' } }));
   expect(onChange).toHaveBeenLastCalledWith('a: 2');
   expect(onChange).toHaveBeenCalledTimes(2);
+});
+
+it('keeps YAML selection, scroll and undo history across save-mode changes', async () => {
+  vi.spyOn(window, 'requestAnimationFrame').mockReturnValue(1);
+  const base = 'a: 1\n'.repeat(100);
+  const edited = `a: 2${base.slice(4)}`;
+  const onChange = vi.fn();
+  await act(async () => root.render(<YamlEditor value={base} onChange={onChange} ariaLabel="YAML" />));
+  const editor = () => EditorView.findFromDOM(host.querySelector('.cm-editor')!)!;
+  const view = editor();
+  await act(async () => view.dispatch({ changes: { from: 3, to: 4, insert: '2' }, selection: { anchor: 4 }, userEvent: 'input.type' }));
+  view.scrollDOM.scrollTop = 100;
+
+  await act(async () => root.render(<YamlEditor value={edited} onChange={onChange} ariaLabel="YAML" readOnly />));
+  expect(editor().state.readOnly).toBe(true);
+  expect(editor().contentDOM.getAttribute('contenteditable')).toBe('false');
+  await act(async () => root.render(<YamlEditor value={edited} onChange={onChange} ariaLabel="YAML" />));
+  expect(editor().contentDOM.getAttribute('contenteditable')).toBe('true');
+  expect(editor().state.selection.main.head).toBe(4);
+  expect(editor().scrollDOM.scrollTop).toBe(100);
+  await act(async () => { undo(editor()); });
+  expect(onChange.mock.calls).toEqual([[edited], [base]]);
 });
 
 it('starts models.yml with an uncommented empty provider map and retains its draft across tabs', async () => {

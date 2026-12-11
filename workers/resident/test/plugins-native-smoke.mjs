@@ -264,8 +264,11 @@ export default api => {
     }
     console.log('PASS explicit library-style native source registration + installation' + (core ? '' : '; conflicting source rejected'));
     const before = await rpc('plugins/list', { agent: 'codex' }); assert.equal(before.hooks.length, 1, JSON.stringify(before));
+    assert.equal(before.plugins.find(p => p.id === 'probe@codex353')?.recovery, 'persistent');
     const h = before.hooks[0]; assert.equal(h.trustStatus, 'untrusted');
-    const review = await rpc('plugins/review', { agent: 'codex', key: h.key, currentHash: h.currentHash }); assert.ok(review.files.some(f => f.content.includes('CODEX_PLUGIN')));
+    const review = await rpc('plugins/review', { agent: 'codex', key: h.key, currentHash: h.currentHash });
+    assert.equal(review.contentComplete, true);
+    assert.ok(review.files.some(f => f.content.includes('CODEX_PLUGIN')));
     if (!core) {
       const dependencyRoot = before.plugins[0].path + '/node_modules';
       await write(dependencyRoot + '/helper/index.js', 'module.exports = "HELPER_REVIEW_OMITTED";');
@@ -414,6 +417,8 @@ export default api => {
     await write(manifestPath, { ...JSON.parse(original), description: 'Changed ordinary plugin declaration' });
     const changed = (await rpc('plugins/list', { agent: 'codex' })).hooks[0];
     assert.equal(changed.trustStatus, 'modified'); assert.notEqual(changed.currentHash, hook.currentHash);
+    const staleReview = await rpc('plugins/review', { agent: 'codex', key: hook.key, currentHash: hook.currentHash }, true);
+    assert.equal(staleReview.error?.message, 'native-hook-review-stale');
     const stale = await rpc('plugins/apply', { agent: 'codex', action: 'trust', key: hook.key, currentHash: hook.currentHash, confirmed: true });
     assert.equal(stale.status, 'failed'); assert.equal(stale.reason, 'native-hook-review-stale');
     assert.equal((await turn('codex')).executions, 0);

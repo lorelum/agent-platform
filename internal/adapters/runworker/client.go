@@ -122,8 +122,11 @@ func (w *Workers) target(ctx context.Context, job agentrun.Job) (*target, error)
 		}
 		return nil, err
 	}
-	var refs environment.K8sRefs
-	if worker.OwnerUserID != job.Owner || json.Unmarshal([]byte(worker.K8sRefsJSON), &refs) != nil || refs.Combination == nil {
+	if worker.OwnerUserID != job.Owner {
+		return nil, apperr.ErrNotFound
+	}
+	refs, err := environment.ParseK8sRefs(worker.K8sRefsJSON)
+	if err != nil || refs.Combination == nil {
 		return nil, apperr.ErrNotFound
 	}
 	if _, omp := refs.Combination.Agents["omp"]; !omp {

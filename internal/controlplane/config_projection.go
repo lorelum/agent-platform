@@ -81,7 +81,8 @@ func (c *Creator) PrepareProjection(ctx context.Context, container environment.C
 	}
 	var refs environment.K8sRefs
 	if container.K8sRefsJSON != "" {
-		if err := json.Unmarshal([]byte(container.K8sRefsJSON), &refs); err != nil {
+		refs, err = environment.ParseK8sRefs(container.K8sRefsJSON)
+		if err != nil {
 			return environment.ConfigProjection{}, nil, "", fmt.Errorf("read Lark delivery layout: %w", err)
 		}
 	}

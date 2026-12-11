@@ -327,8 +327,13 @@ func main() {
 	defer listener.Close()
 
 	// 7. listener 先绑定，reconcile 在后台执行，避免首轮 WaitReady 阻塞探针。
+	var lifecycleDone chan struct{}
 	if cfg.K8sConfigured {
-		go runLifecycleBackground(ctx, lifecycle, logger)
+		lifecycleDone = make(chan struct{})
+		go func() {
+			defer close(lifecycleDone)
+			runLifecycleBackground(ctx, lifecycle, logger)
+		}()
 	}
 	runsDone := make(chan struct{})
 	go func() {
@@ -359,6 +364,9 @@ func main() {
 	<-shutdownDone
 	<-runsDone
 	<-schedulesDone
+	if lifecycleDone != nil {
+		<-lifecycleDone
+	}
 }
 
 // runLifecycleBackground is shared by production and its lifecycle regression test.

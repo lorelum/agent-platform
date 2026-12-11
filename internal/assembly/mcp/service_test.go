@@ -10,8 +10,12 @@ import (
 	"testing"
 	"time"
 
+	"k8s.io/client-go/kubernetes/fake"
+	k8stesting "k8s.io/client-go/testing"
+
 	"github.com/lorelum/agent-platform/internal/accounts"
 
+	k8s "github.com/lorelum/agent-platform/internal/adapters/kubernetes"
 	"github.com/lorelum/agent-platform/internal/adapters/kubernetes/k8stest"
 	"github.com/lorelum/agent-platform/internal/adapters/sqlite"
 	"github.com/lorelum/agent-platform/internal/apperr"
@@ -27,7 +31,12 @@ func TestAcceptedMCPRemainsSecretAndIndependentOfSource(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { store.Close() })
-	secrets := k8stest.NewMCPSecrets(t)
+	clientset := fake.NewClientset()
+	client, err := k8s.NewClientWithClientset(clientset, "agents")
+	if err != nil {
+		t.Fatal(err)
+	}
+	secrets := k8s.NewMCPSecrets(client)
 	service := mcp.New(store, secrets, nil, nil)
 	source, err := service.Save(ctx, mcp.Source{Name: "fixture", Enabled: true, Transport: "stdio", Command: "npx", Args: []string{"--", "argument with spaces", ""}, Env: map[string]string{"VALUE": "!not-a-command", "EMPTY": "", "REFERENCE": "${NOT_EXPANDED}"}, CWD: "/workspace"})
 	if err != nil {
@@ -80,10 +89,23 @@ func TestAcceptedMCPRemainsSecretAndIndependentOfSource(t *testing.T) {
 		t.Fatal(err)
 	}
 	req.Confirmation = preview.Confirmation
+	privateReads := func() int {
+		reads := 0
+		for _, action := range clientset.Actions() {
+			if action.Matches("get", "secrets") && action.(k8stesting.GetAction).GetName() == source.ID+"-source" {
+				reads++
+			}
+		}
+		return reads
+	}
+	clientset.ClearActions()
 	if _, err := service.Apply(ctx, worker, req); err != nil {
 		t.Fatal(err)
 	}
 	<-env.done
+	if got := privateReads(); got != 1 {
+		t.Fatalf("two-agent apply read private source Secret %d times, want 1", got)
+	}
 	state, err := store.GetMCPState(ctx, worker)
 	if err != nil {
 		t.Fatal(err)
@@ -99,8 +121,11 @@ func TestAcceptedMCPRemainsSecretAndIndependentOfSource(t *testing.T) {
 	if err := json.Unmarshal(accepted, &snapshot); err != nil {
 		t.Fatal(err)
 	}
-	if snapshot.Agents["codex"][0].Env["EMPTY"] != "" || snapshot.Agents["omp"][0].Args[1] != "argument with spaces" {
-		t.Fatal("accepted input lost literal values or argument boundaries")
+	for _, agent := range req.Agents {
+		entry := snapshot.Agents[agent][0]
+		if entry.ID != source.ID || entry.Revision != source.Revision || entry.Env["VALUE"] != "!not-a-command" || entry.Env["EMPTY"] != "" || entry.Args[1] != "argument with spaces" {
+			t.Fatalf("%s accepted input lost the committed source revision or literal values", agent)
+		}
 	}
 	snapshot.Agents["codex"][0].Env = map[string]string{"VALUE": "uncommitted-worker-fixture"}
 	pendingBytes, err = json.Marshal(snapshot)
@@ -132,6 +157,10 @@ func TestAcceptedMCPRemainsSecretAndIndependentOfSource(t *testing.T) {
 	}
 	if _, err := store.GetMCPSource(ctx, source.ID); !errors.Is(err, apperr.ErrNotFound) {
 		t.Fatalf("source remains readable after deletion: %v", err)
+	}
+	clientset.ClearActions()
+	if _, err := service.Apply(ctx, worker, req); !errors.Is(err, apperr.ErrNotFound) || privateReads() != 0 {
+		t.Fatalf("deleted source was reusable on a later Apply: %v", err)
 	}
 }
 

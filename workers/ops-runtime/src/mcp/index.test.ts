@@ -8,6 +8,8 @@ import { setImmediate } from 'node:timers/promises';
 import { IpcServer } from '../ipc/index.js';
 import { registerMCPOperations } from './index.js';
 import type { MCPDeps } from './index.js';
+import { connectLocalPaseo } from '../paseo/client.js';
+import { reloadWebSocket } from '../paseo/reload-test-fixture.js';
 
 function record(value: unknown): value is Record<string, unknown> { return value !== null && typeof value === 'object' && !Array.isArray(value); }
 function connection(server: IpcServer) {
@@ -42,7 +44,7 @@ test('a disconnected apply-only caller cannot release the native writer or trigg
       return { ready: true, digest, delivery: { codex: 'succeeded' } };
     },
     current: async () => true,
-    reload: async () => { reloads++; return { discovery: { status: 'succeeded' }, directories: [], sessions: [] }; },
+    reload: { operationWaitMs: 1000, requestWaitMs: 100, connect: async () => { reloads++; throw new Error('unexpected reload'); } },
     projectionWaitMs: 0,
   };
   registerMCPOperations(server, deps);
@@ -66,3 +68,87 @@ test('a disconnected apply-only caller cannot release the native writer or trigg
   assert.equal(await readFile(join(root, 'native-config'), 'utf8'), 'accepted');
   assert.equal(reloads, 0, 'apply-only must not interrupt sessions');
 });
+
+function agentEntry(id: string, provider: 'codex' | 'omp', archivedAt?: string) {
+  const cwd = '/workspace';
+  return {
+    agent: { id, provider, cwd, workspaceId: 'original-workspace', model: null, createdAt: '', updatedAt: '', lastUserMessageAt: null,
+      status: 'idle', capabilities: { supportsStreaming: false, supportsSessionPersistence: false, supportsDynamicModes: false,
+        supportsMcpServers: false, supportsReasoningStream: false, supportsToolInvocations: false },
+      currentModeId: null, availableModes: [], pendingPermissions: [], persistence: null, title: null, labels: {}, archivedAt },
+    project: { projectKey: cwd, projectName: cwd, checkout: { cwd, isGit: false, currentBranch: null, remoteUrl: null, isPaseoOwnedWorktree: false, mainRepoRoot: null } },
+  };
+}
+
+for (const scenario of ['healthy', 'disconnect', 'projection-changed'] as const) {
+  test(`MCP dual-provider reload: ${scenario}`, { timeout: 5000 }, async (t) => {
+    const first = agentEntry('first', 'codex'), late = agentEntry('late', 'omp');
+    const moved = agentEntry('moved', 'omp'), archived = agentEntry('archived', 'omp', 'now');
+    const discovered: (string | undefined)[] = [], dispatched: string[] = [];
+    let current = true, firstDispatched = false, clockOffset = 0;
+    const now = Date.now;
+    t.mock.method(Date, 'now', () => now() + clockOffset);
+    const connections = await reloadWebSocket(t, ({ type, requestId, agentId, expected, page }, send, socket) => {
+      if (type === 'fetch_agents_request') {
+        const cursor = page?.cursor;
+        discovered.push(cursor);
+        const more = firstDispatched && cursor === undefined;
+        send('fetch_agents_response', { requestId, entries: cursor ? [late, moved, archived] : [first],
+          pageInfo: { nextCursor: more ? 'next' : null, prevCursor: null, hasMore: more } });
+        return;
+      }
+      if (type === 'fetch_agent_request') {
+        assert.equal(agentId, 'moved');
+        send('fetch_agent_response', { requestId, agent: { ...moved.agent, cwd: '/elsewhere', workspaceId: 'new-workspace' }, error: null });
+        return;
+      }
+      dispatched.push(`${type}:${agentId}`);
+      assert.equal(type, 'refresh_scoped_active_agent_request');
+      assert.deepEqual(expected, { provider: agentId === 'first' ? 'codex' : 'omp', cwd: '/workspace', workspaceId: 'original-workspace' });
+      if (agentId === 'first') {
+        firstDispatched = true;
+        clockOffset += 6000; // Spend A's entire budget after A has dispatched.
+        if (scenario === 'projection-changed') current = false;
+        if (scenario === 'disconnect') { socket.terminate(); return; }
+      } else if (agentId === 'moved') {
+        send('rpc_error', { requestId, code: 'unknown_schema', error: 'Unknown request' });
+        return;
+      }
+      send('status', { status: 'agent_refreshed', requestId, agentId, timelineSize: 0 });
+    });
+    const server = new IpcServer('mcp-test'), digest = '1'.repeat(64);
+    registerMCPOperations(server, {
+      native: async () => ({ ready: true, digest, delivery: { codex: 'succeeded', omp: 'succeeded' } }),
+      current: async () => current,
+      reload: { connect: connectLocalPaseo, operationWaitMs: 5000, requestWaitMs: 1000 },
+      projectionWaitMs: 0,
+    });
+    const client = connection(server); t.after(() => client.close());
+    const reply = await client.call('mcp/apply', { digest, agents: ['codex', 'omp'], reload: true });
+    const changed = scenario === 'projection-changed', disconnected = scenario === 'disconnect';
+    const success = { status: 'succeeded' }, confirmed = { discovery: success, directories: [] };
+    assert.deepEqual(reply.result, {
+      delivery: { codex: 'succeeded', omp: 'succeeded' },
+      native: {
+        codex: { ...confirmed, sessions: [{ agentId: 'first', cwd: '/workspace', ...(disconnected ? { status: 'unknown', reason: 'native-operation-unconfirmed' } : success) }] },
+        ...(changed ? {} : { omp: { ...confirmed, sessions: [
+          { agentId: 'late', cwd: '/workspace', ...success },
+          { agentId: 'moved', cwd: '/workspace', status: 'skipped', reason: 'scope-changed' },
+        ] } }),
+      },
+      connection: 'unknown', registration: 'unknown', adoption: 'unknown',
+      ...(changed ? { reason: 'accepted-projection-changed' } : {}),
+    });
+    assert.deepEqual(discovered, changed ? [undefined] : [undefined, undefined, 'next', undefined, 'next']);
+    assert.deepEqual(dispatched, (changed ? ['first'] : ['first', 'late', 'moved']).map((id) => `refresh_scoped_active_agent_request:${id}`));
+    assert.equal(connections.length, disconnected ? 2 : 1);
+    await Promise.all(connections.map(({ closed }) => closed));
+    if (scenario === 'healthy') {
+      const next = await client.call('mcp/apply', { digest, agents: ['codex'], reload: true });
+      assert.ok(record(next.result)); assert.ok(record(next.result.native));
+      assert.deepEqual(next.result.native.codex, { ...confirmed, sessions: [{ agentId: 'first', cwd: '/workspace', ...success }] });
+      assert.equal(connections.length, 2, 'a new request must open its own socket');
+      await connections[1].closed;
+    }
+  });
+}

@@ -2,7 +2,6 @@ package controlplane
 
 import (
 	"context"
-	"encoding/json"
 
 	"github.com/lorelum/agent-platform/internal/assembly/mcp"
 	"github.com/lorelum/agent-platform/internal/environment"
@@ -16,8 +15,8 @@ func (f ContentFacts) MCPFacts(ctx context.Context, id string) (mcp.Facts, error
 	if err != nil {
 		return mcp.Facts{}, err
 	}
-	var refs environment.K8sRefs
-	if err := json.Unmarshal([]byte(container.K8sRefsJSON), &refs); err != nil {
+	refs, err := environment.ParseK8sRefs(container.K8sRefsJSON)
+	if err != nil {
 		return mcp.Facts{}, environment.ErrInvalidState
 	}
 	agents := map[string]bool{}

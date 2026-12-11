@@ -4,7 +4,6 @@ import (
 	"context"
 	"crypto/sha256"
 	"crypto/subtle"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -239,8 +238,11 @@ func paseoWorkerRefs(before *environment.Container) (*environment.K8sRefs, []str
 	if before.Status == environment.StatusReleased {
 		return nil, nil, paseoRejection(PaseoReleased, "worker_state", "released")
 	}
-	var refs environment.K8sRefs
-	if before.Status != environment.StatusRunning || json.Unmarshal([]byte(before.K8sRefsJSON), &refs) != nil || !refs.Complete || refs.Service == "" || refs.Combination == nil {
+	if before.Status != environment.StatusRunning {
+		return nil, nil, paseoRejection(PaseoTargetUnavailable, "worker_state", "invalid_running_refs")
+	}
+	refs, err := environment.ParseK8sRefs(before.K8sRefsJSON)
+	if err != nil || !refs.Complete || refs.Service == "" || refs.Combination == nil {
 		return nil, nil, paseoRejection(PaseoTargetUnavailable, "worker_state", "invalid_running_refs")
 	}
 	providers := make([]string, 0, min(len(refs.Combination.Agents), 2))

@@ -265,8 +265,8 @@ func (c *Service) RetryRegister(ctx context.Context, container Container) {
 // 两条链天然对同一期望态收敛。profile 读取/渲染失败显式返回错误（fail-closed，
 // 不静默回落 baseline catalog——否则集群侧与 DB 期望态各执一词）。
 func (c *Service) workerSpec(ctx context.Context, container Container) (WorkerSpec, error) {
-	var savedTarget K8sRefs
-	if err := json.Unmarshal([]byte(container.K8sRefsJSON), &savedTarget); err != nil || savedTarget.Combination == nil {
+	savedTarget, err := ParseK8sRefs(container.K8sRefsJSON)
+	if err != nil || savedTarget.Combination == nil {
 		return WorkerSpec{}, fmt.Errorf("%w: one-piece worker recovery is no longer supported; original resources are retained", apperr.ErrConflict)
 	}
 	if err := savedTarget.Combination.Validate(); err != nil {
@@ -673,11 +673,12 @@ func storageRefsFromK8s(refs ObjectRefs, complete bool) K8sRefs {
 // refsFromStoredOrID uses ID only to locate a legacy Deployment for inspection.
 // Data and identity names are never invented for recovery or destruction.
 func refsFromStoredOrID(container Container, namespace string) ObjectRefs {
-	var stored K8sRefs
-	if container.K8sRefsJSON == "" || json.Unmarshal([]byte(container.K8sRefsJSON), &stored) != nil {
-		return ObjectRefs{Namespace: namespace, ContainerID: container.ID, Deployment: container.ID}
+	if container.K8sRefsJSON != "" {
+		if stored, err := ParseK8sRefs(container.K8sRefsJSON); err == nil {
+			return objectRefsFromStored(container.ID, namespace, &stored)
+		}
 	}
-	return objectRefsFromStored(container.ID, namespace, &stored)
+	return ObjectRefs{Namespace: namespace, ContainerID: container.ID, Deployment: container.ID}
 }
 
 func objectRefsFromStored(id, namespace string, stored *K8sRefs) ObjectRefs {

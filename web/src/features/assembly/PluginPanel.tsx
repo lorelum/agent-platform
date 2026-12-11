@@ -144,7 +144,13 @@ function NativeCards({ id, running, agents }: { id: string; running: boolean; ag
     writing.current = true; setBusy(true); setResult(null); setError(null);
     try { const value = await applyNativePlugin(id, change.agent, change.request); if (active.current) { setResult(value); if (value.status === 'completed' && value.native === 'succeeded' && value.persistence === 'succeeded') { setDraft(null); setReview(null); } } }
     catch (err) { if (active.current) { setResult(uncertain(err)); setError(err); } }
-    finally { writing.current = false; if (active.current) { setBusy(false); refresh(); } }
+    finally {
+      writing.current = false;
+      if (active.current) {
+        setBusy(false);
+        void inventories[installed.indexOf(change.agent)].refetch();
+      }
+    }
   }
   const refreshButton = <button className="btn btn-ghost btn-icon-only btn-small" aria-label="刷新 Plugin 和 Hook" title="刷新 Plugin 和 Hook" disabled={!running || busy || inventories.some((query) => query.isFetching)} onClick={refresh}><Icon name="refresh" size={14} className={inventories.some((query) => query.isFetching) ? 'spin' : undefined} /></button>;
   return <>

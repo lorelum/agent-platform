@@ -35,7 +35,7 @@ it('injects a Skill template in one confirmation and displays refresh evidence s
   const requests: Array<{ path: string; body: unknown }> = [];
   const { promise: operationResponse, resolve: finishOperation } = Promise.withResolvers<Response>();
   vi.stubGlobal('fetch', vi.fn(async (path: string, init?: RequestInit) => {
-    if (path === '/v1/containers') return Response.json({ items: [{ id: 'worker', name: '开发环境', status: 'running' }, { id: 'released', name: '已释放环境', status: 'released' }] });
+    if (path === '/v1/containers?page_size=100') return Response.json({ items: [{ id: 'worker', name: '开发环境', status: 'running' }, { id: 'released', name: '已释放环境', status: 'released' }] });
     if (path === '/v1/containers/worker/skills' && !init?.method) return operationResponse;
     if (init?.method === 'POST') {
       const body: unknown = JSON.parse(String(init.body));

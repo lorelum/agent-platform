@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { gzipSync } from 'node:zlib';
 import { PassThrough } from 'node:stream';
-import { mkdtemp, mkdir, readFile, writeFile, rm, symlink, chmod } from 'node:fs/promises';
+import { mkdtemp, mkdir, readdir, readFile, writeFile, rm, symlink, chmod } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { setImmediate } from 'node:timers/promises';
@@ -44,9 +44,13 @@ async function layout() {
  const root = join(scratch, 'volume'), nativePath = join(scratch, 'native');
  await mkdir(join(root, 'skills'), { recursive: true }); await symlink(join(root, 'skills'), nativePath, process.platform === 'win32' ? 'junction' : 'dir');
  const reloads: string[] = [];
- const deps: SkillsDeps = { root, nativePath, providers: async () => ['codex', 'omp'], reload: async (provider) => { reloads.push(provider); return { discovery: { status: 'succeeded' }, directories: [], sessions: [] }; } };
+ const native = reloadFixture('codex');
+ const deps: SkillsDeps = {
+  root, nativePath, providers: async () => ['codex', 'omp'],
+  reload: { operationWaitMs: 1000, requestWaitMs: 50, connect: async () => { reloads.push('connect'); return native.client; } },
+ };
  const server = new IpcServer('test');
- return { scratch, root, deps, server, reloads };
+ return { scratch, root, deps, server, reloads, native };
 }
 const linux = { skip: process.platform !== 'linux' ? 'Requires Linux directory fsync and native symlink layout; exercised in isolated Linux container.' : false };
 test('lost response retains actual write; new connection rejects overlap until old handler finishes', linux, async (t) => {
@@ -93,21 +97,43 @@ test('successive batches preserve other skills and replace same-name directories
  await mkdir(join(f.root, 'skills', 'local')); await writeFile(join(f.root, 'skills', 'local', 'SKILL.md'), 'user-installed');
  const first = await client.call('skills/apply', packet(undefined, ['foo', 'bar'])); assert.equal(first.error, undefined);
  await writeFile(join(f.root, 'skills', 'bar', 'local-only'), 'extra');
+ for (const provider of ['codex', 'omp']) f.native.agents.set(provider, { id: provider, provider, cwd: '/workspace', workspaceId: 'fixture', labels: {} });
+ f.native.client.refreshActiveAgent = async (id) => {
+  f.native.reloaded.push(id);
+  return id === 'codex' ? 'rejected' : 'refreshed';
+ };
  const second = await client.call('skills/apply', { ...packet([{ path: 'SKILL.md', mode: 420, data: Buffer.from('updated').toString('base64') }], ['bar', 'baz']), reload: true });
  assert.equal(second.error, undefined);
+ assert.ok(frame(second.result)); assert.equal(second.result.reloadStatus, 'partial');
  assert.equal(await readFile(join(f.root, 'skills', 'foo', 'references', 'helper'), 'utf8'), 'helper-bytes');
  assert.equal(await readFile(join(f.root, 'skills', 'local', 'SKILL.md'), 'utf8'), 'user-installed');
  for (const directory of ['bar', 'baz']) assert.equal(await readFile(join(f.root, 'skills', directory, 'SKILL.md'), 'utf8'), 'updated');
  await assert.rejects(readFile(join(f.root, 'skills', 'bar', 'local-only')), { code: 'ENOENT' });
  await assert.rejects(readFile(join(f.root, 'skills', 'bar', 'references', 'helper')), { code: 'ENOENT' });
- assert.deepEqual(f.reloads, ['codex', 'omp']);
+ assert.deepEqual(f.reloads, ['connect']);
+ assert.deepEqual(f.native.reloaded, ['codex', 'omp']);
 });
-test('unsafe manifest rejected before existing target is touched', linux, async (t) => {
+test('invalid Skill packages preserve existing and absent targets and leave no receipt', async (t) => {
  const f = await layout(); t.after(() => rm(f.scratch, { recursive: true, force: true })); registerSkillsOperations(f.server, f.deps);
  const client = connection(f.server); t.after(() => client.close());
- await client.call('skills/apply', packet());
- const result = await client.call('skills/apply', packet([{ path: '../escape', mode: 420, data: 'eA==' }]));
- assert.ok(result.error); assert.equal(await readFile(join(f.root, 'skills', 'demo', 'SKILL.md'), 'utf8'), 'original');
+ const skills = join(f.root, 'skills');
+ await mkdir(join(skills, 'demo'));
+ await writeFile(join(skills, 'demo', 'SKILL.md'), 'original');
+ const raw = Buffer.alloc(8 * 1024 * 1024 + 1, 0x20);
+ const good = packet(undefined, ['new', 'demo']);
+ for (const [request, error] of [
+  [{ ...good, digest: '0'.repeat(64) }, /skills-digest-mismatch/],
+  [{ ...good, package: gzipSync(raw).toString('base64'), digest: createHash('sha256').update(raw).digest('hex') }, /larger than/],
+  [packet([{ path: 'SKILL.md', mode: 420, data: Buffer.alloc(2 * 1024 * 1024 + 1).toString('base64') }]), /skills-expanded-limit/],
+  [packet([{ path: 'SKILL.md', mode: 420, data: 'eA==' }, { path: '../escape', mode: 420, data: 'eA==' }]), /invalid-skills-file/],
+ ] as const) {
+  const result = await client.call('skills/apply', { ...request, initializationId: 'init-000000000000000000000001', reload: true });
+  assert.match(JSON.stringify(result.error), error);
+  assert.equal(await readFile(join(skills, 'demo', 'SKILL.md'), 'utf8'), 'original');
+  assert.deepEqual(await readdir(skills), ['demo']);
+  assert.deepEqual(await readdir(f.root), ['skills']);
+ }
+ assert.deepEqual(f.reloads, []);
 });
 test('partial filesystem failure preserves per-directory outcomes and never writes a complete initialization receipt', { skip: process.platform !== 'linux' || process.getuid?.() === 0 ? 'Requires non-root Linux permission fault; run the image test as UID 65534.' : false }, async (t) => {
  const f = await layout(), blocked = join(f.root, 'skills', 'blocked');

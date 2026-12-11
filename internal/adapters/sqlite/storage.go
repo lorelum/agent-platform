@@ -362,14 +362,6 @@ func decodeContainerCursor(token string) (containerCursor, error) {
 	return cursor, nil
 }
 
-// ContainerListFilter 是列表服务端过滤条件；在游标分页之前应用，调用方
-// 每一页都必须重复携带相同过滤值。
-
-// ListContainersPage 按 created_at,id 稳定排序返回容器分页（无过滤）。
-func (s *Store) ListContainersPage(ctx context.Context, pageToken string, pageSize int) (environment.ContainerPage, error) {
-	return s.ListContainersPageFiltered(ctx, environment.ContainerListFilter{}, pageToken, pageSize)
-}
-
 // ListContainersPageFiltered 在同一页查询中应用 q/status/agent 过滤，避免
 // 先分页再过滤导致的漏项与额外查询。游标语义保持 created_at,id 不变，
 // 旧 page_token 继续可用。

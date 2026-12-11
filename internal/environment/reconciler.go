@@ -52,6 +52,13 @@ func (r *Reconciler) Run(ctx context.Context) error {
 	if r == nil || r.creator == nil {
 		return errors.New("lifecycle: nil reconciler")
 	}
+	inbox, err := r.creator.openWakeInbox(ctx)
+	if err != nil {
+		return err
+	}
+	var wakes sync.WaitGroup
+	defer r.creator.closeWakeInbox()
+	defer wakes.Wait()
 	interval := r.interval
 	if interval <= 0 {
 		interval = DefaultReconcileInterval
@@ -59,14 +66,22 @@ func (r *Reconciler) Run(ctx context.Context) error {
 	r.runCycle(ctx)
 	ticker := time.NewTicker(interval)
 	defer ticker.Stop()
-	for {
+	for ctx.Err() == nil {
 		select {
 		case <-ctx.Done():
 			return nil
 		case <-ticker.C:
 			r.runCycle(ctx)
+		case <-inbox.ready:
+			for id := range inbox.take() {
+				if ctx.Err() != nil {
+					break
+				}
+				wakes.Go(func() { r.reconcileContainer(ctx, id, true) })
+			}
 		}
 	}
+	return nil
 }
 
 func (r *Reconciler) runCycle(ctx context.Context) {
@@ -114,28 +129,27 @@ func (r *Reconciler) ReconcileOnce(ctx context.Context) error {
 	var wg sync.WaitGroup
 	for _, snapshot := range containers {
 		ids[snapshot.ID] = struct{}{}
-		snapshot := snapshot
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			r.reconcileContainer(ctx, snapshot)
-		}()
+		wg.Go(func() { r.reconcileContainer(ctx, snapshot.ID, false) })
 	}
 	wg.Wait()
 	return r.reconcileOrphans(ctx, ids)
 }
 
-func (r *Reconciler) reconcileContainer(ctx context.Context, snapshot Container) {
-	// Periodic compensation must not queue behind user operations.
-	unlock, ok := r.creator.ops.tryLock(snapshot.ID)
+func (r *Reconciler) reconcileContainer(ctx context.Context, id string, wakeOnly bool) {
+	// A busy container is either already being reconciled or will be retried
+	// by periodic compensation. Never queue behind a user operation.
+	unlock, ok := r.creator.ops.tryLock(id)
 	if !ok {
-		r.logger.Debug("defer busy container reconcile", "container", snapshot.ID)
+		r.logger.Debug("defer busy container reconcile", "container", id)
 		return
 	}
 	defer unlock()
-	current, err := r.creator.store.GetContainer(ctx, snapshot.ID)
+	current, err := r.creator.store.GetContainer(ctx, id)
 	if err != nil {
-		r.logger.Error("reconcile container lookup failed", "container", snapshot.ID, "err", err)
+		r.logger.Error("reconcile container lookup failed", "container", id, "err", err)
+		return
+	}
+	if wakeOnly && current.Status != "creating" {
 		return
 	}
 	switch current.Status {

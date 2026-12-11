@@ -89,6 +89,13 @@ type K8sRefs struct {
 	LarkDeliveryVersion string `json:"larkDeliveryVersion,omitempty"`
 }
 
+// ParseK8sRefs decodes stored Kubernetes refs without applying lifecycle policy.
+func ParseK8sRefs(raw string) (K8sRefs, error) {
+	var refs K8sRefs
+	err := json.Unmarshal([]byte(raw), &refs)
+	return refs, err
+}
+
 // DesiredConfig 是可演进的 L3 非密钥 JSON。
 type DesiredConfig json.RawMessage
 

@@ -1,4 +1,4 @@
-import { spawn } from 'node:child_process';
+import { spawn, type ChildProcess } from 'node:child_process';
 import { readFile, readdir, realpath, stat } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { join, relative, sep } from 'node:path';
@@ -41,31 +41,59 @@ function agent(value: unknown): Agent {
 const codexHome = process.env.CODEX_HOME || join(homedir(), '.codex');
 const binaries = { codex: '/opt/agents/codex/node_modules/.bin/codex', omp: '/opt/agents/omp/bin/omp' };
 
+function killGroup(child: ChildProcess): void {
+  if (!child.pid) return;
+  try { process.kill(-child.pid, 'SIGKILL'); } catch { child.kill('SIGKILL'); }
+}
+
 // Only fixed executables/argument lists reach this boundary. Kill the whole
 // operation group on deadline and await close before releasing writer ownership.
-async function run(executable: string, args: string[]): Promise<string> {
+async function run(executable: string, args: string[], signal?: AbortSignal): Promise<string> {
+  signal?.throwIfAborted();
   const { promise, resolve, reject } = Promise.withResolvers<string>();
   const child = spawn(executable, args, { cwd: '/', detached: true, stdio: ['ignore', 'pipe', 'ignore'] });
   let output = '', uncertain = false;
-  const terminate = () => { uncertain = true; if (child.pid) { try { process.kill(-child.pid, 'SIGKILL'); } catch { child.kill('SIGKILL'); } } };
+  const terminate = () => {
+    if (uncertain) return;
+    uncertain = true;
+    killGroup(child);
+  };
   const timer = setTimeout(terminate, 120_000);
-  child.stdout.on('data', (chunk: Buffer) => { output += chunk.toString(); if (Buffer.byteLength(output) > 2 * 1024 * 1024) terminate(); });
-  child.on('error', () => { clearTimeout(timer); reject(new Error('native-operation-unconfirmed')); });
-  child.on('close', (code) => { clearTimeout(timer); if (code !== 0 || uncertain) reject(new Error('native-operation-unconfirmed')); else resolve(output); });
+  signal?.addEventListener('abort', terminate, { once: true });
+  child.stdout.on('data', (chunk: Buffer) => {
+    if (uncertain) return;
+    output += chunk.toString();
+    if (Buffer.byteLength(output) > 2 * 1024 * 1024) terminate();
+  });
+  child.on('error', terminate);
+  child.once('exit', code => { if (code !== 0) terminate(); });
+  child.once('close', code => {
+    clearTimeout(timer);
+    signal?.removeEventListener('abort', terminate);
+    if (code !== 0 || uncertain) reject(new Error('native-operation-unconfirmed')); else resolve(output);
+  });
   return promise;
 }
 
-async function codexRPC<T>(operation: (request: (method: string, params: Row) => Promise<unknown>) => Promise<T>): Promise<T> {
+async function codexRPC<T>(operation: (request: (method: string, params: Row) => Promise<unknown>) => Promise<T>, signal?: AbortSignal): Promise<T> {
+  signal?.throwIfAborted();
   const child = spawn(binaries.codex, ['app-server', '--stdio'], { cwd: '/', detached: true, stdio: ['pipe', 'pipe', 'ignore'] });
   let id = 0;
   const pending = new Map<number, { resolve: (value: unknown) => void; reject: (reason: Error) => void }>();
   const { promise: closed, resolve: close } = Promise.withResolvers<void>();
-  child.once('close', () => close());
-  const fail = () => { for (const p of pending.values()) p.reject(new Error('native-rpc-unconfirmed')); pending.clear(); };
-  child.on('error', fail); child.on('close', fail);
+  let failed = false;
+  const fail = () => {
+    failed = true;
+    for (const p of pending.values()) p.reject(new Error('native-rpc-unconfirmed'));
+    pending.clear();
+  };
+  child.once('close', () => { fail(); close(); });
+  child.once('exit', code => { if (code !== 0) fail(); });
+  child.on('error', fail);
   child.stdin.on('error', fail);
-  const timer = setTimeout(() => { fail(); if (child.pid) { try { process.kill(-child.pid, 'SIGKILL'); } catch { child.kill('SIGKILL'); } } }, 30_000);
-  createInterface({ input: child.stdout }).on('line', (line) => {
+  signal?.addEventListener('abort', fail, { once: true });
+  const timer = setTimeout(fail, 30_000);
+  createInterface({ input: child.stdout }).on('error', fail).on('line', (line) => {
     try {
       const frame: unknown = JSON.parse(line);
       if (!record(frame) || typeof frame.id !== 'number') return;
@@ -75,6 +103,7 @@ async function codexRPC<T>(operation: (request: (method: string, params: Row) =>
     } catch { fail(); }
   });
   const request = (method: string, params: Row): Promise<unknown> => {
+    if (failed) return Promise.reject(new Error('native-rpc-unconfirmed'));
     const { promise, resolve, reject } = Promise.withResolvers<unknown>();
     pending.set(++id, { resolve, reject });
     child.stdin.write(JSON.stringify({ id, method, params }) + '\n');
@@ -84,7 +113,10 @@ async function codexRPC<T>(operation: (request: (method: string, params: Row) =>
     await request('initialize', { clientInfo: { name: 'agent-platform-plugins', version: '1' }, capabilities: { experimentalApi: true } });
     return await operation(request);
   } finally {
-    clearTimeout(timer); child.kill('SIGKILL'); await closed;
+    clearTimeout(timer);
+    signal?.removeEventListener('abort', fail);
+    killGroup(child);
+    await closed;
   }
 }
 async function hooks(request: (method: string, params: Row) => Promise<unknown>): Promise<Row[]> {
@@ -94,10 +126,65 @@ async function hooks(request: (method: string, params: Row) => Promise<unknown>)
   if (entries.some(entry => rows(entry.errors).length > 0)) throw new Error('native-hooks-unconfirmed');
   return entries.flatMap(entry => rows(entry.hooks)).filter(h => h.source === 'plugin' && typeof h.pluginId === 'string');
 }
-async function persistent(path: string): Promise<boolean> {
+async function persistentMounts(): Promise<string[]> {
+  const mounts = (await readFile('/proc/self/mountinfo', 'utf8')).split('\n');
+  return mounts.flatMap(line => {
+    const parts = line.split(' '), separator = parts.indexOf('-');
+    const path = parts[4], fsType = separator >= 6 ? parts[separator + 1] : undefined;
+    return path && fsType && [codexHome, '/var/lib/omp-state', '/workspace', '/var/lib/worker-content'].includes(path) && !['tmpfs', 'ramfs', 'overlay'].includes(fsType) ? [path] : [];
+  });
+}
+
+async function persistent(path: string, mounts: string[]): Promise<boolean> {
+  if (mounts.length === 0) return false;
   const resolved = await realpath(path);
-  const mounts = (await readFile('/proc/self/mountinfo', 'utf8')).split('\n').map(line => line.split(' '));
-  return mounts.some(parts => [codexHome, '/var/lib/omp-state', '/workspace', '/var/lib/worker-content'].includes(parts[4]) && !['tmpfs', 'ramfs', 'overlay'].includes(parts[parts.indexOf('-') + 1]) && (resolved === parts[4] || resolved.startsWith(parts[4] + '/')));
+  return mounts.some(mount => resolved === mount || resolved.startsWith(mount + '/'));
+}
+
+function codexPluginPath(market: string, name: string, version: string): string | undefined {
+  const parts = [market, name, version];
+  if (parts.every(part => part !== '.' && part !== '..' && !/[\/\\]/.test(part))) return join(codexHome, 'plugins/cache', ...parts);
+}
+
+async function codexInstalled(signal?: AbortSignal): Promise<Row[]> {
+  const data: unknown = JSON.parse(await run(binaries.codex, ['plugin', 'list', '--json'], signal));
+  if (!record(data)) throw new Error('native-inventory-unconfirmed');
+  return rows(data.installed);
+}
+
+async function codexMarketplaces(signal: AbortSignal): Promise<Row[]> {
+  const data: unknown = JSON.parse(await run(binaries.codex, ['plugin', 'marketplace', 'list', '--json'], signal));
+  if (!record(data)) throw new Error('native-inventory-unconfirmed');
+  return rows(data.marketplaces);
+}
+
+async function codexDetails(signal: AbortSignal) {
+  return codexRPC(async request => {
+    const config = await request('config/read', {});
+    if (!record(config) || !record(config.config)) throw new Error('native-config-unconfirmed');
+    const configured = record(config.config.plugins) ? Object.keys(config.config.plugins) : [];
+    try {
+      const found = (await hooks(request)).map((h): Hook => ({
+        key: text(h.key), pluginId: text(h.pluginId), source: text(h.source), sourcePath: text(h.sourcePath),
+        eventName: text(h.eventName), command: typeof h.command === 'string' ? h.command : undefined,
+        currentHash: text(h.currentHash), trustStatus: text(h.trustStatus), enabled: typeof h.enabled === 'boolean' ? h.enabled : undefined,
+        isManaged: h.isManaged === true, displayOrder: typeof h.displayOrder === 'number' ? h.displayOrder : undefined,
+        registration: 'unknown', execution: 'unknown',
+      }));
+      return { configured, found };
+    } catch { return { configured, found: undefined }; }
+  }, signal).catch(() => undefined);
+}
+
+async function codexInventoryInputs() {
+  const controller = new AbortController();
+  const reads = [codexInstalled(controller.signal), codexMarketplaces(controller.signal), codexDetails(controller.signal)] as const;
+  try { return await Promise.all(reads); }
+  catch (error) {
+    controller.abort();
+    await Promise.allSettled(reads);
+    throw error;
+  }
 }
 
 async function inventory(target: Agent): Promise<Inventory> {
@@ -106,39 +193,30 @@ async function inventory(target: Agent): Promise<Inventory> {
     if (!record(data)) throw new Error('native-inventory-unconfirmed');
     const sources = rows(data.sources).map(s => ({ name: text(s.name), source: source(s.source), path: typeof s.path === 'string' ? s.path : undefined }));
     const plugins: Plugin[] = [];
-    for (const p of rows(data.plugins)) {
+    const installed = rows(data.plugins);
+    const mounts = installed.length === 0 ? [] : await persistentMounts().catch(() => []);
+    for (const p of installed) {
       const path = text(p.path);
-      plugins.push({ id: text(p.id), name: text(p.name), source: source(p.source), origin: 'native', path, version: text(p.version), enabled: typeof p.enabled === 'boolean' ? p.enabled : undefined, scope: 'user', recovery: await persistent(path).catch(() => false) ? 'persistent' : 'unknown' });
+      plugins.push({ id: text(p.id), name: text(p.name), source: source(p.source), origin: 'native', path, version: text(p.version), enabled: typeof p.enabled === 'boolean' ? p.enabled : undefined, scope: 'user', recovery: await persistent(path, mounts).catch(() => false) ? 'persistent' : 'unknown' });
     }
     const found = rows(data.hooks).map(h => ({ key: text(h.key), pluginId: text(h.pluginId), source: source(h.source), sourcePath: text(h.sourcePath), eventName: text(h.eventName), trustStatus: 'native', registration: 'unknown' as const, execution: 'unknown' as const }));
     return { agent: target, scope: 'user', sources, plugins, hooks: found, hookDiscovery: data.hookDiscovery === 'succeeded' ? 'succeeded' : 'unknown' };
   }
-  const data: unknown = JSON.parse(await run(binaries.codex, ['plugin', 'list', '--json']));
-  const markets: unknown = JSON.parse(await run(binaries.codex, ['plugin', 'marketplace', 'list', '--json']));
-  if (!record(data) || !record(markets)) throw new Error('native-inventory-unconfirmed');
-  const marketplaces = rows(markets.marketplaces);
-  const sources: Inventory['sources'] = marketplaces.map(s => ({ name: text(s.name), source: record(s.marketplaceSource) ? source(s.marketplaceSource.source) : text(s.root), path: text(s.root) }));
+  const [installed, marketplaces, details] = await codexInventoryInputs();
+  const sources: Inventory['sources'] = marketplaces.map(s => {
+    const name = text(s.name), path = text(s.root), nativeSource = s.marketplaceSource;
+    const configuredPlugins = record(nativeSource) && nativeSource.sourceType === 'git' ? details?.configured.filter(id => id.slice(id.lastIndexOf('@') + 1) === name) : undefined;
+    return { name, source: record(nativeSource) ? source(nativeSource.source) : path, path, configuredPlugins };
+  });
   const plugins: Plugin[] = [];
-  for (const p of rows(data.installed)) {
+  const mounts = installed.length === 0 ? [] : await persistentMounts().catch(() => []);
+  for (const p of installed) {
     const name = text(p.name), market = text(p.marketplaceName), version = text(p.version);
-    const parts = [market, name, version];
-    const path = parts.every(part => part !== '.' && part !== '..' && !/[\/\\]/.test(part)) ? join(codexHome, 'plugins/cache', ...parts) : undefined;
-    plugins.push({ id: text(p.pluginId), name, marketplace: market, source: record(p.marketplaceSource) ? source(p.marketplaceSource.source) : market, origin: 'native', path, version, enabled: typeof p.enabled === 'boolean' ? p.enabled : undefined, scope: 'user', recovery: path && await persistent(path).catch(() => false) ? 'persistent' : 'unknown' });
+    const path = codexPluginPath(market, name, version);
+    plugins.push({ id: text(p.pluginId), name, marketplace: market, source: record(p.marketplaceSource) ? source(p.marketplaceSource.source) : market, origin: 'native', path, version, enabled: typeof p.enabled === 'boolean' ? p.enabled : undefined, scope: 'user', recovery: path && await persistent(path, mounts).catch(() => false) ? 'persistent' : 'unknown' });
   }
-  try {
-    const found = await codexRPC(async request => {
-      const config = await request('config/read', {});
-      if (!record(config) || !record(config.config)) throw new Error('native-config-unconfirmed');
-      const configured = record(config.config.plugins) ? Object.keys(config.config.plugins) : [];
-      for (const market of marketplaces) {
-        if (record(market.marketplaceSource) && market.marketplaceSource.sourceType === 'git') {
-          sources.find(s => s.name === market.name)!.configuredPlugins = configured.filter(id => id.slice(id.lastIndexOf('@') + 1) === market.name);
-        }
-      }
-      return hooks(request);
-    });
-    return { agent: target, scope: 'user', sources, plugins, hooks: found.map(h => ({ key: text(h.key), pluginId: text(h.pluginId), source: text(h.source), sourcePath: text(h.sourcePath), eventName: text(h.eventName), command: typeof h.command === 'string' ? h.command : undefined, currentHash: text(h.currentHash), trustStatus: text(h.trustStatus), enabled: typeof h.enabled === 'boolean' ? h.enabled : undefined, isManaged: h.isManaged === true, displayOrder: typeof h.displayOrder === 'number' ? h.displayOrder : undefined, registration: 'unknown', execution: 'unknown' })), hookDiscovery: 'succeeded' };
-  } catch { return { agent: target, scope: 'user', sources, plugins, hooks: [], hookDiscovery: 'unknown', reason: 'native-plugin-details-unconfirmed' }; }
+  if (!details?.found) return { agent: target, scope: 'user', sources, plugins, hooks: [], hookDiscovery: 'unknown', reason: 'native-plugin-details-unconfirmed' };
+  return { agent: target, scope: 'user', sources, plugins, hooks: details.found, hookDiscovery: 'succeeded' };
 }
 
 async function review(key: unknown, currentHash: unknown) {
@@ -147,10 +225,10 @@ async function review(key: unknown, currentHash: unknown) {
   const hook = found.find(h => h.key === key && h.currentHash === currentHash);
   if (!hook) throw new Error('native-hook-review-stale');
   const sourcePath = text(hook.sourcePath), pluginId = text(hook.pluginId);
-  const state = await inventory('codex');
-  const plugin = state.plugins.find(p => p.id === pluginId);
-  if (!plugin?.path) throw new Error('native-hook-source-unconfirmed');
-  const root = await realpath(plugin.path);
+  const plugin = (await codexInstalled()).find(p => p.pluginId === pluginId);
+  const path = plugin && codexPluginPath(text(plugin.marketplaceName), text(plugin.name), text(plugin.version));
+  if (!path) throw new Error('native-hook-source-unconfirmed');
+  const root = await realpath(path);
   const files: { path: string; content: string }[] = [];
   let contentComplete = true, bytes = 0;
   const visited = new Set<string>();
@@ -207,7 +285,7 @@ export function registerPluginOperations(server: IpcServer): void {
       });
     }
     try {
-      if (!await persistent(target === 'codex' ? codexHome : '/var/lib/omp-state')) throw new Error('native-state-role-unavailable');
+      if (!await persistent(target === 'codex' ? codexHome : '/var/lib/omp-state', await persistentMounts())) throw new Error('native-state-role-unavailable');
       if (target === 'omp' && await realpath(join(process.env.XDG_DATA_HOME || '/run/omp-data', 'omp/plugins')) !== '/var/lib/omp-state/plugins') throw new Error('native-state-role-unavailable');
       if (['trust', 'untrust', 'enable', 'disable'].includes(text(p.action))) {
         if (target !== 'codex' || typeof p.key !== 'string' || typeof p.currentHash !== 'string') throw new Error('invalid-native-hook-request');
@@ -289,7 +367,8 @@ export function registerPluginOperations(server: IpcServer): void {
           ack = true;
         } else {
           let args: string[];
-          const installed = (await inventory(target)).plugins.filter(plugin => plugin.id === value);
+          const state = await inventory(target);
+          const installed = state.plugins.filter(plugin => plugin.id === value);
           if (installed.length !== 1) throw new Error('native-plugin-not-installed');
           const before = installed[0]!;
           if (p.action === 'update' && target !== 'omp') throw new Error('invalid-plugin-target');
@@ -302,7 +381,7 @@ export function registerPluginOperations(server: IpcServer): void {
           } else if (p.action === 'update') {
             if (typeof before.enabled !== 'boolean') throw new Error('native-config-unconfirmed');
             const market = value.slice(value.lastIndexOf('@') + 1);
-            if (value.includes('@') && (await inventory(target)).sources.some(s => s.name === market)) {
+            if (value.includes('@') && state.sources.some(s => s.name === market)) {
               dispatched = true;
               await run(binaries.omp, ['plugin', 'marketplace', 'update', market]);
             }

@@ -27,7 +27,7 @@ beforeEach(() => {
     if (path === `${base}/${profile.id}/versions`) return Response.json(profile.revision ? [profile] : []);
     if (path === `${base}/${profile.id}/workers` || path === '/v1/agent-schedules' || path === '/v1/agent-event-rules') return Response.json([]);
     if (path === '/v1/custom-agent-runtime/catalog') return Response.json({ capabilities: [] });
-    if (path === '/v1/containers') return Response.json({ items: [] });
+    if (path === '/v1/containers?page_size=100') return Response.json({ items: [] });
     if (path === '/v1/custom-agent-runtime/catalog') return Response.json({ capabilities: [] });
     throw Error(`Unexpected GET ${path}`);
   }));
@@ -209,7 +209,7 @@ it('retains disabled assignments, but only offers owned enabled Workers for addi
     { id: 'C', ownerUserId: 'owner', customEnabled: false }, { id: 'X', ownerUserId: 'another', customEnabled: true }];
   const assigned = new Set(['C']);
   request = (path, init) => {
-    if (path === '/v1/containers') return Response.json({ items: workers.map(w => ({ ...w, name: `Worker ${w.id}`, status: 'running' })) });
+    if (path === '/v1/containers?page_size=100') return Response.json({ items: workers.map(w => ({ ...w, name: `Worker ${w.id}`, status: 'running' })) });
     if (path === `${base}/daily/workers`) return Response.json([...assigned].map(id => ({ workerId: id, workerName: `Worker ${id}`, name: profile.name, profileId: profile.id, revision: 1, source: profile.source })));
     if (path === '/v1/containers/B/custom-agent-profiles/daily' && init?.method === 'PUT') { assigned.add('B'); return new Response(null, { status: 204 }); }
     if (path === '/v1/containers/C/custom-agent-profiles/daily' && init?.method === 'DELETE') { assigned.delete('C'); return new Response(null, { status: 204 }); }

@@ -1,10 +1,10 @@
 import { randomUUID } from 'node:crypto';
-import { DaemonClient } from '@getpaseo/client/internal/daemon-client';
-import WebSocket from 'ws';
-import type { ActiveRefreshResult, RefreshScope, ReloadClient } from './reload.js';
+import type { DaemonClient } from '@getpaseo/client/internal/daemon-client';
+import type WebSocketConnection from 'ws';
+import type { ActiveRefreshResult, RefreshScope, SessionReloadClient } from './reload.js';
 
 /** Connect only to this Worker's configured Paseo endpoint. */
-export async function connectLocalPaseo(): Promise<DaemonClient & Pick<ReloadClient, 'refreshActiveAgent'>> {
+export async function connectLocalPaseo(): Promise<DaemonClient & SessionReloadClient> {
   const url = process.env.PASEO_WORKER_URL;
   if (!url?.trim()) throw new Error('PASEO_WORKER_URL is required for native operations');
   const password = process.env.PASEO_PASSWORD;
@@ -13,7 +13,11 @@ export async function connectLocalPaseo(): Promise<DaemonClient & Pick<ReloadCli
   const tlsServerName = process.env.PASEO_WORKER_TLS_SERVER_NAME;
   if (!host) throw new Error('PASEO_WORKER_HOST is required for native operations');
   if (!tlsServerName) throw new Error('PASEO_WORKER_TLS_SERVER_NAME is required for native operations');
-  let socket: WebSocket | undefined;
+  const [{ DaemonClient }, { default: WebSocket }] = await Promise.all([
+    import('@getpaseo/client/internal/daemon-client'),
+    import('ws'),
+  ]);
+  let socket: WebSocketConnection | undefined;
   const client = new DaemonClient({
     url,
     webSocketFactory: (address, options) => {
@@ -48,6 +52,7 @@ export async function connectLocalPaseo(): Promise<DaemonClient & Pick<ReloadCli
   try {
     await client.connect();
     return Object.assign(client, {
+      isReloadConnectionOpen: () => client.isConnected && socket?.readyState === WebSocket.OPEN,
       async refreshActiveAgent(agentId: string, signal: AbortSignal, expected?: RefreshScope): Promise<ActiveRefreshResult> {
         const connection = socket;
         if (!client.isConnected || connection?.readyState !== WebSocket.OPEN) {

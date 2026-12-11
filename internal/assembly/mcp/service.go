@@ -361,9 +361,6 @@ func BindPublic(v Source, binding Binding) (Source, error) {
 	return v, validate(v)
 }
 func (s *Service) selected(ctx context.Context, id string, binding Binding, accepted []Source, retain bool) (Source, error) {
-	if !retain && !strings.HasPrefix(id, "public-") {
-		return s.exact(ctx, id)
-	}
 	for _, source := range accepted {
 		if source.ID == id {
 			if retain || len(binding.Env) == 0 && len(binding.Headers) == 0 {
@@ -564,7 +561,9 @@ func (s *Service) Apply(ctx context.Context, id string, req Request) (Operation,
 			return Operation{}, apperr.ErrConflict
 		}
 	}
-	for _, agent := range req.Agents {
+	// Reuse only explicit private selections resolved for the first agent under s.mu.
+	var firstSelections []Source
+	for agentIndex, agent := range req.Agents {
 		if req.UpsertSourceID != "" {
 			source := p.Sources[0]
 			entries := snapshot.Agents[agent]
@@ -587,12 +586,24 @@ func (s *Service) Apply(ctx context.Context, id string, req Request) (Operation,
 			}
 			entries = append(entries, v)
 		}
-		for _, sourceID := range req.SourceIDs {
-			v, err := s.selected(ctx, sourceID, req.Bindings[sourceID], snapshot.Agents[agent], false)
+		for i, sourceID := range req.SourceIDs {
+			var v Source
+			var err error
+			switch {
+			case strings.HasPrefix(sourceID, "public-"):
+				v, err = s.selected(ctx, sourceID, req.Bindings[sourceID], snapshot.Agents[agent], false)
+			case agentIndex > 0:
+				v = firstSelections[i]
+			default:
+				v, err = s.exact(ctx, sourceID)
+			}
 			if err != nil {
 				return Operation{}, err
 			}
 			entries = append(entries, v)
+		}
+		if agentIndex == 0 {
+			firstSelections = entries[len(retained):]
 		}
 		snapshot.Agents[agent] = entries
 		for _, entry := range entries {

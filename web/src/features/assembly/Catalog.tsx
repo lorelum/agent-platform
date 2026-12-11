@@ -309,6 +309,7 @@ function ProfileForm({
   const [rows, setRows] = useState<ModelEntryRow[]>(
     () => modelRowsFromData(profile?.data ?? null) ?? [newModelEntryRow()],
   );
+  const [previewOpen, setPreviewOpen] = useState(false);
   const [dirty, setDirty] = useState(isNew);
   const [error, setError] = useState<unknown>(null);
   const [formError, setFormError] = useState<string | null>(null);
@@ -502,9 +503,9 @@ function ProfileForm({
         onRemove={removeRow}
       />
 
-      <details>
+      <details onToggle={(event) => setPreviewOpen(event.currentTarget.open)}>
         <summary>data JSON</summary>
-        <pre className="mono">{JSON.stringify(rowsToData(rows), null, 2)}</pre>
+        {previewOpen && <pre className="mono">{JSON.stringify(rowsToData(rows), null, 2)}</pre>}
       </details>
 
       {formError !== null ? (

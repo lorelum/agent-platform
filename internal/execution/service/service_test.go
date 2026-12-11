@@ -12,12 +12,12 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
-	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/lorelum/agent-platform/internal/adapters/sqlite"
+	"github.com/lorelum/agent-platform/internal/adapters/sqlite/sqlitetest"
 	"github.com/lorelum/agent-platform/internal/apperr"
 	"github.com/lorelum/agent-platform/internal/execution"
 	"github.com/lorelum/agent-platform/internal/execution/environment"
@@ -41,40 +41,9 @@ type fixture struct {
 	clock *time.Time
 }
 
-// Cache only closed schema bytes; every fixture keeps its own writable database.
-var executionFixtureDatabase = sync.OnceValues(func() ([]byte, error) {
-	dir, err := os.MkdirTemp("", "agent-platform-execution-fixture-")
-	if err != nil {
-		return nil, err
-	}
-	defer os.RemoveAll(dir)
-	path := filepath.Join(dir, "cp.db")
-	store, err := sqlite.Open(context.Background(), path)
-	if err != nil {
-		return nil, err
-	}
-	// Closing the final connection checkpoints WAL before reading the main file.
-	if err := store.Close(); err != nil {
-		return nil, err
-	}
-	return os.ReadFile(path)
-})
-
 func newFixture(t *testing.T) *fixture {
 	t.Helper()
-	path := filepath.Join(t.TempDir(), "cp.db")
-	data, err := executionFixtureDatabase()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(path, data, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	store, err := sqlite.Open(t.Context(), path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = store.Close() })
+	store, _ := sqlitetest.New(t)
 	if err := store.CreateFrameworkImage(t.Context(), &environment.FrameworkImage{Framework: "pi", Repository: "ghcr.io/platform/pi", Tag: "baseline-v3.0"}); err != nil {
 		t.Fatal(err)
 	}
