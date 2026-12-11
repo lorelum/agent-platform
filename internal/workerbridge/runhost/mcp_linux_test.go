@@ -298,6 +298,31 @@ func TestManagedMCPProjectsAndDispatchesOnlySelectedAndApproved(t *testing.T) {
 	second := wire.MCPToolRef{SourceID: secondID, ToolName: "lookup", Policy: "allow"}
 	ask := wire.MCPToolRef{SourceID: customruntime.MCPSourceID, ToolName: "search", Policy: "ask"}
 	m := wire.Manifest{RuntimeVersion: customruntime.Version, Mode: wire.Interactive}
+	unavailable := filepath.Join(root, "absent.json")
+	invalid := filepath.Join(root, "invalid.json")
+	if err := os.WriteFile(invalid, []byte(`{"sources":{"broken":`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	for _, ref := range []wire.MCPToolRef{first, ask} {
+		m.MCPTools = []wire.MCPToolRef{ref}
+		cmd := wire.RunCommand{Kind: "mcp", SourceID: ref.SourceID, Name: ref.ToolName}
+		if tools, digests, failure := discoverManagedMCP(t.Context(), unavailable, m); failure != "" || len(tools) != 0 || len(digests) != 0 {
+			t.Fatalf("ordinary %s discovery did not omit the absent source: %+v, %s", ref.Policy, tools, failure)
+		}
+		if _, failure := prepareMCP(m, cmd, unavailable); failure != wire.MCPSourceUnavailable {
+			t.Fatalf("explicit %s command with absent source = %s", ref.Policy, failure)
+		}
+		if _, _, failure := discoverManagedMCP(t.Context(), invalid, m); failure != wire.MCPSourceInvalid {
+			t.Fatalf("invalid configuration for %s was not surfaced: %s", ref.Policy, failure)
+		}
+		if _, failure := prepareMCP(m, cmd, invalid); failure != wire.MCPSourceInvalid {
+			t.Fatalf("explicit %s command with invalid source = %s", ref.Policy, failure)
+		}
+	}
+	if requests.Load() != 0 {
+		t.Fatalf("absent or malformed MCP source caused %d requests", requests.Load())
+	}
+	m.MCPTools = nil
 	if refs := configuredManagedMCP(sourceFile, []wire.MCPToolRef{first, second, ask}); len(refs) != 3 || requests.Load() != 0 {
 		t.Fatalf("configured lookup contacted MCP or lost sources: %v", refs)
 	}

@@ -287,7 +287,7 @@ func (s *Store) RecordRunObservation(ctx context.Context, j agentrun.Job, status
 		switch failure {
 		case agentrun.FailureRunCommandsUnavailable, wire.RunCommandInvalid, wire.RunCommandNotSelected,
 			agentrun.FailurePolicyOverridesUnavailable, wire.ReportApprovalRequiredBeforePrompt,
-			wire.UnsupportedTransport, wire.MCPSourceUnavailable, wire.MCPToolNotSelected, wire.MCPPolicyDenied,
+			wire.UnsupportedTransport, wire.MCPSourceUnavailable, wire.MCPSourceInvalid, wire.MCPToolNotSelected, wire.MCPPolicyDenied,
 			wire.MCPApprovalDenied, wire.MCPConnectionFailed, wire.MCPToolUnavailable, wire.MCPCallFailed,
 			wire.MCPEventUnavailable, wire.MCPResultUnknown, wire.MCPSummaryUnavailable:
 			event.Text = &failure

@@ -56,9 +56,9 @@ func TestReconcileRetainsLegacyBridgeUntilTemplateUpdate(t *testing.T) {
 				t.Fatalf("updated template has no Custom source: %+v", volume)
 			}
 			source := volume.Projected.Sources[1].Secret
-			if source == nil || source.Name != "ap-custom-mcp" || source.Optional != nil && *source.Optional ||
+			if source == nil || source.Name != "ap-custom-mcp" || source.Optional == nil || !*source.Optional ||
 				len(source.Items) != 1 || source.Items[0].Key != "source.json" || source.Items[0].Path != "custom-mcp/source.json" {
-				t.Fatalf("updated template did not project the required shared source: %+v", source)
+				t.Fatalf("updated template did not project the optional shared source: %+v", source)
 			}
 			spec.CustomEnabled = false
 			if _, err := c.Reconcile(ctx, spec); err != nil {
@@ -72,6 +72,44 @@ func TestReconcileRetainsLegacyBridgeUntilTemplateUpdate(t *testing.T) {
 	}
 }
 
+func TestReconcileReplacesRequiredSharedProjection(t *testing.T) {
+	ctx := t.Context()
+	c, cs := newFakeOperator(t)
+	c.bridge = &bridgeTrust{}
+	spec := bridgeProjectionTestSpec()
+	spec.CustomEnabled = true
+	models := []byte("providers: {}\n")
+	spec.OMP.ModelsSHA256 = fmt.Sprintf("%x", sha256.Sum256(models))
+	modelsStore := bridgeMust(NewOMPSecrets(c))
+	bridgeMust(modelsStore.EnsureInstanceModels(ctx, spec.ContainerID, models))
+	refs := bridgeMust(c.Provision(ctx, spec))
+	spec.ExistingRefs = &refs
+	deployments := cs.AppsV1().Deployments(spec.Namespace)
+	dep := bridgeMust(deployments.Get(ctx, refs.Deployment, metav1.GetOptions{}))
+	projection := volumeByName(dep.Spec.Template.Spec.Volumes, bridgeVolume).Projected
+	if !optionalSharedProjection(projection) {
+		t.Fatal("new Worker depends on the shared MCP Secret or has optional TLS")
+	}
+	projection.Sources[1].Secret.Optional = nil
+	bridgeMust(deployments.Update(ctx, dep, metav1.UpdateOptions{}))
+	if result, err := c.Reconcile(ctx, spec); err != nil || !result.Changed {
+		t.Fatalf("required shared source did not trigger template repair: %+v, %v", result, err)
+	}
+	dep = bridgeMust(deployments.Get(ctx, refs.Deployment, metav1.GetOptions{}))
+	if !optionalSharedProjection(volumeByName(dep.Spec.Template.Spec.Volumes, bridgeVolume).Projected) {
+		t.Fatal("reconciled Worker still depends on the shared MCP Secret or has optional TLS")
+	}
+}
+
+func optionalSharedProjection(projection *corev1.ProjectedVolumeSource) bool {
+	if projection == nil || len(projection.Sources) != 2 {
+		return false
+	}
+	tls, source := projection.Sources[0].Secret, projection.Sources[1].Secret
+	return tls != nil && (tls.Optional == nil || !*tls.Optional) &&
+		source != nil && source.Name == "ap-custom-mcp" && source.Optional != nil && *source.Optional
+}
+
 func TestCurrentBridgePodHonorsCustomProjectionTarget(t *testing.T) {
 	for _, test := range []struct {
 		name   string
@@ -79,7 +117,12 @@ func TestCurrentBridgePodHonorsCustomProjectionTarget(t *testing.T) {
 	}{
 		{"tls-only", func(id string) corev1.Volume { return bridgeCredentials(id, false) }},
 		{"optional-instance-source", legacyCustomBridgeCredentials},
-		{"required-shared-source", func(id string) corev1.Volume { return bridgeCredentials(id, true) }},
+		{"required-shared-source", func(id string) corev1.Volume {
+			volume := bridgeCredentials(id, true)
+			volume.Projected.Sources[1].Secret.Optional = nil
+			return volume
+		}},
+		{"optional-shared-source", func(id string) corev1.Volume { return bridgeCredentials(id, true) }},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			ctx := t.Context()
@@ -103,7 +146,7 @@ func TestCurrentBridgePodHonorsCustomProjectionTarget(t *testing.T) {
 			for _, enabled := range []bool{false, true} {
 				spec.CustomEnabled = enabled
 				wantUID := string(pod.UID)
-				if !enabled && test.name == "required-shared-source" {
+				if !enabled && (test.name == "required-shared-source" || test.name == "optional-shared-source") {
 					wantUID = ""
 				}
 				result, err := c.currentBridgePod(ctx, spec, bundle.refs(spec.Namespace))

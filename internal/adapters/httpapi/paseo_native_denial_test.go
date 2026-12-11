@@ -163,9 +163,8 @@ func TestPaseoUnselectedNativeToolMTLS(t *testing.T) {
 		call(otherWorker, otherPod, "/"+eligible.ConversationID+"/command-turns", follow, http.StatusNotFound, "not_found")
 	}
 	pods.customMCP = false
-	call(worker, pod, "/command-turns", first, http.StatusNotFound, "not_found")
-	call(worker, pod, "/"+eligible.ConversationID+"/command-turns", follow, http.StatusConflict, "conflict")
-	pods.customMCP = true
+	call(worker, pod, "/command-turns", first, http.StatusConflict, wire.RunCommandNotSelected)
+	call(worker, pod, "/"+eligible.ConversationID+"/command-turns", follow, http.StatusConflict, wire.RunCommandNotSelected)
 
 	if probe := os.Getenv("AP_CENTRAL_DENIAL_PROBE"); probe != "" {
 		config, err := json.Marshal(map[string]string{
@@ -207,31 +206,31 @@ func TestPaseoUnselectedNativeToolMTLS(t *testing.T) {
 		t.Fatalf("denial reached Worker: Start=%d Control=%d", starts, controls)
 	}
 
-	// The profile still selects the pair, even though the current publication
-	// is empty. CP accepts the turn and records the bound Worker's decision.
+	// A selected tool on an unavailable source is admitted, then the bound
+	// Worker reports the source failure before it begins the turn.
 	first.Input = "/mcp:" + customruntime.MCPSourceID + ":" + customruntime.MCPToolName + " {}"
-	first.MessageID = "selected-but-withdrawn"
-	var withdrawn agentrun.Receipt
-	call(worker, pod, "/command-turns", first, http.StatusAccepted, &withdrawn)
+	first.MessageID = "selected-source-unavailable"
+	var unavailable agentrun.Receipt
+	call(worker, pod, "/command-turns", first, http.StatusAccepted, &unavailable)
 	tick := time.NewTicker(10 * time.Millisecond)
 	defer tick.Stop()
 	deadline := time.NewTimer(3 * time.Second)
 	defer deadline.Stop()
 	for {
-		run, err := runs.Get(ctx, owner.ID, withdrawn.RunID)
+		run, err := runs.Get(ctx, owner.ID, unavailable.RunID)
 		if err != nil {
 			t.Fatal(err)
 		}
 		if !agentrun.Active(run.Status) {
-			if run.Status != agentrun.Failed || run.Failure != wire.MCPToolUnavailable || target.starts.Load() != 1 || target.controls.Load() != 0 {
-				t.Fatalf("withdrawn MCP tool did not fail at Worker: %+v, Start=%d Control=%d", run, target.starts.Load(), target.controls.Load())
+			if run.Status != agentrun.Failed || run.Failure != wire.MCPSourceUnavailable || target.starts.Load() != 1 || target.controls.Load() != 0 {
+				t.Fatalf("selected unavailable MCP source did not fail at Worker: %+v, Start=%d Control=%d", run, target.starts.Load(), target.controls.Load())
 			}
 			break
 		}
 		select {
 		case <-tick.C:
 		case <-deadline.C:
-			t.Fatalf("withdrawn MCP tool never reached terminal state: %+v", run)
+			t.Fatalf("selected unavailable MCP source never reached terminal state: %+v", run)
 		}
 	}
 
@@ -432,8 +431,6 @@ func (p *nativeDenialTarget) CustomRuntimeVersion() string { return customruntim
 
 func (p *nativeDenialTarget) SupportsRunCommandsV2() bool { return true }
 
-func (p *nativeDenialTarget) CustomMCPConfigured() bool { return true }
-
 func (p *nativeDenialTarget) Start(_ context.Context, manifest wire.Manifest) (wire.Observation, error) {
 	p.starts.Add(1)
 	command, err := wire.ParseRunCommand(manifest.Input)
@@ -442,7 +439,7 @@ func (p *nativeDenialTarget) Start(_ context.Context, manifest wire.Manifest) (w
 	}
 	return wire.Observation{
 		RunID: manifest.RunID, PodUID: p.pod, Revision: manifest.Revision, ContentID: manifest.ContentID,
-		RuntimeVersion: manifest.RuntimeVersion, Status: wire.Failed, Failure: wire.MCPToolUnavailable,
+		RuntimeVersion: manifest.RuntimeVersion, Status: wire.Failed, Failure: wire.MCPSourceUnavailable,
 	}, nil
 }
 

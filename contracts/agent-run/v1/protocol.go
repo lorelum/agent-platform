@@ -41,6 +41,7 @@ const (
 	RunCommandNotSelected     = "run_command_not_selected"
 	UnsupportedTransport      = "unsupported_transport"
 	MCPSourceUnavailable      = "mcp_source_unavailable"
+	MCPSourceInvalid          = "mcp_source_invalid"
 	MCPToolNotSelected        = "mcp_tool_not_selected"
 	MCPPolicyDenied           = "mcp_policy_denied"
 	MCPApprovalDenied         = "mcp_approval_denied"

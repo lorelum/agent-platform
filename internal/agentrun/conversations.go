@@ -145,6 +145,7 @@ func (s *Service) Definitions(ctx context.Context, scope Scope) ([]DefinitionSum
 	compatible := definitions[:0]
 	capabilities := scope.RunCapabilities
 	var selected map[wire.MCPToolRef]struct{}
+	var needsLocalMCP bool
 	for _, d := range definitions {
 		if scope.DefinitionFilter != "" && scope.DefinitionFilter != d.DefinitionID {
 			continue
@@ -157,13 +158,16 @@ func (s *Service) Definitions(ctx context.Context, scope Scope) ([]DefinitionSum
 		}
 		if scope.OmitCommands || !capabilities.CommandsV2 {
 			d.Commands = nil
-		} else {
+		} else if capabilities.CustomMCPConfigured {
 			for _, ref := range d.ManagedMCP {
 				if ref.Policy == "allow" {
 					if selected == nil {
 						selected = make(map[wire.MCPToolRef]struct{})
 					}
 					selected[ref] = struct{}{}
+				}
+				if ref.Policy == "ask" {
+					needsLocalMCP = true
 				}
 			}
 		}
@@ -186,6 +190,10 @@ func (s *Service) Definitions(ctx context.Context, scope Scope) ([]DefinitionSum
 			}
 		}
 	}
+	var configured []wire.MCPToolRef
+	if needsLocalMCP {
+		configured = s.availableManagedMCP(ctx, scope)
+	}
 	for i := range compatible {
 		d := &compatible[i]
 		if len(d.ManagedMCP) == 0 {
@@ -196,10 +204,19 @@ func (s *Service) Definitions(ctx context.Context, scope Scope) ([]DefinitionSum
 				return false
 			}
 			return !slices.ContainsFunc(d.ManagedMCP, func(ref wire.MCPToolRef) bool {
-				return command.Name == "mcp:"+ref.SourceID+":"+ref.ToolName &&
-					(ref.Policy == "ask" || ref.Policy == "allow" && slices.ContainsFunc(published, func(tool wire.MCPToolRef) bool {
-						return tool.SourceID == ref.SourceID && tool.ToolName == ref.ToolName
-					}))
+				if command.Name != "mcp:"+ref.SourceID+":"+ref.ToolName {
+					return false
+				}
+				var available []wire.MCPToolRef
+				switch ref.Policy {
+				case "ask":
+					available = configured
+				case "allow":
+					available = published
+				}
+				return slices.ContainsFunc(available, func(tool wire.MCPToolRef) bool {
+					return tool.SourceID == ref.SourceID && tool.ToolName == ref.ToolName
+				})
 			})
 		})
 	}

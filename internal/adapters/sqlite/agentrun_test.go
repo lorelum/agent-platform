@@ -5,6 +5,7 @@ import (
 	"errors"
 	"io"
 	"log/slog"
+	"slices"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -401,24 +402,24 @@ func TestUnattendedManagedPoliciesAndInteractiveTakeover(t *testing.T) {
 		t.Fatalf("ordinary manifest used an interactive dependency: %+v", m)
 	}
 
-	target.volumeMissing, target.mcpConfigured = false, true
+	target.volumeMissing = false
 	scope := agentrun.Scope{Owner: owner, WorkerID: worker, PodUID: target.PodUID(),
-		RunCapabilities: agentrun.RunCapabilities{CustomRuntimeVersion: customruntime.Version, Report: true, CommandsV2: true, CustomMCPConfigured: true, PolicyOverrides: true}}
+		RunCapabilities: agentrun.RunCapabilities{CustomRuntimeVersion: customruntime.Version, Report: true, CommandsV2: true, PolicyOverrides: true}}
 	follow, err := svc.StartConversation(ctx, scope, rejected.ConversationID, agentrun.ConversationInput{MessageID: "human", Input: "Continue manually."})
 	if err != nil {
 		t.Fatal(err)
 	}
 	if run := dispatch(follow); run.Status != agentrun.Succeeded || follow.ConversationID != rejected.ConversationID || len(target.starts) != 1 {
-		t.Fatalf("manual takeover failed: %+v", run)
+		t.Fatalf("manual takeover with an unavailable selected MCP source failed: %+v", run)
 	}
-	if m := <-target.starts; m.PreviousRunID != "" || m.Mode != wire.Interactive || m.VolumeUID != "volume" {
+	if m := <-target.starts; m.PreviousRunID != "" || m.Mode != wire.Interactive || m.VolumeUID != "volume" || !slices.Equal(m.MCPTools, p.MCPTools) {
 		t.Fatalf("takeover inherited the rejected Run or lost report authority: %+v", m)
 	}
 }
 
 type commandDispatchWorker struct {
-	starts                       chan wire.Manifest
-	volumeMissing, mcpConfigured bool
+	starts        chan wire.Manifest
+	volumeMissing bool
 }
 
 func (w *commandDispatchWorker) Target(context.Context, agentrun.Job) (agentrun.Target, error) {
@@ -442,7 +443,6 @@ func (w *commandDispatchWorker) ReportVolumeUID() string {
 	}
 	return "volume"
 }
-func (w *commandDispatchWorker) CustomMCPConfigured() bool { return w.mcpConfigured }
 func (*commandDispatchWorker) SupportsPolicyOverrides() bool { return true }
 func (*commandDispatchWorker) ConversationCapabilities(context.Context, agentrun.Scope) (agentrun.RunCapabilities, error) {
 	return agentrun.RunCapabilities{PolicyOverrides: true}, nil

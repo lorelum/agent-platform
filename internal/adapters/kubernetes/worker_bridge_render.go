@@ -10,6 +10,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/util/intstr"
 	"k8s.io/apimachinery/pkg/util/validation"
+	"k8s.io/utils/ptr"
 )
 
 const (
@@ -36,7 +37,7 @@ func bridgeCredentials(id string, customEnabled bool) corev1.Volume {
 	}
 	volume.Projected = &corev1.ProjectedVolumeSource{DefaultMode: &mode, Sources: []corev1.VolumeProjection{
 		{Secret: &corev1.SecretProjection{LocalObjectReference: corev1.LocalObjectReference{Name: name}, Items: items}},
-		{Secret: &corev1.SecretProjection{LocalObjectReference: corev1.LocalObjectReference{Name: customMCPSecret},
+		{Secret: &corev1.SecretProjection{LocalObjectReference: corev1.LocalObjectReference{Name: customMCPSecret}, Optional: ptr.To(true),
 			Items: []corev1.KeyToPath{{Key: "source.json", Path: "custom-mcp/source.json"}}}},
 	}}
 	return volume
@@ -46,8 +47,7 @@ func bridgeCredentials(id string, customEnabled bool) corev1.Volume {
 func legacyCustomBridgeCredentials(id string) corev1.Volume {
 	v := bridgeCredentials(id, true)
 	source := v.Projected.Sources[1].Secret
-	optional := true
-	source.Name, source.Optional = id+"-custom-mcp", &optional
+	source.Name = id + "-custom-mcp"
 	return v
 }
 
@@ -58,7 +58,7 @@ func customProjectionMatches(spec corev1.PodSpec, id string) bool {
 		if v.Name != bridgeVolume || v.Projected == nil {
 			continue
 		}
-		if (!sameBridgeVolume(v, bridgeCredentials(id, true)) && !sameBridgeVolume(v, legacyCustomBridgeCredentials(id))) || len(spec.Containers) != 1 {
+		if !matchesBridgeCredentials(v, id, true) || len(spec.Containers) != 1 {
 			return false
 		}
 		private := false

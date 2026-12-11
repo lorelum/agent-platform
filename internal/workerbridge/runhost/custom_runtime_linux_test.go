@@ -13,14 +13,15 @@ import (
 
 func TestCustomLookupRequiresAnExplicitHTTPSource(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "source.json")
+	if _, digest, failure := customMCPSource(path, customruntime.MCPSourceID); digest != "" || failure != wire.MCPSourceUnavailable {
+		t.Fatalf("missing source = %q, want %q", failure, wire.MCPSourceUnavailable)
+	}
 	for _, config := range []string{"", `{"command":"native-server"}`, `{"url":"file:///tmp/server"}`, `{"url":"https://example.invalid/","stdio":true}`} {
-		if config != "" {
-			if err := os.WriteFile(path, []byte(config), 0600); err != nil {
-				t.Fatal(err)
-			}
+		if err := os.WriteFile(path, []byte(config), 0600); err != nil {
+			t.Fatal(err)
 		}
-		if _, digest, failure := customMCPSource(path, customruntime.MCPSourceID); digest != "" || failure != wire.MCPSourceUnavailable {
-			t.Fatalf("missing/invalid source was accepted: %s", failure)
+		if _, digest, failure := customMCPSource(path, customruntime.MCPSourceID); digest != "" || failure != wire.MCPSourceInvalid {
+			t.Fatalf("invalid source = %q, want %q", failure, wire.MCPSourceInvalid)
 		}
 	}
 }

@@ -167,6 +167,9 @@ func discoverManagedMCP(ctx context.Context, sourceFile string, m wire.Manifest)
 		key := [2]string{ref.SourceID, ref.ToolName}
 		if ref.Policy == "ask" && m.Mode == wire.Interactive {
 			_, digest, failure := customMCPSource(sourceFile, ref.SourceID)
+			if failure == wire.MCPSourceUnavailable {
+				continue
+			}
 			if failure != "" {
 				return nil, nil, failure
 			}
@@ -183,6 +186,9 @@ func discoverManagedMCP(ctx context.Context, sourceFile string, m wire.Manifest)
 			continue
 		}
 		group := probes[ref.SourceID]
+		if group.failure == wire.MCPSourceInvalid || group.failure == wire.UnsupportedTransport {
+			return nil, nil, group.failure
+		}
 		if group.failure != "" {
 			continue
 		}
