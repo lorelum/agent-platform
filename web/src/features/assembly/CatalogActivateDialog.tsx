@@ -30,7 +30,7 @@ export function ActivateDialog(props: {
   profile: CatalogProfile;
   activeAlias: string | null;
 } & (
-  | { targetContainer: Schemas['ContainerDetail']; onAccepted: (operationId: string) => void; onCancel?: never }
+  | { targetContainer: Schemas['ContainerDetail']; onAccepted: (operationId: string) => void; onCancel: () => void }
   | { targetContainer?: undefined; onAccepted?: never; onCancel: () => void }
 )) {
   const { profile, activeAlias, targetContainer, onAccepted, onCancel } = props;
@@ -210,9 +210,7 @@ export function ActivateDialog(props: {
               <Icon name={busy ? 'refresh' : 'download'} size={14} className={busy ? 'spin' : undefined} />
               {busy ? '提交中…' : processing ? '后台处理中' : '应用模型目录'}
             </button>
-            {!embedded ? (
-              <button type="button" className="btn btn-ghost" onClick={onCancel} disabled={busy}>取消</button>
-            ) : null}
+            <button type="button" className="btn btn-ghost" onClick={onCancel} disabled={busy}>取消</button>
           </div>
         </div>
     </>

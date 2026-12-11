@@ -170,7 +170,7 @@ type Store interface {
 	PendingAgentRuns(context.Context) ([]Job, error)
 	BindAgentRun(context.Context, Job, string) (Version, bool, error)
 	RecordAgentRun(context.Context, Job, string, string, string) error
-	RecordRunObservation(context.Context, Job, string, string, string, []wire.Event, ...wire.Artifact) error
+	RecordRunObservation(context.Context, Job, string, string, string, []wire.Event, ...wire.Artifact) (bool, error)
 	RecordRunArtifacts(context.Context, string, string, string, []wire.Artifact) error
 	RunRelease(context.Context, string) (string, bool, error)
 	DrainingRuns(context.Context, string) ([]Job, error)

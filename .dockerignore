@@ -9,6 +9,8 @@
 agents/omp/custom-agent
 # Go test sources are exercised from the checkout, not compiled into runtime images.
 **/*_test.go
+# Web tests are checked from the checkout. Only production web inputs belong in the image context.
+web/test
 build
 out
 coverage

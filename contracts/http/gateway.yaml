@@ -288,7 +288,7 @@ paths:
               schema:
                 $ref: "#/components/schemas/ConfigView"
         "400":
-          description: 字段值非法、未知字段或上游地址不符合 origin-only 部署网络矩阵
+          description: 请求体读取失败、字段值非法、未知字段或上游地址不符合 origin-only 部署网络矩阵（invalid_argument）
           content:
             application/json:
               schema:
@@ -305,6 +305,8 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/Error"
+        "413":
+          $ref: '#/components/responses/PayloadTooLarge'
         "503":
           description: config_write_rejected（明确拒绝，含未配置槽的部分更新）或 config_publish_failed。
           content:
@@ -516,7 +518,7 @@ paths:
               schema:
                 $ref: "#/components/schemas/UpstreamGroupView"
         "400":
-          description: 别名非法 / 请求体非法 / 取值校验不过（同协议配置写入校验矩阵）
+          description: 请求体读取失败、别名非法、请求体非法或取值校验不过（invalid_argument）
           content:
             application/json:
               schema:
@@ -534,6 +536,8 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/Error"
+        "413":
+          $ref: '#/components/responses/PayloadTooLarge'
         "503":
           description: 网关配置 Secret 不存在（平台未 bootstrap）
           content:
@@ -569,7 +573,7 @@ paths:
               schema:
                 $ref: "#/components/schemas/UpstreamGroupView"
         "400":
-          description: 请求字段非法或显式为空
+          description: 请求体读取失败、请求字段非法或显式为空（invalid_argument）
           content:
             application/json:
               schema:
@@ -592,6 +596,8 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/Error"
+        "413":
+          $ref: '#/components/responses/PayloadTooLarge'
         "503":
           description: 配置 Secret 不存在
           content:
@@ -673,7 +679,7 @@ paths:
               schema:
                 $ref: "#/components/schemas/UpstreamGroupView"
         "400":
-          description: 源别名或 newAlias 形状非法 / 请求体非法
+          description: 请求体读取失败、源别名或 newAlias 形状非法、请求体非法（invalid_argument）
           content:
             application/json:
               schema:
@@ -699,6 +705,8 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/Error"
+        "413":
+          $ref: '#/components/responses/PayloadTooLarge'
         "503":
           description: 网关配置 Secret 不存在（平台未 bootstrap）
           content:
@@ -864,6 +872,12 @@ components:
         enum: [responses, chat, messages]
 
   responses:
+    PayloadTooLarge:
+      description: 请求体超过上限（payload_too_large）
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
     UpstreamReadError:
       description: 固定code/message，精确状态与code组合见端点描述；不含凭据、URL或原始错误
       content:

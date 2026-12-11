@@ -61,6 +61,50 @@ func (ep *ExecPlane) unreserve(n int64) {
 	ep.bufMu.Unlock()
 }
 
+// execUpload transfers ownership of a buffered body to the upstream transport.
+// Close may race with Read, including after RoundTrip returns an error.
+type execUpload struct {
+	plane     *ExecPlane
+	reserved  int64
+	handedOff bool
+	mu        sync.Mutex
+	reader    bytes.Reader
+}
+
+func (b *execUpload) RoundTrip(req *http.Request) (*http.Response, error) {
+	b.handedOff = true
+	// ReverseProxy wraps the incoming body in a reader that does not forward
+	// Close. Give Transport the buffered body directly so Close ends ownership.
+	req.Body = b
+	req.GetBody = nil
+	return b.plane.transport.RoundTrip(req)
+}
+
+func (b *execUpload) Read(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	n, err := b.reader.Read(p)
+	if b.reader.Len() == 0 {
+		b.releaseLocked()
+	}
+	return n, err
+}
+
+func (b *execUpload) Close() error {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.releaseLocked()
+	return nil
+}
+
+func (b *execUpload) releaseLocked() {
+	if b.reserved != 0 {
+		b.reader.Reset(nil)
+		b.plane.unreserve(b.reserved)
+		b.reserved = 0
+	}
+}
+
 func reject(w http.ResponseWriter, rej *execReject) { writeError(w, rej.status, rej.code, rej.msg) }
 
 func (ep *ExecPlane) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -96,7 +140,12 @@ func (ep *ExecPlane) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusServiceUnavailable, "buffer_limit_exceeded", "执行入口在途缓冲已满")
 		return
 	}
-	defer ep.unreserve(reserved)
+	upload := &execUpload{plane: ep, reserved: reserved}
+	defer func() {
+		if !upload.handedOff {
+			_ = upload.Close()
+		}
+	}()
 
 	var body []byte
 	if r.Body != nil {
@@ -132,10 +181,10 @@ func (ep *ExecPlane) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	defer release()
 
-	r.Body = io.NopCloser(bytes.NewReader(body))
+	upload.reader.Reset(body)
 	r.ContentLength = int64(len(body))
 	r.TransferEncoding = nil
-	newUpstreamProxy(ep.transport, slot.Origin, func(h http.Header) {
+	newUpstreamProxy(upload, slot.Origin, func(h http.Header) {
 		setUpstreamCredential(h, p, slot)
 	}).ServeHTTP(w, r)
 }

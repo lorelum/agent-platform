@@ -238,7 +238,7 @@ func newHandle(m *Manager, id, addr string) *Handle {
 
 func (h *Handle) start() {
 	h.mu.Lock()
-	if h.started {
+	if h.started || h.tombstone {
 		h.mu.Unlock()
 		return
 	}
@@ -248,14 +248,23 @@ func (h *Handle) start() {
 	h.mu.Unlock()
 	go h.run(ctx)
 	// 轮换触发：watch 回调（每次触发 = 一次退避重置 + 立即重连尝试）
-	h.mu.Lock()
-	h.watchCancel = h.m.tokens.Watch(h.id, func() {
+	watchCancel := h.m.tokens.Watch(h.id, func() {
 		h.mu.Lock()
+		defer h.mu.Unlock()
+		if h.tombstone {
+			return
+		}
 		h.nextBackoff = h.m.params.backoffBase // 仅此路径重置退避（watch 事件一次）
 		h.tokenDirty = true
-		h.mu.Unlock()
 		h.signalRetry()
 	})
+	h.mu.Lock()
+	if h.tombstone {
+		h.mu.Unlock()
+		watchCancel()
+		return
+	}
+	h.watchCancel = watchCancel
 	h.mu.Unlock()
 }
 

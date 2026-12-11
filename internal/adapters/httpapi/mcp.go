@@ -19,7 +19,15 @@ func (s *Server) handleMCPSources(w http.ResponseWriter, r *http.Request) {
 			writeMappedAPIError(w, err)
 			return
 		}
-		writeJSON(w, 200, map[string]any{"items": items})
+		type listItem struct {
+			mcp.Source
+			PublicCopy bool `json:"publicCopy,omitempty"`
+		}
+		views := make([]listItem, len(items))
+		for i, item := range items {
+			views[i] = listItem{Source: item, PublicCopy: item.CopyOf != ""}
+		}
+		writeJSON(w, 200, map[string]any{"items": views})
 		return
 	}
 	s.saveMCPSource(w, r, "")

@@ -26,7 +26,13 @@ func testFields() map[string]string {
 // TestValidateUpstreamOrigin / TestBuildSnapshot / TestApplyUpstreamPortMatrix / k8srest 集成（:3000 字段）。
 func startTestStore(t *testing.T, fake *FakeSecretStore) *Store {
 	t.Helper()
+	return startTestStoreWithBodyLimit(t, fake, 0)
+}
+
+func startTestStoreWithBodyLimit(t *testing.T, fake *FakeSecretStore, maxBodyBytes int64) *Store {
+	t.Helper()
 	s, err := StartStore(context.Background(), fake, StoreOptions{
+		MaxBodyBytes: maxBodyBytes,
 		BackoffBase:  time.Millisecond,
 		BackoffMax:   5 * time.Millisecond,
 		PatchTimeout: 2 * time.Second,

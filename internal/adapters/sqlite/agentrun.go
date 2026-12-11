@@ -247,16 +247,17 @@ func (s *Store) BindAgentRun(ctx context.Context, j agentrun.Job, podUID string)
 }
 
 func (s *Store) RecordAgentRun(ctx context.Context, j agentrun.Job, status, report, failure string) error {
-	return s.RecordRunObservation(ctx, j, status, report, failure, nil)
+	_, err := s.RecordRunObservation(ctx, j, status, report, failure, nil)
+	return err
 }
 
-func (s *Store) RecordRunObservation(ctx context.Context, j agentrun.Job, status, report, failure string, events []wire.Event, artifacts ...wire.Artifact) error {
+func (s *Store) RecordRunObservation(ctx context.Context, j agentrun.Job, status, report, failure string, events []wire.Event, artifacts ...wire.Artifact) (bool, error) {
 	if status == j.Status && len(events) == 0 && len(artifacts) == 0 {
-		return nil
+		return false, nil
 	}
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
-		return fmt.Errorf("begin Run observation: %w", err)
+		return false, fmt.Errorf("begin Run observation: %w", err)
 	}
 	defer tx.Rollback()
 	cursor := j.WorkerCursor + int64(len(events))
@@ -268,14 +269,14 @@ func (s *Store) RecordRunObservation(ctx context.Context, j agentrun.Job, status
 		status, report, failure, cursor, j.RunID, j.Status, j.WorkerCursor,
 		failure, agentrun.FailureClaimUnconfirmed, agentrun.FailureObservationUnavailable, j.CancelConfirmed, j.Draining)
 	if err != nil {
-		return fmt.Errorf("record Agent Run observation: %w", err)
+		return false, fmt.Errorf("record Agent Run observation: %w", err)
 	}
 	n, err := res.RowsAffected()
 	if err != nil || n == 0 {
-		return err
+		return false, err
 	}
 	if err := indexRunArtifacts(ctx, tx, j.RunID, artifacts); err != nil {
-		return err
+		return false, err
 	}
 	// Older Workers report only the final text. It is the only historical
 	// assistant item we can prove for those Runs.
@@ -295,9 +296,10 @@ func (s *Store) RecordRunObservation(ctx context.Context, j agentrun.Job, status
 		events = append(events, event)
 	}
 	if err := appendConversationEvents(ctx, tx, j.ConversationID, events...); err != nil {
-		return err
+		return false, err
 	}
-	return tx.Commit()
+	err = tx.Commit()
+	return err == nil, err
 }
 
 func (s *Store) RecordRunArtifacts(ctx context.Context, owner, id, volumeUID string, artifacts []wire.Artifact) error {

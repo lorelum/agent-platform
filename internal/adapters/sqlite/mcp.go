@@ -14,15 +14,15 @@ import (
 )
 
 func (s *Store) ListMCPSources(ctx context.Context) ([]mcp.Source, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT document,secret_digest FROM mcp_sources WHERE (?='' OR owner_user_id=?) ORDER BY id`, accounts.OwnerID(ctx), accounts.OwnerID(ctx))
+	rows, err := s.db.QueryContext(ctx, `SELECT document,secret_digest,COALESCE(public_copy_version,'') FROM mcp_sources WHERE (?='' OR owner_user_id=?) ORDER BY id`, accounts.OwnerID(ctx), accounts.OwnerID(ctx))
 	if err != nil {
 		return nil, fmt.Errorf("list MCP sources: %w", err)
 	}
 	defer rows.Close()
 	out := []mcp.Source{}
 	for rows.Next() {
-		var b, digest string
-		if err := rows.Scan(&b, &digest); err != nil {
+		var b, digest, copyVersion string
+		if err := rows.Scan(&b, &digest, &copyVersion); err != nil {
 			return nil, fmt.Errorf("read MCP source: %w", err)
 		}
 		var v mcp.Source
@@ -30,6 +30,7 @@ func (s *Store) ListMCPSources(ctx context.Context) ([]mcp.Source, error) {
 			return nil, fmt.Errorf("decode MCP source: %w", err)
 		}
 		v.SecretDigest = digest
+		v.CopyOf = copyVersion
 		out = append(out, v)
 	}
 	return out, rows.Err()

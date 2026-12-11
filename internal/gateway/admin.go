@@ -216,7 +216,7 @@ func (a *AdminPlane) handlePutConfig(w http.ResponseWriter, r *http.Request, p P
 	body := http.MaxBytesReader(w, r.Body, a.opts.MaxUpdateBytes)
 	raw, err := io.ReadAll(body)
 	if err != nil {
-		writeError(w, http.StatusRequestEntityTooLarge, "payload_too_large", "请求体超过上限")
+		writeAdminBodyReadError(w, r, err)
 		return
 	}
 	var m map[string]json.RawMessage
@@ -392,7 +392,7 @@ func decodeStrictBody(w http.ResponseWriter, r *http.Request, limit int64, dst a
 	body := http.MaxBytesReader(w, r.Body, limit)
 	raw, err := io.ReadAll(body)
 	if err != nil {
-		writeError(w, http.StatusRequestEntityTooLarge, "payload_too_large", "请求体超过上限")
+		writeAdminBodyReadError(w, r, err)
 		return err
 	}
 	var m map[string]json.RawMessage
@@ -415,6 +415,18 @@ func decodeStrictBody(w http.ResponseWriter, r *http.Request, limit int64, dst a
 		return err
 	}
 	return nil
+}
+
+func writeAdminBodyReadError(w http.ResponseWriter, r *http.Request, err error) {
+	if r.Context().Err() != nil {
+		return
+	}
+	var tooLarge *http.MaxBytesError
+	if errors.As(err, &tooLarge) {
+		writeError(w, http.StatusRequestEntityTooLarge, "payload_too_large", "请求体超过上限")
+		return
+	}
+	writeError(w, http.StatusBadRequest, "invalid_argument", "读取请求体失败")
 }
 
 // writeUpstreamGroupError 把组操作的错误映射到管理面语义（不含任何凭据值）。

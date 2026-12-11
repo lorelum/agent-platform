@@ -7,6 +7,17 @@ import { createServer } from 'node:http';
 import { request } from 'node:https';
 import { setTimeout as delay } from 'node:timers/promises';
 
+let scenario = 'TLS role checks and offline servers';
+let scenarioStart = performance.now();
+function nextScenario(next) {
+  logTiming(scenario, scenarioStart);
+  scenario = next;
+  scenarioStart = performance.now();
+}
+function logTiming(label, started) {
+  console.log(`Agent Run ${label}: ${((performance.now() - started) / 1000).toFixed(2)}s`);
+}
+
 const ca = await readFile('/fixture/worker-ca.pem');
 const uid = 'fixture-pod';
 const ids = [randomUUID(), randomUUID()];
@@ -465,6 +476,7 @@ const contentId = 'sha256:' + createHash('sha256').update(JSON.stringify(identit
 const manifests = inputs.map((input, i) => ({ ...identity, contentId, input, runId: ids[i],
   conversationId: randomUUID(), definitionId: 'handoff', revision: i + 1 }));
 try {
+  nextScenario('handoff delivery and replay');
   await Promise.all(manifests.map(manifest => call('POST', path(manifest.runId), { body: manifest, disconnect: true })));
   // A model request proves the SDK opened and the Worker delivered its prompt.
   await until(() => arrived.size === 2);
@@ -502,6 +514,7 @@ try {
     assert.ok(!bytes.includes(canary), 'business input expanded a file into SDK history');
     assert.ok(!bytes.includes(other));
   }
+  nextScenario('interactive steering, resume, compact and cancel');
   const first = { ...manifests[0], runId: randomUUID(), conversationId: randomUUID(), input: firstInteractive };
   const control = (manifest, body, options) => call('POST', path(manifest.runId) + '/control', {
     ...options, body: { conversationId: manifest.conversationId, ...body },
@@ -578,6 +591,7 @@ try {
   assert.equal((await control(third, cancel)).status, 204);
   assert.equal((await control(third, { ...steer, messageId: randomUUID() })).status, 409);
   console.log('Agent Run fixture verified TLS roles, disconnected requests, literal steering at the model, replay item identity, SDK history resume and confirmed interruption');
+  nextScenario('save_report allow, ask, deny and unattended');
 
   assert.equal((await call('HEAD', path(first.runId))).headers['x-ap-save-report'], '1');
   const reportRun = (label, policy, mode, cid = randomUUID(), previousRunId) => ({
@@ -638,6 +652,7 @@ try {
     assert.ok(denied.report.includes(reason), denied.report);
   }
   console.log('save_report fixture verified the SDK tool set, same-name original bytes, recoverable Worker index and one authoritative approval');
+  nextScenario('MCP delivery, history and failure paths');
 
   assert.equal((await call('HEAD', path(first.runId))).headers['x-ap-run-commands-v2'], '1');
   const mcpRun = (sourceId, toolName, policy, args) => ({
@@ -763,6 +778,7 @@ try {
   assert.equal(pingReplies, 1);
   assert.equal(sessionDeletes, mcpCalls.length);
   console.log('MCP fixture verified isolated same-model definitions, durable follow-ups, allow/deny/ask, unsupported stdio, and single calls when the connection drops or the model cannot summarize a retained result.');
+  nextScenario('selection revision and removed commands');
 
   const skillRun = {
     ...noSummary, runId: randomUUID(), conversationId: randomUUID(),
@@ -804,6 +820,7 @@ try {
   assert.ok(JSON.stringify(commandPrompts.at(-1).messages.at(-1)).includes(ordinaryAfterRemoval));
   assert.equal(commandPrompts.at(-1).tools?.length ?? 0, 0);
   assert.equal(mcpCalls.length, 5);
+  nextScenario('managed runtime and thinking levels');
 
   const caps = (await call('HEAD', path(first.runId))).headers;
   assert.equal(caps['x-ap-custom-runtime-version'], 'ap-custom/v2');
@@ -872,9 +889,9 @@ try {
   console.log('Bound thinking levels reached the offline model on fresh and restored sessions; off, auto and rejected model-clamping verified.');
   console.log('Managed runtime: installed version, image-owned skill at model, unattended original and separate HTTP source observed.');
   console.log('Bound revision fixture verified a real skill prompt, removal of selected skill/report/MCP commands, and intact ordinary SDK follow-up.');
+  nextScenario('profile execution matrix');
 
-  let emptyProfileRun;
-  for (const definitionId of Object.keys(profileCases)) {
+  async function runProfile(definitionId) {
     const marker = `profile-evidence-${definitionId}`;
     const input = definitionId === 'fixture-a' ? `/tool:read ${marker}` : marker;
     const m = { ...managedRun(input), runtimeVersion: 'ap-custom/v2', definitionId, ...profileSelections[definitionId] };
@@ -888,7 +905,6 @@ try {
     assert.equal(done.status, 'succeeded', JSON.stringify(done));
     assert.equal(done.report, `${definitionId} complete`);
     if (definitionId === 'fixture-c') {
-      emptyProfileRun = m;
       assert.ok(!done.events.some(event => event.type === 'tool'), 'unregistered request emitted a tool lifecycle');
       assert.deepEqual(await readdir(workDir(m)), []);
       const replay = await call('POST', path(m.runId), { body: m });
@@ -909,7 +925,20 @@ try {
       assert.equal(file.body, '# profile-b\n');
     }
     profileRuns.delete(marker);
+    return m;
   }
+  const timedProfile = definitionId => {
+    const started = performance.now();
+    return runProfile(definitionId).finally(() => logTiming(definitionId, started));
+  };
+  // Only pair profiles with distinct conversation state and workspaces and
+  // without shared report, MCP or fixture counter activity.
+  await Promise.all([timedProfile('fixture-a'), timedProfile('fixture-navigation')]);
+  const [emptyProfileRun] = await Promise.all([timedProfile('fixture-c'), timedProfile('fixture-search')]);
+  for (const definitionId of ['fixture-b', 'fixture-d', 'fixture-web', 'fixture-native-isolation']) {
+    await timedProfile(definitionId);
+  }
+  nextScenario('profile MCP dispatch and approval policies');
   assert.deepEqual(mcpCalls.filter(call => call.arguments.label === 'model-profile-b'), [
     { name: 'lookup', arguments: { label: 'model-profile-b' } },
   ]);
@@ -990,6 +1019,7 @@ try {
     assert.equal(mcpMethods.length, beforePolicy, `${policy}/${mode} reached the MCP source`);
   }
   console.log('Managed MCP policies: search allow override, isolated lookup approvals and offline deny/unattended ask verified.');
+  nextScenario('managed MCP revocation');
   const lookupRefs = profileSelections['fixture-b'].mcpTools;
   const refreshDiscovery = ['initialize', 'notifications/initialized', 'tools/list'];
   const refreshProbe = path(randomUUID()) + '/mcp-tools';
@@ -1030,6 +1060,7 @@ try {
   assert.deepEqual(revokedRefresh.body, []);
   assert.deepEqual(refreshTraffic, Array.from({ length: 5 }, () => refreshDiscovery));
   console.log('Managed MCP refresh: live discoverability before revocation, same-conversation continuation without the revoked schema, and explicit rejection without remote execution.');
+  nextScenario('profile D skill and profile C denied Bash');
   const skillD = { ...managedRun(`/skill:handoff-summary ${skillInput}`), runtimeVersion: 'ap-custom/v2',
     definitionId: 'fixture-d', ...profileSelections['fixture-d'] };
   await startMCP(skillD);
@@ -1045,6 +1076,7 @@ try {
   assert.equal(deniedBashModelRequests, 0);
   assert.deepEqual(await readdir(workDir(forbiddenBash)), [], 'denied Bash left a workspace side effect');
   console.log('Four definition profiles reached the actual model with bound tool schemas and skills. SDK read and bash acted in the run workspace, and save_report and managed MCP reached the bridge.');
+  nextScenario('Pod drain and late claim');
 
   const draining = reportRun('drain', 'ask', 'interactive');
   assert.equal((await call('POST', path(draining.runId), { body: draining })).status, 202);
@@ -1064,6 +1096,7 @@ try {
   assert.equal((await call('GET', path(late.runId))).status, 404);
   console.log('Run drain fixture verified one Pod fence, pending revocation, zero attached files and no late claim');
 } finally {
+  logTiming(scenario, scenarioStart);
   finish();
   finishInteractive();
   finishCancel();

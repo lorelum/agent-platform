@@ -122,13 +122,24 @@ func run() error {
 	logger.Print("停机中（在途请求 drain 上限 30s）")
 	shCtx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
-	var firstErr error
-	for _, srv := range []*http.Server{dataSrv, execSrv, adminSrv} {
-		if err := srv.Shutdown(shCtx); err != nil {
-			_ = srv.Close() // drain 超限则强制断开（SSE 在途流有界收尾）
-			if firstErr == nil {
-				firstErr = err
+	return shutdownServers(shCtx, dataSrv, execSrv, adminSrv)
+}
+
+func shutdownServers(ctx context.Context, servers ...*http.Server) error {
+	errs := make(chan error, len(servers))
+	for _, srv := range servers {
+		go func() {
+			err := srv.Shutdown(ctx)
+			if err != nil {
+				_ = srv.Close() // drain 超限则强制断开（SSE 在途流有界收尾）
 			}
+			errs <- err
+		}()
+	}
+	var firstErr error
+	for range servers {
+		if err := <-errs; err != nil && firstErr == nil {
+			firstErr = err
 		}
 	}
 	return firstErr

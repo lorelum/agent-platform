@@ -26,25 +26,30 @@ type Store interface {
 	AppendAuditLog(context.Context, *audit.AuditLog) error
 }
 type Service struct {
-	store     Store
-	dummyHash string
+	store        Store
+	dummyHash    string
+	passwordCost int
 }
 
 // The unknown-account verifier is immutable and independent of any store.
 var dummyPasswordHash = sync.OnceValues(func() (string, error) {
+	return makeDummyPasswordHash(bcrypt.DefaultCost)
+})
+
+func makeDummyPasswordHash(cost int) (string, error) {
 	var secret [32]byte
 	if _, err := rand.Read(secret[:]); err != nil {
 		return "", fmt.Errorf("prepare password verifier: %w", err)
 	}
-	return hashPassword(hex.EncodeToString(secret[:]))
-})
+	return hashPassword(hex.EncodeToString(secret[:]), cost)
+}
 
 func New(store Store) (*Service, error) {
 	hash, err := dummyPasswordHash()
 	if err != nil {
 		return nil, err
 	}
-	return &Service{store: store, dummyHash: hash}, nil
+	return &Service{store: store, dummyHash: hash, passwordCost: bcrypt.DefaultCost}, nil
 }
 func newID() (string, error) {
 	var b [16]byte
@@ -124,7 +129,7 @@ func (s *Service) create(ctx context.Context, name, password string, admin bool,
 	if err := ValidateUsername(name); err != nil {
 		return User{}, err
 	}
-	hash, err := hashPassword(password)
+	hash, err := hashPassword(password, s.passwordCost)
 	if err != nil {
 		return User{}, err
 	}
@@ -190,7 +195,7 @@ func (s *Service) ChangePassword(ctx context.Context, actor, current, password s
 	return s.password(ctx, u, actor, password, "account.password_changed")
 }
 func (s *Service) password(ctx context.Context, u User, actor, password, action string) error {
-	hash, err := hashPassword(password)
+	hash, err := hashPassword(password, s.passwordCost)
 	if err != nil {
 		return err
 	}

@@ -63,6 +63,7 @@ func (f *tokenFake) Watch(_ string, onChange func()) (cancel func()) {
 	return func() {
 		f.mu.Lock()
 		f.watchCancels++
+		f.watchActive = nil
 		f.mu.Unlock()
 	}
 }
@@ -397,6 +398,67 @@ func TestManagerUnregisterDuringDial(t *testing.T) {
 	if _, watchCancels := tok.counts(); watchCancels == 0 {
 		t.Fatal("注销未取消 watch")
 	}
+}
+
+type registeringTokens struct {
+	tokenFake
+	entered, release chan struct{}
+}
+
+func (f *registeringTokens) Watch(id string, callback func()) func() {
+	cancel := f.tokenFake.Watch(id, callback)
+	close(f.entered)
+	<-f.release
+	return cancel
+}
+
+func TestWatchUnregisterLifecycle(t *testing.T) {
+	t.Run("before start", func(t *testing.T) {
+		tokens := &tokenFake{}
+		m := NewManager(testLogger(), tokens)
+		h := newHandle(m, "worker", "unused")
+		m.handles[h.id] = h
+		if err := m.Unregister(context.Background(), h.id); err != nil {
+			t.Fatal(err)
+		}
+		h.start()
+		t.Cleanup(h.shutdown)
+		tokens.mu.Lock()
+		defer tokens.mu.Unlock()
+		if tokens.watchActive != nil || h.started {
+			t.Fatal("unregistered handle started a loop or subscription")
+		}
+	})
+	t.Run("during registration", func(t *testing.T) {
+		tokens := &registeringTokens{entered: make(chan struct{}), release: make(chan struct{})}
+		m := NewManager(testLogger(), tokens)
+		attached := make(chan struct{})
+		go func() {
+			m.Attach("worker", "unused")
+			close(attached)
+		}()
+		var released sync.Once
+		release := func() { released.Do(func() { close(tokens.release) }) }
+		defer release()
+		<-tokens.entered
+		unregistered := make(chan error, 1)
+		go func() { unregistered <- m.Unregister(context.Background(), "worker") }()
+		select {
+		case err := <-unregistered:
+			if err != nil {
+				t.Fatal(err)
+			}
+		case <-time.After(time.Second):
+			t.Fatal("blocked Watch prevented unregistration")
+		}
+		release()
+		<-attached
+		tokens.mu.Lock()
+		defer tokens.mu.Unlock()
+		if tokens.watchActive != nil || tokens.watchCancels != 1 {
+			t.Fatal("late Watch remained subscribed or was cancelled more than once")
+		}
+	})
 }
 
 // blockTokens 阻塞至 ctx 取消（F2：注销应能停掉在途 token 获取）。

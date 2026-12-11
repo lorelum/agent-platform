@@ -13,6 +13,8 @@ import (
 	"strings"
 	"sync"
 	"testing"
+
+	"golang.org/x/crypto/bcrypt"
 )
 
 func password(t *testing.T) string {
@@ -30,7 +32,7 @@ func TestRevocationRejectsLateCredentials(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer store.Close()
-	service, err := accounts.New(store)
+	service, err := accounts.NewForTesting(store)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -107,6 +109,9 @@ func TestAdministratorRenamePersistenceRecoveryAndAudit(t *testing.T) {
 	admin, err := service.Initialize(ctx, "operator", old)
 	if err != nil {
 		t.Fatal(err)
+	}
+	if cost, err := bcrypt.Cost([]byte(admin.PasswordHash)); err != nil || cost != bcrypt.DefaultCost {
+		t.Fatalf("production bcrypt cost=%d, want %d: %v", cost, bcrypt.DefaultCost, err)
 	}
 	_, credential, err := service.Authenticate(ctx, "operator", old)
 	if err != nil {

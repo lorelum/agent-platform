@@ -332,6 +332,7 @@ it('polls a creating worker from pending evidence through an observation error t
 describe('configuration draft safety', () => {
   it('keeps the draft revision through refetch and preserves the draft on 409', async () => {
     await mount(<ContainerDetail id="example" />);
+    await act(async () => host.querySelector<HTMLElement>('.env-advanced-config summary')!.click());
     const field = editor();
     await input(field, '{"a":2,"b":1}');
     stored = { version: 2, config: { a: 1, b: 2 } };
@@ -358,6 +359,7 @@ describe('configuration draft safety', () => {
 
   it('advances the draft baseline after a successful save', async () => {
     await mount(<ContainerDetail id="example" />);
+    await act(async () => host.querySelector<HTMLElement>('.env-advanced-config summary')!.click());
     await input(editor(), '{"a":2,"b":1}');
     await click('保存附加配置');
     await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)); });

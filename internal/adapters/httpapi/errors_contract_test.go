@@ -122,6 +122,9 @@ func TestMappedAPIErrorContract(t *testing.T) {
 		{"gateway other", &gatewayclient.Error{Status: 502}, 502, "INTERNAL", "gateway request failed"},
 		{"storage missing", apperr.ErrNotFound, 404, "NOT_FOUND", "resource not found"},
 		{"storage conflict", apperr.ErrConflict, 409, "CONFLICT", "resource conflict"},
+		{"name conflict", apperr.ErrNameConflict, 409, "CONFLICT", "当前范围内已存在同名资源，请更换名称。"},
+		{"referenced resource", apperr.ErrReferenced, 409, "CONFLICT", "资源仍被引用，请先解除引用，再重试。"},
+		{"stale revision", apperr.ErrRevisionConflict, 409, "CONFLICT", "资源版本已过期，请读取最新版本，核对修改后重新提交。"},
 		{"storage invalid", apperr.ErrInvalid, 422, "CONFIG_INVALID", "configuration is invalid"},
 		{"unknown", errors.New("private internal failure"), 500, "INTERNAL", "internal server error"},
 	}

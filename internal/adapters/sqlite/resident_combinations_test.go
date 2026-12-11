@@ -10,7 +10,6 @@ import (
 	controlplane "github.com/lorelum/agent-platform/internal/controlplane"
 	environment "github.com/lorelum/agent-platform/internal/environment"
 	workerimage "github.com/lorelum/agent-platform/internal/image"
-	"github.com/pressly/goose/v3"
 	"path/filepath"
 	"reflect"
 	"sync"
@@ -214,7 +213,11 @@ func TestResidentUpdateTargetSurvivesRestartAndNewCandidate(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer historical.Close()
-	if err := goose.UpTo(historical, "migrations", 17); err != nil {
+	migrations, err := migrationProvider(historical)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := migrations.UpTo(ctx, 17); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := historical.Exec(`INSERT INTO containers(id,name,framework,status) VALUES(?,?,'codex','released')`, c.ID, c.Name); err != nil {
@@ -232,7 +235,7 @@ func TestResidentUpdateTargetSurvivesRestartAndNewCandidate(t *testing.T) {
 	if _, err := historical.ExecContext(ctx, `INSERT INTO resident_updates(container_id,idempotency_key,maintenance,target_json,revision) VALUES(?,?,?,?,?)`, c.ID, "historical-omp", false, string(ambiguousRaw), 1); err != nil {
 		t.Fatal(err)
 	}
-	if err := goose.Up(historical, "migrations"); err != nil {
+	if _, err := migrations.Up(ctx); err != nil {
 		t.Fatal(err)
 	}
 	s = &Store{db: historical}

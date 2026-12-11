@@ -8,10 +8,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"github.com/lorelum/agent-platform/internal/apperr"
 	"io"
 	"log/slog"
 	"sync"
+	"time"
+
+	"github.com/lorelum/agent-platform/internal/apperr"
 )
 
 // IPC 帧上限（Go Scanner 与 TS 分行器双侧同限；超限 = 协议错误，断连——
@@ -68,6 +70,14 @@ type helloParams struct {
 	Token           string `json:"token,omitempty"`
 }
 
+const frameWriteTimeout = 30 * time.Second
+
+type frameConnection struct {
+	writer io.WriteCloser
+	gen    int
+	write  chan struct{} // a single write slot, acquired with context cancellation
+}
+
 // frameEngine 帧引擎。attach/detach 带代数（gen）：迟到的旧连接 detach 不得
 // 卸载新连接。
 type frameEngine struct {
@@ -78,9 +88,7 @@ type frameEngine struct {
 	nextID   int
 	pending  map[int]chan rpcResponse
 	handlers map[string]EventHandler
-	writer   io.Writer
-
-	writeMu sync.Mutex // 帧写入串行化（并发 Call 的整行原子性不靠运气）
+	conn     *frameConnection
 }
 
 func newFrameEngine(logger *slog.Logger) *frameEngine {
@@ -101,34 +109,41 @@ func (e *frameEngine) On(method string, h EventHandler) {
 // attach 挂载新连接写端，返回代数（供 detach 校验）。新连接无法应答旧请求：
 // 先把全部在途请求以 ErrConnectionLost 失败再切换——因此迟到的旧代 detach
 // 无需补清理（代数守卫只保护 writer，不吞掉旧 pending 的失败，review F4）。
-func (e *frameEngine) attach(w io.Writer) int {
+func (e *frameEngine) attach(w io.WriteCloser) int {
 	e.mu.Lock()
-	defer e.mu.Unlock()
+	old := e.conn
 	for id, ch := range e.pending {
 		ch <- rpcResponse{err: fmt.Errorf("%w: 连接被新连接取代", ErrConnectionLost)}
 		close(ch)
 		delete(e.pending, id)
 	}
 	e.gen++
-	e.writer = w
-	return e.gen
+	gen := e.gen
+	e.conn = &frameConnection{writer: w, gen: gen, write: make(chan struct{}, 1)}
+	e.mu.Unlock()
+	if old != nil {
+		_ = old.writer.Close()
+	}
+	return gen
 }
 
 // detach 卸载连接：写端置空、在途请求全部以 ErrConnectionLost 失败并清空。
 // gen 不匹配（已有更新的连接挂载）时是迟到断线，放弃操作。
 func (e *frameEngine) detach(gen int, cause error) {
 	e.mu.Lock()
-	if gen != e.gen {
+	if e.conn == nil || gen != e.conn.gen {
 		e.mu.Unlock()
 		return
 	}
-	e.writer = nil
+	old := e.conn
+	e.conn = nil
 	for id, ch := range e.pending {
 		ch <- rpcResponse{err: fmt.Errorf("%w: %v", ErrConnectionLost, cause)}
 		close(ch)
 		delete(e.pending, id)
 	}
 	e.mu.Unlock()
+	_ = old.writer.Close()
 	if cause == nil {
 		cause = io.EOF
 	}
@@ -174,6 +189,10 @@ func (e *frameEngine) readLoop(r io.Reader, gen int) error {
 		if raw.ID != nil {
 			// 响应 → 送 pending（含 *apperr.RPCError 传播）
 			e.mu.Lock()
+			if e.conn == nil || e.conn.gen != gen {
+				e.mu.Unlock()
+				return nil
+			}
 			ch, ok := e.pending[*raw.ID]
 			delete(e.pending, *raw.ID)
 			e.mu.Unlock()
@@ -189,6 +208,10 @@ func (e *frameEngine) readLoop(r io.Reader, gen int) error {
 		}
 		if raw.Method != nil {
 			e.mu.Lock()
+			if e.conn == nil || e.conn.gen != gen {
+				e.mu.Unlock()
+				return nil
+			}
 			h, ok := e.handlers[*raw.Method]
 			e.mu.Unlock()
 			if ok {
@@ -210,41 +233,76 @@ func (e *frameEngine) readLoop(r io.Reader, gen int) error {
 // 都清理在途项（连接断开由 detach 批量失败）。
 func (e *frameEngine) Call(ctx context.Context, method string, params any) (json.RawMessage, error) {
 	e.mu.Lock()
-	if e.writer == nil {
+	if e.conn == nil {
 		e.mu.Unlock()
 		return nil, ErrNotConnected
+	}
+	if err := ctx.Err(); err != nil {
+		e.mu.Unlock()
+		return nil, fmt.Errorf("call %s: %w", method, err)
 	}
 	e.nextID++
 	id := e.nextID
 	ch := make(chan rpcResponse, 1)
 	e.pending[id] = ch
-	w := e.writer
+	conn := e.conn
 	e.mu.Unlock()
+	defer e.dropPending(id)
 
 	req := map[string]any{"id": id, "method": method, "params": params}
 	data, err := json.Marshal(req)
 	if err != nil {
-		e.dropPending(id)
 		return nil, fmt.Errorf("marshal req: %w", err)
 	}
-	e.writeMu.Lock()
-	_, werr := w.Write(append(data, '\n'))
-	e.writeMu.Unlock()
+	select {
+	case conn.write <- struct{}{}:
+	case res := <-ch:
+		return res.result, res.err
+	case <-ctx.Done():
+		return nil, fmt.Errorf("call %s: %w", method, ctx.Err())
+	}
+	werr := e.writeFrame(ctx, conn, append(data, '\n'))
+	<-conn.write
 	if werr != nil {
-		e.dropPending(id)
-		return nil, fmt.Errorf("write req: %w", werr)
+		return nil, werr
 	}
 
 	select {
 	case res := <-ch:
-		if res.err != nil {
-			return nil, res.err
-		}
-		return res.result, nil
+		return res.result, res.err
 	case <-ctx.Done():
-		e.dropPending(id)
 		return nil, fmt.Errorf("call %s: %w", method, ctx.Err())
 	}
+}
+
+func (e *frameEngine) writeFrame(ctx context.Context, conn *frameConnection, data []byte) error {
+	e.mu.Lock()
+	current := e.conn == conn
+	e.mu.Unlock()
+	if !current {
+		return ErrConnectionLost
+	}
+	writeCtx, cancel := context.WithTimeout(ctx, frameWriteTimeout)
+	defer cancel()
+	if err := writeCtx.Err(); err != nil {
+		return fmt.Errorf("write req: %w", err)
+	}
+	// A cancelled write may have emitted part of a frame. Close this generation
+	// to unblock Write and prevent any queued frame from using the same stream.
+	stop := context.AfterFunc(writeCtx, func() { e.detach(conn.gen, writeCtx.Err()) })
+	_, err := conn.writer.Write(data)
+	stopped := stop()
+	if cause := writeCtx.Err(); cause != nil {
+		if !stopped || err != nil {
+			e.detach(conn.gen, cause)
+		}
+		return fmt.Errorf("write req: %w", cause)
+	}
+	if err != nil {
+		e.detach(conn.gen, err)
+		return fmt.Errorf("write req: %w: %w", ErrConnectionLost, err)
+	}
+	return nil
 }
 
 // Ping 健康检查。

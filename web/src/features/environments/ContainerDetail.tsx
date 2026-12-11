@@ -283,10 +283,7 @@ export default function ContainerDetail({ id }: { id: string }) {
           {tab === 'overview' ? (
             <>
               <Overview detail={detail} busy={busy} onAsk={(action) => { setError(null); setConfirm(action); }} onWake={() => void onWake()} />
-              <details className="env-advanced-config">
-                <summary><Icon name="code" /> 高级：附加配置</summary>
-                <ExpectedConfigCard id={id} />
-              </details>
+              <ExpectedConfigDisclosure key={id} id={id} />
             </>
           ) : null}
           {tab === 'agents' ? <AgentsTab detail={detail} /> : null}
@@ -559,6 +556,7 @@ function ResidentFacts({ detail }: { detail: Schemas['ContainerDetail'] }) {
 
 function CodexApplyPanel({ detail }: { detail: Schemas['ContainerDetail'] }) {
   const [profileId, setProfileId] = useState('');
+  const [confirming, setConfirming] = useState(false);
   const [operationId, setOperationId] = useState<string>();
   const feedback = useAssemblyFeedback();
   const tracking = feedback.pending(detail.id, 'catalog');
@@ -588,19 +586,30 @@ function CodexApplyPanel({ detail }: { detail: Schemas['ContainerDetail'] }) {
       {tracking ? <p className="muted">已受理，后台处理中</p> : <ActivationEvidence status={status.data} loading={status.isPending} error={status.error} />}
       <div className="form-field">
         <span>目标模型目录</span>
-        <SelectMenu ariaLabel="选择 Codex 模型目录" value={profile?.id ?? profileId} onChange={setProfileId}
+        <SelectMenu ariaLabel="选择 Codex 模型目录" value={profile?.id ?? profileId} onChange={(value) => { setProfileId(value); setConfirming(false); }}
           placeholder="选择模型目录" searchable
           options={(profiles.data ?? []).map((item) => ({ value: item.id, label: item.name, note: item.id }))} />
       </div>
-      {profile ? (
+      {profile ? confirming ? (
         <ActivateDialog key={profile.id} profile={profile} targetContainer={detail}
-          activeAlias={upstreams.data?.activeAlias ?? null} onAccepted={setOperationId} />
-      ) : null}
+          activeAlias={upstreams.data?.activeAlias ?? null} onCancel={() => setConfirming(false)}
+          onAccepted={(operation) => { setOperationId(operation); setConfirming(false); }} />
+      ) : <button type="button" className="btn" onClick={() => setConfirming(true)} disabled={tracking || detail.status !== 'running'}>开始应用模型目录</button> : null}
     </section>
   );
 }
 
-function ExpectedConfigCard({ id }: { id: string }) {
+function ExpectedConfigDisclosure({ id }: { id: string }) {
+  const [open, setOpen] = useState(false);
+  return (
+    <details className="env-advanced-config" onToggle={(event) => setOpen(event.currentTarget.open)}>
+      <summary><Icon name="code" /> 高级：附加配置</summary>
+      <ExpectedConfigCard id={id} open={open} />
+    </details>
+  );
+}
+
+function ExpectedConfigCard({ id, open }: { id: string; open: boolean }) {
   const queryClient = useQueryClient();
   const [draft, setDraft] = useState<{ text: string; version: number } | null>(null);
   const [busy, setBusy] = useState(false);
@@ -610,6 +619,7 @@ function ExpectedConfigCard({ id }: { id: string }) {
   const configQuery = useQuery({
     queryKey: ['environment-config', id],
     queryFn: () => withNetworkGuard(() => getContainerConfig(id)),
+    enabled: open,
     retry: false,
   });
   const current = configQuery.data;

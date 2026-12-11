@@ -119,8 +119,11 @@ func TestAgentConversationPlacementReplayAndFixedSnapshot(t *testing.T) {
 	// would emit both over the byte budget and skip the frozen backfill path.
 	text := strings.Repeat("\x01", wire.MaxReport)
 	firstBatch := []wire.Event{{RunID: job.RunID, Type: "assistant", ID: "item-a", Text: &text}, {RunID: job.RunID, Type: "assistant", ID: "item-b", Text: &text}}
-	if err := store.RecordRunObservation(ctx, job, agentrun.Running, "", "", firstBatch); err != nil {
+	if committed, err := store.RecordRunObservation(ctx, job, agentrun.Running, "", "", firstBatch); err != nil || !committed {
 		t.Fatal(err)
+	}
+	if committed, err := store.RecordRunObservation(ctx, job, agentrun.Running, "", "", firstBatch); err != nil || committed {
+		t.Fatalf("stale cursor accepted: committed=%v err=%v", committed, err)
 	}
 	snap, err := svc.Snapshot(ctx, a, first.ConversationID)
 	if err != nil || snap.ActiveRunID != first.RunID || snap.Runs[0].Revision != 2 || snap.Cursor >= snap.SnapshotCursor {
@@ -128,7 +131,7 @@ func TestAgentConversationPlacementReplayAndFixedSnapshot(t *testing.T) {
 	}
 	job.Status, job.WorkerCursor = agentrun.Running, 2
 	small := "final item"
-	if err := store.RecordRunObservation(ctx, job, agentrun.Succeeded, small, "", []wire.Event{{RunID: job.RunID, Type: "assistant", ID: "item-b", Text: &small}}); err != nil {
+	if committed, err := store.RecordRunObservation(ctx, job, agentrun.Succeeded, small, "", []wire.Event{{RunID: job.RunID, Type: "assistant", ID: "item-b", Text: &small}}); err != nil || !committed {
 		t.Fatal(err)
 	}
 	page, err := svc.Events(ctx, a, first.ConversationID, snap.Cursor, &snap.SnapshotCursor)
@@ -295,7 +298,7 @@ func TestAgentConversationPlacementReplayAndFixedSnapshot(t *testing.T) {
 		t.Fatal(err)
 	}
 	completed := wire.Event{Seq: 1, RunID: fourth.RunID, Type: "tool", ID: "lookup-call", Status: "completed"}
-	if err := store.RecordRunObservation(ctx, mcpJob, agentrun.Unknown, "", wire.MCPSummaryUnavailable, []wire.Event{completed}); err != nil {
+	if committed, err := store.RecordRunObservation(ctx, mcpJob, agentrun.Unknown, "", wire.MCPSummaryUnavailable, []wire.Event{completed}); err != nil || !committed {
 		t.Fatal(err)
 	}
 	mcpPage, err := svc.Events(ctx, a, first.ConversationID, beforeMCP.SnapshotCursor, nil)

@@ -2781,8 +2781,9 @@ export interface components {
             }[];
             contentComplete: boolean;
         };
+        MCPSource: components["schemas"]["MCPSourceFields"];
         /** @description One shared connection. id/revision omitted on create; current revision required on update. All env/header values persist only in Secret; readback is ********. On update that mask preserves an existing key; remove a key to delete it. Source changes never implicitly apply. */
-        MCPSource: {
+        MCPSourceFields: {
             id?: string;
             name: string;
             revision?: number;
@@ -2803,6 +2804,10 @@ export interface components {
             headers?: {
                 [key: string]: string;
             };
+        };
+        MCPSourceListItem: components["schemas"]["MCPSourceFields"] & {
+            /** @description This private source is tracked as a copy of a public resource. Omitted for ordinary sources. */
+            readonly publicCopy?: boolean;
         };
         MCPApplyRequest: {
             agents: ("codex" | "omp")[];
@@ -4840,6 +4845,7 @@ export interface operations {
                     "application/json": components["schemas"]["PublicVersion"];
                 };
             };
+            400: components["responses"]["InvalidArgument"];
             403: components["responses"]["Forbidden"];
             /** @description Stale source revision or PUBLIC_RESOURCE_UNCHANGED. An unchanged publication keeps its ID, version and publication time. */
             409: {
@@ -4850,6 +4856,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
+            422: components["responses"]["ConfigInvalid"];
             default: components["responses"]["Internal"];
         };
     };
@@ -4915,7 +4922,9 @@ export interface operations {
                 };
                 content?: never;
             };
+            400: components["responses"]["InvalidArgument"];
             403: components["responses"]["Forbidden"];
+            422: components["responses"]["ConfigInvalid"];
             default: components["responses"]["Internal"];
         };
     };
@@ -4973,7 +4982,9 @@ export interface operations {
                 };
                 content?: never;
             };
+            400: components["responses"]["InvalidArgument"];
             409: components["responses"]["Conflict"];
+            422: components["responses"]["ConfigInvalid"];
             default: components["responses"]["Internal"];
         };
     };
@@ -5012,6 +5023,8 @@ export interface operations {
                     "application/json": components["schemas"]["InjectionOperation"] | components["schemas"]["MCPOperation"];
                 };
             };
+            400: components["responses"]["InvalidArgument"];
+            422: components["responses"]["ConfigInvalid"];
             default: components["responses"]["Internal"];
         };
     };
@@ -5544,7 +5557,7 @@ export interface operations {
                 };
                 content: {
                     "application/json": {
-                        items: components["schemas"]["MCPSource"][];
+                        items: components["schemas"]["MCPSourceListItem"][];
                     };
                 };
             };

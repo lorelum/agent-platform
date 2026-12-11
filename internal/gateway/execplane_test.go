@@ -52,6 +52,8 @@ type execEnv struct {
 type execEnvOpts struct {
 	omitMessages   bool
 	maxBufferBytes int64
+	maxBodyBytes   int64
+	transport      http.RoundTripper
 }
 
 func newExecEnv(t *testing.T, o execEnvOpts) *execEnv {
@@ -76,9 +78,9 @@ func newExecEnv(t *testing.T, o execEnvOpts) *execEnv {
 		fields["messages-upstream-base-url"] = env.upstream.URL
 		fields["messages-upstream-api-key"] = "messages-slot-key"
 	}
-	store := startTestStore(t, NewFakeSecretStore(fields))
+	store := startTestStoreWithBodyLimit(t, NewFakeSecretStore(fields), o.maxBodyBytes)
 	env.auth = NewExecAuth(env.clock.Now)
-	env.plane = NewExecPlane(store, env.auth, ExecPlaneOptions{MaxBufferBytes: o.maxBufferBytes})
+	env.plane = NewExecPlane(store, env.auth, ExecPlaneOptions{MaxBufferBytes: o.maxBufferBytes, DataPlaneOptions: DataPlaneOptions{Transport: o.transport}})
 	env.exec = httptest.NewServer(env.plane)
 	t.Cleanup(env.exec.Close)
 	env.admin = httptest.NewServer(NewAdminPlane(store, AdminOptions{Exec: env.auth}).Handler())
@@ -394,6 +396,101 @@ func TestExecGlobalBufferLimitReturns503WithoutUpstream(t *testing.T) {
 		t.Fatalf("小请求: %d", code)
 	}
 	eventually(t, "缓冲预留归还", func() bool { return env.bufInUse() == 0 })
+}
+
+func TestExecStreamReleasesBufferButKeepsConcurrency(t *testing.T) {
+	env := newExecEnv(t, execEnvOpts{maxBodyBytes: 64, maxBufferBytes: 64})
+	env.register(t, "first", authSpec{token: "first-token", maxCn: 1})
+	env.register(t, "second", authSpec{token: "second-token"})
+	release := make(chan struct{})
+	defer close(release)
+	h := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if env.hits.Load() != 1 {
+			w.Write([]byte("ok"))
+			return
+		}
+		w.Header().Set("Content-Type", "text/event-stream")
+		io.WriteString(w, "data: opening\n\n")
+		w.(http.Flusher).Flush()
+		select {
+		case <-release:
+		case <-r.Context().Done():
+		}
+	})
+	env.handler.Store(&h)
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, env.exec.URL+"/v1/responses", opaqueReader{strings.NewReader(reqBody)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Authorization", "Bearer first-token")
+	resp, err := env.exec.Client().Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	const opening = "data: opening\n\n"
+	frame := make([]byte, len(opening))
+	if _, err := io.ReadFull(resp.Body, frame); err != nil || string(frame) != opening {
+		t.Fatalf("opening frame: %q %v", frame, err)
+	}
+	if code, ec, _ := env.call(t, "/v1/responses", "first-token", reqBody); code != 429 || ec != "concurrency_limit_exceeded" || env.hits.Load() != 1 {
+		t.Fatalf("stream should hold concurrency and release buffer: %d %q hits=%d", code, ec, env.hits.Load())
+	}
+	if code, _, _ := env.call(t, "/v1/responses", "second-token", reqBody); code != 200 {
+		t.Fatalf("independent execution cannot reuse buffer: %d", code)
+	}
+	if n := env.bufInUse(); n != 0 {
+		t.Fatalf("remaining reservation: %d", n)
+	}
+}
+
+type execTestTransport func(*http.Request) (*http.Response, error)
+
+func (rt execTestTransport) RoundTrip(r *http.Request) (*http.Response, error) { return rt(r) }
+
+func TestExecReservationSurvivesRoundTripErrorUntilClose(t *testing.T) {
+	const limit = int64(len(reqBody))
+	var out io.ReadCloser
+	var trips int
+	env := newExecEnv(t, execEnvOpts{maxBufferBytes: limit, transport: execTestTransport(func(r *http.Request) (*http.Response, error) {
+		trips++
+		if trips == 1 {
+			out = r.Body
+			return nil, io.ErrUnexpectedEOF
+		}
+		if err := r.Body.Close(); err != nil {
+			return nil, err
+		}
+		return &http.Response{StatusCode: http.StatusNoContent, Body: http.NoBody}, nil
+	})})
+	env.register(t, "e", authSpec{token: "tok"})
+	call := func() int {
+		req := httptest.NewRequest(http.MethodPost, "/v1/responses", strings.NewReader(reqBody))
+		req.Header.Set("Authorization", "Bearer tok")
+		w := httptest.NewRecorder()
+		env.plane.ServeHTTP(w, req)
+		return w.Code
+	}
+	if code := call(); code != 502 {
+		t.Fatalf("upstream failure: %d", code)
+	}
+	if code := call(); code != 503 || trips != 1 {
+		t.Fatalf("body is still transport-owned: status=%d trips=%d", code, trips)
+	}
+	first := make([]byte, 1)
+	if _, err := io.ReadFull(out, first); err != nil || first[0] != reqBody[0] {
+		t.Fatalf("delayed upload read: %q %v", first, err)
+	}
+	for range 2 {
+		if err := out.Close(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if code := call(); code != 204 || env.bufInUse() != 0 {
+		t.Fatalf("quota was not returned exactly once: status=%d reserved=%d", code, env.bufInUse())
+	}
 }
 
 func TestExecBodyLargerThanDeclaredIsCut(t *testing.T) {

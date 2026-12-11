@@ -1,9 +1,13 @@
 #!/usr/bin/env bash
 # Entrypoint smoke for the final resident image and its fixed program assets.
 set -euo pipefail
-image=${1:?usage: bash workers/resident/test/bridge-image-smoke.sh IMAGE CODEX_ASSETS_IMAGE OMP_ASSETS_IMAGE}
+image=${1:?usage: bash workers/resident/test/bridge-image-smoke.sh IMAGE CODEX_ASSETS_IMAGE OMP_ASSETS_IMAGE [PROGRAM_VOLUME]}
 codex_assets=${2:?pass the pinned Codex asset image}
 omp_assets=${3:?pass the pinned OMP asset image}
+# A borrowed volume is private to the calling smoke. All ordinary readers must
+# finish before the bridge installs its custom runner and instrumented Codex launcher.
+shared_volume=${4:-}
+asset_start=$SECONDS
 fixture=$(mktemp -d "$PWD/.ap454-smoke.XXXXXX")
 container=
 volume=
@@ -82,14 +86,18 @@ docker run --rm --pull=never --network none --read-only --entrypoint sh "$omp_as
   test ! -L /opt/agent-assets/omp/runner
 '
 echo "Ordinary OMP image subpath launched the CLI without custom runner assets"
-volume=$(docker volume create)
-programs="type=volume,src=$volume,dst=/opt/agents"
-asset_start=$SECONDS
-docker run --rm --pull=never --network none --read-only \
-  --mount "$programs" "$codex_assets" /opt/agents/codex
-docker run --rm --pull=never --network none --read-only \
-  --mount "$programs" "$omp_assets" /opt/agents/omp --custom-enabled
-echo "Bridge private program volume: $((SECONDS - asset_start))s"
+if [ -z "$shared_volume" ]; then
+  volume=$(docker volume create)
+  programs="type=volume,src=$volume,dst=/opt/agents"
+  docker run --rm --pull=never --network none --read-only \
+    --mount "$programs" "$codex_assets" /opt/agents/codex
+  docker run --rm --pull=never --network none --read-only \
+    --mount "$programs" "$omp_assets" /opt/agents/omp --custom-enabled
+else
+  programs="type=volume,src=$shared_volume,dst=/opt/agents"
+  docker run --rm --pull=never --network none --read-only --entrypoint sh \
+    --mount "$programs" "$image" -ec 'mv /opt/agents/.bridge-runner /opt/agents/omp/runner'
+fi
 docker run --rm --pull=never --network none --entrypoint sh \
   --mount "$programs,readonly" \
   --mount "type=bind,src=$PWD/agents/omp/resident/runner/capability-test.ts,dst=/tmp/capability-test.ts,readonly" \
@@ -104,6 +112,7 @@ docker run --rm --pull=never --network none --read-only --entrypoint sh \
     mv codex codex-native
     cp /fixture/codex codex
   '
+echo "Bridge asset preparation (including fixture and capability check): $((SECONDS - asset_start))s"
 
 start_worker() {
   docker run --pull=never --network none -d "$@" \
@@ -122,10 +131,13 @@ start_worker() {
     -e WORKER_TERMINAL_LISTEN=127.0.0.1:4602 -e PASEO_WORKER_HOST=ctr-000000000001.fixture.test \
     -e WORKER_BRIDGE_TLS_KEY=/fixture/worker.key -e WORKER_BRIDGE_CLIENT_CA=/fixture/ca.pem "$image"
 }
+process_start=$SECONDS
 container=$(start_worker)
 timeout 30s docker exec -e BRIDGE_TEST_DENIED=1 "$container" node /fixture/probe.mjs
 docker rm -f "$container" >/dev/null
 container=
+echo "Bridge restricted-process smoke: $((SECONDS - process_start))s"
+process_start=$SECONDS
 # Match the Worker Pod's unmasked /proc for isolated Run and native tool processes.
 container=$(start_worker --security-opt seccomp=unconfined --security-opt apparmor=unconfined \
   --security-opt systempaths=unconfined)
@@ -157,9 +169,14 @@ docker exec -w /workspace "$container" sh -eu -c '
   rm "$HOME/.ap-native-terminal-smoke"
 '
 timeout 60s docker exec "$container" node /fixture/probe.mjs
+echo "Bridge live entrypoint, native terminal and RPC smoke: $((SECONDS - process_start))s"
+process_start=$SECONDS
 # Covers multiple independent SDK processes for both interactive turns and report delivery.
 timeout 300s docker exec "$container" node /fixture/run-probe.mjs
+echo "Bridge live Agent Run probe: $((SECONDS - process_start))s"
+process_start=$SECONDS
 docker exec "$container" sh -c 'kill -KILL "$(supervisorctl -c /etc/supervisor/supervisord.conf pid worker-bridge)"'
 exit_code=$(timeout 20s docker wait "$container")
 test "$(docker inspect --format '{{.State.Running}} {{.State.Pid}}' "$container")" = 'false 0'
 printf 'bridge SIGKILL stopped the resident container (exit %s)\n' "$exit_code"
+echo "Bridge failure exit: $((SECONDS - process_start))s"

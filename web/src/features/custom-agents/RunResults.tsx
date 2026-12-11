@@ -91,6 +91,7 @@ function TriggerHistory({ source, cursor, setCursor, openRun }: {
 export function RunDetail({ id, receipt, workerId }: { id: string; receipt?: Trigger; workerId?: string }) {
   const path = `/v1/agent-runs/${encodeURIComponent(id)}`;
   const run = useRun(id);
+  const client = useQueryClient();
   const operation = useRef<AbortController | null>(null);
   const [working, setWorking] = useState(false);
   const [feedback, setFeedback] = useState('');
@@ -109,11 +110,10 @@ export function RunDetail({ id, receipt, workerId }: { id: string; receipt?: Tri
       const response = await authedFetch(endpoint, { signal: current.signal, scope: 'owned' });
       if (!response.ok) throw await parseErrorResponse(response);
       if (!artifact) {
-        await response.json();
+        const refreshed = await readJson<Run>(response);
         current.signal.throwIfAborted();
-        const refreshed = await run.refetch({ throwOnError: true });
-        current.signal.throwIfAborted();
-        setFeedback(`已刷新，当前登记原件 ${refreshed.data?.artifacts.length ?? 0} 个。`);
+        client.setQueryData(['agent-run', id], refreshed);
+        setFeedback(`已刷新，当前登记原件 ${refreshed.artifacts.length} 个。`);
         return;
       }
       const blob = await response.blob();

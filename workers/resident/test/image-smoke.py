@@ -78,9 +78,16 @@ def smoke(base, fixture, codex, omp, plugins_only, http_test, identity, pr_smoke
             else:
                 raise AssertionError("read-only asset delivery unexpectedly succeeded")
         asset_start = monotonic()
-        for agent, image in (("codex", codex), ("omp", omp)):
-            run("docker", "run", "--rm", "--network", "none", "--read-only",
-                "--mount", program_mount, image, "/opt/agents/" + agent)
+        export = ("docker", "run", "--rm", "--network", "none", "--read-only", "--mount", program_mount)
+        run(*export, codex, "/opt/agents/codex")
+        if plugins_only:
+            run(*export, omp, "/opt/agents/omp")
+        else:
+            # Export once through the real custom init. Keep its optional subtree
+            # outside OMP's ordinary program path until all ordinary readers finish.
+            run(*export, "--entrypoint", "sh", omp, "-ec",
+                "export-agent-assets /opt/agents/omp --custom-enabled; "
+                "mv /opt/agents/omp/runner /opt/agents/.bridge-runner")
         print(f"Initial program volume: {monotonic() - asset_start:.1f}s", flush=True)
         if plugins_only:
             for command in plugin_phases(fixture, program_mount, name, volumes, containers, http_test):
@@ -174,22 +181,24 @@ def smoke(base, fixture, codex, omp, plugins_only, http_test, identity, pr_smoke
             worker()
             restore_worker()
 
-        plugin_args = () if plugin_matrix else ("--core",)
-        install, restore = plugin_phases(fixture, program_mount, name, volumes, containers, http_test)
-        # Layout reads the immutable program volume. Keep both plugin containers ordered
-        # and never run protocol and connectors together: their projections are shared.
-        with ThreadPoolExecutor(max_workers=1) as background:
-            layout = background.submit(timed, "published layout", published_layout)
-            timed("plugin install", lambda: run(*install, *plugin_args))
-            timed("plugin restore", lambda: run(*restore, *plugin_args))
-            layout.result()
+        def ordinary_worker():
+            timed("published layout", published_layout)
             if not pr_smoke:
                 timed("offline provider protocol/recovery", protocol)
-            connector_check = None if pr_smoke == "core" else background.submit(timed, "connectors", connectors)
-            timed("worker bridge and Agent Runs", lambda: run(
-                "bash", "workers/resident/test/bridge-image-smoke.sh", base, codex, omp, cwd=root))
-            if connector_check:
-                connector_check.result()
+            if pr_smoke != "core":
+                timed("connectors", connectors)
+
+        plugin_args = () if plugin_matrix else ("--core",)
+        install, restore = plugin_phases(fixture, program_mount, name, volumes, containers, http_test)
+        # Ordinary checks share their own projections. Plugin install and recovery
+        # use separate state, and must finish in order before the bridge takes the volume.
+        with ThreadPoolExecutor(max_workers=1) as background:
+            ordinary = background.submit(ordinary_worker)
+            timed("plugin install", lambda: run(*install, *plugin_args))
+            timed("plugin restore", lambda: run(*restore, *plugin_args))
+            ordinary.result()
+        timed("worker bridge and Agent Runs", lambda: run(
+            "bash", "workers/resident/test/bridge-image-smoke.sh", base, codex, omp, programs, cwd=root))
         if identity:
             timed("identity", verify_identity)
     finally:
@@ -246,6 +255,7 @@ def published_smoke_inputs():
     # Everything exercised from the published images is bound by their digests.
     tree = run("git", "ls-tree", "-r", "-z", "HEAD", "--",
                "workers/resident/test", ".dockerignore", ".github/workflows/ci.yml",
+               "agents/omp/resident/runner/capability-test.ts",
                "internal/native/codex/defaults/model-catalog.json",
                cwd=root, capture_output=True).stdout
     platform_override = os.environ.get("DOCKER_DEFAULT_PLATFORM", "").encode()

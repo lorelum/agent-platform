@@ -53,6 +53,10 @@ func executionDeadline(e execution.Execution) (time.Time, error) {
 
 // Reconcile has one owner (RunReconcile). It never repeats a persisted create intent.
 func (s *Service) Reconcile(ctx context.Context) error {
+	return s.reconcile(ctx, true)
+}
+
+func (s *Service) reconcile(ctx context.Context, scanOrphans bool) error {
 	if !s.OrchestrationReady() {
 		return fmt.Errorf("execution orchestration not configured")
 	}
@@ -60,16 +64,24 @@ func (s *Service) Reconcile(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	known := map[string]bool{}
+	var known map[string]bool
+	if scanOrphans {
+		known = make(map[string]bool, len(work))
+	}
 	var errs []error
 	for _, e := range work {
-		known[e.ID] = true
+		if scanOrphans {
+			known[e.ID] = true
+		}
 		opCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
 		err := s.reconcileExecution(opCtx, e)
 		cancel()
 		if err != nil {
 			errs = append(errs, fmt.Errorf("execution %s: %w", e.ID, err))
 		}
+	}
+	if !scanOrphans {
+		return errors.Join(errs...)
 	}
 	orphanCtx, cancelOrphans := context.WithTimeout(ctx, 15*time.Second)
 	defer cancelOrphans()
@@ -479,8 +491,14 @@ func (s *Service) finishExecution(ctx context.Context, e execution.Execution) er
 func (s *Service) RunReconcile(ctx context.Context) {
 	ticker := time.NewTicker(time.Second)
 	defer ticker.Stop()
+	var nextScan time.Time
 	for {
-		if err := s.Reconcile(ctx); err != nil && ctx.Err() == nil {
+		now := time.Now()
+		scan := !now.Before(nextScan)
+		if scan {
+			nextScan = now.Add(30 * time.Second)
+		}
+		if err := s.reconcile(ctx, scan); err != nil && ctx.Err() == nil {
 			s.logger.Error("execution reconcile failed")
 		}
 		select {

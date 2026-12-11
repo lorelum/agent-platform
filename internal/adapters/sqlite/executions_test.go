@@ -2,6 +2,7 @@ package sqlite
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"fmt"
 	apperr "github.com/lorelum/agent-platform/internal/apperr"
@@ -477,8 +478,21 @@ func TestExecutionCancelCompletionRace(t *testing.T) {
 }
 
 func TestExecutionRecordRetentionWaitsForResourceCleanup(t *testing.T) {
-	s := openExecutionStore(t, filepath.Join(t.TempDir(), "cleanup.db"))
+	path := filepath.Join(t.TempDir(), "cleanup.db")
 	ctx := t.Context()
+	db, err := sql.Open("sqlite", path+"?_pragma=foreign_keys(1)")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+	migrations, err := migrationProvider(db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := migrations.UpTo(ctx, 49); err != nil {
+		t.Fatal(err)
+	}
+	s := &Store{db: db}
 	e, _, err := s.AcceptExecution(ctx, testExecution("bench", "cleanup", "h"), roomy)
 	if err != nil {
 		t.Fatal(err)
@@ -493,12 +507,22 @@ func TestExecutionRecordRetentionWaitsForResourceCleanup(t *testing.T) {
 	if err := s.MarkExecutionFilesRemoved(ctx, e.ID); err != nil {
 		t.Fatal(err)
 	}
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
+	s = reopenExecutionStore(t, path)
+	if work, err := s.ListExecutionWork(ctx); err != nil || len(work) != 1 || work[0].ID != e.ID {
+		t.Fatalf("cleanup work lost during upgrade: %+v %v", work, err)
+	}
 	cutoff := execution.FormatTime(time.Now().Add(-7 * 24 * time.Hour))
 	if n, err := s.DeleteExecutionsPastRecordRetention(ctx, cutoff); err != nil || n != 0 {
 		t.Fatalf("uncleaned resource lost its record: %d %v", n, err)
 	}
 	if err := s.SetExecutionResourcesCleaned(ctx, e.ID, true); err != nil {
 		t.Fatal(err)
+	}
+	if work, err := s.ListExecutionWork(ctx); err != nil || len(work) != 0 {
+		t.Fatalf("cleaned execution still in work list: %+v %v", work, err)
 	}
 	if n, err := s.DeleteExecutionsPastRecordRetention(ctx, cutoff); err != nil || n != 1 {
 		t.Fatalf("cleaned record did not expire: %d %v", n, err)

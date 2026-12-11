@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
 	"github.com/lorelum/agent-platform/internal/accounts"
 	apperr "github.com/lorelum/agent-platform/internal/apperr"
 	agentconfig "github.com/lorelum/agent-platform/internal/assembly/agentconfig"
@@ -38,17 +39,29 @@ func Open(ctx context.Context, path string) (*Store, error) {
 		return nil, fmt.Errorf("ping sqlite: %w", err)
 	}
 	db.SetMaxOpenConns(1)
-	goose.SetBaseFS(migrationsFS)
-	if err := goose.SetDialect("sqlite"); err != nil {
+	migrations, err := migrationProvider(db)
+	if err != nil {
 		_ = db.Close()
-		return nil, fmt.Errorf("goose dialect: %w", err)
+		return nil, err
 	}
-	if err := goose.Up(db, "migrations"); err != nil {
+	if _, err := migrations.Up(ctx); err != nil {
 		_ = db.Close()
 		return nil, fmt.Errorf("goose up: %w", err)
 	}
 	db.SetMaxOpenConns(0)
 	return &Store{db: db}, nil
+}
+
+func migrationProvider(db *sql.DB) (*goose.Provider, error) {
+	migrations, err := fs.Sub(migrationsFS, "migrations")
+	if err != nil {
+		return nil, fmt.Errorf("open embedded migrations: %w", err)
+	}
+	provider, err := goose.NewProvider(goose.DialectSQLite3, db, migrations, goose.WithDisableGlobalRegistry(true))
+	if err != nil {
+		return nil, fmt.Errorf("configure SQLite migrations: %w", err)
+	}
+	return provider, nil
 }
 
 // Close 关闭存储。

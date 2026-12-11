@@ -10,14 +10,13 @@
 # 基础镜像 digest pin（版本清单见 README；digest 由 registry 解析，
 # PR #67 review M2——定版路径的部署物不留浮动 tag）。
 FROM golang:1.26-alpine@sha256:5cb67f19c5e7994dcb80c074f7cfca8aeeada45bbdca035f73df269cefdcce61 AS build
-# GOPROXY 走国内镜像（#150 自托管 runner 提速）；go.sum 校验保证模块内容不变
-ENV GOPROXY=https://goproxy.cn,direct
 WORKDIR /src
 COPY go.mod go.sum ./
-RUN go mod download
 COPY cmd/llm-gateway/ cmd/llm-gateway/
 COPY internal/gateway/ internal/gateway/
-RUN --mount=type=cache,target=/root/.cache/go-build CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o /out/llm-gateway ./cmd/llm-gateway
+RUN --network=none --mount=type=cache,target=/root/.cache/go-build \
+    CGO_ENABLED=0 GOTOOLCHAIN=local GOPROXY=off GOMODCACHE=/tmp/gateway-modules \
+    go build -trimpath -ldflags="-s -w" -o /out/llm-gateway ./cmd/llm-gateway
 
 FROM gcr.io/distroless/static-debian13:nonroot@sha256:d62067879de890a1def9da0e7766b7d20810a5e5555cef8506b752437d7a3e88
 COPY --from=build /out/llm-gateway /llm-gateway
