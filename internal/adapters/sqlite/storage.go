@@ -17,6 +17,7 @@ import (
 	environment "github.com/lorelum/agent-platform/internal/environment"
 	secretpolicy "github.com/lorelum/agent-platform/internal/secretpolicy"
 	"github.com/pressly/goose/v3"
+	goosedb "github.com/pressly/goose/v3/database"
 	modernsqlite "modernc.org/sqlite"
 	sqlite3 "modernc.org/sqlite/lib"
 	"strings"
@@ -57,11 +58,27 @@ func migrationProvider(db *sql.DB) (*goose.Provider, error) {
 	if err != nil {
 		return nil, fmt.Errorf("open embedded migrations: %w", err)
 	}
-	provider, err := goose.NewProvider(goose.DialectSQLite3, db, migrations, goose.WithDisableGlobalRegistry(true))
+	store, err := goosedb.NewStore(goosedb.DialectSQLite3, "goose_db_version")
+	if err != nil {
+		return nil, fmt.Errorf("configure SQLite migration store: %w", err)
+	}
+	provider, err := goose.NewProvider(goose.DialectCustom, db, migrations,
+		goose.WithStore(sqliteMigrationStore{Store: store}), goose.WithDisableGlobalRegistry(true))
 	if err != nil {
 		return nil, fmt.Errorf("configure SQLite migrations: %w", err)
 	}
 	return provider, nil
+}
+
+type sqliteMigrationStore struct{ goosedb.Store }
+
+// Historical databases can have a version table without Goose's version-zero row.
+func (s sqliteMigrationStore) TableExists(ctx context.Context, db goosedb.DBTxConn) (bool, error) {
+	var exists bool
+	err := db.QueryRowContext(ctx, `SELECT EXISTS (
+		SELECT 1 FROM main.sqlite_schema WHERE type = 'table' AND name = ? COLLATE NOCASE
+	)`, s.Tablename()).Scan(&exists)
+	return exists, err
 }
 
 // Close 关闭存储。

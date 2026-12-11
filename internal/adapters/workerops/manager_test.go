@@ -6,6 +6,7 @@ package workerops
 // tombstone 不复活。fakeTS（transport_test.go）承担 TS 侧协议行为。
 
 import (
+	"bufio"
 	"context"
 	"encoding/json"
 	"log/slog"
@@ -13,6 +14,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
@@ -519,34 +521,60 @@ func TestManagerUnregisterCancelsTokenFetch(t *testing.T) {
 // （首个重试延迟 ≈ 1s 起步语义，不预先翻倍）；unavailable 只在封顶后连续
 // 5 次失败挂出（1 起步 + 3 爬坡 + 5 封顶 = 第 9 次尝试后才可见标签）。
 func TestManagerBackoffSchedule(t *testing.T) {
-	var hellos, pings atomic.Int64
-	handler, rotate := tokenTS(&hellos, &pings)
-	rotate("tok-other")
-	addr, _ := startFakeTS(t, handler)
-	tok := &tokenFake{token: "tok-1"}
-	m := NewManager(testLogger(), tok)
-	setTestParams(m, handleParams{backoffBase: 50 * time.Millisecond, backoffCap: 400 * time.Millisecond, pingEvery: 50 * time.Millisecond, pingTimeout: time.Second})
-
-	regCtx, regCancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
-	defer regCancel()
-	_ = m.Register(regCtx, "ctr-1", addr)
-
-	// 首个重试延迟 = base±20% jitter（调度余量放宽上限）
-	stamps := tok.stamps()
-	if len(stamps) < 2 {
-		t.Fatalf("退避期内未发生重试: %d 次取 token", len(stamps))
-	}
-	if gap := stamps[1].Sub(stamps[0]); gap < 40*time.Millisecond || gap > 3*50*time.Millisecond {
-		t.Fatalf("首个重试延迟 = %v，应在 base(50ms) 附近（先睡当前值再翻倍）", gap)
-	}
-
-	// 封顶计数：标签出现在第 9 次尝试之后（poll 间隔 5ms << cap 400ms，
-	// 观察到标签时下一次尝试尚未发起）
-	waitState(t, m, "ctr-1", StateUnavailable, 3*time.Second)
-	gets, _ := tok.counts()
-	if gets < 9 || gets > 10 {
-		t.Fatalf("unavailable 挂出时尝试次数 = %d，应为 9（1 起步 + 3 爬坡 + 5 封顶）±1", gets)
-	}
+	synctest.Test(t, func(t *testing.T) {
+		var hellos, pings atomic.Int64
+		handler, rotate := tokenTS(&hellos, &pings)
+		rotate("tok-other")
+		tok := &tokenFake{token: "tok-1"}
+		m := NewManager(testLogger(), tok)
+		const base, capDelay = 50 * time.Millisecond, 400 * time.Millisecond
+		setTestParams(m, handleParams{backoffBase: base, backoffCap: capDelay, pingEvery: base, pingTimeout: time.Second})
+		// net.Pipe allows virtual time to advance while the IPC peers wait for I/O.
+		setTestDialFunc(m, func(_ context.Context, logger *slog.Logger, addr string) (*TCPClient, error) {
+			conn, peer := net.Pipe()
+			client := &TCPClient{engine: newFrameEngine(logger), conn: conn, addr: addr, done: make(chan struct{})}
+			client.gen = client.engine.attach(conn)
+			go client.serve()
+			go func() {
+				defer peer.Close()
+				scanner := bufio.NewScanner(peer)
+				if scanner.Scan() {
+					handler(peer, scanner.Bytes())
+				}
+			}()
+			return client, nil
+		})
+		defer m.Unregister(context.Background(), "ctr-1")
+		m.Attach("ctr-1", "pipe")
+		synctest.Wait()
+		for i, delay := range []time.Duration{0, base, 2 * base, 4 * base, capDelay, capDelay, capDelay, capDelay, capDelay, capDelay} {
+			attempt := i + 1
+			deadline := time.Now().Add(6 * delay / 5)
+			gets, _ := tok.counts()
+			for gets < attempt && time.Now().Before(deadline) {
+				time.Sleep(min(time.Millisecond, time.Until(deadline)))
+				synctest.Wait()
+				gets, _ = tok.counts()
+			}
+			if gets != attempt {
+				t.Fatalf("expected %d token fetches after retry, got %d", attempt, gets)
+			}
+			if i > 0 {
+				stamps := tok.stamps()
+				if gap := stamps[i].Sub(stamps[i-1]); gap < 4*delay/5 || gap > 6*delay/5 {
+					t.Fatalf("attempt %d waited %v, want %v ±20%%", attempt, gap, delay)
+				}
+			}
+			snap, _ := m.Snapshot("ctr-1")
+			want := StateConnecting
+			if attempt >= 9 {
+				want = StateUnavailable
+			}
+			if snap.State != want || snap.LastErrorClass != "auth_rejected" {
+				t.Fatalf("attempt %d: state=%s last error=%q, want %s after auth rejection", attempt, snap.State, snap.LastErrorClass, want)
+			}
+		}
+	})
 }
 
 // TestManagerServeDropBackoff 断线重连退避（#92 live 乒乓对策）：serve 断线

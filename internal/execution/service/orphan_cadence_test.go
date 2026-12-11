@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -12,26 +13,26 @@ import (
 
 type idleExecutionStore struct {
 	Repository
-	passes int
+	passes atomic.Int64
 }
 
 func (s *idleExecutionStore) ListExecutionWork(context.Context) ([]execution.Execution, error) {
-	s.passes++
+	s.passes.Add(1)
 	return nil, nil
 }
 
 type orphanScanCounter struct {
 	execution.ExecutionOperator
-	pods, secrets int
+	pods, secrets atomic.Int64
 }
 
 func (k *orphanScanCounter) ListExecutionPods(context.Context) (map[string]string, error) {
-	k.pods++
+	k.pods.Add(1)
 	return nil, nil
 }
 
 func (k *orphanScanCounter) ListExecutionSecrets(context.Context) (map[string]string, error) {
-	k.secrets++
+	k.secrets.Add(1)
 	return nil, nil
 }
 
@@ -46,13 +47,13 @@ func TestIdleOrphanScanCadence(t *testing.T) {
 		go svc.RunReconcile(ctx)
 		time.Sleep(5 * time.Second)
 		synctest.Wait()
-		if store.passes != 6 || kube.pods != 1 || kube.secrets != 1 {
-			t.Fatalf("after 5s: %d work checks, %d Pod and %d Secret scans", store.passes, kube.pods, kube.secrets)
+		if passes, pods, secrets := store.passes.Load(), kube.pods.Load(), kube.secrets.Load(); passes != 6 || pods != 1 || secrets != 1 {
+			t.Fatalf("after 5s: %d work checks, %d Pod and %d Secret scans", passes, pods, secrets)
 		}
 		time.Sleep(25 * time.Second)
 		synctest.Wait()
-		if kube.pods != 2 || kube.secrets != 2 {
-			t.Fatalf("after 30s: %d Pod and %d Secret scans", kube.pods, kube.secrets)
+		if pods, secrets := kube.pods.Load(), kube.secrets.Load(); pods != 2 || secrets != 2 {
+			t.Fatalf("after 30s: %d Pod and %d Secret scans", pods, secrets)
 		}
 	})
 }
