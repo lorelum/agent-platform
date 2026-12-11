@@ -10,12 +10,7 @@ import (
 	"testing"
 	"time"
 
-	"k8s.io/client-go/kubernetes/fake"
-	k8stesting "k8s.io/client-go/testing"
-
 	"github.com/lorelum/agent-platform/internal/accounts"
-
-	k8s "github.com/lorelum/agent-platform/internal/adapters/kubernetes"
 	"github.com/lorelum/agent-platform/internal/adapters/kubernetes/k8stest"
 	"github.com/lorelum/agent-platform/internal/adapters/sqlite"
 	"github.com/lorelum/agent-platform/internal/apperr"
@@ -31,12 +26,8 @@ func TestAcceptedMCPRemainsSecretAndIndependentOfSource(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { store.Close() })
-	clientset := fake.NewClientset()
-	client, err := k8s.NewClientWithClientset(clientset, "agents")
-	if err != nil {
-		t.Fatal(err)
-	}
-	secrets := k8s.NewMCPSecrets(client)
+	fixture := k8stest.NewMCPFixture(t)
+	secrets := fixture.Secrets
 	service := mcp.New(store, secrets, nil, nil)
 	source, err := service.Save(ctx, mcp.Source{Name: "fixture", Enabled: true, Transport: "stdio", Command: "npx", Args: []string{"--", "argument with spaces", ""}, Env: map[string]string{"VALUE": "!not-a-command", "EMPTY": "", "REFERENCE": "${NOT_EXPANDED}"}, CWD: "/workspace"})
 	if err != nil {
@@ -89,21 +80,12 @@ func TestAcceptedMCPRemainsSecretAndIndependentOfSource(t *testing.T) {
 		t.Fatal(err)
 	}
 	req.Confirmation = preview.Confirmation
-	privateReads := func() int {
-		reads := 0
-		for _, action := range clientset.Actions() {
-			if action.Matches("get", "secrets") && action.(k8stesting.GetAction).GetName() == source.ID+"-source" {
-				reads++
-			}
-		}
-		return reads
-	}
-	clientset.ClearActions()
+	before := fixture.SourceReads(source.ID)
 	if _, err := service.Apply(ctx, worker, req); err != nil {
 		t.Fatal(err)
 	}
 	<-env.done
-	if got := privateReads(); got != 1 {
+	if got := fixture.SourceReads(source.ID) - before; got != 1 {
 		t.Fatalf("two-agent apply read private source Secret %d times, want 1", got)
 	}
 	state, err := store.GetMCPState(ctx, worker)
@@ -158,8 +140,8 @@ func TestAcceptedMCPRemainsSecretAndIndependentOfSource(t *testing.T) {
 	if _, err := store.GetMCPSource(ctx, source.ID); !errors.Is(err, apperr.ErrNotFound) {
 		t.Fatalf("source remains readable after deletion: %v", err)
 	}
-	clientset.ClearActions()
-	if _, err := service.Apply(ctx, worker, req); !errors.Is(err, apperr.ErrNotFound) || privateReads() != 0 {
+	before = fixture.SourceReads(source.ID)
+	if _, err := service.Apply(ctx, worker, req); !errors.Is(err, apperr.ErrNotFound) || fixture.SourceReads(source.ID) != before {
 		t.Fatalf("deleted source was reusable on a later Apply: %v", err)
 	}
 }
