@@ -261,23 +261,31 @@ func (c *Client) bridgeServiceDNS(ctx context.Context, refs environment.ObjectRe
 	return "", fmt.Errorf("bridge TLS Service port missing: %w", environment.ErrSpecDrift)
 }
 
+func (c *Client) bridgeReader() *Client {
+	if c.bridgeReads == nil {
+		return c
+	}
+	return &Client{clientset: c.bridgeReads, namespace: c.namespace, bridge: c.bridge, bridgeDial: c.bridgeDial}
+}
+
 func (c *Client) prepareBridgePod(ctx context.Context, spec environment.WorkerSpec, refs environment.ObjectRefs) (environment.ResidentPod, *x509.Certificate, string, error) {
 	var empty environment.ResidentPod
 	if c.bridge == nil || spec.Bridge == nil || spec.ContainerID != refs.ContainerID {
 		return empty, nil, "", fmt.Errorf("bridge Worker binding or trust unavailable: %w", environment.ErrInvalidSpec)
 	}
-	pod, err := c.currentBridgePod(ctx, spec, refs)
+	reader := c.bridgeReader()
+	pod, err := reader.currentBridgePod(ctx, spec, refs)
 	if err != nil || pod.UID == "" {
 		return empty, nil, "", err
 	}
 	if pod.Failure == "image_pull_failed" {
 		return empty, nil, "", environment.ErrImagePullBackoff
 	}
-	dns, err := c.bridgeServiceDNS(ctx, refs)
+	dns, err := reader.bridgeServiceDNS(ctx, refs)
 	if err != nil {
 		return empty, nil, "", err
 	}
-	sec, err := c.bridgeSecret(ctx, refs)
+	sec, err := reader.bridgeSecret(ctx, refs)
 	if err != nil {
 		return empty, nil, "", err
 	}
@@ -294,7 +302,7 @@ func (c *Client) prepareBridgePod(ctx context.Context, spec environment.WorkerSp
 	if err != nil {
 		return empty, nil, "", err
 	}
-	latest, err := c.currentBridgePod(ctx, spec, refs)
+	latest, err := reader.currentBridgePod(ctx, spec, refs)
 	if err != nil {
 		return empty, nil, "", err
 	}
@@ -378,11 +386,15 @@ func (c *Client) setBridgeTarget(ctx context.Context, id string, target *bridgeT
 // Empty value forgets a permanently purged Worker; Release retains its withdrawn target.
 func (c *Client) writeBridgePublication(ctx context.Context, id, value string, verify func() error) error {
 	maps := c.clientset.CoreV1().ConfigMaps(c.namespace)
+	readMaps := maps
+	if verify != nil {
+		readMaps = c.bridgeReader().clientset.CoreV1().ConfigMaps(c.namespace)
+	}
 	key := id + ".json"
 	return retry.OnError(retry.DefaultRetry, func(err error) bool {
 		return apierrors.IsConflict(err) || apierrors.IsAlreadyExists(err)
 	}, func() error {
-		cm, err := maps.Get(ctx, bridgeTargetConfigMap, metav1.GetOptions{})
+		cm, err := readMaps.Get(ctx, bridgeTargetConfigMap, metav1.GetOptions{})
 		if apierrors.IsNotFound(err) {
 			if value == "" {
 				return nil
@@ -559,8 +571,9 @@ func (c *Client) SyncBridgeTarget(ctx context.Context, spec environment.WorkerSp
 	if err == nil && leaf != nil {
 		if pod.UID != "" && pod.Ready && pod.Initialized && uid() == pod.UID {
 			target := targetForPod(pod.UID, dns)
+			reader := c.bridgeReader()
 			verify := func() error {
-				if err := c.verifyBridgeTargetEvidence(ctx, spec, refs, target, leaf); err != nil {
+				if err := reader.verifyBridgeTargetEvidence(ctx, spec, refs, target, leaf); err != nil {
 					return err
 				}
 				if uid() != pod.UID {
@@ -612,7 +625,7 @@ func (c *Client) admissionBridgeEvidence(ctx context.Context, spec environment.W
 	flight := g.active[key]
 	if flight != nil && !maps.Equal(flight.agents, spec.AgentImages) {
 		g.mu.Unlock()
-		return c.readBridgeAdmissionEvidence(ctx, spec, refs, uid)
+		return c.bridgeReader().readBridgeAdmissionEvidence(ctx, spec, refs, uid)
 	}
 	if flight == nil {
 		// Each caller waits under its own deadline. Stop the shared work when
@@ -625,7 +638,7 @@ func (c *Client) admissionBridgeEvidence(ctx context.Context, spec environment.W
 		g.active[key] = flight
 		go func() {
 			defer cancel()
-			flight.target, flight.err = c.readBridgeAdmissionEvidence(probeCtx, spec, refs, uid)
+			flight.target, flight.err = c.bridgeReader().readBridgeAdmissionEvidence(probeCtx, spec, refs, uid)
 			g.mu.Lock()
 			if g.active[key] == flight {
 				delete(g.active, key)
@@ -680,7 +693,7 @@ func (c *Client) VerifiedBridgePodUID(ctx context.Context, spec environment.Work
 		return "", workerCheckFailure("published_target", err)
 	}
 	start = time.Now()
-	published, err := c.bridgeTargetPublished(ctx, refs.ContainerID, target)
+	published, err := c.bridgeReader().bridgeTargetPublished(ctx, refs.ContainerID, target)
 	publicationElapsed = time.Since(start)
 	if err != nil {
 		return "", workerCheckFailure("published_target", err)

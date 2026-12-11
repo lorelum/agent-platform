@@ -46,8 +46,18 @@ import (
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/watch"
+	"k8s.io/client-go/kubernetes"
+	kubeapps "k8s.io/client-go/kubernetes/typed/apps/v1"
+	"k8s.io/client-go/rest"
 	k8stesting "k8s.io/client-go/testing"
 )
+
+type bridgeFixtureAppsClient struct {
+	kubernetes.Interface
+	apps kubeapps.AppsV1Interface
+}
+
+func (c bridgeFixtureAppsClient) AppsV1() kubeapps.AppsV1Interface { return c.apps }
 
 func TestBridgeWorkerReleaseWakeAndTargetIsolation(t *testing.T) {
 	const workerA = "ctr-00000000000a"
@@ -356,6 +366,13 @@ func TestBridgeWorkerReleaseWakeAndTargetIsolation(t *testing.T) {
 			t.Fatalf("wanted admission rejection %s, got %v", code, err)
 		}
 	}
+	requireUnpublished := func(err error) {
+		t.Helper()
+		failure, ok := err.(*controlplane.PaseoAdmissionError)
+		if !ok || failure.Code != controlplane.PaseoTargetUnavailable || failure.Stage != "published_target" || failure.Reason != "withdrawn_or_changed" {
+			t.Fatalf("expected published_target/withdrawn_or_changed, got %+v", err)
+		}
+	}
 	if leaseA.WorkerID != workerA || leaseB.WorkerID != workerB || leaseA.ServerID == leaseB.ServerID ||
 		leaseA.Target.PodUID != "pod-a" || leaseB.Target.PodUID != "pod-b-old" {
 		t.Fatal("unregistered Workers did not receive distinct identity and execution bindings")
@@ -369,6 +386,82 @@ func TestBridgeWorkerReleaseWakeAndTargetIsolation(t *testing.T) {
 		t.Fatalf("Skills capability should require a pinned combination, a client offer, and current Pod evidence: %q, %q, %q",
 			older.WorkerSkillsVersion, leaseB.WorkerSkillsVersion, supported.WorkerSkillsVersion)
 	}
+	t.Run("lifecycle client pressure does not block new admissions or withdraw a healthy target", func(t *testing.T) {
+		api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			_, path, _ := strings.Cut(r.URL.Path, "/namespaces/agents/")
+			resource, name, _ := strings.Cut(path, "/")
+			var object runtime.Object
+			var err error
+			options := metav1.ListOptions{LabelSelector: r.URL.Query().Get("labelSelector")}
+			switch resource {
+			case "deployments":
+				object, err = deployments.Get(r.Context(), name, metav1.GetOptions{})
+			case "replicasets":
+				object, err = cs.AppsV1().ReplicaSets("agents").List(r.Context(), options)
+			case "pods":
+				object, err = pods.List(r.Context(), options)
+			case "services":
+				object, err = cs.CoreV1().Services("agents").Get(r.Context(), name, metav1.GetOptions{})
+			case "secrets":
+				object, err = secrets.Get(r.Context(), name, metav1.GetOptions{})
+			case "configmaps":
+				object, err = maps.Get(r.Context(), name, metav1.GetOptions{})
+			default:
+				err = fmt.Errorf("unexpected request %s %s", r.Method, r.URL.Path)
+			}
+			if err != nil {
+				t.Error(err)
+				w.WriteHeader(http.StatusInternalServerError)
+				return
+			}
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(object)
+		}))
+		defer api.Close()
+		real := bridgeMust(NewClient(api.URL, ClientAuth{BearerToken: "fixture"}, "", "agents"))
+		real.bridge, real.bridgeDial = operator.bridge, operator.bridgeDial
+		// Consume the lifecycle Apps burst as a concurrent reconciler would.
+		// One token becomes available in four seconds, inside the shared probe's
+		// budget but outside the admission caller's and publisher's deadlines.
+		congested := bridgeMust(kubeapps.NewForConfig(&rest.Config{Host: api.URL, QPS: 0.25, Burst: 1}))
+		if !congested.RESTClient().GetRateLimiter().TryAccept() {
+			t.Fatal("fixture could not consume the lifecycle Apps burst")
+		}
+		real.clientset = bridgeFixtureAppsClient{Interface: cs, apps: congested}
+		service := environment.NewService(store, real, real, registrar, &settings.Config{K8sNamespace: "agents"}, logger)
+		if err := service.SetWorkerBridge(workerBridge); err != nil {
+			t.Fatal(err)
+		}
+		fresh := bridgeMust(controlplane.NewPaseoAdmission(ctx, service, store, real, "example.test", "agents"))
+		for _, worker := range []struct {
+			host, password string
+			want           controlplane.PaseoExecutionTarget
+		}{{hostA, passwordA, leaseA.Target}, {hostB, passwordB, leaseB.Target}} {
+			request, cancel := context.WithTimeout(ctx, 600*time.Millisecond)
+			got, err := fresh.Admit(request, worker.host, worker.password, false)
+			cancel()
+			if failure, ok := err.(*controlplane.PaseoAdmissionError); ok {
+				t.Errorf("admit %s: %s/%s (%s)", worker.host, failure.Stage, failure.Reason, failure.Code)
+			} else if err != nil || got.Target != worker.want {
+				t.Errorf("admit %s: target=%+v, err=%v", worker.host, got.Target, err)
+			}
+		}
+		bridge := bridgeMust(workerBridge(workerB, environment.ResidentCombination{}))
+		spec := testSpec()
+		spec.ContainerID, spec.Bridge = workerB, &bridge
+		publication, cancel := context.WithTimeout(ctx, 600*time.Millisecond)
+		err := real.SyncBridgeTarget(publication, spec, fixtureRefs[workerB], func() string { return "pod-b-old" })
+		cancel()
+		if err != nil {
+			t.Errorf("sync healthy target under lifecycle client pressure: %v", err)
+		}
+		if got := getTargets()[workerB+".json"]; got != bridgeTargetJSON(targetForPod("pod-b-old", workerB+".agents.svc.cluster.local")) {
+			t.Errorf("publisher withdrew the healthy target: %s", got)
+		}
+		if got, err := fresh.Admit(ctx, hostB, passwordB, false); err != nil || got.Target != leaseB.Target {
+			t.Errorf("admission after publisher recheck: target=%+v, err=%+v", got.Target, err)
+		}
+	})
 	_, err = admission.Admit(ctx, hostB, passwordA, false)
 	requireRejected(err, controlplane.PaseoInvalidCredentials)
 
@@ -474,7 +567,7 @@ func TestBridgeWorkerReleaseWakeAndTargetIsolation(t *testing.T) {
 	}
 	_, err = admission.Admit(ctx, hostB, passwordB, false)
 	operator.bridgeDial = dial
-	requireRejected(err, controlplane.PaseoTargetUnavailable)
+	requireUnpublished(err)
 	assertTarget(workerB, "")
 	reconcileUntilPublished("pod-a", "pod-b-old")
 	readmittedB := bridgeMust(admission.Admit(ctx, hostB, passwordB, false))
@@ -569,6 +662,8 @@ func TestBridgeWorkerReleaseWakeAndTargetIsolation(t *testing.T) {
 	mu.Lock()
 	bridgeAddresses[workerBDial] = newAddress
 	mu.Unlock()
+	_, err = admission.Admit(ctx, hostB, passwordB, false)
+	requireUnpublished(err)
 	reconcileUntilPublished("pod-a", "pod-b-new")
 	assertTarget(workerA, "pod-a")
 	assertTarget(workerB, "pod-b-new")
