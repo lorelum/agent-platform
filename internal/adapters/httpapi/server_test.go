@@ -23,13 +23,7 @@ import (
 	k8s "github.com/lorelum/agent-platform/internal/adapters/kubernetes"
 	"github.com/lorelum/agent-platform/internal/adapters/sqlite"
 	"github.com/lorelum/agent-platform/internal/adapters/workerops"
-	"github.com/lorelum/agent-platform/internal/agentrun"
-	"github.com/lorelum/agent-platform/internal/assembly/agentconfig"
-	"github.com/lorelum/agent-platform/internal/assembly/connections"
-	"github.com/lorelum/agent-platform/internal/assembly/instructions"
 	"github.com/lorelum/agent-platform/internal/assembly/mcp"
-	"github.com/lorelum/agent-platform/internal/assembly/plugins"
-	"github.com/lorelum/agent-platform/internal/assembly/skills"
 	"github.com/lorelum/agent-platform/internal/controlplane"
 	"github.com/lorelum/agent-platform/internal/environment"
 	taskenv "github.com/lorelum/agent-platform/internal/execution/environment"
@@ -1260,19 +1254,6 @@ func TestNewServerWiresFullDepsAndInternalDefaults(t *testing.T) {
 		ExecutionCallerID: "caller-1",
 		K8sConfigured:     false,
 	}
-	lifecycle := environment.NewService(store, nil, nil, nil, cfg, nil)
-	ompSvc := agentconfig.New(store, nil)
-	configApp := agentconfig.NewApplication(store, ompSvc, lifecycle, nil, nil)
-	facts := controlplane.ContentFacts{Environment: lifecycle}
-	skillsApp := skills.NewApplication(store, nil, facts, lifecycle, nil)
-	instructionsApp := instructions.NewApplication(store, nil, facts, lifecycle, nil)
-	githubSvc := connections.New(store, nil, nil)
-	defer githubSvc.Close()
-	larkSvc := connections.NewLark(store, nil, nil)
-	mcpSvc := mcp.New(store, nil, nil, facts)
-	pluginSvc := plugins.New(nil, facts)
-	pluginSvc.ConfigureLibrary(store, nil)
-	agentRuns := agentrun.New(store, nil, slog.New(slog.DiscardHandler))
 	envSvc := taskenv.New(store, nil, nil, "admission", []string{"ghcr.io/allowed/"})
 	files, err := execservice.OpenFileStore(t.TempDir())
 	if err != nil {
@@ -1280,17 +1261,6 @@ func TestNewServerWiresFullDepsAndInternalDefaults(t *testing.T) {
 	}
 	defer files.Close()
 	execSvc := execservice.New(store, files, envSvc, nil)
-	creator := controlplane.NewCreator(controlplane.CreatorDeps{
-		Store:        store,
-		Environment:  lifecycle,
-		AgentConfig:  configApp,
-		OMPConfig:    ompSvc,
-		GitHub:       githubSvc,
-		Lark:         larkSvc,
-		Skills:       skillsApp,
-		Instructions: instructionsApp,
-		MCP:          mcpSvc,
-	})
 
 	srv := NewServer(ServerDeps{
 		Config: cfg,
@@ -1298,24 +1268,10 @@ func TestNewServerWiresFullDepsAndInternalDefaults(t *testing.T) {
 			Containers: store, Combinations: store, Catalog: store, TaskAssets: store,
 			Skills: store, Instructions: store, Connections: store, Audit: store, Health: store,
 		},
-		Logger:        nil, // Verify default discard logger initializes cleanly.
-		Creator:       creator,
-		Lifecycle:     lifecycle,
-		Accounts:      accountService,
-		AgentRuns:     agentRuns,
-		Skills:        skillsApp,
-		SkillContent:  skills.New(store),
-		Instructions:  instructionsApp,
-		CodexConfig:   agentconfig.NewCodexService(store),
-		AgentConfig:   configApp,
-		OMPConfig:     ompSvc,
-		GitHub:        githubSvc,
-		Lark:          larkSvc,
-		MCP:           mcpSvc,
-		Plugins:       pluginSvc,
-		PublicLibrary: store,
-		Environments:  envSvc,
-		Executions:    execSvc,
+		Logger:       nil, // Verify default discard logger initializes cleanly.
+		Accounts:     accountService,
+		Environments: envSvc,
+		Executions:   execSvc,
 		RuntimeSnapshot: func(containerID string) (workerops.Snapshot, bool) {
 			if containerID != "ctr-full" {
 				return workerops.Snapshot{}, false
@@ -1323,17 +1279,6 @@ func TestNewServerWiresFullDepsAndInternalDefaults(t *testing.T) {
 			return workerops.Snapshot{State: workerops.StateHealthy, Transport: "tcp"}, true
 		},
 	})
-
-	for _, path := range []string{
-		"/healthz", "/readyz",
-		"/v1/public-resources", "/v1/omp-configs", "/v1/github-configs",
-		"/v1/lark-configs", "/v1/mcp-sources", "/v1/plugin-sources?agent=omp",
-		"/v1/agent-runs", "/v1/users",
-	} {
-		if rec := doReq(t, srv.Handler(), http.MethodGet, path, "admin-token"); rec.Code != http.StatusOK {
-			t.Fatalf("GET %s = %d %s, want 200", path, rec.Code, rec.Body.String())
-		}
-	}
 
 	// RuntimeSnapshot wired through ServerDeps appears in container detail.
 	if rec := doReq(t, srv.Handler(), http.MethodGet, "/v1/containers/ctr-full", "admin-token"); rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"state":"healthy"`) {

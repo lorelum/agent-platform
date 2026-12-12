@@ -1,8 +1,6 @@
 import type { Schemas } from '../../api/client';
 import { authedFetch, readJson, readText } from '../../api/client';
 
-export { getContainer, injectionTargets, listContainers } from '../../api/containers';
-
 // ---- containers ----
 
 

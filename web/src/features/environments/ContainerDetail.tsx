@@ -4,7 +4,8 @@ import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { ArrowClockwise, Pause, Power } from '@phosphor-icons/react';
 import type { Schemas } from '../../api/client';
 import { ApiError, isRecord, withNetworkGuard } from '../../api/client';
-import { getContainer, getContainerConfig, getContainerLogs, purgeContainer, releaseContainer, restartContainer, updateContainerConfig, wakeContainer } from './api';
+import { getContainer } from '../../api/containers';
+import { getContainerConfig, getContainerLogs, purgeContainer, releaseContainer, restartContainer, updateContainerConfig, wakeContainer } from './api';
 import { listProfiles, getCatalogActivationStatus } from '../assembly/catalog/api';
 import { providedBindings as gatewayUpstreams } from '../assembly/provided-models';
 import {

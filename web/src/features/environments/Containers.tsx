@@ -13,7 +13,7 @@ import {
   StatusBadge,
   statusLabel,
 } from '../../shared/ui';
-import { listContainers } from './api';
+import { listContainers } from '../../api/containers';
 import { getSession } from '../../shared/auth';
 import { OwnerBadge, useOwnerNames } from './OwnerBadge';
 import '../../shared/apply-panels.css';

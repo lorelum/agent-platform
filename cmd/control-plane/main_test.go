@@ -280,6 +280,13 @@ func TestAssembleControlPlaneOptionalModes(t *testing.T) {
 			t.Fatal(err)
 		}
 		defer store.Close()
+		accountService, err := accounts.New(store)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := accountService.Initialize(ctx, "operator", rand.Text()); err != nil {
+			t.Fatal(err)
+		}
 
 		cfg := &config.Config{
 			APIToken:              "admin-token",
@@ -296,13 +303,15 @@ func TestAssembleControlPlaneOptionalModes(t *testing.T) {
 			t.Fatal("disabled Execution unexpectedly initialized execution service")
 		}
 
-		r := httptest.NewRequest(http.MethodPut, "/v1/environments/task", strings.NewReader(`{"image":"docker.io/untrusted/img:v1"}`))
+		// With admin initialized, invalid JSON passes requireAuth and enters the wired
+		// environment admission handler (400), rather than failing auth or returning 503.
+		r := httptest.NewRequest(http.MethodPut, "/v1/environments/task", strings.NewReader(`{invalid`))
 		r.Header.Set("Authorization", "Bearer admin-token")
 		r.Header.Set("Content-Type", "application/json")
 		rec := httptest.NewRecorder()
 		app.server.Handler().ServeHTTP(rec, r)
-		if rec.Code == http.StatusServiceUnavailable || strings.Contains(rec.Body.String(), "ENVIRONMENT_ADMISSION_UNAVAILABLE") {
-			t.Fatalf("Admission route was not wired: %d %s", rec.Code, rec.Body.String())
+		if rec.Code != http.StatusBadRequest {
+			t.Fatalf("PUT /v1/environments/task with Admission = %d %s, want 400", rec.Code, rec.Body.String())
 		}
 	})
 }
