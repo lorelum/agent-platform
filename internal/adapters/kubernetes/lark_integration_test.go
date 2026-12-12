@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"testing"
+	"time"
 
 	k8s "github.com/lorelum/agent-platform/internal/adapters/kubernetes"
 	storage "github.com/lorelum/agent-platform/internal/adapters/sqlite"
@@ -28,15 +29,15 @@ import (
 
 type larkRuntimeGate struct {
 	busy   bool
-	status func(string, string) (json.RawMessage, error)
+	status func(context.Context, string, string) (json.RawMessage, error)
 }
 
-func (r *larkRuntimeGate) Call(_ context.Context, worker string, method string, params any) (json.RawMessage, error) {
+func (r *larkRuntimeGate) Call(ctx context.Context, worker string, method string, params any) (json.RawMessage, error) {
 	if p, ok := params.(map[string]any); method == "lark/status" && ok && p["revision"] == nil {
 		return json.Marshal(map[string]bool{"supported": true, "busy": r.busy})
 	}
 	if method == "lark/status" && r.status != nil {
-		return r.status(worker, params.(map[string]any)["revision"].(string))
+		return r.status(ctx, worker, params.(map[string]any)["revision"].(string))
 	}
 	return nil, errors.New("runtime disconnected")
 }
@@ -235,10 +236,13 @@ func TestLarkCreationBindingRecoveryAndSharedSecretPurge(t *testing.T) {
 	}
 	cs.ClearActions()
 	checks := 0
-	runtime.status = func(worker, revision string) (json.RawMessage, error) {
+	runtime.status = func(callCtx context.Context, worker, revision string) (json.RawMessage, error) {
 		checks++
 		if checks == 1 {
 			return json.RawMessage(`{"revision":"old","delivery":"unknown"}`), nil
+		}
+		if deadline, ok := callCtx.Deadline(); !ok || time.Until(deadline) <= 2*time.Second {
+			t.Fatal("projection wait truncated the native auth status deadline")
 		}
 		return json.Marshal(map[string]string{"revision": revision, "delivery": "succeeded", "adoption": "failed"})
 	}
@@ -290,7 +294,7 @@ func TestLarkCreationBindingRecoveryAndSharedSecretPurge(t *testing.T) {
 		t.Fatal(err)
 	}
 	counts := map[string]int{}
-	runtime.status = func(worker, revision string) (json.RawMessage, error) {
+	runtime.status = func(_ context.Context, worker, revision string) (json.RawMessage, error) {
 		counts[worker]++
 		return json.RawMessage(`{"revision":"old","delivery":"unknown"}`), nil
 	}

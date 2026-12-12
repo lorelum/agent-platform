@@ -155,27 +155,32 @@ func (s *LarkService) deliver(ctx context.Context, worker string, selected LarkC
 		Delivery string `json:"delivery"`
 		Adoption string `json:"adoption"`
 	}
-	check := func(callCtx context.Context) (statusReply, bool) {
+	// A revision match starts native auth. The polling window limits dispatch,
+	// not the lifetime of an already dispatched status call.
+	check := func() (statusReply, bool) {
+		callCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
+		defer cancel()
 		var reply statusReply
 		raw, err := s.runtime.Call(callCtx, worker, "lark/status", params)
 		ok := err == nil && json.Unmarshal(raw, &reply) == nil
 		return reply, ok
 	}
-	bounded, cancel := context.WithTimeout(ctx, 30*time.Second)
-	status, ok := check(bounded)
-	cancel()
+	status, ok := check()
 	// Charge only extra waits and calls to the serial fanout. Every worker
 	// retains its initial status call even if an earlier projection was slow.
 	if ok && status.Revision != revision && !projection.RefreshForbidden && *budget > 0 {
 		start := time.Now()
-		recheck, stop := context.WithTimeout(ctx, *budget)
-		defer func() { stop(); *budget -= time.Since(start) }()
+		deadline := start.Add(*budget)
+		defer func() { *budget -= time.Since(start) }()
 		for ok && status.Revision != revision {
 			select {
-			case <-recheck.Done():
+			case <-ctx.Done():
 				return result
-			case <-time.After(200 * time.Millisecond):
-				status, ok = check(recheck)
+			case <-time.After(min(200*time.Millisecond, time.Until(deadline))):
+				if ctx.Err() != nil || !time.Now().Before(deadline) {
+					return result
+				}
+				status, ok = check()
 			}
 		}
 	}
