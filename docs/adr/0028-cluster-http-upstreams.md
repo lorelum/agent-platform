@@ -53,4 +53,4 @@ Service 的端口可能经 DNAT 映射为不同 targetPort，DNS 也只提供名
 - `internal/gateway/snapshot.go`：上游矩阵校验与 HTTP 80 规范化。
 - `cmd/llm-gateway/main.go`：`GATEWAY_CLUSTER_SERVICE_CIDRS` fail-closed 解析。
 - `contracts/http/gateway.yaml`、`contracts/http/control-plane.yaml`：管理面契约描述。
-- infra-gitops `apps/prod/agents/llm-gateway-v2.yaml`：all-namespace targetPort 80/3000 egress 规则。
+- 部署方外部 GitOps / 静态清单中的网关 NetworkPolicy：all-namespace targetPort 80/3000 egress 规则。

@@ -17,8 +17,8 @@ Central Paseo 负责原版客户端协议、按 Worker 隔离的会话状态及�
 ## 替代方案与取舍
 
 - **专用 app-server + 平台交互代理**：便于控制自有接口，但形成第二条交互链路和状态解释，故不采用。
-- **Paseo 同时承接交互与全部平台运维**：减少一个执行进程，但把平台文件效果、确认和版本契约混入第三方交互面。
-- **Paseo 管交互，TS runtime 管受限运维**：保留同一原生路径和明确进程所有者；接受两个服务的健康与故障必须分别观察。
+- **每容器运行独立 Paseo daemon**：原生进程与交互服务同容器，但副本间状态分散、证书/端口治理复杂且增加每容器常驻开销。
+- **Central Paseo 管交互 + Worker Bridge 管受限原生进程 + TS runtime 管受限运维**：采用。保留同一原生路径和明确进程所有者；接受 Central 为共享交互入口、桥接与运维通道须分别观察的代价。
 
 ## 理由与故障边界
 
@@ -28,4 +28,4 @@ Central Paseo 负责原版客户端协议、按 Worker 隔离的会话状态及�
 
 ## 运行后果
 
-公共 supervisor、Paseo owner 和原生子进程必须有明确停止顺序，不能靠按名称杀进程或删除 PID lock 修复。共享 Paseo 的重启会影响所有 agent，不能用作某项配置应用的隐式兜底。变更进程树或交互入口时须验证实际用户路径，而非只检查旁路端口。
+`supervisord` 托管 `worker-bridge` 与 `agent-runtime`，bridge 退出直接触发容器退出而不原地隐式重启；原生子进程由 bridge 在独立 PID namespace 内回收，不能靠按名称杀进程修复。Central 重启会影响所有 Worker 的客户端连接，配置应用失败绝不通过重启 Pod 或 Central 兜底。变更进程树或交互入口时须验证实际用户路径，而非只检查旁路端口。详见 [ADR 0036](./0036-worker-bridge-mtls-and-terminal.md)。

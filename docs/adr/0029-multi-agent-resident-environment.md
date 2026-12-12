@@ -18,7 +18,7 @@
 
 ### 1. 环境是运行与生命周期单元
 
-一个 environment 对应一个 Pod、一个常驻主容器、一套 Paseo 和公共 TS 运维 runtime，共用 Service、运维连接、Paseo 身份和资源预算。接受同容器共享故障域，不提供 agent 间安全隔离。
+一个 environment 对应一个 Pod、一个常驻主容器、Worker Bridge 与公共 TS 运维 runtime，共用 Service、运维连接、稳定身份与资源预算；会话交互由集群内 Central Paseo 经 mTLS 连接该容器的 Worker Bridge。接受同容器共享故障域，不提供 agent 间安全隔离。
 
 创建默认选择 Codex、OMP，可取消其中一个；选择对应实际程序交付，不以隐藏 provider 代替取消安装，不维护组合枚举或另一套启用集合。Agent 集合在创建时确定，已有实例不提供安装、卸载或互转；版本更新只更新同一集合的镜像，配置应用不能改变已安装程序。
 
@@ -26,13 +26,13 @@ agent 共用系统环境、workspace、CLI 和 `/root/.agents/skills`；原生�
 
 ### 2. 公共基座与 agent 资产独立交付
 
-公共基座提供系统环境、Paseo、supervisor 和 TS runtime。Codex 资产由普通 init container 复制到 `emptyDir`。OMP 资产使用固定镜像的 Kubernetes `image` 卷，只读挂载到 `/opt/agents/omp`，省去每次建 Pod 的文件复制。OMP 的配置和可写状态继续使用原有路径。
+公共基座提供系统环境、Worker Bridge、终端入口、supervisor 和 TS runtime（生产镜像不含容器内独立 Paseo daemon）。Codex 资产由普通 init container 复制到 `emptyDir`。OMP 资产使用固定镜像的 Kubernetes `image` 卷，只读挂载到 `/opt/agents/omp`，省去每次建 Pod 的文件复制。OMP 的配置和可写状态继续使用原有路径。
 
 公共基座同时固定交付 gh 与 lark-cli；Lark 的 bot 默认、Secret 文件引用和专用原生认证材料例外见 [ADR 0025](./0025-resident-data-and-assets.md#lark-原生认证的窄凭据例外377)。已有实例不会因基座新增 CLI 隐式升级，须经完整组合显式维护采用。
 
 ```text
 Codex 资产镜像 ── init ──> 程序卷/codex ───> 公共主容器
-OMP 资产镜像   ── image 卷 ──> 程序卷/omp ─> 公共主容器（Paseo + TS runtime + 原生程序）
+OMP 资产镜像   ── image 卷 ──> 程序卷/omp ─> 公共主容器（Worker Bridge + TS runtime + 原生程序）
 ```
 
 程序卷随 Pod 重建，不作为持久数据。不拼接整个 rootfs，不在启动时网络装包。公共依赖及锁归公共层，原生程序及专属依赖锁归 agent，不维护重复版本真源。
@@ -41,13 +41,14 @@ OMP 资产镜像   ── image 卷 ──> 程序卷/omp ─> 公共主容器�
 
 ```text
 workers/
-  resident/               公共基座、启动/初始化脚本、supervisor、整体冒烟
+  resident/               公共基座、启动/初始化脚本、supervisor、terminal、整体冒烟
   ops-runtime/src/
     ipc/、handlers/        公共传输与诊断
-    paseo/                公共本地 Paseo 操作
-    agents/<agent>/       原生操作与结果确认
+    paseo/                经 Central 的定向 Paseo 运维操作
+    agents/<agent>/       原生配置操作与结果确认
+    skills/、instructions/、mcp/、plugins/、lark/   受限装配与外部 CLI 运维模块
 agents/
-  <agent>/resident/       独立程序资产、专属依赖锁、导出与验证
+  <agent>/resident/       独立程序资产、专属依赖锁、导出与验证（OMP 含 Agent Run runner）
   pi/execution/           独立临时执行资产，保持原边界
 ```
 

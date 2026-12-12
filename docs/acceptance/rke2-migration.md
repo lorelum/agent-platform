@@ -1,13 +1,15 @@
 # 集群迁移与恢复验收
 
-静态期望态由 infra-gitops `apps/prod/agents/` 与 Flux 管理；部署入口见[基线说明](../../deploy/baseline/README.md)。本页不提供手工 apply 静态 manifest、节点级镜像凭据或旧 session 唤醒命令。
+> **历史割接记录与通用迁移参考**：文末测量仅对应 `baseline-v2.18` 割接快照，不代表当前发布或拓扑已验收。
+
+静态期望态由部署方的外部 GitOps / 静态 K8s 清单与 Flux 管理；部署入口见[基线说明](../../deploy/baseline/README.md)。本页不提供手工 apply 静态 manifest、节点级镜像凭据或旧 session 唤醒命令。
 
 ## 迁移前提
 
-- 明确迁移范围：SQLite、worker 数据卷、Paseo 身份和客户端配对分别确认。仅迁 SQLite、重新供给 worker 不等于保留工作区或原生状态；未经用户确认不得据此丢弃 PVC。
-- 目标 namespace、有效 `ghcr-pull`、ServiceAccount/RBAC、存储类及业务 Secret 先就位。镜像凭据按 infra-gitops 的 GHCR 指引配置，不从节点注册表复制旧 token。
-- 业务 Secret 经受限管理渠道迁移，清除源对象 UID/resourceVersion/managedFields 等集群元数据；不输出、不落普通文件、不提交 Git。共享上游组、实例凭据与身份分别核对，不只迁移三个固定名称的 Secret。
-- 核对内网 DNS、私有 Traefik、通配证书 `agents-agent-internal-tls` 和 `worker-router`。从真实客户端访问随机未使用子域，预期到达 Traefik 404，再验证实际 worker；本机 DNS/HTTP fixture 不能证明手机链路。
+- 明确迁移范围：SQLite、worker 数据卷、Paseo Central 数据、Paseo 身份与客户端配对分别确认。仅迁 SQLite、重新供给 worker 不等于保留工作区或原生状态；未经用户确认不得据此丢弃 PVC。
+- 目标 namespace、有效 `ghcr-pull`、ServiceAccount/RBAC、存储类及业务 Secret 先就位。镜像凭据按部署方的私有镜像仓库指引配置，不从节点注册表复制旧 token。
+- 业务 Secret 经受限管理渠道迁移，清除源对象 UID/resourceVersion/managedFields 等集群元数据；不输出、不落普通文件、不提交 Git。共享上游组、实例凭据、身份与 Central/Bridge 5 组 mTLS Secret 分别核对，不只迁移三个固定名称的 Secret。
+- 核对内网 DNS、私有 Traefik、通配证书 `agents-agent-internal-tls` 和 `paseo-central`。从真实客户端访问随机未使用子域，预期到达 Traefik 404，再验证实际 worker；本机 DNS/HTTP fixture 不能证明客户端链路。
 - 网关 HTTP 上游使用受支持的服务域名及端口；配置校验与 NetworkPolicy 可达性分别验收，不把配置保存当作数据面可用。
 
 ## 单写者与一致性

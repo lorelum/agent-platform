@@ -10,7 +10,7 @@
 
 ## 设计
 
-catalog 应用只改变配置投影并通过受限 IPC 执行原生目录刷新/reload，不替换 Pod、不重启共享 Paseo，不调用通用资源对拍来修改副本、Service 或程序组合。完整算法与有界结果见 [ADR 0030](./0030-targeted-codex-catalog-reload.md)。
+catalog 应用只改变配置投影并通过受限 IPC 执行原生目录刷新/reload，不替换 Pod、不重启 Central 或共享进程桥，不调用通用资源对拍来修改副本、Service 或程序组合。完整算法与有界结果见 [ADR 0030](./0030-targeted-codex-catalog-reload.md)。
 
 文件 SHA-256 到位是原生操作的前置证据，不是最终采用证明。文件、目录与逐目标 reload 分别报告，超时/断线可能为 unknown；任何失败、旧 worker 不支持或缺证据均失败关闭、保留现场，不自动降级为 Pod 重建。
 

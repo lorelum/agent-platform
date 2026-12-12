@@ -1,6 +1,6 @@
 # ADR 0020: Pi 临时执行的信任、授权与收集边界
 
-- **状态**：Proposed
+- **状态**：Accepted
 
 ## 背景与约束
 
@@ -24,7 +24,7 @@
 
 - **单一 CP、单管理域。** 新增执行凭据，与 `CONTROL_PLANE_TOKEN` 分开，只能调用执行 API。幂等作用域用配置里绑定该凭据的固定调用方 ID，不用 token 值或 hash。当前只配一个执行凭据。
 - **可信与不可信。** 可信：CP、收集器（CP 镜像的子命令）、网关。不可信：任务代码、Pi 及其工具进程、任务环境镜像的内容。
-- **专用执行命名空间。** 由 infra-gitops 静态管理：PSA `baseline`、ResourceQuota、默认拒绝的 NetworkPolicy、不挂载 SA token。不用 `restricted`，因为它只允许加回 `NET_BIND_SERVICE`，而收集器需要 `KILL` 与 `DAC_OVERRIDE`；`restricted` 的其余要求由 CP 渲染的 Pod spec 显式满足（见决策 5）。CP 在该命名空间只增加两类权限：pods 的 create/get/list/watch/delete，secrets 的 create/get/delete。不授予 exec，不改 `agents` 的现有权限。
+- **专用执行命名空间。** 由部署方的外部 GitOps / 静态清单管理：PSA `baseline`、ResourceQuota、默认拒绝的 NetworkPolicy、不挂载 SA token。不用 `restricted`，因为它只允许加回 `NET_BIND_SERVICE`，而收集器需要 `KILL` 与 `DAC_OVERRIDE`；`restricted` 的其余要求由 CP 渲染的 Pod spec 显式满足（见决策 5）。CP 在该命名空间只增加两类权限：pods 的 create/get/list/watch/delete，secrets 的 create/get/delete。不授予 exec，不改 `agents` 的现有权限。
 
 ### 2. 执行单元
 
@@ -102,7 +102,7 @@
   - 只收常规文件和目录，拒绝符号链接和特殊文件；
   - 限制路径、数量、单文件大小和总大小，超限直接失败，不截断；
   - 生成清单和单个 tar.gz。CP 拉取、计算摘要并写入产物卷后，通知 `collector` 退出，再删除 Pod 和 Secret。
-- **存储。** 输入包和产物都放在 CP 挂载的独立 PVC 上，由 infra-gitops 静态管理，不与 SQLite PVC 共用。local-path 不强制容量，所以 CP 自己记账：已存数据加上已受理 execution 的最大输入/产物预留，超出就拒绝新 execution。
+- **存储。** 输入包和产物都放在 CP 挂载的独立 PVC 上，由部署方静态清单管理，不与 SQLite PVC 共用。local-path 不强制容量，所以 CP 自己记账：已存数据加上已受理 execution 的最大输入/产物预留，超出就拒绝新 execution。
 - **不选两 Pod + 每执行 PVC。** 它的隔离更直接，但在 local-path 下 PVC 不限容量，工作区可能写满节点磁盘。
 
 ### 6. CP 与 Pod 内组件的版本兼容

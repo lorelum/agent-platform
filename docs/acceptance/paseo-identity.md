@@ -1,8 +1,10 @@
 # Paseo 身份 Secret 与存量迁移（#285）
 
-身份设计见 [ADR 0026](../adr/0026-paseo-identity-secret.md)。本页提供存量维护约束，不提供已退役的导入工具或从 Git 恢复旧脚本的运行指引。
+> **历史基线迁移记录**：本页记录早期每 Worker 独立 Paseo daemon 阶段的 `#285` 身份 Secret 迁移边界，**不代表当前生产运行拓扑**。生产常驻镜像已切换为 Central Paseo + Worker Bridge（不再在容器内启动独立 Paseo daemon），现行身份、`server-id` 与 mTLS 证书规则见[常驻环境与 Paseo 运维](../operations/resident-and-paseo.md#central-paseo-准入和-worker-证书)。
 
-## 当前实现与边界
+身份设计见 [ADR 0026](../adr/0026-paseo-identity-secret.md)。本页仅保留历史迁移记录，不提供已退役的导入工具或从 Git 恢复旧脚本的运行指引。
+
+## 当时实现与边界（历史）
 
 新建常驻实例在任何 PVC/Deployment 创建前，生成 Paseo 0.7.2 v2 X25519 身份并保存到 `<container-id>-paseo-identity`（Opaque、immutable）Secret。`daemon-keypair.json` 以只读 `subPath` 文件挂到 `/root/.paseo/daemon-keypair.json`，静态 `PASEO_HOME=/root/.paseo` 绑定实际读取位置；普通 Paseo 状态仍用原 PVC。平台验证版本、编码、密钥长度及公私钥配对，不记录内容。
 
