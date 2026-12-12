@@ -337,8 +337,8 @@ func containerAgents(refsJSON string) []string {
 	if refsJSON == "" {
 		return nil
 	}
-	var refs environment.K8sRefs
-	if err := json.Unmarshal([]byte(refsJSON), &refs); err != nil || refs.Combination == nil || len(refs.Combination.Agents) == 0 {
+	refs, err := environment.ParseK8sRefs(refsJSON)
+	if err != nil || refs.Combination == nil || len(refs.Combination.Agents) == 0 {
 		return nil
 	}
 	agents := make([]string, 0, len(refs.Combination.Agents))
@@ -512,8 +512,8 @@ func (s *Server) handleGetContainer(w http.ResponseWriter, r *http.Request) {
 		PaseoURL:      s.containerPaseoURL(c.ID),
 	}
 	if c.K8sRefsJSON != "" {
-		var refs environment.K8sRefs
-		if err := json.Unmarshal([]byte(c.K8sRefsJSON), &refs); err != nil {
+		refs, err := environment.ParseK8sRefs(c.K8sRefsJSON)
+		if err != nil {
 			writeMappedAPIError(w, err)
 			return
 		}
@@ -606,7 +606,8 @@ func (s *Server) handleContainerLogs(w http.ResponseWriter, r *http.Request) {
 	}
 	var refs environment.K8sRefs
 	if container.K8sRefsJSON != "" {
-		if err := json.Unmarshal([]byte(container.K8sRefsJSON), &refs); err != nil {
+		refs, err = environment.ParseK8sRefs(container.K8sRefsJSON)
+		if err != nil {
 			if s.logger != nil {
 				s.logger.Error("decode container Kubernetes refs", "container", container.ID, "err", err)
 			}

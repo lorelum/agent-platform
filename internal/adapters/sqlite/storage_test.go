@@ -466,24 +466,24 @@ func TestContainerPagination(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	first, err := s.ListContainersPage(ctx, "", 2)
+	first, err := s.ListContainersPageFiltered(ctx, environment.ContainerListFilter{}, "", 2)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if len(first.Items) != 2 || first.NextPageToken == "" {
 		t.Fatalf("first page=%+v", first)
 	}
-	second, err := s.ListContainersPage(ctx, first.NextPageToken, 2)
+	second, err := s.ListContainersPageFiltered(ctx, environment.ContainerListFilter{}, first.NextPageToken, 2)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if len(second.Items) != 1 || second.NextPageToken != "" || second.Items[0].ID == first.Items[0].ID || second.Items[0].ID == first.Items[1].ID {
 		t.Fatalf("second page=%+v", second)
 	}
-	if _, err := s.ListContainersPage(ctx, "not-a-valid-cursor", 2); !errors.Is(err, apperr.ErrInvalid) {
+	if _, err := s.ListContainersPageFiltered(ctx, environment.ContainerListFilter{}, "not-a-valid-cursor", 2); !errors.Is(err, apperr.ErrInvalid) {
 		t.Fatalf("invalid cursor err=%v", err)
 	}
-	if _, err := s.ListContainersPage(ctx, "", environment.MaxContainerPageSize+1); !errors.Is(err, apperr.ErrInvalid) {
+	if _, err := s.ListContainersPageFiltered(ctx, environment.ContainerListFilter{}, "", environment.MaxContainerPageSize+1); !errors.Is(err, apperr.ErrInvalid) {
 		t.Fatalf("invalid page size err=%v", err)
 	}
 }
@@ -580,22 +580,65 @@ func TestDesiredConfigCAS(t *testing.T) {
 }
 
 func TestAuditAppendOnlyAndSensitiveRejection(t *testing.T) {
-	s := openTestStore(t)
-	ctx := context.Background()
-	if err := s.RegisterEnvironment(ctx, &environment.Container{ID: "c1", Name: "worker-1", Framework: "codex"}); err != nil {
+	ctx := t.Context()
+	path := filepath.Join(t.TempDir(), "audit.db")
+	legacy, err := sql.Open("sqlite", path+"?_pragma=foreign_keys(1)")
+	if err != nil {
 		t.Fatal(err)
 	}
-	if err := s.AppendAuditLog(ctx, &audit.AuditLog{ID: "log-1", Who: "system", Action: "create", Target: "c1", DetailJSON: `{"result":"ok"}`}); err != nil {
+	t.Cleanup(func() { _ = legacy.Close() })
+	migrations, err := migrationProvider(legacy)
+	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.db.Exec(`UPDATE audit_logs SET action='tampered' WHERE id='log-1'`); err == nil {
+	if _, err := migrations.UpTo(ctx, 50); err != nil {
+		t.Fatal(err)
+	}
+	// Reverse lexical IDs make the same-second completion depend on insertion
+	// order. Historical audit rows also include events without an operation ID.
+	if _, err := legacy.ExecContext(ctx, `INSERT INTO audit_logs(id,who,action,target,detail_json,created_at) VALUES
+		('z-accepted','system',?1,'container:c1','{"operationId":"old"}','2025-01-01 00:00:00'),
+		('a-completed','system',?2,'container:c1','{"operationId":"old"}','2025-01-01 00:00:00'),
+		('new-accepted','system',?1,'container:c1','{"operationId":"new"}','2025-01-01 00:00:00'),
+		('other-target','system',?3,'container:c2','{"operationId":"old"}','2025-01-01 00:00:00'),
+		('no-operation','system',?3,'container:c1','{}','2025-01-01 00:00:00')`,
+		agentconfig.CatalogAcceptedAction, agentconfig.CatalogActivatedAction, agentconfig.CatalogFailedAction); err != nil {
+		t.Fatal(err)
+	}
+	if err := legacy.Close(); err != nil {
+		t.Fatal(err)
+	}
+	s, err := Open(ctx, path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = s.Close() })
+	if _, err := s.db.ExecContext(ctx, `UPDATE audit_logs SET action='tampered' WHERE id='a-completed'`); err == nil {
 		t.Fatal("audit update should be rejected")
 	}
-	if _, err := s.db.Exec(`DELETE FROM audit_logs WHERE id='log-1'`); err == nil {
+	if _, err := s.db.ExecContext(ctx, `DELETE FROM audit_logs WHERE id='a-completed'`); err == nil {
 		t.Fatal("audit delete should be rejected")
 	}
 	if err := s.AppendAuditLog(ctx, &audit.AuditLog{ID: "log-2", Who: "system", Action: "update", Target: "c1", DetailJSON: `{"token":"must-not-store"}`}); err == nil {
 		t.Fatal("sensitive audit detail should be rejected")
+	}
+	latest, found, err := s.LatestCatalogActivation(ctx, "c1")
+	if err != nil || !found || latest.Action != agentconfig.CatalogFailedAction || latest.DetailJSON != `{}` {
+		t.Fatalf("latest historical audit = %+v, found=%v, err=%v", latest, found, err)
+	}
+	old, found, err := s.LatestCatalogActivationByOperation(ctx, "c1", "old")
+	if err != nil || !found || old.Action != agentconfig.CatalogActivatedAction || old.DetailJSON != `{"operationId":"old"}` {
+		t.Fatalf("historical completion = %+v, found=%v, err=%v", old, found, err)
+	}
+	if _, found, err := s.LatestCatalogActivationByOperation(ctx, "c1", "unknown"); err != nil || found {
+		t.Fatalf("unknown operation found=%v, err=%v", found, err)
+	}
+	if err := s.AppendAuditLog(ctx, &audit.AuditLog{ID: "new-completed", Who: "system", Action: agentconfig.CatalogActivatedAction, Target: "container:c1", DetailJSON: `{"operationId":"new"}`}); err != nil {
+		t.Fatal(err)
+	}
+	latest, found, err = s.LatestCatalogActivation(ctx, "c1")
+	if err != nil || !found || latest.Action != agentconfig.CatalogActivatedAction || latest.DetailJSON != `{"operationId":"new"}` {
+		t.Fatalf("latest audit after append = %+v, found=%v, err=%v", latest, found, err)
 	}
 }
 

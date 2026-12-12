@@ -52,7 +52,13 @@ func (c *Service) RequestWake(ctx context.Context, id string) (Container, error)
 		}
 		return Container{}, fmt.Errorf("%w: container operation in progress", apperr.ErrConflict)
 	}
-	defer unlock()
+	accepted := false
+	defer func() {
+		unlock()
+		if accepted {
+			c.notifyWake(id)
+		}
+	}()
 	container, err = c.store.GetContainer(ctx, id)
 	if err != nil {
 		return Container{}, err
@@ -94,6 +100,7 @@ func (c *Service) RequestWake(ctx context.Context, id string) (Container, error)
 	if !changed {
 		return Container{}, fmt.Errorf("%w: wake state changed", apperr.ErrConflict)
 	}
+	accepted = true
 	c.notifyPaseoStateChange()
 	container.Status = "creating"
 	container.FailureReason = ""

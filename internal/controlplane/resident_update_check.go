@@ -2,7 +2,6 @@ package controlplane
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 
 	"github.com/lorelum/agent-platform/internal/apperr"
@@ -22,8 +21,11 @@ func (c *Creator) CheckResidentUpdate(ctx context.Context, id string) (ResidentU
 		return ResidentUpdateCheck{}, err
 	}
 	var refs environment.K8sRefs
-	if container.K8sRefsJSON != "" && json.Unmarshal([]byte(container.K8sRefsJSON), &refs) != nil {
-		return ResidentUpdateCheck{}, fmt.Errorf("resident facts invalid; maintenance required: %w", apperr.ErrConflict)
+	if container.K8sRefsJSON != "" {
+		refs, err = environment.ParseK8sRefs(container.K8sRefsJSON)
+		if err != nil {
+			return ResidentUpdateCheck{}, fmt.Errorf("resident facts invalid; maintenance required: %w", apperr.ErrConflict)
+		}
 	}
 	if refs.Combination == nil {
 		return ResidentUpdateCheck{}, fmt.Errorf("one-piece worker updates are no longer supported: %w", apperr.ErrConflict)

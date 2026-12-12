@@ -28,7 +28,7 @@ async function listAllContainers(): Promise<Schemas['ContainerSummary'][]> {
   const items: Schemas['ContainerSummary'][] = [];
   let pageToken: string | undefined;
   do {
-    const page = await listContainers({ pageToken });
+    const page = await listContainers({ pageToken, pageSize: 100 });
     items.push(...page.items);
     pageToken = page.next_page_token || undefined;
   } while (pageToken !== undefined);

@@ -20,6 +20,7 @@ import (
 type controlledSkillsRuntime struct {
 	apply           func(context.Context, string, SkillsRequest) (SkillsResult, error)
 	receipt         *SkillReceipt
+	inspect         func()
 	inspectionError error
 	calls           int
 }
@@ -27,6 +28,9 @@ type controlledSkillsRuntime struct {
 func (r *controlledSkillsRuntime) Call(ctx context.Context, id, method string, params any) (json.RawMessage, error) {
 	switch method {
 	case "skills/inspect":
+		if r.inspect != nil {
+			r.inspect()
+		}
 		if r.inspectionError != nil {
 			return nil, r.inspectionError
 		}
@@ -88,7 +92,7 @@ func seedSkillsWorker(t *testing.T, store *sqlite.Store, id string, initial *Ski
 func TestSkillsUnknownResponsibilityAndStaleConfirmation(t *testing.T) {
 	ctx := context.Background()
 	store := openLifecycleStore(t)
-	skill := seedSkills(t, store)
+	seedSkills(t, store)
 	seedSkillsWorker(t, store, "worker", nil)
 	creator, creatorRuntime, creatorLock := newTestApplication(store)
 	_ = creatorRuntime
@@ -134,20 +138,75 @@ func TestSkillsUnknownResponsibilityAndStaleConfirmation(t *testing.T) {
 	if _, err = creator.InjectSkills(ctx, "worker", "empty", empty.Confirmation, false); !errors.Is(err, apperr.ErrConflict) {
 		t.Fatalf("stale scope confirmation accepted: %v", err)
 	}
-	fresh, err := creator.SkillsPreview(ctx, "worker", "selected", false)
-	if err != nil {
-		t.Fatal(err)
+	if runtime.calls != 2 {
+		t.Fatalf("stale confirmations dispatched an apply: %d total", runtime.calls)
 	}
-	skill.Content, err = json.Marshal([]skillhub.File{{Path: "SKILL.md", Mode: 0644, Data: []byte("updated")}})
-	if err != nil {
-		t.Fatal(err)
-	}
-	skill.Digest = skillhub.Hash(skill.Content)
-	if _, err = store.SaveSkills(ctx, []Skill{skill}); err != nil {
-		t.Fatal(err)
-	}
-	if _, err = creator.InjectSkills(ctx, "worker", "selected", fresh.Confirmation, false); !errors.Is(err, apperr.ErrConflict) {
-		t.Fatalf("stale member confirmation accepted: %v", err)
+}
+
+func TestSkillsAcceptanceRechecksPreviewAfterInspection(t *testing.T) {
+	for _, change := range []string{"member", "target revision"} {
+		for _, duringInspect := range []bool{false, true} {
+			phase := "before inspect"
+			if duringInspect {
+				phase = "during inspect"
+			}
+			t.Run(change+"/"+phase, func(t *testing.T) {
+				ctx := t.Context()
+				store := openLifecycleStore(t)
+				skill := seedSkills(t, store)
+				const worker = "worker"
+				seedSkillsWorker(t, store, worker, nil)
+				app, slot, locks := newTestApplication(store)
+				runtime := &controlledSkillsRuntime{apply: func(context.Context, string, SkillsRequest) (SkillsResult, error) {
+					return SkillsResult{}, workerops.ErrConnectionLost
+				}}
+				slot.current = runtime
+				preview, err := app.SkillsPreview(ctx, worker, "selected", false)
+				if err != nil {
+					t.Fatal(err)
+				}
+				changeInput := func() {
+					var err error
+					if change == "member" {
+						skill.Content, err = json.Marshal([]File{{Path: "SKILL.md", Mode: 0644, Data: []byte("updated")}})
+						if err != nil {
+							t.Fatal(err)
+						}
+						skill.Digest = Hash(skill.Content)
+						_, err = store.SaveSkills(ctx, []Skill{skill})
+					} else {
+						cfg, revision, getErr := store.GetDesiredConfig(ctx, worker)
+						if getErr != nil {
+							t.Fatal(getErr)
+						}
+						_, err = store.SetDesiredConfigIfRevision(ctx, worker, revision, cfg)
+					}
+					if err != nil {
+						t.Fatal(err)
+					}
+				}
+				inspected := false
+				runtime.inspect = func() {
+					inspected = true
+					if duringInspect {
+						changeInput()
+					}
+				}
+				if !duringInspect {
+					changeInput()
+				}
+				_, err = app.InjectSkills(ctx, worker, "selected", preview.Confirmation, false)
+				unlock := locks.Lock(worker)
+				unlock()
+				if !errors.Is(err, apperr.ErrConfirmationExpired) || inspected != duringInspect || runtime.calls != 0 {
+					t.Fatalf("stale confirmation: err=%v inspected=%v applies=%d", err, inspected, runtime.calls)
+				}
+				state, err := store.GetContainerSkills(ctx, worker)
+				if err != nil || state.Revision != 0 || state.Operation != nil {
+					t.Fatalf("rejected apply left accepted state: %+v %v", state, err)
+				}
+			})
+		}
 	}
 }
 func TestSkillsAcceptedLockHeldThroughExecution(t *testing.T) {
@@ -159,7 +218,9 @@ func TestSkillsAcceptedLockHeldThroughExecution(t *testing.T) {
 	_ = creatorRuntime
 	_ = creatorLock
 	started, release := make(chan struct{}), make(chan struct{})
-	runtime := &controlledSkillsRuntime{apply: func(context.Context, string, SkillsRequest) (SkillsResult, error) {
+	var delivered SkillsRequest
+	runtime := &controlledSkillsRuntime{apply: func(_ context.Context, _ string, req SkillsRequest) (SkillsResult, error) {
+		delivered = req
 		close(started)
 		<-release
 		return SkillsResult{}, workerops.ErrConnectionLost
@@ -182,6 +243,9 @@ func TestSkillsAcceptedLockHeldThroughExecution(t *testing.T) {
 	close(release)
 	unlock := creatorLock.Lock("locked")
 	unlock()
+	if delivered.Digest != preview.Snapshot.Digest || delivered.Package != preview.Snapshot.Package || operation.Digest != delivered.Digest {
+		t.Fatal("worker delivery differs from the confirmed package or digest")
+	}
 	if operation.Status != "accepted" || operation.Items[0].Status != "unknown" {
 		t.Fatalf("accepted response mutated after background execution: %+v", operation)
 	}

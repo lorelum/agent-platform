@@ -77,7 +77,7 @@ func TestReconcileDefersBusyContainer(t *testing.T) {
 	reconciler := NewReconciler(service, slog.Default())
 	done := make(chan struct{})
 	go func() {
-		reconciler.reconcileContainer(context.Background(), Container{ID: "busy"})
+		reconciler.reconcileContainer(context.Background(), "busy", false)
 		close(done)
 	}()
 	select {

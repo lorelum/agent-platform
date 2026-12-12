@@ -3,12 +3,11 @@ import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { EventEmitter, once } from 'node:events';
 import { PassThrough } from 'node:stream';
-import { WebSocketServer } from 'ws';
 import { IpcServer } from '../../ipc/index.js';
 import { applyCatalog, registerReloadCatalog, type ReloadCatalogDeps } from './reload-catalog.js';
 import { connectLocalPaseo } from '../../paseo/client.js';
 import { reloadSessions } from '../../paseo/reload.js';
-import { reloadFixture } from '../../paseo/reload-test-fixture.js';
+import { reloadFixture, reloadWebSocket } from '../../paseo/reload-test-fixture.js';
 
 const catalog = Buffer.from(JSON.stringify({ models: [{ slug: 'new-model' }] }));
 const sha = createHash('sha256').update(catalog).digest('hex');
@@ -36,59 +35,26 @@ test('native Paseo connection requires the Worker endpoint and password', async 
 });
 
 test('scoped refresh correlates replies and falls back only to the older protected request', async (t) => {
-  const server = new WebSocketServer({ host: '127.0.0.1', port: 0 });
-  t.after(async () => {
-    for (const socket of server.clients) socket.terminate();
-    const closed = once(server, 'close');
-    server.close();
-    await closed;
-  });
-  await once(server, 'listening');
-  const address = server.address();
-  assert.ok(address && typeof address === 'object');
-  for (const [key, value] of Object.entries({
-    PASEO_WORKER_URL: `ws://127.0.0.1:${address.port}/ws`,
-    PASEO_PASSWORD: 'fixture-password',
-    PASEO_WORKER_HOST: 'worker.example.test',
-    PASEO_WORKER_TLS_SERVER_NAME: 'worker.example.test',
-  })) {
-    const previous = process.env[key];
-    process.env[key] = value;
-    t.after(() => {
-      if (previous === undefined) delete process.env[key];
-      else process.env[key] = previous;
-    });
-  }
   const received: [string, string, unknown][] = [];
-  server.on('connection', (socket) => {
-    const send = (type: string, payload: Record<string, unknown>) => socket.send(JSON.stringify({ type: 'session', message: { type, payload } }));
-    socket.on('message', (frame) => {
-      const envelope = JSON.parse(frame.toString());
-      if (envelope.type === 'hello') {
-        send('status', { status: 'server_info', serverId: 'fixture-central' });
-        return;
-      }
-      if (envelope.type !== 'session') return;
-      const { type, agentId, requestId, expected } = envelope.message;
-      if (type !== 'refresh_scoped_active_agent_request' && type !== 'refresh_active_agent_request' && type !== 'refresh_agent_request') return;
-      received.push([type, agentId, expected]);
-      const unsupported = { code: 'unknown_schema', error: 'Unknown request' };
-      if (agentId === 'old' && type === 'refresh_scoped_active_agent_request') {
-        send('rpc_error', { ...unsupported, requestId });
-      } else if (agentId === 'busy') {
-        send('rpc_error', { code: 'agent_refresh_rejected', error: 'Rejected', requestId });
-      } else if (agentId === 'stopped') {
-        send('rpc_error', { code: 'agent_refresh_next_start', error: 'Refresh deferred until next start', requestId });
-      } else if (agentId === 'moved') {
-        send('rpc_error', { code: 'agent_refresh_scope_changed', error: 'Scope changed', requestId });
-      } else if (agentId === 'ambiguous') {
-        send('rpc_error', { code: 'internal_error', error: 'Unconfirmed', requestId });
-      } else {
-        send('rpc_error', { ...unsupported, requestId: 'other-request' });
-        send('status', { status: 'agent_refreshed', agentId: 'other-agent', requestId, timelineSize: 0 });
-        send('status', { status: 'agent_refreshed', agentId, requestId, timelineSize: 0 });
-      }
-    });
+  await reloadWebSocket(t, ({ type, agentId, requestId, expected }, send) => {
+    if (type !== 'refresh_scoped_active_agent_request' && type !== 'refresh_active_agent_request' && type !== 'refresh_agent_request') return;
+    received.push([type, agentId, expected]);
+    const unsupported = { code: 'unknown_schema', error: 'Unknown request' };
+    if (agentId === 'old' && type === 'refresh_scoped_active_agent_request') {
+      send('rpc_error', { ...unsupported, requestId });
+    } else if (agentId === 'busy') {
+      send('rpc_error', { code: 'agent_refresh_rejected', error: 'Rejected', requestId });
+    } else if (agentId === 'stopped') {
+      send('rpc_error', { code: 'agent_refresh_next_start', error: 'Refresh deferred until next start', requestId });
+    } else if (agentId === 'moved') {
+      send('rpc_error', { code: 'agent_refresh_scope_changed', error: 'Scope changed', requestId });
+    } else if (agentId === 'ambiguous') {
+      send('rpc_error', { code: 'internal_error', error: 'Unconfirmed', requestId });
+    } else {
+      send('rpc_error', { ...unsupported, requestId: 'other-request' });
+      send('status', { status: 'agent_refreshed', agentId: 'other-agent', requestId, timelineSize: 0 });
+      send('status', { status: 'agent_refreshed', agentId, requestId, timelineSize: 0 });
+    }
   });
   const client = await connectLocalPaseo();
   try {

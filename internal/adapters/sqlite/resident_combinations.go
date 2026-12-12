@@ -109,8 +109,8 @@ func replayResidentUpdate(ctx context.Context, q queryer, id, key string, revisi
 	if revision+1 != savedRevision {
 		return environment.Container{}, false, fmt.Errorf("update key reused: %w", apperr.ErrConflict)
 	}
-	var refs environment.K8sRefs
-	if json.Unmarshal([]byte(savedTarget), &refs) != nil || refs.Combination == nil || !environment.SameResidentCombination(*refs.Combination, target) {
+	refs, err := environment.ParseK8sRefs(savedTarget)
+	if err != nil || refs.Combination == nil || !environment.SameResidentCombination(*refs.Combination, target) {
 		return environment.Container{}, false, fmt.Errorf("update key target differs: %w", apperr.ErrConflict)
 	}
 	c, err := scanContainer(q.QueryRowContext(ctx, containerSelect+` WHERE id=?`, id))

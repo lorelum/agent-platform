@@ -86,7 +86,9 @@ RUN mkdir -p /workspace /session /logs /scratch && chown 10001:10001 /workspace 
   });
   docker(["network", "create", net]);
   for (const v of vols) docker(["volume", "create", v]);
-  for (const v of vols) vol(v, "chown 10001:10001 /v", false);
+  const initMounts = vols.map((_, i) => `/vol${i}`);
+  docker(["run", "--rm", "-u", "0", ...vols.flatMap((v, i) => ["-v", `${v}:${initMounts[i]}`]),
+    "--entrypoint", "chown", RUNTIME, UID, ...initMounts]);
 
   // 2. mock model endpoint (separate container; never a real model).
   const commands = [
@@ -132,8 +134,9 @@ RUN mkdir -p /workspace /session /logs /scratch && chown 10001:10001 /workspace 
   assert.ok(events.includes(CARD), "card expected in event stream");
   const sessionFile = vol(session, "find /v -name '*.jsonl'").trim().split("\n");
   assert.equal(sessionFile.length, 1);
-  assert.ok(vol(session, `cat ${sessionFile[0]}`).includes(CARD), "card expected in session");
-  const sid = JSON.parse(vol(session, `head -n1 ${sessionFile[0]}`)).id;
+  const firstHistory = vol(session, `cat ${sessionFile[0]}`);
+  assert.ok(firstHistory.includes(CARD), "card expected in session");
+  const sid = JSON.parse(firstHistory.split("\n", 1)[0]).id;
 
   // 7. artifact hygiene: runtime card absent from workspace; scratch-only writes absent from candidate dirs.
   assert.equal(vol(workspace, `grep -rl '${CARD}' /v || true`).trim(), "");
@@ -156,8 +159,8 @@ RUN mkdir -p /workspace /session /logs /scratch && chown 10001:10001 /workspace 
   r = task(logs2, scratch2, ["--prompt-file", "/inputs/p2.md", "--session", sid], { AP_DEP_MAP: "" });
   assert.equal(r.status, 0, `run2: ${r.stderr}`);
   assert.equal(vol(session, "find /v -name '*.jsonl' | wc -l").trim(), "1");
-  assert.equal(JSON.parse(vol(session, `head -n1 ${sessionFile[0]}`)).id, sid);
   const hist = vol(session, `cat ${sessionFile[0]}`);
+  assert.equal(JSON.parse(hist.split("\n", 1)[0]).id, sid);
   assert.ok(hist.includes("FIRST-PROMPT-MARKER") && hist.includes("SECOND-PROMPT-MARKER"));
   assert.equal(vol(workspace, "cat /v/two.txt").trim(), "second");
   const reqs = JSON.parse(docker(["run", "--rm", "--network", net, "--entrypoint", "node", TASK_BASE, "-e",

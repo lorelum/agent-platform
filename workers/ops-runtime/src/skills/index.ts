@@ -1,13 +1,14 @@
 import { createHash } from 'node:crypto';
 import { lstat, stat, readdir, readFile, readlink, mkdir, mkdtemp, open, rename, rm } from 'node:fs/promises';
 import { join, dirname } from 'node:path';
-import { gunzipSync } from 'node:zlib';
+import { promisify } from 'node:util';
+import { gunzip } from 'node:zlib';
 import type { IpcServer } from '../ipc/index.js';
 import { connectLocalPaseo } from '../paseo/client.js';
-import type { NativeReloadDeps, ReloadResult, ReloadStatus } from '../paseo/reload.js';
-import { reloadSessions, summarizeReload } from '../paseo/reload.js';
+import type { ReloadStatus, SessionReloadDeps } from '../paseo/reload.js';
+import { summarizeReload, withSessionReload } from '../paseo/reload.js';
 
-type File = { path: string; mode: number; data: string };
+type File = { path: string; mode: number; data: Buffer };
 type Content = { directory: string; files: File[] };
 type Receipt = { id: string; digest: string };
 type Item = { directory: string; action: 'replace'; status: 'succeeded' | 'failed' | 'unknown'; reason?: string };
@@ -15,7 +16,7 @@ export type SkillsDeps = {
  root: string;
  nativePath: string;
  providers: () => Promise<('codex' | 'omp')[]>;
- reload: (provider: 'codex' | 'omp') => Promise<ReloadResult>;
+ reload: SessionReloadDeps;
  // Test seam for pausing actual IO while a new IPC connection takes ownership.
  beforeWrite?: () => Promise<void>;
 };
@@ -64,11 +65,12 @@ async function inventory(root: string): Promise<string[]> {
  }
  return names.sort();
 }
-function unpack(encoded: unknown, digest: string): Content[] {
+const decompress = promisify(gunzip);
+async function unpack(encoded: unknown, digest: string): Promise<Content[]> {
  if (typeof encoded !== 'string' || encoded.length > Math.ceil(2 * 1024 * 1024 / 3) * 4 || !/^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/.test(encoded)) throw new Error('invalid-skills-package');
  const compressed = Buffer.from(encoded, 'base64');
  if (compressed.length > 2 * 1024 * 1024) throw new Error('skills-compressed-limit');
- const raw = gunzipSync(compressed, { maxOutputLength: 8 * 1024 * 1024 });
+ const raw = await decompress(compressed, { maxOutputLength: 8 * 1024 * 1024 });
  if (createHash('sha256').update(raw).digest('hex') !== digest) throw new Error('skills-digest-mismatch');
  const value: unknown = JSON.parse(raw.toString('utf8'));
  if (!Array.isArray(value)) throw new Error('invalid-skills-package');
@@ -83,9 +85,9 @@ function unpack(encoded: unknown, digest: string): Content[] {
   for (const file of content.files) {
    if (!record(file) || typeof file.path !== 'string' || !safePath(file.path) || paths.has(file.path) || (file.mode !== 0o644 && file.mode !== 0o755) || typeof file.data !== 'string' || !/^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/.test(file.data)) throw new Error('invalid-skills-file');
    paths.add(file.path); count++;
-   const length = Buffer.from(file.data, 'base64').length; total += length;
-   if (count > 1024 || length > 2 * 1024 * 1024 || total > 8 * 1024 * 1024) throw new Error('skills-expanded-limit');
-   files.push({ path: file.path, mode: file.mode, data: file.data });
+   const data = Buffer.from(file.data, 'base64'); total += data.length;
+   if (count > 1024 || data.length > 2 * 1024 * 1024 || total > 8 * 1024 * 1024) throw new Error('skills-expanded-limit');
+   files.push({ path: file.path, mode: file.mode, data });
   }
   for (const name of paths) {
    const components = name.split('/'); components.pop();
@@ -99,7 +101,6 @@ function unpack(encoded: unknown, digest: string): Content[] {
 
 /** One registration owns the guard across every authenticated IPC connection. */
 export function registerSkillsOperations(server: IpcServer, deps?: SkillsDeps): void {
- const native: NativeReloadDeps = { connect: connectLocalPaseo, operationWaitMs: 110_000, requestWaitMs: 30_000 };
  deps ??= {
   root: '/var/lib/worker-content', nativePath: '/root/.agents/skills',
   providers: async () => {
@@ -111,7 +112,7 @@ export function registerSkillsOperations(server: IpcServer, deps?: SkillsDeps): 
    }
    return installed;
   },
-  reload: (provider) => reloadSessions(native, provider),
+  reload: { connect: connectLocalPaseo, operationWaitMs: 110_000, requestWaitMs: 30_000 },
  };
  const operations = deps;
  let busy = false;
@@ -127,7 +128,7 @@ export function registerSkillsOperations(server: IpcServer, deps?: SkillsDeps): 
    const { digest, initializationId, reload } = params;
    if (typeof digest !== 'string' || !/^[0-9a-f]{64}$/.test(digest) || typeof reload !== 'boolean' ||
     (initializationId !== undefined && (typeof initializationId !== 'string' || !/^init-[0-9a-f]{24}$/.test(initializationId)))) throw new Error('invalid-skills-request');
-   const contents = unpack(params.package, digest);
+   const contents = await unpack(params.package, digest);
    const current = await inspect(operations);
    if (initializationId && current.receipt) {
     if (current.receipt.id !== initializationId || current.receipt.digest !== digest) throw new Error('initialization-receipt-conflict');
@@ -143,7 +144,7 @@ export function registerSkillsOperations(server: IpcServer, deps?: SkillsDeps): 
      for (const file of content.files) {
       const target = join(staging, file.path);
       await mkdir(dirname(target), { recursive: true });
-      await writeDurable(target, Buffer.from(file.data, 'base64'), file.mode);
+      await writeDurable(target, file.data, file.mode);
      }
      // Newly created directories contain only validated regular files; never merge into Pod paths.
      const directories = new Set<string>();
@@ -170,16 +171,16 @@ export function registerSkillsOperations(server: IpcServer, deps?: SkillsDeps): 
      await rename(pending, join(operations.root, 'initialization.json')); await syncDirectory(operations.root);
     } catch { receipt = null; }
    }
-   let reloadStatus: ReloadStatus | undefined;
-   if (reload) {
-    reloadStatus = current.providers.length ? 'completed' : 'unknown';
+   const reloadStatus = reload ? await withSessionReload(operations.reload, async (refresh) => {
+    let status: ReloadStatus = current.providers.length ? 'completed' : 'unknown';
     for (const provider of current.providers) {
-     let status: ReloadStatus = 'unknown';
-     try { status = summarizeReload(await operations.reload(provider)); } catch { /* No replay after an unconfirmed native operation. */ }
-     if (status === 'partial' || reloadStatus === 'partial') reloadStatus = 'partial';
-     else if (status === 'unknown') reloadStatus = 'unknown';
+     let next: ReloadStatus = 'unknown';
+     try { next = summarizeReload(await refresh(provider)); } catch { /* No replay after an unconfirmed native operation. */ }
+     if (next === 'partial' || status === 'partial') status = 'partial';
+     else if (next === 'unknown') status = 'unknown';
     }
-   }
+    return status;
+   }) : undefined;
    return { items, reloadStatus, receipt };
   } finally { busy = false; }
  });

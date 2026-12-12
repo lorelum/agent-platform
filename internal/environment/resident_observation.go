@@ -2,7 +2,6 @@ package environment
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"time"
@@ -44,8 +43,8 @@ func (c *Service) ObserveResident(ctx context.Context, id, runtimePodUID string,
 	if err != nil {
 		return ResidentObservation{}, err
 	}
-	var refs K8sRefs
-	if json.Unmarshal([]byte(container.K8sRefsJSON), &refs) != nil || refs.Deployment == "" {
+	refs, err := ParseK8sRefs(container.K8sRefsJSON)
+	if err != nil || refs.Deployment == "" {
 		return ResidentObservation{}, fmt.Errorf("resident references unavailable; maintenance required: %w", apperr.ErrConflict)
 	}
 	source, ok := c.operator.(residentObserver)

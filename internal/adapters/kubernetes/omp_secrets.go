@@ -112,7 +112,8 @@ func (s *OMPSecrets) DeleteProfileSecrets(ctx context.Context, configID string) 
 	if err := verifyOwnership("omp profile secret", secret.Name, secret.Labels, ompProfileSecretLabels(configID)); err != nil {
 		return err
 	}
-	if err := s.client.clientset.CoreV1().Secrets(s.namespace).Delete(ctx, name, metav1.DeleteOptions{}); err != nil && !apierrors.IsNotFound(err) {
+	uid, rv := secret.UID, secret.ResourceVersion
+	if err := s.client.clientset.CoreV1().Secrets(s.namespace).Delete(ctx, name, metav1.DeleteOptions{Preconditions: &metav1.Preconditions{UID: &uid, ResourceVersion: &rv}}); err != nil && !apierrors.IsNotFound(err) {
 		return fmt.Errorf("delete OMP profile credentials: %w", err)
 	}
 	return nil
@@ -211,7 +212,8 @@ func (s *OMPSecrets) DeleteInstanceModels(ctx context.Context, containerID strin
 	if err := verifyOwnership("omp models secret", secret.Name, secret.Labels, ompInstanceSecretLabels(containerID)); err != nil {
 		return err
 	}
-	if err := s.client.clientset.CoreV1().Secrets(s.namespace).Delete(ctx, name, metav1.DeleteOptions{}); err != nil && !apierrors.IsNotFound(err) {
+	uid, rv := secret.UID, secret.ResourceVersion
+	if err := s.client.clientset.CoreV1().Secrets(s.namespace).Delete(ctx, name, metav1.DeleteOptions{Preconditions: &metav1.Preconditions{UID: &uid, ResourceVersion: &rv}}); err != nil && !apierrors.IsNotFound(err) {
 		return fmt.Errorf("delete instance OMP models: %w", err)
 	}
 	return nil

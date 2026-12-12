@@ -10,7 +10,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
-	"reflect"
+	"slices"
 	"sigs.k8s.io/yaml"
 	"strings"
 	"testing"
@@ -166,7 +166,10 @@ func TestFrameworkImageOpenAPIContract(t *testing.T) {
 		}
 	}
 	for schema, required := range map[string][]string{"FrameworkImage": {"framework", "repository", "tag", "updatedAt"}, "FrameworkImageCreateRequest": {"framework", "repository", "tag"}, "FrameworkImageUpdateRequest": {"repository", "tag"}, "FrameworkImageList": {"items"}} {
-		if got := doc.Components.Schemas[schema].Required; !reflect.DeepEqual(got, required) {
+		got := doc.Components.Schemas[schema].Required
+		slices.Sort(got)
+		slices.Sort(required)
+		if !slices.Equal(got, required) {
 			t.Errorf("%s required=%v want %v", schema, got, required)
 		}
 	}

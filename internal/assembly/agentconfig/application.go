@@ -3,7 +3,6 @@ package agentconfig
 import (
 	"bytes"
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -55,8 +54,8 @@ func (c *Application) ApplyOMPConfig(ctx context.Context, containerID, configID,
 	if container.Status != "running" {
 		return AppliedOMPConfig{}, fmt.Errorf("%w: container status %q, apply requires running", environment.ErrInvalidState, container.Status)
 	}
-	var refs environment.K8sRefs
-	if err := json.Unmarshal([]byte(container.K8sRefsJSON), &refs); err != nil || refs.Combination == nil {
+	refs, err := environment.ParseK8sRefs(container.K8sRefsJSON)
+	if err != nil || refs.Combination == nil {
 		return AppliedOMPConfig{}, fmt.Errorf("%w: fixed combination required", apperr.ErrConflict)
 	}
 	if _, selected := refs.Combination.Agents[omp.Framework]; !selected {

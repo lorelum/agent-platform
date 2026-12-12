@@ -1,5 +1,5 @@
 import { useEffect, useRef } from 'react';
-import { Annotation, EditorState } from '@codemirror/state';
+import { Annotation, Compartment, EditorState } from '@codemirror/state';
 import { EditorView, lineNumbers, highlightActiveLine, keymap } from '@codemirror/view';
 import { defaultKeymap, history, historyKeymap, indentWithTab } from '@codemirror/commands';
 import { yaml } from '@codemirror/lang-yaml';
@@ -7,6 +7,11 @@ import { HighlightStyle, syntaxHighlighting } from '@codemirror/language';
 import { tags } from '@lezer/highlight';
 
 const externalSync = Annotation.define<boolean>();
+const editingMode = new Compartment();
+
+const readOnlyMode = [EditorState.readOnly.of(true), EditorView.editable.of(false)];
+const editableMode = [EditorState.readOnly.of(false), EditorView.editable.of(true)];
+
 const highlightStyle = HighlightStyle.define([
   { tag: tags.propertyName, color: 'var(--text)', fontWeight: '500' },
   { tag: [tags.bool, tags.number, tags.atom], color: 'var(--yaml-literal)' },
@@ -41,8 +46,7 @@ export default function YamlEditor({ value, onChange, ariaLabel, readOnly = fals
           history(),
           keymap.of([...defaultKeymap, ...historyKeymap, indentWithTab]),
           EditorView.lineWrapping,
-          EditorState.readOnly.of(readOnly),
-          EditorView.editable.of(!readOnly),
+          editingMode.of(readOnly ? readOnlyMode : editableMode),
           EditorView.contentAttributes.of({ 'aria-label': ariaLabel, spellcheck: 'false' }),
           EditorView.updateListener.of((update) => {
             if (update.transactions.some((transaction) => transaction.docChanged && !transaction.annotation(externalSync))) {
@@ -57,7 +61,13 @@ export default function YamlEditor({ value, onChange, ariaLabel, readOnly = fals
       editor.destroy();
       view.current = null;
     };
-  }, [readOnly, ariaLabel]);
+  }, [ariaLabel]);
+  useEffect(() => {
+    const editor = view.current;
+    if (editor && editor.state.readOnly !== readOnly) {
+      editor.dispatch({ effects: editingMode.reconfigure(readOnly ? readOnlyMode : editableMode) });
+    }
+  }, [readOnly]);
   useEffect(() => {
     const editor = view.current;
     if (editor && editor.state.doc.toString() !== value)

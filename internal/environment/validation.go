@@ -1,7 +1,6 @@
 package environment
 
 import (
-	"encoding/json"
 	"fmt"
 	"github.com/lorelum/agent-platform/internal/apperr"
 	"github.com/lorelum/agent-platform/internal/secretpolicy"
@@ -11,8 +10,8 @@ func PrepareResidentUpdate(c Container, revision int64) (K8sRefs, []string, erro
 	if c.DesiredRevision != revision || (c.Status != "running" && c.Status != "released" && c.Status != "failed") {
 		return K8sRefs{}, nil, fmt.Errorf("resident revision or status changed: %w", apperr.ErrConflict)
 	}
-	var refs K8sRefs
-	if err := json.Unmarshal([]byte(c.K8sRefsJSON), &refs); err != nil {
+	refs, err := ParseK8sRefs(c.K8sRefsJSON)
+	if err != nil {
 		return refs, nil, fmt.Errorf("resident facts missing: %w", apperr.ErrConflict)
 	}
 	if !refs.Complete || len(refs.VolumeClaims) == 0 || refs.IdentitySecret == "" {

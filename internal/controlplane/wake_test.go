@@ -5,7 +5,10 @@ import (
 	"encoding/json"
 	"errors"
 	"reflect"
+	"sync"
+	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/lorelum/agent-platform/internal/adapters/kubernetes/k8stest"
@@ -100,6 +103,240 @@ func TestWakeUsesPersistedRefsAndOnlyQueuesReconcile(t *testing.T) {
 		t.Fatalf("saved identity lost: %+v", got)
 	}
 }
+
+func TestWakeRunWithoutTick(t *testing.T) {
+	store := seedWakeRun(t)
+	synctest.Test(t, func(t *testing.T) {
+		waitingA := make(chan struct{})
+		cancelledA := make(chan struct{})
+		finishA := make(chan struct{})
+		finish := sync.OnceFunc(func() { close(finishA) })
+		op := newWakeRunOperator()
+		creator, lists := newWakeRunService(t, store, op, wakeWaiterFunc(func(ctx context.Context, refs environment.ObjectRefs) error {
+			if refs.ContainerID != "a" {
+				return nil
+			}
+			close(waitingA)
+			<-ctx.Done()
+			close(cancelledA)
+			<-finishA
+			return ctx.Err()
+		}))
+		ctx, cancel := context.WithCancel(t.Context())
+		done := make(chan error, 1)
+		go func() { done <- environment.NewReconciler(creator, nil).Run(ctx); close(done) }()
+		defer func() { cancel(); finish(); <-done }()
+		wakeEvent(t, op.listed, "startup orphan list")
+		synctest.Wait()
+
+		requestCtx, cancelRequest := context.WithCancel(t.Context())
+		acceptWake(t, requestCtx, creator, "a")
+		cancelRequest()
+		assertWakeRefs(t, wakeEvent(t, op.resumed, "A Resume"), "a")
+		wakeEvent(t, waitingA, "A WaitReady")
+		acceptWake(t, t.Context(), creator, "a")
+		acceptWake(t, t.Context(), creator, "b")
+		assertWakeRefs(t, wakeEvent(t, op.resumed, "B Resume while A waits"), "b")
+		synctest.Wait()
+		assertWakeState(t, store, "b", "running")
+		assertWakeState(t, store, "a", "creating")
+		if got, err := creator.RequestWake(t.Context(), "b"); err != nil || got.Status != "running" {
+			t.Fatalf("running wake replay: status=%q err=%v", got.Status, err)
+		}
+
+		cancel()
+		wakeEvent(t, cancelledA, "A WaitReady cancellation")
+		synctest.Wait()
+		select {
+		case err := <-done:
+			t.Fatalf("Run returned before A exited WaitReady: %v", err)
+		default:
+		}
+		if db, orphans, resumes := lists.Load(), op.orphanLists.Load(), op.resumeCalls; db != 1 || orphans != 1 || resumes != 2 {
+			t.Fatalf("before any tick: DB lists=%d orphan lists=%d Resumes=%d, want 1/1/2", db, orphans, resumes)
+		}
+		t.Log("before any tick: 2 Resumes, 1 DB list, 1 orphan list; B running while A remained creating")
+		finish()
+		if err := wakeEvent(t, done, "Run exit after A finishes"); err != nil {
+			t.Fatal(err)
+		}
+		assertWakeState(t, store, "a", "creating")
+	})
+}
+
+func TestWakeDuringPeriodicCycle(t *testing.T) {
+	store := seedWakeRun(t, "c")
+	synctest.Test(t, func(t *testing.T) {
+		op := newWakeRunOperator()
+		visited := make(chan string, 3)
+		finishB := make(chan struct{})
+		op.beforeReconcile = func(ctx context.Context, id string) {
+			if op.orphanLists.Load() != 1 {
+				return
+			}
+			visited <- id
+			if id != "b" {
+				return
+			}
+			select {
+			case <-finishB:
+			case <-ctx.Done():
+			}
+		}
+		waiting := make(chan string, 2)
+		finish := make(chan struct{})
+		creator, lists := newWakeRunService(t, store, op, wakeWaiterFunc(func(ctx context.Context, refs environment.ObjectRefs) error {
+			waiting <- refs.ContainerID
+			select {
+			case <-finish:
+				return nil
+			case <-ctx.Done():
+				return ctx.Err()
+			}
+		}))
+		ctx, cancel := context.WithCancel(t.Context())
+		done := make(chan error, 1)
+		go func() { done <- environment.NewReconciler(creator, nil).Run(ctx); close(done) }()
+		defer func() { cancel(); <-done }()
+		wakeEvent(t, op.listed, "startup orphan list")
+		synctest.Wait()
+		time.Sleep(environment.DefaultReconcileInterval) // Advance the fake clock by one tick.
+		for range 3 {
+			wakeEvent(t, visited, "periodic visits with B blocked")
+		}
+		for _, id := range []string{"a", "c"} {
+			creator.Lock(id)() // This ID has released its periodic lock; B still owns its lock.
+			acceptWake(t, t.Context(), creator, id)
+		}
+		if got := op.orphanLists.Load(); got != 1 {
+			t.Fatalf("cycle completed while B was blocked: orphan lists=%d, want only startup", got)
+		}
+		close(finishB)
+		wakeEvent(t, op.listed, "periodic orphan list")
+		resumed := make(map[string]bool)
+		for range 2 {
+			wakeEvent(t, waiting, "both IDs from one batch reach WaitReady")
+			refs := wakeEvent(t, op.resumed, "Resume after periodic visit")
+			assertWakeRefs(t, refs, refs.ContainerID)
+			resumed[refs.ContainerID] = true
+		}
+		if !reflect.DeepEqual(resumed, map[string]bool{"a": true, "c": true}) {
+			t.Fatalf("resumed=%v, want A and C", resumed)
+		}
+		acceptWake(t, t.Context(), creator, "a")
+		synctest.Wait()
+		// Advance the fake clock to overlap A's in-flight recovery with the next tick.
+		time.Sleep(environment.DefaultReconcileInterval)
+		wakeEvent(t, op.listed, "next periodic orphan list while A and C wait")
+		close(finish)
+		synctest.Wait()
+		assertWakeState(t, store, "a", "running")
+		assertWakeState(t, store, "c", "running")
+		if db, orphans, resumes := lists.Load(), op.orphanLists.Load(), op.resumeCalls; db != 3 || orphans != 3 || resumes != 2 {
+			t.Fatalf("startup plus two ticks: DB lists=%d orphan lists=%d Resumes=%d, want 3/3/2", db, orphans, resumes)
+		}
+		t.Log("startup plus two ticks: A and C both reached WaitReady from one batch, each resumed once; 3 DB lists and 3 orphan lists")
+	})
+}
+
+func seedWakeRun(t *testing.T, extraIDs ...string) *storage.Store {
+	t.Helper()
+	store := openLifecycleStore(t)
+	ctx := t.Context()
+	for _, id := range append([]string{"a", "b"}, extraIDs...) {
+		if err := createFixtureContainer(store, ctx, &environment.Container{ID: id, Name: id, Framework: "codex", Status: "released"}); err != nil {
+			t.Fatal(err)
+		}
+		refs := environment.K8sRefs{Deployment: id + "-retained", Service: id + "-svc", ConfigMap: id + "-cm", VolumeClaims: map[string]string{"workspace": id + "-data"}, IdentitySecret: id + "-identity", Complete: true, Source: "adopted"}
+		if err := store.SetK8sRefs(ctx, id, refs); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return store
+}
+
+func newWakeRunService(t *testing.T, store *storage.Store, op *wakeRunOperator, waiter environment.ReadyWaiter) (*environment.Service, *atomic.Int32) {
+	t.Helper()
+	var lists atomic.Int32
+	snapshots := &snapshotLifecycleStore{Store: store, afterList: func() { lists.Add(1) }}
+	creator := environment.NewService(snapshots, op, waiter, &fakeRegistrar{}, lifecycleConfig(), nil)
+	configApp := agentconfig.NewApplication(store, nil, creator, nil, nil)
+	coordinator := controlplane.NewCreator(store, creator, configApp, 10)
+	coordinator.SetLarkService(connections.NewLark(store, k8stest.NewGitHubFixture(t).LarkSecrets, nil))
+	return creator, &lists
+}
+
+func acceptWake(t *testing.T, ctx context.Context, creator *environment.Service, id string) {
+	t.Helper()
+	if got, err := creator.RequestWake(ctx, id); err != nil || got.Status != "creating" {
+		t.Fatalf("wake %s: status=%q err=%v", id, got.Status, err)
+	}
+}
+
+func assertWakeState(t *testing.T, store *storage.Store, id, state string) {
+	t.Helper()
+	if got, err := store.GetContainer(t.Context(), id); err != nil || got.Status != state {
+		t.Fatalf("%s status=%q err=%v, want %q", id, got.Status, err, state)
+	}
+}
+
+func assertWakeRefs(t *testing.T, refs environment.ObjectRefs, id string) {
+	t.Helper()
+	if refs.ContainerID != id || refs.Deployment != id+"-retained" || refs.VolumeClaims["workspace"] != id+"-data" || refs.IdentitySecret != id+"-identity" {
+		t.Fatalf("Resume %s used wrong retained refs: %+v", id, refs)
+	}
+}
+
+func wakeEvent[T any](t *testing.T, events <-chan T, description string) T {
+	t.Helper()
+	select {
+	case result := <-events:
+		return result
+	case <-time.After(2 * time.Second):
+		t.Fatalf("timed out waiting for %s", description)
+		var zero T
+		return zero
+	}
+}
+
+type wakeWaiterFunc func(context.Context, environment.ObjectRefs) error
+
+func (f wakeWaiterFunc) WaitReady(ctx context.Context, refs environment.ObjectRefs) error {
+	return f(ctx, refs)
+}
+
+type wakeRunOperator struct {
+	*fakeOperator
+	beforeReconcile func(context.Context, string)
+	listed          chan struct{}
+	resumed         chan environment.ObjectRefs
+	orphanLists     atomic.Int32
+}
+
+func newWakeRunOperator() *wakeRunOperator {
+	return &wakeRunOperator{fakeOperator: &fakeOperator{}, listed: make(chan struct{}, 4), resumed: make(chan environment.ObjectRefs, 4)}
+}
+
+func (op *wakeRunOperator) Reconcile(ctx context.Context, spec environment.WorkerSpec) (environment.ReconcileResult, error) {
+	if op.beforeReconcile != nil {
+		op.beforeReconcile(ctx, spec.ContainerID)
+	}
+	return op.fakeOperator.Reconcile(ctx, spec)
+}
+
+func (op *wakeRunOperator) Resume(ctx context.Context, spec environment.WorkerSpec, refs environment.ObjectRefs) (environment.ObjectRefs, error) {
+	result, err := op.fakeOperator.Resume(ctx, spec, refs)
+	op.resumed <- refs
+	return result, err
+}
+
+func (op *wakeRunOperator) ListManaged(ctx context.Context) ([]environment.ObjectRefs, error) {
+	refs, err := op.fakeOperator.ListManaged(ctx)
+	op.orphanLists.Add(1)
+	op.listed <- struct{}{}
+	return refs, err
+}
+
 func TestWakeRejectsAbsentIncompleteAndInvalidStates(t *testing.T) {
 	ctx := context.Background()
 	store := openLifecycleStore(t)

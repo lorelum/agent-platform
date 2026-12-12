@@ -73,7 +73,7 @@ COPY internal/customruntime/ internal/customruntime/
 COPY internal/assembly/mcp/ internal/assembly/mcp/
 COPY internal/apperr/ internal/apperr/
 COPY internal/secretpolicy/ internal/secretpolicy/
-RUN CGO_ENABLED=0 go build -trimpath -o /worker-bridge ./cmd/worker-bridge
+RUN CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o /worker-bridge ./cmd/worker-bridge
 
 FROM ops-dependencies AS omp-extension-builder
 WORKDIR /src/agent-runtime

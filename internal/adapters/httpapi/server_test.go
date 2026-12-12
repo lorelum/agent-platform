@@ -23,6 +23,8 @@ import (
 	k8s "github.com/lorelum/agent-platform/internal/adapters/kubernetes"
 	"github.com/lorelum/agent-platform/internal/adapters/sqlite"
 	"github.com/lorelum/agent-platform/internal/adapters/workerops"
+	"github.com/lorelum/agent-platform/internal/assembly/mcp"
+	"github.com/lorelum/agent-platform/internal/controlplane"
 	"github.com/lorelum/agent-platform/internal/environment"
 	config "github.com/lorelum/agent-platform/internal/settings"
 	_ "modernc.org/sqlite"
@@ -338,7 +340,7 @@ func TestManagementBearerAuth(t *testing.T) {
 func TestListContainersAndDetail(t *testing.T) {
 	s := newTestServer(t, "test-token")
 	ctx := context.Background()
-	if err := createHTTPFixtureContainer(fixtureStore(s), ctx, &environment.Container{
+	if err := registerHTTPFixtureContainer(fixtureStore(s), ctx, &environment.Container{
 		ID: "c1", Name: "codex-worker-1", Framework: "codex", Status: "failed", FailureReason: environment.FailureReasonQuotaExceeded,
 	}); err != nil {
 		t.Fatalf("seed container: %v", err)
@@ -364,12 +366,49 @@ func TestListContainersAndDetail(t *testing.T) {
 	if rec.Code != http.StatusOK {
 		t.Fatalf("detail = %d, want 200", rec.Code)
 	}
-	var detail ContainerDetailView
+	var detail struct {
+		ContainerDetailView
+		ResidentJSON json.RawMessage `json:"resident"`
+	}
 	if err := json.Unmarshal(rec.Body.Bytes(), &detail); err != nil {
 		t.Fatal(err)
 	}
 	if detail.ID != "c1" || detail.Version != 0 || detail.FailureReason != environment.FailureReasonQuotaExceeded {
 		t.Fatalf("detail=%+v", detail)
+	}
+	if detail.ResidentJSON != nil {
+		t.Fatalf("detail with empty refs includes resident: %s", rec.Body.String())
+	}
+}
+
+func TestCorruptContainerRefsRejectReadAndInjection(t *testing.T) {
+	s := newTestServer(t, "test-token")
+	store := fixtureStore(s)
+	// A type error can leave otherwise usable fields populated after decoding.
+	if err := registerHTTPFixtureContainer(store, context.Background(), &environment.Container{
+		ID: "c1", Name: "corrupt-refs", Framework: "codex", Status: environment.StatusRunning,
+		K8sRefsJSON: `{"deployment":"worker-1","volumeClaims":{"worker-content":"content"},"complete":"bad"}`,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	s.logReader = &fakeLogReader{body: "unexpected logs"}
+	s.SetMCPService(mcp.New(store, nil, nil, controlplane.ContentFacts{Environment: s.lifecycle}))
+	for _, tc := range []struct {
+		method, suffix, body string
+		status              int
+		code                string
+	}{
+		{http.MethodGet, "", "", http.StatusInternalServerError, "INTERNAL"},
+		{http.MethodGet, "/logs", "", http.StatusServiceUnavailable, "INTERNAL"},
+		{http.MethodPost, "/skills", `{"templateId":"unused"}`, http.StatusConflict, "CONFLICT"},
+		{http.MethodGet, "/mcp/native", "", http.StatusConflict, "INVALID_STATE"},
+	} {
+		t.Run(tc.method+" /v1/containers/c1"+tc.suffix, func(t *testing.T) {
+			rec := doBodyReq(t, s.Handler(), tc.method, "/v1/containers/c1"+tc.suffix, "test-token", tc.body)
+			if rec.Code != tc.status || decodeError(t, rec).Error.Code != tc.code {
+				t.Fatalf("status=%d body=%s, want %d %s", rec.Code, rec.Body.String(), tc.status, tc.code)
+			}
+		})
 	}
 }
 
@@ -398,31 +437,6 @@ func TestConfigCASRoute(t *testing.T) {
 	cfg, version, err := fixtureStore(s).GetDesiredConfig(ctx, "c1")
 	if err != nil || version != 1 || string(cfg) != `{"modelDefault":"model-a"}` {
 		t.Fatalf("stored config=%s version=%d err=%v", cfg, version, err)
-	}
-}
-
-func TestLegacyAndUnsupportedRoutesUseErrorEnvelope(t *testing.T) {
-	s := newTestServer(t, "test-token")
-	s.creator = nil
-	if err := createHTTPFixtureContainer(fixtureStore(s), context.Background(), &environment.Container{ID: "c1", Name: "method-target", Framework: "codex", Status: "running"}); err != nil {
-		t.Fatal(err)
-	}
-	for _, path := range []string{"/api/agents", "/api/sessions", "/v1/containers/c1/session/s1/message"} {
-		rec := doReq(t, s.Handler(), "GET", path, "test-token")
-		if rec.Code != http.StatusNotFound {
-			t.Fatalf("path %s = %d, want 404", path, rec.Code)
-		}
-		if got := decodeError(t, rec); got.Error.Code != "NOT_FOUND" {
-			t.Fatalf("path %s error=%+v", path, got.Error)
-		}
-	}
-	if rec := doReq(t, s.Handler(), "POST", "/v1/containers", "test-token"); rec.Code != http.StatusServiceUnavailable {
-		t.Fatalf("create without creator = %d, want 503", rec.Code)
-	}
-	if rec := doReq(t, s.Handler(), "POST", "/v1/containers/c1/config", "test-token"); rec.Code != http.StatusMethodNotAllowed {
-		t.Fatalf("config wrong method = %d, want 405", rec.Code)
-	} else if got := decodeError(t, rec); got.Error.Status != http.StatusMethodNotAllowed {
-		t.Fatalf("config wrong method envelope=%+v", got.Error)
 	}
 }
 
@@ -1187,6 +1201,23 @@ func TestRouteMethodsAndAllow(t *testing.T) {
 			}
 		})
 	}
+	t.Run("without creator", func(t *testing.T) {
+		s.creator = nil
+		for _, path := range []string{"/api/agents", "/api/sessions", "/v1/containers/c1/session/s1/message"} {
+			rec := doReq(t, s.Handler(), "GET", path, "test-token")
+			if rec.Code != http.StatusNotFound || decodeError(t, rec).Error.Code != "NOT_FOUND" {
+				t.Errorf("GET %s: status=%d body=%s, want 404 NOT_FOUND", path, rec.Code, rec.Body.String())
+			}
+		}
+		if rec := doReq(t, s.Handler(), "POST", "/v1/containers", "test-token"); rec.Code != http.StatusServiceUnavailable {
+			t.Fatalf("create without creator = %d, want 503", rec.Code)
+		}
+		if rec := doReq(t, s.Handler(), "POST", "/v1/containers/c1/config", "test-token"); rec.Code != http.StatusMethodNotAllowed {
+			t.Fatalf("config wrong method = %d, want 405", rec.Code)
+		} else if got := decodeError(t, rec); got.Error.Status != http.StatusMethodNotAllowed {
+			t.Fatalf("config wrong method envelope=%+v", got.Error)
+		}
+	})
 }
 
 func (f *httpFakeOperator) ReconcileConfig(ctx context.Context, spec environment.WorkerSpec) (environment.ReconcileResult, error) {

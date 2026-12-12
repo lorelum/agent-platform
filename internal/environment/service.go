@@ -3,9 +3,11 @@ package environment
 import (
 	"context"
 	"fmt"
+	"sync"
+	"time"
+
 	"github.com/lorelum/agent-platform/internal/apperr"
 	"github.com/lorelum/agent-platform/internal/audit"
-	"time"
 )
 
 // Store persists only lifecycle facts used by this owner.
@@ -58,6 +60,58 @@ func (c *Service) Get(ctx context.Context, id string) (Container, error) {
 func (c *Service) OperatorAvailable() bool            { return c.operator != nil }
 func (c *Service) Available() bool                    { return c.operator != nil && c.waiter != nil }
 func (c *Service) StartProvision(container Container) { go c.provision(container) }
+
+type wakeInbox struct {
+	ctx     context.Context
+	ready   chan struct{}
+	pending map[string]struct{}
+}
+
+// Only a running reconciler has an inbox. Without one, the next startup
+// cycle recovers creating rows from the store.
+var wakeInboxes = struct {
+	sync.Mutex
+	active map[*Service]*wakeInbox
+}{active: make(map[*Service]*wakeInbox)}
+
+func (c *Service) openWakeInbox(ctx context.Context) (*wakeInbox, error) {
+	wakeInboxes.Lock()
+	defer wakeInboxes.Unlock()
+	if wakeInboxes.active[c] != nil {
+		return nil, fmt.Errorf("%w: lifecycle reconciler already running", apperr.ErrConflict)
+	}
+	inbox := &wakeInbox{ctx: ctx, ready: make(chan struct{}, 1)}
+	wakeInboxes.active[c] = inbox
+	return inbox, nil
+}
+
+func (c *Service) closeWakeInbox() {
+	wakeInboxes.Lock()
+	defer wakeInboxes.Unlock()
+	delete(wakeInboxes.active, c)
+}
+
+func (c *Service) notifyWake(id string) {
+	wakeInboxes.Lock()
+	defer wakeInboxes.Unlock()
+	inbox := wakeInboxes.active[c]
+	if inbox == nil || inbox.ctx.Err() != nil {
+		return
+	}
+	if len(inbox.pending) == 0 {
+		inbox.pending = make(map[string]struct{})
+		inbox.ready <- struct{}{}
+	}
+	inbox.pending[id] = struct{}{}
+}
+
+func (inbox *wakeInbox) take() map[string]struct{} {
+	wakeInboxes.Lock()
+	defer wakeInboxes.Unlock()
+	batch := inbox.pending
+	inbox.pending = nil
+	return batch
+}
 
 type PaseoWorkerState struct {
 	State                      string `json:"state"`

@@ -2,7 +2,6 @@ package controlplane
 
 import (
 	"context"
-	"encoding/json"
 	"github.com/lorelum/agent-platform/internal/assembly/connections"
 	"github.com/lorelum/agent-platform/internal/assembly/instructions"
 	"github.com/lorelum/agent-platform/internal/assembly/skills"
@@ -18,25 +17,23 @@ func (f ContentFacts) GetContentFacts(ctx context.Context, id string) (skills.Co
 	if err != nil {
 		return skills.ContentFacts{}, err
 	}
-	var refs environment.K8sRefs
-	valid := json.Unmarshal([]byte(c.K8sRefsJSON), &refs) == nil
-	return skills.ContentFacts{Running: c.Status == "running", DesiredRevision: c.DesiredRevision, SharedContent: refs.VolumeClaims["worker-content"] != "", ContentPending: refs.WorkerContentPending, Valid: valid}, nil
+	refs, err := environment.ParseK8sRefs(c.K8sRefsJSON)
+	return skills.ContentFacts{Running: c.Status == "running", DesiredRevision: c.DesiredRevision, SharedContent: refs.VolumeClaims["worker-content"] != "", ContentPending: refs.WorkerContentPending, Valid: err == nil}, nil
 }
 func (f ContentFacts) GetInstructionFacts(ctx context.Context, id string) (instructions.ContentFacts, error) {
 	c, err := f.Environment.Get(ctx, id)
 	if err != nil {
 		return instructions.ContentFacts{}, err
 	}
-	var refs environment.K8sRefs
-	valid := json.Unmarshal([]byte(c.K8sRefsJSON), &refs) == nil
+	refs, err := environment.ParseK8sRefs(c.K8sRefsJSON)
 	var agents map[string]bool
-	if valid && refs.Combination != nil {
+	if err == nil && refs.Combination != nil {
 		agents = make(map[string]bool, len(refs.Combination.Agents))
 		for agent, image := range refs.Combination.Agents {
 			agents[agent] = image.Repository != ""
 		}
 	}
-	return instructions.ContentFacts{Running: c.Status == "running", DesiredRevision: c.DesiredRevision, Valid: valid, Agents: agents}, nil
+	return instructions.ContentFacts{Running: c.Status == "running", DesiredRevision: c.DesiredRevision, Valid: err == nil, Agents: agents}, nil
 }
 
 func (f ContentFacts) LarkWorker(ctx context.Context, id string) (connections.LarkWorkerFacts, error) {
@@ -44,8 +41,8 @@ func (f ContentFacts) LarkWorker(ctx context.Context, id string) (connections.La
 	if err != nil {
 		return connections.LarkWorkerFacts{}, err
 	}
-	var refs environment.K8sRefs
-	if err = json.Unmarshal([]byte(c.K8sRefsJSON), &refs); err != nil {
+	refs, err := environment.ParseK8sRefs(c.K8sRefsJSON)
+	if err != nil {
 		return connections.LarkWorkerFacts{}, err
 	}
 	return connections.LarkWorkerFacts{Running: c.Status == "running", Supported: refs.LarkDeliveryVersion == "1" && refs.Combination != nil && refs.Combination.LarkVersion == connections.LarkVersion && refs.VolumeClaims["worker-content"] != ""}, nil

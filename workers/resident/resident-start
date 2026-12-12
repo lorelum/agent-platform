@@ -71,5 +71,7 @@ if [ -x /opt/agents/omp/bin/omp ]; then
     mkdir -p /var/lib/omp-state/instructions
     link_native /var/lib/omp-state/instructions/AGENTS.md "$HOME/.omp/agent/AGENTS.md"
 fi
-/usr/local/bin/mcp-config --startup
+if [ -s /etc/codex-config/mcp-digest ]; then
+    /usr/local/bin/mcp-config --startup
+fi
 exec supervisord -n -c /etc/supervisor/supervisord.conf

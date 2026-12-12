@@ -6,8 +6,7 @@ import { promisify } from 'node:util';
 import type { IpcServer } from '../ipc/index.js';
 import { MAX_FRAME_BYTES } from '../ipc/index.js';
 import { connectLocalPaseo } from '../paseo/client.js';
-import { reloadSessions } from '../paseo/reload.js';
-import type { ReloadResult } from '../paseo/reload.js';
+import { withSessionReload, type ReloadResult, type SessionReloadDeps } from '../paseo/reload.js';
 import { withNativeWriter, writerBusy } from '../native-writer.js';
 
 type Agent = 'codex' | 'omp';
@@ -39,13 +38,13 @@ async function native(args: string[]): Promise<Inspection> {
 export type MCPDeps = {
   native: (args: string[]) => Promise<Inspection>;
   current: (digest: string) => Promise<boolean>;
-  reload: (agent: Agent) => Promise<ReloadResult>;
+  reload: SessionReloadDeps;
   projectionWaitMs: number;
 };
 export function registerMCPOperations(server: IpcServer, deps: MCPDeps = {
   native,
   current: async (digest) => createHash('sha256').update(await readFile(`/etc/platform-mcp/${digest}.json`)).digest('hex') === digest && (await readFile('/etc/codex-config/mcp-digest', 'utf8')).trim() === digest,
-  reload: (agent) => reloadSessions({ connect: connectLocalPaseo, operationWaitMs: 110_000, requestWaitMs: 30_000 }, agent),
+  reload: { connect: connectLocalPaseo, operationWaitMs: 110_000, requestWaitMs: 30_000 },
   projectionWaitMs: 120_000,
 }): void {
   server.on('mcp/inspect', async (params) => ({ ...await deps.native(['--inspect', ...agents(params.agents)]), busy: writerBusy(server) }));
@@ -67,12 +66,14 @@ export function registerMCPOperations(server: IpcServer, deps: MCPDeps = {
       catch { return { ...result, reason: 'native-file-operation-unconfirmed' }; }
       if (files.digest !== digest || !await current()) return { ...result, reason: 'accepted-projection-changed' };
       for (const agent of target) delivery[agent] = files.delivery?.[agent] ?? 'unknown';
-      if (params.reload) for (const agent of target) {
-        if (delivery[agent] !== 'succeeded') continue;
-        if (!await current()) { result.reason = 'accepted-projection-changed'; break; }
-        try { result.native[agent] = await deps.reload(agent); }
-        catch { result.reason = 'native-reload-unconfirmed'; }
-      }
+      if (params.reload) await withSessionReload(deps.reload, async (refresh) => {
+        for (const agent of target) {
+          if (delivery[agent] !== 'succeeded') continue;
+          if (!await current()) { result.reason = 'accepted-projection-changed'; break; }
+          try { result.native[agent] = await refresh(agent); }
+          catch { result.reason = 'native-reload-unconfirmed'; }
+        }
+      });
       // Neither Reload ACK nor a model catalog proves MCP async registration.
       if (Buffer.byteLength(JSON.stringify(result)) >= MAX_FRAME_BYTES - 1024) return { delivery, connection: 'unknown', registration: 'unknown', adoption: 'unknown', reason: 'native-results-exceed-frame; reload-outcomes-unconfirmed' };
       return result;

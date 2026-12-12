@@ -8,6 +8,7 @@ import (
 	"slices"
 
 	appsv1 "k8s.io/api/apps/v1"
+	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/util/validation"
@@ -29,10 +30,11 @@ func (c *Client) Resume(ctx context.Context, spec environment.WorkerSpec, refs e
 	if err := c.validateBridgeSupply(ctx, spec); err != nil {
 		return environment.ObjectRefs{}, err
 	}
-	dep, err := c.validateRetained(ctx, spec, bundle)
+	retained, err := c.validateRetained(ctx, spec, bundle, false)
 	if err != nil {
 		return environment.ObjectRefs{}, err
 	}
+	dep := retained.deployment
 	if dep != nil {
 		if err := validatePaseoIdentityMount(dep, spec.ContainerID); err != nil {
 			return environment.ObjectRefs{}, err
@@ -64,7 +66,7 @@ func (c *Client) Resume(ctx context.Context, spec environment.WorkerSpec, refs e
 			return environment.ObjectRefs{}, fmt.Errorf("restore retained deployment: %w", classifyProvisionError("deployment", err))
 		}
 	}
-	if _, err := c.Reconcile(ctx, spec); err != nil {
+	if _, err := c.reconcile(ctx, spec, reconcileResume); err != nil {
 		return environment.ObjectRefs{}, err
 	}
 	return refs, nil
@@ -125,104 +127,86 @@ func samePVCs(a, b []string) bool {
 	return slices.Equal(a, b)
 }
 
-// validateRetained is a read-only preflight: every retained object and identity
-// is checked before the first write. Reconcile repeats it after token recovery.
-func (c *Client) validateRetained(ctx context.Context, spec environment.WorkerSpec, bundle *renderedBundle) (*appsv1.Deployment, error) {
+type retainedResources struct {
+	deployment *appsv1.Deployment
+	configMap  *corev1.ConfigMap
+	missingPVC bool
+}
+
+// validateRetained checks the retained resources before any writes in this phase.
+// Resume calls it both before and after token recovery.
+func (c *Client) validateRetained(ctx context.Context, spec environment.WorkerSpec, bundle *renderedBundle, requireAllPVCs bool) (retainedResources, error) {
 	ownership := map[string]string{LabelManagedBy: ManagedByValue, LabelContainerID: spec.ContainerID, LabelWorker: bundle.Deployment.Name}
 	dep, err := c.getDeployment(ctx, bundle.refs(spec.Namespace))
 	if err != nil && !errors.Is(err, environment.ErrObjectNotFound) {
-		return nil, err
+		return retainedResources{}, err
 	}
+	var mountedRoles map[string]string
 	if dep != nil {
 		if err := verifyOwnership("deployment", dep.Name, dep.Labels, ownership); err != nil {
-			return nil, err
+			return retainedResources{}, err
 		}
 		if !selectorMatches(dep.Spec.Selector, bundle.Deployment.Spec.Selector) || !selectorTemplateMatches(dep.Spec.Selector, dep.Spec.Template.Labels) {
-			return nil, fmt.Errorf("%w: retained deployment selector drift", environment.ErrSpecDrift)
+			return retainedResources{}, fmt.Errorf("%w: retained deployment selector drift", environment.ErrSpecDrift)
 		}
 		if err := validatePaseoPasswordRef(dep, spec.ContainerID); err != nil {
-			return nil, err
+			return retainedResources{}, err
 		}
 		if err := validateRetainedDeployment(spec, bundle, dep); err != nil {
-			return nil, err
+			return retainedResources{}, err
+		}
+		if !requireAllPVCs {
+			mountedRoles, err = residentVolumeClaims(dep.Spec.Template.Spec)
+			if err != nil {
+				return retainedResources{}, fmt.Errorf("%w: retained volume topology: %v", environment.ErrSpecDrift, err)
+			}
 		}
 	}
-	targets := []struct {
-		what, name string
-		get        func() (metav1.Object, error)
-	}{
-		{"service", bundle.Service.Name, func() (metav1.Object, error) {
-			return c.clientset.CoreV1().Services(c.namespace).Get(ctx, bundle.Service.Name, metav1.GetOptions{})
-		}},
-		{"configmap", bundle.ConfigMap.Name, func() (metav1.Object, error) {
-			return c.clientset.CoreV1().ConfigMaps(c.namespace).Get(ctx, bundle.ConfigMap.Name, metav1.GetOptions{})
-		}},
+	svc, err := c.clientset.CoreV1().Services(c.namespace).Get(ctx, bundle.Service.Name, metav1.GetOptions{})
+	if err := verifyRetainedObject("service", bundle.Service.Name, svc, err, ownership); err != nil {
+		return retainedResources{}, err
 	}
-	mountedRoles := map[string]string{}
-	if dep != nil {
-		mountedRoles, err = residentVolumeClaims(dep.Spec.Template.Spec)
-		if err != nil {
-			return nil, fmt.Errorf("%w: retained volume topology: %v", environment.ErrSpecDrift, err)
-		}
+	cm, err := c.clientset.CoreV1().ConfigMaps(c.namespace).Get(ctx, bundle.ConfigMap.Name, metav1.GetOptions{})
+	if err := verifyRetainedObject("configmap", bundle.ConfigMap.Name, cm, err, ownership); err != nil {
+		return retainedResources{}, err
 	}
+	retained := retainedResources{deployment: dep, configMap: cm}
 	defs := selectedPVCs(spec)
-	pvcTargets := make([]struct {
-		what, name string
-		required   bool
-		get        func() (metav1.Object, error)
-	}, 0, len(bundle.PVCs))
 	for i, p := range bundle.PVCs {
+		pvc, err := c.clientset.CoreV1().PersistentVolumeClaims(c.namespace).Get(ctx, p.Name, metav1.GetOptions{})
 		role := defs[i].role
 		_, mounted := mountedRoles[role]
-		// A newly selected role no live Pod mounts is supplied by the explicit
-		// update; Reconcile creates it. Missing mounted data still fails.
-		pvcTargets = append(pvcTargets, struct {
-			what, name string
-			required   bool
-			get        func() (metav1.Object, error)
-		}{"pvc", p.Name, mounted || dep == nil || (role == "worker-content" && !spec.WorkerContentPending), func() (metav1.Object, error) {
-			return c.clientset.CoreV1().PersistentVolumeClaims(c.namespace).Get(ctx, p.Name, metav1.GetOptions{})
-		}})
-	}
-	for _, target := range targets {
-		obj, err := target.get()
-		if apierrors.IsNotFound(err) {
-			return nil, fmt.Errorf("%w: %s %s", environment.ErrObjectNotFound, target.what, target.name)
+		// An explicit whole-group update can supply a newly selected role.
+		required := requireAllPVCs || mounted || dep == nil || (role == "worker-content" && !spec.WorkerContentPending)
+		if !required && apierrors.IsNotFound(err) {
+			retained.missingPVC = true
+			continue
 		}
-		if err != nil {
-			return nil, fmt.Errorf("get retained %s %s: %w", target.what, target.name, err)
-		}
-		if err := verifyOwnership(target.what, obj.GetName(), obj.GetLabels(), ownership); err != nil {
-			return nil, err
-		}
-	}
-	for _, target := range pvcTargets {
-		obj, err := target.get()
-		if apierrors.IsNotFound(err) {
-			if !target.required {
-				continue
-			}
-			return nil, fmt.Errorf("%w: %s %s", environment.ErrObjectNotFound, target.what, target.name)
-		}
-		if err != nil {
-			return nil, fmt.Errorf("get retained %s %s: %w", target.what, target.name, err)
-		}
-		if err := verifyOwnership(target.what, obj.GetName(), obj.GetLabels(), ownership); err != nil {
-			return nil, err
+		if err := verifyRetainedObject("pvc", p.Name, pvc, err, ownership); err != nil {
+			return retainedResources{}, err
 		}
 	}
 	sec, err := c.clientset.CoreV1().Secrets(c.namespace).Get(ctx, environment.IPCSecretName(spec.ContainerID), metav1.GetOptions{})
 	if apierrors.IsNotFound(err) {
-		return dep, nil
+		return retained, nil
 	}
 	if err != nil {
-		return nil, fmt.Errorf("get retained IPC secret: %w", err)
+		return retainedResources{}, fmt.Errorf("get retained IPC secret: %w", err)
 	}
-	_, err = tokenFromSecret(spec.ContainerID, sec)
+	if _, err := tokenFromSecret(spec.ContainerID, sec); err != nil {
+		return retainedResources{}, err
+	}
+	return retained, nil
+}
+
+func verifyRetainedObject(what, name string, obj metav1.Object, err error, ownership map[string]string) error {
+	if apierrors.IsNotFound(err) {
+		return fmt.Errorf("%w: %s %s", environment.ErrObjectNotFound, what, name)
+	}
 	if err != nil {
-		return nil, err
+		return fmt.Errorf("get retained %s %s: %w", what, name, err)
 	}
-	return dep, nil
+	return verifyOwnership(what, obj.GetName(), obj.GetLabels(), ownership)
 }
 
 // A disappearance on Update is just as terminal as a disappearance on Get.

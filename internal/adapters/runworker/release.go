@@ -2,7 +2,6 @@ package runworker
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"net/http"
 
@@ -11,8 +10,8 @@ import (
 )
 
 func (w *Workers) ReleasePod(ctx context.Context, worker environment.Container) (string, error) {
-	var refs environment.K8sRefs
-	if err := json.Unmarshal([]byte(worker.K8sRefsJSON), &refs); err != nil || refs.Combination == nil {
+	refs, err := environment.ParseK8sRefs(worker.K8sRefsJSON)
+	if err != nil || refs.Combination == nil {
 		return "", nil // not a resident Run target
 	}
 	if _, omp := refs.Combination.Agents["omp"]; !omp {
@@ -29,8 +28,8 @@ func (w *Workers) ReleasePod(ctx context.Context, worker environment.Container) 
 }
 
 func (w *Workers) ReleasedPodsExited(ctx context.Context, worker environment.Container) (bool, error) {
-	var refs environment.K8sRefs
-	if err := json.Unmarshal([]byte(worker.K8sRefsJSON), &refs); err != nil {
+	refs, err := environment.ParseK8sRefs(worker.K8sRefsJSON)
+	if err != nil {
 		return false, fmt.Errorf("decode released Worker refs: %w", err)
 	}
 	obs, err := w.cluster.AgentRunPods(ctx, worker.ID, refs)

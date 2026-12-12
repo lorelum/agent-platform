@@ -121,7 +121,8 @@ func (c *Client) DeleteIPCToken(ctx context.Context, containerID string) error {
 	if err := verifyOwnership("ipc secret", sec.Name, sec.Labels, ipcSecretLabels(containerID)); err != nil {
 		return err
 	}
-	if err := c.clientset.CoreV1().Secrets(c.namespace).Delete(ctx, name, metav1.DeleteOptions{}); err != nil && !apierrors.IsNotFound(err) {
+	uid, rv := sec.UID, sec.ResourceVersion
+	if err := c.clientset.CoreV1().Secrets(c.namespace).Delete(ctx, name, metav1.DeleteOptions{Preconditions: &metav1.Preconditions{UID: &uid, ResourceVersion: &rv}}); err != nil && !apierrors.IsNotFound(err) {
 		return fmt.Errorf("delete ipc secret %s: %w", name, err)
 	}
 	return nil
