@@ -38,6 +38,7 @@ Paseo/原生客户端拥有原生 thread/turn/session。CP 对 AP 自定义 OMP 
 | `internal/assembly/instructions` | 命名文本、原生目标预览、覆盖/清除与操作事实 | 项目指令、继承拼接、统一系统提示词 |
 | `internal/assembly/connections` | GitHub 稳定账号/OAuth、Lark 稳定 appId 命名配置、共享引用/删除政策及 Lark 受限原生操作的公开输入 | 原生用户 token/刷新真源、Secret 实际存取或通用授权框架 |
 | `internal/assembly/mcp` | 统一 stdio/HTTP 来源、Secret 敏感输入、精确接受快照/名字范围、显式应用、阶段结果及脱敏原生配置回读 | MCP 代理、自动安装、OAuth、手工采纳或会话真源 |
+| `internal/assembly/plugins` | 公共 Git/HTTPS/npm marketplace 清单发现与条目库、原生 Plugin 显式安装/启停/更新及 Hook 审阅信任编排 | 后台同步、第二份 Worker 插件期望态、独立 Hook 编辑器；安装成功或启用状态不替代 Hook 信任 |
 | `internal/controlplane` | 创建时校验 Responses 生效上游、Codex profile、必选 GitHub 与可选 Lark，并原子固定首次输入；显式整组更新与必要配置准备；资源就绪后首次装配 | 已创建环境的 GitHub 补绑定、切换/断开，Lark 显式注入政策，全局 Manager、第二个 reconciler 或装配状态机 |
 | `internal/execution` | 执行事实、终止/产物、资源契约；`environment` 管任务镜像准入，`service` 管运行交付，`protocol`/`pod` 保持签名与 Pod 程序边界 | 常驻 wake 或会话治理 |
 | `internal/agentrun` | 私有定义版本、来源请求幂等、一次性 Run 派发、证据与汇报 | 原生交互、任务环境调度 |

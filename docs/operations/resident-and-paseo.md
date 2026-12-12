@@ -99,7 +99,7 @@ CP 从实例 ID 派生接入域名并生成每实例独立密码 Secret（`<cont
 
 ## 常驻环境数据保留边界
 
-> 本节为现行权威保留边界（已取代原 `docs/acceptance/resident-data-retention.md`）。重启、Pod 替换与 `release/wake` 保留持久卷与集群 Secret；`purge` 会删除该实例全部角色 PVC、专属 Secret 与数据库记录，不可用于恢复。
+> 本节为常驻环境现行数据保留边界。重启、Pod 替换与 `release/wake` 保留持久卷与集群 Secret；`purge` 会删除该实例全部角色 PVC、专属 Secret 与数据库记录，不可用于恢复。
 
 | 类别 | 容器内路径 / 对象 | 持久载体 | 跨 Pod 替换 / release-wake 保留 | 备注与红线 |
 | --- | --- | --- | --- | --- |

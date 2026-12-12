@@ -7,7 +7,7 @@
 1. **状态分层不可混同**：`已保存 ≠ 已受理 ≠ 文件已交付 ≠ Reload 成功 ≠ 原生实际采用`；`资源 running ≠ 装配完成 ≠ 模型推理可用`。不以 Secret 写入或 Reload ACK 冒充原生已采用。
 2. **单库原子事务、唯一环境锁与失败清理**：保持单 SQLite 原子受理事务与既有环境操作锁，不因分包拆开事务，不另建平行锁、队列或后台装配 reconciler。Secret/K8s 与 DB 非分布式事务，失败清理绝不误删已受理或不属于本次创建的资源。
 3. **多租户与账号隔离**：列表查询先按 owner 过滤再分页；详情、日志、写入、原生操作及受理事务引用校验同 owner；管理 Bearer 与个人 cookie 上下文严格隔离；未映射旧资源不默认归管理员。
-4. **恢复与幂等不回读最新源**：`release/wake`、Pod 替换、orphan adopt 与显式更新均依据实例已保存的固定组合、快照或最后接受选择恢复，不读取最新模板/候选覆盖，不补空卷或重新生成身份。
+4. **普通恢复与显式更新语义分离**：普通恢复（`release/wake`、Pod 替换、orphan adopt）必须依据实例已保存的固定组合、快照、最后接受选择或可验证现场资源，不得读取最新模板/候选覆盖，不得补空卷或重新生成身份。显式更新首次受理须复核用户确认的目标候选及实例修订；已受理更新重放固定原目标，不追随更新后的候选。
 5. **依赖方向与 CI 边界门禁**：领域包不导入 `internal/adapters/*`；`internal/native/*` 不导入 HTTP、SQLite、client-go 或完整环境对象；CP 不导入 `internal/gateway` 或 `internal/workerbridge` 服务端实现；**`k8s.io/*`（含测试）仅允许在 `internal/adapters/kubernetes` 树内导入**（CI `scripts/check-k8s-imports.sh` 强制校验）；`cmd/llm-gateway` 不得导入 `internal/gateway` 外的 `internal/*`，Dockerfile `COPY` 源须落在 CI 过滤器根内（`scripts/check-image-inputs.sh`）。
 
 ## 二、按改动目录的子系统路由表

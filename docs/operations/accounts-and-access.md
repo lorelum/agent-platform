@@ -29,7 +29,7 @@
 
 ### 普通账号、临时密码与管理 Bearer
 
-- 管理员通过「用户管理」或 `POST /v1/users`（`{"username":"..."}`）/ `POST /v1/users/{userID}/password` 创建或重置普通账号，服务端生成一次性随机临时密码（`Cache-Control: no-store`，关闭弹窗后不可读回）。持临时密码登录后强制进入个人账号页改密，改密前仅允许查会话、改密与注销。
+- 管理员通过「用户管理」或 API 操作普通账号：创建用户调用 `POST /v1/users` 提交 `{"username":"..."}`；重置密码调用 `POST /v1/users/{userID}/password` 通过路径指定稳定用户 ID 并提交必填空 JSON 对象 `{}`（不传额外字段）。两者均由服务端生成一次性随机临时密码（`Cache-Control: no-store`，关闭弹窗后不可读回）。持临时密码登录后强制进入个人账号页改密，改密前仅允许查会话、改密与注销。
 - 管理 Bearer 与登录密码独立，改密/重置/恢复不轮换 Bearer；轮换只需更新集群 Secret 并按部署方式让 CP 重新加载。
 - 浏览器会话保存在 CP 进程内存中（8 小时 `HttpOnly`/`SameSite=Strict`），CP 重启、改密、重置、恢复或禁用账号均令旧会话失效。登录按 TCP 源 IP 限速每分钟 10 次。
 

@@ -35,10 +35,15 @@ curl -s -H "Authorization: Bearer $TOKEN" "$BASE/healthz"
 
 ### 创建（202 异步供给）
 
-新环境至少选择一个 Agent（默认 `["codex","omp"]`），**必须指定已授权的 `githubConfigId`**；包含 Codex 时必传匹配当前 Responses 上游的 `catalogProfileId`，包含 OMP 时必传 `ompConfigId`：
+新环境至少选择一个 Agent（默认 `["codex","omp"]`），**必须携带 `Idempotency-Key` 请求头**并指定已授权的 `githubConfigId`；包含 Codex 时必传匹配当前 Responses 上游的 `catalogProfileId`，包含 OMP 时必传 `ompConfigId`：
 
 ```bash
-curl -s -X POST -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" \
+# 每次独立创建生成一次；响应未知时复用原键与原请求体
+OP_KEY=$(uuidgen)
+curl -fsS -X POST \
+  -H "Authorization: Bearer $TOKEN" \
+  -H "Content-Type: application/json" \
+  -H "Idempotency-Key: $OP_KEY" \
   -d '{
     "name": "dev-worker",
     "agents": ["codex", "omp"],
@@ -56,11 +61,20 @@ kubectl -n agents get pods -l worker=<containerId>
 ### 列表与状态
 
 ```bash
+# GET /v1/containers 为游标分页接口，以下仅展示当前页；查看后续页需按响应中的 nextCursor 继续查询
 curl -s -H "Authorization: Bearer $TOKEN" "$BASE/v1/containers" \
-  | python3 -m json.tool | grep -E '"containerId"|"status"'
+  | python3 -m json.tool | grep -E '"containerId"|"status"|"nextCursor"'
 ```
 
-状态语义：`running` / `released`（Scale 0 停算力，Deployment、Service、PVC 与 Secret 全保留）/ `deleting`（purge 执行中或失败残留的瞬态；完成后容器行删除，GET 返回 404，同名与幂等键释放，残留行重入 purge 幂等补完清理，见 [ADR 0013](../adr/0013-purge-delete-container-row.md)）。
+生命周期状态（见 [control-plane.yaml](../../contracts/http/control-plane.yaml)）：
+
+| 状态 | 运维含义 |
+| --- | --- |
+| `creating` | 创建或唤醒已受理，等待资源就绪与 IPC 握手 |
+| `running` | Kubernetes 就绪且运维 IPC 已握手，不代表装配或模型推理成功 |
+| `released` | Scale 0 停止算力，Deployment、Service、PVC 与专属 Secret 全保留 |
+| `failed` | 生命周期操作失败，按详情 `failureReason` 核查处置（如 `object_missing` 需人工核对） |
+| `deleting` | `purge` 执行中或失败残留的瞬态；完成后容器行删除（GET 返回 404，同名与幂等键释放），残留行重入 `purge` 幂等补完清理（[ADR 0013](../adr/0013-purge-delete-container-row.md)） |
 
 ### release（停算力；幂等）
 

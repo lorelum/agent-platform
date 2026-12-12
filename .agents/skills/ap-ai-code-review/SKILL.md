@@ -22,7 +22,7 @@ description: 审查 AgentPlatform 的 PR、commit 或工作区 diff，以仓库�
 - **高危业务与系统不变量**（diff 触及时必须沿代码核实）：
   - **权限与多租户隔离**：查询是否先按 owner 过滤再分页；详情、写入、原生操作与受理事务是否校验同 owner；管理 Bearer 与个人上下文是否混用；未映射旧资源是否误归管理员。
   - **事务、并发锁与失败清理**：是否拆散单库原子受理事务、绕过唯一环境操作锁或另建平行锁/后台 reconciler；Secret/K8s 与 DB 非分布式事务下，失败清理是否可能误删已受理或非本次创建的资源。
-  - **状态分层与恢复语义**：是否混淆已保存/已受理/文件到位/Reload ACK/原生采用或 running/装配完成/模型可用；`release/wake`、Pod 替换、orphan adopt 或显式更新是否误读最新模板/候选覆盖原快照，或补空卷/新身份。
+  - **状态分层与恢复/更新语义**：是否混淆已保存/已受理/文件到位/Reload ACK/原生采用或 running/装配完成/模型可用；普通恢复（`release/wake`、Pod 替换、orphan adopt）是否误读最新模板/候选覆盖原快照或补空卷/新身份；显式更新首次受理是否未复核候选与修订、或已受理重放是否追随新候选。
 - **契约与消费者漂移**：对照 `docs/architecture/README.md` 契约表逐端核对协议、实现与消费方（跨仓对端不可见时写明已确认的本侧偏差与待证实的对端风险）。仅修改 `contracts/http/control-plane.yaml` 时须核对 `web/src/api/types.ts` 零漂移。
 - **密钥与部署基线红线**：密钥值入库/测试/文档/日志（发现泄露立即停止并告知轮换）；`deploy/baseline/` 修改缺少回归安排；手改生成物或将 `workers/ops-runtime/dist` 纳入提交。
 - **CI 边界与运行资产红线**：Go 依赖反转（domain→adapters / native→HTTP·SQLite·client-go / CP→gateway·workerbridge 服务端）；`internal/adapters/kubernetes` 树外直接 import `k8s.io/*`（含测试，挂 `scripts/check-k8s-imports.sh`）；违反 `scripts/check-image-inputs.sh`（如 `cmd/llm-gateway` 跨依赖或 Dockerfile `COPY` 越界）；`workers/ops-runtime` 的 `console.log` 污染 stdout 或新增测试漏登记进 `package.json` 的 `test` 脚本；`cmd/worker-bridge` 非 Linux 环境下跳过平台专属路径却宣称已验。
