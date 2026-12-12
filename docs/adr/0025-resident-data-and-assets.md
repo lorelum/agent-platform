@@ -18,7 +18,7 @@
 
 恢复以原有卷和 Secret 存在且可访问为前提；失败明确返回，不用空卷或新身份冒充恢复。不承诺活动进程、终端或任务自动续接。
 
-具体存储与生命周期见[常驻数据保留说明](../acceptance/resident-data-retention.md)。其他 agent 按实际需要选择原生目录和卷布局，不强制 Codex 三卷模式。
+具体存储与生命周期见[常驻环境数据保留边界](../operations/resident-and-paseo.md#常驻环境数据保留边界)。其他 agent 按实际需要选择原生目录和卷布局，不强制 Codex 三卷模式。
 
 Central 按 Worker 保存 Paseo Skills 选择。带 `workerSkillsVersion: "1"` 的固定组合通过当前 Pod 的 mTLS 探针后，Central 才提供原生安装入口。Worker 在既有内容卷的 `skills` 目录按镜像资产安装原包字节，并通过 `$HOME/.agents/skills` 供原生程序读取。安装器拒绝覆盖未受管目录和用户改过的文件。更新或移除失败后，以 Worker 文件回读为准。该能力提供文件操作，Agent 调用 Paseo CLI 的授权由独立通道负责。
 

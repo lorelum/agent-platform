@@ -43,7 +43,7 @@ origin-only 不支持带子路径的上游，却避免隐式拼接导致重复 `
 
 不可变快照避免 key/URL 半更新；运行期 last-known-good 将配置源暂时故障与无法安全启动分开。独立服务避免 CP 成为推理数据面与依赖中心。
 
-HTTP 契约为 `contracts/http/gateway.yaml`；实现为 `internal/gateway/`；静态部署归 infra-gitops，见 [ADR 0016](./0016-static-plane-into-gitops.md)。
+HTTP 契约为 `contracts/http/gateway.yaml`；实现为 `internal/gateway/`；静态部署归部署方的外部 GitOps 仓库，见 [ADR 0016](./0016-static-plane-into-gitops.md)。
 
 ## 运维后果与重新评估条件
 

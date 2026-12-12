@@ -48,4 +48,4 @@ go run ./cmd/execution-smoke \
 go test ./cmd/execution-smoke
 ```
 
-本地 httptest 与 tar/gzip，无需集群或真实模型。真实三协议工具轮、取消与超时的 live 验收待 infra-gitops #34 部署后进行。
+本地 `httptest` 与 tar/gzip 测试无需集群或真实模型；真实三协议工具轮、取消与超时的集群验收须在实际部署环境中独立执行。

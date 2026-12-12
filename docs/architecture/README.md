@@ -1,6 +1,6 @@
 # 当前架构与所有权
 
-本文描述 [ADR 0033](../adr/0033-domain-ownership-and-controlplane.md) 的源码落点，不是部署或 live 验收证明。GitHub 创建准入与不可变关联按 [#343 收敛后的验收](https://github.com/lorelum/agent-platform/issues/343#issuecomment-6555389608) 实施，取代该 ADR 中已有 worker 可维护切换连接的历史边界；不改写历史决策。运维步骤见[操作手册](../operations/ops-runbook.md)，验收方法与有限测量证据见 [acceptance](../acceptance/)。
+本文描述 [ADR 0033](../adr/0033-domain-ownership-and-controlplane.md) 的源码落点，不是部署或 live 验收证明。运维步骤见[操作手册](../operations/ops-runbook.md)，历史验收与有限测量证据见 [acceptance](../acceptance/)。
 
 ## 运行与信任边界
 
@@ -26,7 +26,7 @@
 
 CP 是 Go 二进制与嵌入的静态控制台，本地和生产均不启动 Node/TS 子进程。配置 Kubernetes 时装配 worker TCP IPC；未配置时只提供本地 HTTP/DB，worker 操作不可用。各 Agent 共用环境不是安全隔离；独立资产镜像不意味着实例可以逐组件自动升级。
 
-Paseo/原生客户端拥有原生 thread/turn/session。CP 对 AP 自定义 OMP Run 保存受理、绑定和汇报，SDK 会话和历史留在 Worker。infra-gitops 拥有平台静态期望态，本仓交付程序、镜像、bootstrap 和参照，CP 只管理动态资源。
+Paseo/原生客户端拥有原生 thread/turn/session。CP 对 AP 自定义 OMP Run 保存受理、绑定和汇报，SDK 会话和历史留在 Worker。平台静态期望态由部署方的外部 GitOps / 静态 K8s 清单仓库管理，本仓交付程序、镜像、bootstrap 和参照，CP 只管理动态资源。
 
 ## 目录、规则与模型归属
 
@@ -38,6 +38,7 @@ Paseo/原生客户端拥有原生 thread/turn/session。CP 对 AP 自定义 OMP 
 | `internal/assembly/instructions` | 命名文本、原生目标预览、覆盖/清除与操作事实 | 项目指令、继承拼接、统一系统提示词 |
 | `internal/assembly/connections` | GitHub 稳定账号/OAuth、Lark 稳定 appId 命名配置、共享引用/删除政策及 Lark 受限原生操作的公开输入 | 原生用户 token/刷新真源、Secret 实际存取或通用授权框架 |
 | `internal/assembly/mcp` | 统一 stdio/HTTP 来源、Secret 敏感输入、精确接受快照/名字范围、显式应用、阶段结果及脱敏原生配置回读 | MCP 代理、自动安装、OAuth、手工采纳或会话真源 |
+| `internal/assembly/plugins` | 公共 Git/HTTPS/npm marketplace 清单发现与条目库、原生 Plugin 显式安装/启停/更新及 Hook 审阅信任编排 | 后台同步、第二份 Worker 插件期望态、独立 Hook 编辑器；安装成功或启用状态不替代 Hook 信任 |
 | `internal/controlplane` | 创建时校验 Responses 生效上游、Codex profile、必选 GitHub 与可选 Lark，并原子固定首次输入；显式整组更新与必要配置准备；资源就绪后首次装配 | 已创建环境的 GitHub 补绑定、切换/断开，Lark 显式注入政策，全局 Manager、第二个 reconciler 或装配状态机 |
 | `internal/execution` | 执行事实、终止/产物、资源契约；`environment` 管任务镜像准入，`service` 管运行交付，`protocol`/`pod` 保持签名与 Pod 程序边界 | 常驻 wake 或会话治理 |
 | `internal/agentrun` | 私有定义版本、来源请求幂等、一次性 Run 派发、证据与汇报 | 原生交互、任务环境调度 |
@@ -105,9 +106,18 @@ release/wake、Pod 替换、恢复与显式再次应用/程序维护不同。配
   受管能力在 `internal/customruntime/custom-runtime.json` 登记，控制面和 OMP 镜像读取同一文件。增加文本 Skill 时登记名称和指令；增加自定义工具时同时在 `runner/run.ts` 的 `registeredTools` 登记受信处理器并随 OMP 镜像交付。HTTP MCP 按服务 ID 和原始工具名登记策略，端点凭据保存在 Worker 的集群 Secret。Profile 保存所选条目，发布后由 Run 的 revision 和 contentId 绑定。
 - `workers/ops-runtime`：公共受限执行端。测试清单由 `package.json` 唯一登记，文件级串行执行以避免多份 SDK 争抢启动资源；用例内的并发/断连验证不变。`ipc`、`paseo`、`agents`、`skills`、`instructions`、`mcp`、`plugins`、`lark` 保留实际分工；不决定来源选择，不增加任意 shell/路径入口。Lark 只执行固定原生命令，授权等待不长期占用公共 native writer，取消先等子进程关闭再回读；不传 token/device_code。MCP IPC 只传接受摘要、目标与 Reload 选择，敏感输入来自 Secret 投影；只读原生回读不证明连接。Plugin 生命周期沿固定原生能力，与 Hook 信任/开关分离；Codex 显式更新指定原生市场，OMP 更新指定插件，均不重写启用选择或授予内容信任。GitHub Secret 投影无需新增 IPC。
 - `web/src/features/{environments,assembly,custom-agents,executions,gateway,runtime-assets}`：页面、请求与状态归所属功能。`custom-agents` 管理账号 Profile、运行环境条目及触发配置；文本和原件详情复用 `executions`。`api` 保留基础客户端和生成类型，`shared` 保留复用的展示、编辑和认证设施。
-- [CP HTTP](../../contracts/http/control-plane.yaml)、[Gateway HTTP](../../contracts/http/gateway.yaml)、[Worker IPC](../../contracts/ipc/worker-ops.schema.json) 是各自唯一源；前端类型由 `npm run gen:api` 生成。执行签名协议仍归 `execution/protocol`。
-- [Agent Run v1](../../contracts/agent-run/v1/protocol.md) 是 CP 到 Worker Run host 的私网合同。[Central ↔ AP 会话](../../contracts/agent-run/v1/paseo.md) 使用 Central-authenticated admission 监听与 Worker 状态观察通道。
+- 按通信双方定位契约与消费者：
+
+| 通信双方 | 契约与消费者 |
+| --- | --- |
+| 运维控制台 / 管理客户端 ↔ CP | [CP HTTP](../../contracts/http/control-plane.yaml) 对应 `internal/adapters/httpapi`。只有这份 HTTP 契约进入 [web 的 gen:api](../../web/package.json)，生成 `web/src/api/types.ts`。 |
+| CP ↔ 网关管理面 | [Gateway HTTP](../../contracts/http/gateway.yaml) 对照 `internal/adapters/gatewayclient` 与 `internal/gateway`。 |
+| CP ↔ worker 内 TS 运维 runtime | [Worker ops IPC](../../contracts/ipc/worker-ops.schema.json) 对照 `internal/adapters/workerops` 与 `workers/ops-runtime`。 |
+| CP ↔ 临时执行 Pod | [签名协议与客户端](../../internal/execution/protocol) 对照 `internal/execution/pod` 的 inputs / collector。 |
+| Paseo Central ↔ AP | [私有准入 HTTP](../../contracts/http/paseo-admission.yaml) 与 [Central ↔ AP 会话](../../contracts/agent-run/v1/paseo.md) 规定准入、观测与自定义会话语义。 |
+| Paseo Central ↔ Worker bridge | [Worker bridge v2](../../contracts/worker-bridge/v2/protocol.md)、[工作区协议 v1](../../contracts/worker-bridge/workspace-read/v1/protocol.md) 与 [Codex terminal activity](../../contracts/http/worker-codex-terminal-activity.yaml)，对照 `internal/workerbridge`。 |
+| CP ↔ Worker Run host | [Agent Run v1](../../contracts/agent-run/v1/protocol.md) 规定私网派发、回读与状态语义，对照 `internal/adapters/runworker` 与 `internal/workerbridge`。 |
 
 ## 验证导航
 
-验证入口见 [AGENTS.md](../../AGENTS.md#契约与验证)、运行资产目录说明及[运维手册](../operations/ops-runbook.md#常驻镜像-ci-与发布证明)。本地单测、认证 IPC、隔离模型/镜像夹具与实际集群/GitHub/LLM 验收分别取证。
+验证入口见 [AGENTS.md](../../AGENTS.md#契约与验证)、[常驻镜像说明](../../workers/resident/README.md)及[运维手册](../operations/resident-and-paseo.md#常驻镜像-ci-与发布证明)。本地单测、认证 IPC、隔离模型/镜像夹具与实际集群/GitHub/LLM 验收分别取证。

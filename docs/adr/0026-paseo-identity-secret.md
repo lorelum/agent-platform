@@ -6,7 +6,7 @@
 
 Paseo 的原生身份私钥不能因关闭 relay 而混入普通数据卷，整目录 PVC 造成普通状态和凭据混存。当前直连也保持原生身份完整。访问密码与原生身份各自使用 worker 专属 Secret，不混用或退回共享密码。
 
-身份私钥决定客户端是否仍将重建后的 daemon 认作原实例。它必须跨 release/wake 和 Pod 替换保持，又不能随普通卷备份、目录复制或初始化脚本隐式复制与再生成。
+身份标识决定客户端是否仍将重建或替换后的实例认作原 Host。它必须跨 release/wake 和 Pod 替换保持，又不能随普通卷备份、目录复制或初始化脚本隐式复制与再生成。
 
 约束包括原生文件格式、固定读取路径、已有配对连续性与真删除责任；不能仅隐藏 relay 或增加访问密码便认为身份材料不再敏感。
 
@@ -16,11 +16,11 @@ Paseo 的原生身份私钥不能因关闭 relay 而混入普通数据卷，整�
 
 Central 直连身份 `server-id` 由 CP 持久化在同一个 Secret 的独立键。新建时一次分配，存量迁移时复制旧 Paseo home 的确切 `server-id`。准入仅返回这个公开标识。Pod UID 与执行证书随 Pod 更换。
 
-只读 subPath 文件挂载到 `/root/.paseo/daemon-keypair.json`，静态 PASEO_HOME 固定原生读取位置，拒绝重定向绕过挂载，普通配置/历史留原 PVC。Secret 是唯一持久真源，不复制回盘、不存入 DB/ConfigMap，不自动捕获任意原生凭据。immutable 将校验后材料固定；worker 启动前只读校验实际挂载输入，避免原生解析失败时先尝试生成并写临时文件，再因只读目标替换失败。校验成功后 exec 官方入口，不加守护进程、不搬运文件。身份更换是显式维护，不依赖热更新。
+在 Central + Worker Bridge 形态下，Central 准入实际消费该 Secret 中的公开 `server-id` 与 `<worker-id>-paseo-password` 独立访问密码，传输认证走按 Pod UID 签发的短周期 `<worker-id>-bridge-tls` 叶证书（见 [ADR 0036](./0036-worker-bridge-mtls-and-terminal.md)）。`daemon-keypair.json` 仍保留只读 subPath 挂载与格式核验以维持身份完整性与历史兼容，但不作为生产 `resident-worker` 的启动前提（仅离线兼容性夹具读取）。Secret 是唯一持久真源，immutable 防止已校验材料被原地改写，不复制回盘、不存入 DB/ConfigMap。身份更换是显式维护，不依赖热更新。
 
 释放算力保留身份，唤醒/协调/显式重启只校验复用；缺失、非法或陌生归属返回错误，不重新生成。真删除沿用两阶段归属核查并清理专属 Secret，与释放时可撤销的 IPC token 分开。身份不进入原有 K8sRefs 的 IPC Secret 槽位，命名稳定派生。直连密码另存 `<worker-id>-paseo-password` 的 `password`，32 随机字节 base64url，只在首次新建生成；release 保留，缺失/错误引用拒绝恢复，purge 同样先核查归属再删除。详情只提供按需、鉴权、`no-store` 的连接信息，不将密码放入列表、普通状态、DB、审计或日志。
 
-既有实例显式迁入原身份再切挂载。没有新挂载时，普通 reconcile/wake/restart 不自动补齐或滚动；ConfigMap-only 更新仍保持非破坏性。挂载遮住旧副本不等于清理，清理须一致性核验、明确维护窗口并保留失败状态，不能自动轮换或反向备份到普通 PVC。见[迁移手册](../acceptance/paseo-identity.md)。
+既有实例的存量身份迁入须在停写维护窗口显式核验并切换，见[常驻环境与 Paseo 运维](../operations/resident-and-paseo.md#central-paseo-准入和-worker-证书)（历史 `#285` 记录见[迁移归档](../acceptance/paseo-identity.md)）。没有对应身份 Secret 或归属冲突时，普通 reconcile/wake/restart 拒绝恢复，不自动生成新身份兜底。
 
 Central 会话按稳定实例 ID 隔离。PVC 和身份交接须保持只有一个原生数据写者。普通发布继续使用现有镜像与 GitOps bump 链路。
 

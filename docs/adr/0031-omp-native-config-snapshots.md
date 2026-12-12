@@ -32,7 +32,7 @@ OMP 以原生 `config.yml` 和 `models.yml` 管理设置、角色、模型及 pr
 2. 创建和独立配置应用受理时先固定实例 `models.yml` Secret 和确切字节哈希，再提交脱敏快照。幂等重放先判断已接受操作，不覆盖 Secret。镜像版本更新、首次供给、恢复、释放/唤醒只使用已接受快照；实例 Secret 缺失、归属错误或哈希不符失败关闭。
 3. 一个只读 projected volume 挂到 `/etc/omp-config`，合并 ConfigMap `config.yml` 和实例 Secret `models.yml`；原生路径是链接，不使用 `subPath`，不整体挂载原生目录，不把密钥复制到 PVC。
 4. 仅持久化 OMP 的 `agent.db`、`history.db`、`stats.db`、数据库旁文件、sessions、blobs、memories 和 custom-session-files。数据库链接落到同一普通状态目录以保留 SQLite sidecar。用户在原生界面自行登录而写入 `agent.db` 的凭据是明确接受的例外，不是平台模型 key 的持久化路径。
-5. 显式应用沿用 ADR 0030：确认两文件哈希、刷新当前本地 daemon 的 OMP provider/cwd 目录、复查并原生 reload 目标顶层会话，分别返回文件、目录与逐会话结果。公共算法归 `workers/ops-runtime/src/paseo`，Codex/OMP wrapper 只保留原生差异。不存在共享 Paseo/Pod 重启、会话登记、排队、重放、自动换模或跨 host 操作。
+5. 显式应用沿用 ADR 0030：确认两文件哈希、经 Central 定向刷新该 Worker 的 OMP provider/cwd 目录、复查并原生 reload 目标顶层会话，分别返回文件、目录与逐会话结果。公共算法归 `workers/ops-runtime/src/paseo`，Codex/OMP wrapper 只保留原生差异。不存在替换 Pod、重启 Central、会话登记、排队、重放、自动换模或跨 host 操作。
 6. Agent 集合在创建时确定，版本更新不能增删 OMP 或选择配置。Codex-only 实例不提供原地加装；已有 OMP 实例通过独立配置应用显式采用模板，不把配置采用混入镜像更新。保留已受理更新的固定目标与 OMP 快照供恢复使用，不提供独立安装/卸载 API、UI 或状态机。
 
 ## 理由
@@ -60,8 +60,8 @@ OMP 以原生 `config.yml` 和 `models.yml` 管理设置、角色、模型及 pr
 
 - [HTTP 契约](../../contracts/http/control-plane.yaml)、[IPC 契约](../../contracts/ipc/worker-ops.schema.json)
 - [原生配置模块](../../internal/native/omp)、[模板服务](../../internal/assembly/agentconfig)
-- [资产与构建](../../agents/codex/resident/README.md)、[普通数据边界](../acceptance/resident-data-retention.md)
-- [ADR 0030](./0030-targeted-codex-catalog-reload.md)、[OMP 18.12.6](https://github.com/can1357/oh-my-pi/tree/v18.12.6)
+- [资产与构建](../../workers/resident/README.md)、[数据保留边界](../operations/resident-and-paseo.md#常驻环境数据保留边界)
+- [ADR 0030](./0030-targeted-codex-catalog-reload.md)（OMP 锁定版本见 `agents/omp/resident/package.json`）
 
 ## 重新评估条件
 

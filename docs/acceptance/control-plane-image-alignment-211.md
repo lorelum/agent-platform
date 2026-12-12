@@ -1,13 +1,15 @@
 # control-plane 生产镜像验收
 
-生产 CP 镜像提供静态 Go 控制面、系统 CA、内嵌控制台和固定 gh 2.97.0，采用非 root distroless，worker 运维仅使用 TCP。不提供 Node、npm、worker TS runtime 或 shell；本地 CP 的 HTTP/DB 开发无需 Node 或 TS runtime 构建，不支持 CP 本地 stdio 执行端。GitHub 临时材料和验收边界见[运维手册](../operations/ops-runbook.md#github-网页授权与-worker-供给)。
+> **历史基线快照（`81e8989`）**：文末测量对应 `#211` 阶段镜像（早于固定 `gh` 交付），仅作验收方法与历史基线留档，不代表当前版本已通过集群验收。
+
+生产 CP 镜像提供静态 Go 控制面、系统 CA、内嵌控制台和固定 gh 2.97.0，采用非 root distroless，worker 运维仅使用 TCP。不提供 Node、npm、worker TS runtime 或 shell；本地 CP 的 HTTP/DB 开发无需 Node 或 TS runtime 构建，不支持 CP 本地 stdio 执行端。GitHub 临时材料和验收边界见[装配与外部集成运维](../operations/assembly-and-integrations.md#github-网页授权与-worker-供给)。
 
 ## 当前验收方法
 
 - 以最终构建镜像运行 `CONTROL_PLANE_TEST_IMAGE=<本地镜像> go test ./deploy/platform -run TestControlPlaneImage -v`，核对静态入口、非 root、CA、gh 固定版本、实际 tmpfs 校验及 SQLite 启动/重启。distroless 不使用 `docker exec sh` 验证。
 - 无挂载和独立数据卷两种场景分别检查 SQLite/WAL/SHM 所有权与完整性；镜像测试只连接本地 fixture，不是集群验收。
 - 在获准发布窗口核对 GitOps 与实际 Pod 的 imageID、安全上下文、PVC、ServiceAccount、Recreate 和单写者；分别验证 `/healthz`、`/readyz`、认证 IPC、实际授权与原生交互。
-- 发布遵循 merge → main CI → 不可复用 tag → release-retag → infra-gitops bump → Flux；镜像回退不删除 PVC，schema/Secret 兼容性单独确认。不切到宿主 CP。
+- 发布遵循 merge → main CI → 不可复用 tag → release-retag → 外部 GitOps 仓库 bump → Flux；镜像回退不删除 PVC，schema/Secret 兼容性单独确认。不切到宿主 CP。
 
 ## 有限测量证据
 

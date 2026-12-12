@@ -1,0 +1,131 @@
+# 常驻环境与 Paseo 运维
+
+本文涵盖常驻镜像发布候选登记、固定组合显式更新、Central Paseo 准入与 Worker Bridge 证书、AP Custom 运维、数据保留边界及 DB 丢失恢复。返回[运维总入口](ops-runbook.md)。
+
+---
+
+## 常驻完整候选与固定组合
+
+常驻环境以 `resident-worker` 为公共基座，入口为 `/usr/local/bin/resident-start`。Codex 通过 initContainer 将 `codex-assets` 导出到 `emptyDir`；新 OMP 模板通过 Kubernetes 只读 `image` 卷将 `omp-assets` 中的 `opt/agent-assets/omp` 挂载到 `/opt/agents/omp`。程序卷随 Pod 重建，不属于 PVC 备份或删除范围。
+
+实例的 `resident.combination` 固定基座与所选资产引用。创建受理事务一次性固定完整候选；重启、故障恢复与 `release/wake` 不解析共享最新引用。候选登记、CP 升级均不会自动滚动旧实例。
+
+启用 OMP 只读 `image` 卷前，需确认节点支持可执行只读镜像卷及其 `subPath`。若需回退至仅识别复制布局的旧 CP，在维护窗口停掉自动对拍，将已切换的 Deployment 恢复为当前固定 OMP 镜像对应的 `omp-assets` init 与 `emptyDir` 挂载，再启动旧 CP，保留原 PVC、Secret 与固定引用。
+
+### 常驻镜像 CI 与发布证明
+
+- **PR**：分开判定镜像重建与组合冒烟；未变镜像仅可复用 PR base SHA 对应成功 `main` push CI 的 digest，查不到成功记录或 digest 时从当前 checkout 构建，已解析 digest 拉取失败即报错。身份验证与深度插件回归分别按风险路径触发（规则见 [ci.yml](../../.github/workflows/ci.yml)）。
+- **main**：为实际发布的常驻三镜像取得核心组合证据（含离线原生协议与连接器；插件风险改动另跑深度插件回归）。输入、三镜像 digest、平台与验证范围与直接前驱完全匹配时可复用证明；无前驱成功证明时强制完整运行。
+- **baseline tag**：只接受同一提交的成功 `main` 证明，并核对实际发布组合 digest、运行平台与冒烟输入；缺失或过期时触发含深度插件回归的完整检查，证明损坏或不匹配时停止发布。
+
+本地复跑核心冒烟：`python3 workers/resident/test/image-smoke.py BASE CODEX OMP`（可附加 `--plugin-matrix` 或 `--identity`）。
+
+### 发布完成后原子登记完整候选
+
+管理员从成功的 tag 发布 CI 下载 `resident-candidate.json` 原样登记，不手拼不同批次 tag 或能力字段。登记时服务端核验完整组合结构与同批 tag，不访问 GitHub API：
+
+```bash
+curl -fsS -X PUT -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" \
+  --data-binary @"$MAINT_DIR/resident-candidate.json" "$BASE/v1/resident-candidate"
+curl -fsS -H "Authorization: Bearer $TOKEN" "$BASE/v1/resident-candidate"
+```
+
+也可在控制台「运行资产 → 登记候选」粘贴同一 JSON。登记不滚动旧实例。
+
+### 新建与显式整组更新
+
+更新前停止使用目标实例的工作会话并安排维护窗口。`GET /v1/containers/$ID` 中的 `version` 为 CAS revision；`202` 只表示新目标已持久化，后台 reconciler 才替换 Pod，不保证活动会话续接：
+
+```bash
+curl -fsS -H "Authorization: Bearer $TOKEN" "$BASE/v1/containers/$ID/runtime-update-check" > "$MAINT_DIR/$ID-check.json"
+# 核对 status、maintenanceRequired 与 target；更新保持实例原有 Agent 集合不变。
+# OP_KEY 每次独立操作生成一次；响应未知时复用原键与原请求体，不重新拉取 revision/target。
+jq '{revision,target}' "$MAINT_DIR/$ID-check.json" > "$MAINT_DIR/$ID-update.json"
+curl -fsS -X POST -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" \
+  -H "Idempotency-Key: $OP_KEY" --data-binary @"$MAINT_DIR/$ID-update.json" \
+  "$BASE/v1/containers/$ID/runtime-update"
+```
+
+- `running` 实例按固定新目标替换；受理时仍为 `released` 的实例只更新目标/模板、不主动唤醒。Agent 集合在创建时固定，整组更新不增删 Codex/OMP 也不重选 OMP 配置。
+- 用 `GET /v1/containers/$ID/runtime-update-status` 独立只读观察实际 Deployment、Pod、镜像、init、Ready 与同 `PodUID` 健康 IPC。观测失败显示“未确认”，不把保存目标或旧 Pod 当成已完成。
+- 更新失败保留原数据卷和身份；修复缺项后沿用原 `Idempotency-Key` 与请求体收敛，不用新键偷偷换候选。源码或镜像回退不等于数据恢复，回退前先按[存储升级与恢复](storage-upgrades.md)在副本核验。
+
+---
+
+## Central Paseo 准入和 Worker 证书
+
+CP 从实例 ID 派生接入域名并生成每实例独立密码 Secret（`<containerID>-paseo-password`），稳定 `server-id` 保存在 `<containerID>-paseo-identity` 中。Traefik 通配入口将客户端流量转给 `paseo-central`，Central 经私有 mTLS 调用 [CP 准入接口](../../contracts/http/paseo-admission.yaml)（`:8091`），核验密码、归属、已发布目标与当前 Pod UID 后再直连目标 Worker 的 `:4601`（终端含 `:4602`）。
+
+### mTLS Secret 清单
+
+| Secret | 使用方与证书材料 |
+| --- | --- |
+| `paseo-cp-admission` | CP 私有监听 `:8091`：`tls.crt`/`tls.key` 对应 CP Service DNS，`ca.crt` 信任 Central 准入客户端 |
+| `paseo-central-admission` | Central 准入客户端：`tls.crt`/`tls.key`（`clientAuth`，唯一 URI `spiffe://agent-platform/paseo-admission/central`），`ca.crt` 校验 CP |
+| `paseo-worker-ca` | CP 持有的独立 Worker 签发根 `tls.crt` 与私钥 `tls.key` |
+| `paseo-worker-probe` | CP 探测 Worker 的 mTLS 叶子 `tls.crt`/`tls.key` 与 Worker 信任客户端根 `ca.crt` |
+| `paseo-central-bridge` | Central 在 `/etc/paseo-central/bridge` 使用 `worker-ca.pem`、`client.pem`、`client.key` |
+| `<containerID>-bridge-tls` | CP 按 Pod UID 动态签发并由 kubelet 投射 `worker.pem`（追加 Worker CA 公钥链）、`worker.key` 与 `client-ca.pem` |
+
+### 证书轮换与版本配对
+
+- **Worker 叶证书轮换**：叶子最长有效 7 天，剩余不足 1 天时由 reconciler 撤下目标并通过 `Recreate` 更换 Pod 和私钥。签发根到期前先更新信任材料并重启 CP，再替换受影响 Worker，协调轮换 Central 的 Worker CA、Worker 客户端 CA 与客户端叶子。
+- **CP 自定义 Run 链与回切**：CP 在内存用 `paseo-worker-ca` 签发最长 1 小时的 `run-control-plane` 叶子访问 Worker `:4601`，Worker 校验 `worker.pem` 链中的公开根。切换时先升级 CP 再更新 OMP Worker Pod；回切到仅接受单叶的旧 CP 前，先结束在途 Run，再用回切版本重签 Worker 叶子并核验原生连通。
+- **CP 与 Central 配对升级**：作为一对在维护窗口升级或回切。新版 Central 请求 `mode: online-v2`，与旧 CP 不可混部；Central 与 Worker 同时切换到 `ap-worker-bridge.v2`（`/v1/process`）。启用 `native-argv-v1` Worker 终端时，先更新 Central 再更新 Worker（该终端以 Worker 原生用户运行，赋予终端写权限等同允许以该用户执行命令）。
+- **Central 归档恢复与 WorkerOps 更新顺序**：先部署支持 `refresh_active_agent_request` 且保持旧 `refresh_agent_request` 仅刷新未归档 Agent 的 Central，再更新 resident 镜像；全部 WorkerOps 切到受保护请求后，再开启原版 Desktop 归档恢复。回退旧 WorkerOps 前先退回第一阶段 Central。
+- **Release 排空语义**：Release 撤下准入目标、持久化原 Pod 排空意图，并请求 Worker 撤销待审批调用、停止活动 Run；未拿到回执时须在缩容后确认旧 Pod 已退出。密码、账号或归属变更可能需客户端重连后才对已有连接生效。
+
+### 历史存量 immutable 身份迁移（仅旧 standalone 升级适用）
+
+仅当存量 Worker 的 `<id>-paseo-identity` Secret 为旧版仅含 `daemon-keypair.json` 的 immutable Secret 时需要补写 `server-id`：
+
+1. 冻结实例写入与外部 GitOps 自动复原，停止 CP 与 Central，完成同静止点 DB、Central、PVC 与 Secret 备份。
+2. 停旧 Worker 前只读读取 `/root/.paseo/server-id` 并与客户端实见 `EXPECTED_SERVER_ID` 核对（必须匹配 `^srv_[A-Za-z0-9_-]{12}$`）。
+3. 停旧 Worker 确认 Pod 退出后，先将原 Secret 原样备份到同命名空间临时 immutable Secret `<id>-paseo-identity-pre-central`（不可覆盖已有同名对象），再删除原对象并重建包含原 `daemon-keypair.json` + 新增 `server-id` 的 immutable Secret，回读校验无误后方可在验证完回滚备份可恢复后清理临时备份 Secret。切勿使用 `kubectl apply`、`replace --force` 或将 Secret 落盘到普通文件。
+
+---
+
+## AP Custom 运行环境、自动化与日报
+
+- **能力固定与配置分配**：新建 Worker 时在 OMP 旁勾选 Custom（创建后不可改）；在「配置与接入 → 自定义 Agent」将官方预设或个人不可变 revision 分配到指定 Worker，不重启 Pod 也不重装原生资源。移除分配只阻止新轮，不删除既有 Run 和历史。
+- **专属工具与 MCP**：受管 Skill、自定义工具和可选 HTTP MCP 随仓库与 OMP 镜像版本化交付，独立于「环境装配 → Skill/MCP」。专属 HTTP MCP 凭据保存在指定 Worker 的集群 Secret（见 [Agent Run 协议](../../contracts/agent-run/v1/protocol.md)）。
+- **无人值守 Run 与事件规则**：
+  - 公开 API Run 与定时/事件触发均按无人值守模式运行，`ask` 策略当场拒绝；人工会话的 `ask` 由 Desktop 卡片在 60 秒截止期内审批。
+  - 事件规则创建后 `source` 不可变；按返回的 `secretRef` 在 Worker 命名空间创建同名 Secret，将至少 32 字节 HMAC 密钥写入 `hmac-key`（标签：`app.kubernetes.io/managed-by=agent-platform`、`agentplatform.io/event-rule=<ruleId>`、`agentplatform.io/owner=<账号 ID>`）。Webhook 投递使用 `X-AP-Timestamp`、`X-AP-Event-ID`、`X-AP-Signature`，签名原文为 `v1\n<ruleId>\n<unixSeconds>\n<eventId>\n` 紧接原始正文。
+  - 定时调度器按五字段 cron 与 IANA 时区触发；停机期间漏掉的时刻合并记为 `missed_while_offline`，暂停期间不补单；Worker 已释放或账号禁用时记为 `not_dispatched`。
+- **原件与回退**：文本与原件索引保存在 CP，Markdown 原件保存在原 OMP PVC。Worker 离线下载返回 `503`，卷替换或文件缺失返回 `410`；降级前先停用规则和计划、结束在途 Run，再恢复升级前 SQLite 备份。
+
+---
+
+## 常驻环境数据保留边界
+
+> 本节为常驻环境现行数据保留边界。重启、Pod 替换与 `release/wake` 保留持久卷与集群 Secret；`purge` 会删除该实例全部角色 PVC、专属 Secret 与数据库记录，不可用于恢复。
+
+| 类别 | 容器内路径 / 对象 | 持久载体 | 跨 Pod 替换 / release-wake 保留 | 备注与红线 |
+| --- | --- | --- | --- | --- |
+| 用户工作区 | `/workspace` | `workspace` PVC | 保留 | 项目代码与工作文件 |
+| Codex 状态与指令 | `/root/.codex`（含会话、初始 TOML、`AGENTS.md`、原生 Plugin/信任） | `codex-home` PVC | 保留 | 已有用户配置不被默认模板覆盖；不含平台 MCP 明文密钥 |
+| OMP 状态与指令 | `/var/lib/omp-state`（数据库、会话、附件、指令链接、Plugin、AP Custom 会话与报告） | `omp-state` PVC | 保留 | 用户原生登录写入 `agent.db` 的凭据属窄例外，卷备份按敏感数据管控 |
+| 共享内容与 Lark 认证 | `/var/lib/worker-content`（`skills/`、`lark/<config-id>/{config,data}`） | `worker-content` PVC | 保留 | Lark 原生认证目录属窄凭据例外，含该目录的备份必须加密并限制访问 |
+| 平台凭据与身份 | `<id>-paseo-password`、`<id>-paseo-identity`（`server-id`）、`<id>-bridge-tls`、`<id>-omp-models`、`<id>-mcp`、`<id>-lark`、共享 GitHub/Lark/MCP 源 Secret | Kubernetes Secret | 保留（`bridge-tls` 按 Pod UID 重签） | 唯一密钥真源；绝不复制到普通 PVC、日志或仓库 |
+| 平台 MCP 内存配置 | `/run/platform-mcp` | memory `emptyDir` | 不直接保留，启动时由实例 Secret + 基底重建 | 原生 `config.toml`/`mcp.json` 链接到此；原地手改不会回写 PVC 基底 |
+| 程序资产与系统工具 | `/opt/agents/{codex,omp}`、`/opt/agent-runtime`、`/opt/paseo-terminal`、`/opt/paseo-worker-assets`、`/opt/managed-{github,lark}` | 镜像 / 只读 `image` 卷 / init `emptyDir` | 不属于持久数据，随 Pod 与固定组合重建 | 非持久化路径上手装的 `apt`/全局工具不保证跨 Pod 保留 |
+
+---
+
+## 一体式退役与受支持恢复
+
+一体式 `codex-worker` 的事实登记、维护转换与旧布局 adopt 已退役；缺少固定拆分组合的历史记录明确报需维护，禁止通过补默认镜像、空卷或新身份伪造恢复。
+
+## 灾难恢复：DB 丢失后的存量 worker 重新登记（`--adopt-worker`）
+
+当 CP SQLite PVC 丢失且无一致备份可用、但集群中存量拆分组合 Worker 对象仍在时，使用 `--adopt-worker` **只读校验集群对象并登记待映射事实**（不修改集群对象，不恢复 owner 或已受理 catalog，退出成功不等于恢复完成）：
+
+1. 冻结普通用户入口、停止 CP 服务并备份恢复工作库；优先从可信备份恢复稳定账号（含管理员绑定）与来源元数据，保留原 ID。
+2. 在挂载目标 `CONTROL_PLANE_DB` 且具原 Kubernetes 配置的离线维护环境执行：
+   ```bash
+   control-plane --adopt-worker <container-id>
+   ```
+   受支持拆分组合会逐项校验 owned Deployment/Service/PVC、稳定身份与 running worker 的 owned IPC Secret；含 OMP、MCP、Lark 等无法从现场证明接受快照的装配事实仍拒绝普通 adopt，须恢复原 CP DB 备份。
+3. 运行 `control-plane resources-inventory --db "$CONTROL_PLANE_DB"`，按[账号与资源归属运维](accounts-and-access.md#多用户资源迁移与独立直连密码)核验原 ConfigMap 中的 `config.toml` / `model-catalog.json` 并准备 owner 映射文件（不含 Secret 值）。
+4. 离线执行 `control-plane resources-migrate --db "$CONTROL_PLANE_DB" --mapping <mapping.json>`。映射全部完成后再启动 CP，核对所有者读取、固定投影、独立密码与 PVC/身份连续性后再开放普通用户。

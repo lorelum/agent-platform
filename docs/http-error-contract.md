@@ -26,7 +26,7 @@ Catalog 名称重复、镜像映射仍被引用、附加配置版本过期沿用
 | `CONFLICT` | 409 | 资源冲突、容器数量限制、上游组冲突 |
 | `INVALID_STATE` | 409 | release/purge/restart 被容器状态拒绝 |
 | `MODEL_UNAVAILABLE` | 422 | 容器创建使用不支持的 framework |
-| `CONFIG_INVALID` | 422 | 配置、模型目录或 idle policy 无效 |
+| `CONFIG_INVALID` | 422 | 配置或模型目录无效 |
 | `INTERNAL` | 500 / 502 / 503 / 504 | 未知错误、依赖不可用或通用代理失败 |
 | `CONFIRM_REQUIRED` | 400 | purge 缺少 `confirm` 参数 |
 | `UPSTREAM_ALIAS_NOT_FOUND` | 404 | 指定的预置上游 alias 不存在 |
@@ -40,7 +40,7 @@ Catalog 名称重复、镜像映射仍被引用、附加配置版本过期沿用
 
 ## 适用边界与维护入口
 
-- 该信封不包含 Paseo vhost 的纯文本代理错误、gateway health 的健康视图、gateway 原生管理错误或 IPC `session.error`。
+- 该信封不包含 gateway health 的健康视图、gateway 原生管理错误或 Worker 私有协议错误。
 - [前端类型](../web/src/api/types.ts) 由 OpenAPI 生成；[客户端](../web/src/api/client.ts) 在运行时解析信封，`ApiError.code` 为 `string | null`。
 - [契约回归测试](../internal/adapters/httpapi/errors_contract_test.go)读取真实 OpenAPI 枚举，校验 handler 与分类器实际输出；共有 `decodeError` helper 将同样的断言用于既有 HTTP 测试。
 
@@ -49,6 +49,7 @@ Catalog 名称重复、镜像映射仍被引用、附加配置版本过期沿用
 ```sh
 go test ./internal/adapters/httpapi
 npm --prefix web run gen:api
+npm --prefix web test
 npm --prefix web run build
 ```
 

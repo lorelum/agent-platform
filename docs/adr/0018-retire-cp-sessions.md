@@ -16,7 +16,7 @@ Paseo/原生客户端拥有常驻交互、thread/turn/session 和原生历史。
 
 恢复要求持久化完整 refs，以已保存角色引用核验全部保留资源、归属和挂载，再对拍配置/副本与注册。缺原数据卷明确失败，不创建空卷；恢复失败不降级为首次供给。只有真正首次供给允许创建数据卷；可撤销 IPC token 与稳定身份分别处理。
 
-运维 IPC 使用严格版本契约，保留受限 status/文件效果/原生运维调用，不提供 session/start 兼容入口或任意命令。stdio 只提供基础 IPC，不 spawn 原生 app-server。
+运维 IPC 使用严格版本契约，保留受限 status/文件效果/原生运维调用，不提供 session/start 兼容入口或任意命令。CP 不拥有本地 stdio 执行端，stdio 入口仅保留用于 TS runtime 本地测试夹具。
 
 ### AP 自定义 OMP Run
 

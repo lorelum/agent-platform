@@ -1,6 +1,8 @@
 # control-plane 常驻部署验收
 
-CP 以单副本 Deployment、Recreate、in-cluster ServiceAccount 和 `/data` PVC 运行；静态对象由 infra-gitops 管理。操作与一致性恢复见[基线说明](../../deploy/baseline/README.md)，跨集群边界见[迁移验收](rke2-migration.md)。
+> **历史基线快照（`baseline-v2.3`）**：文末测量对应早期 CP 常驻迁移（含已退役 `router` 探针），仅作留档，不代表当前发布或拓扑。
+
+CP 以单副本 Deployment、Recreate、in-cluster ServiceAccount 和 `/data` PVC 运行；静态对象由部署方的外部 GitOps / 静态清单管理。操作与一致性恢复见[基线说明](../../deploy/baseline/README.md)，跨集群边界见[迁移验收](rke2-migration.md)。
 
 ## 当前验收方法
 
