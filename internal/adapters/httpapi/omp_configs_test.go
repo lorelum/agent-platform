@@ -104,7 +104,7 @@ func newOMPRouteServer(t *testing.T) (*Server, *sqlite.Store) {
 	t.Cleanup(func() { _ = store.Close() })
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
 	server := newServer(cfg, store, logger, nil, nil)
-	server.SetOMPConfigService(agentconfig.New(store, newHTTPOMPSecrets()))
+	server.omp = agentconfig.New(store, newHTTPOMPSecrets())
 	return server, store
 }
 

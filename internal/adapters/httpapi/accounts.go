@@ -6,7 +6,6 @@ import (
 	"net/http"
 )
 
-func (s *Server) SetAccounts(service *accounts.Service) { s.accounts = service }
 func (s *Server) accountRoutes() {
 	s.mux.Handle("/v1/account", s.requireUser(methodHandler("PATCH", s.handleRenameAccount)))
 	s.mux.Handle("/v1/account/password", s.requireUser(methodHandler("POST", s.handleChangePassword)))

@@ -23,9 +23,17 @@ import (
 	k8s "github.com/lorelum/agent-platform/internal/adapters/kubernetes"
 	"github.com/lorelum/agent-platform/internal/adapters/sqlite"
 	"github.com/lorelum/agent-platform/internal/adapters/workerops"
+	"github.com/lorelum/agent-platform/internal/agentrun"
+	"github.com/lorelum/agent-platform/internal/assembly/agentconfig"
+	"github.com/lorelum/agent-platform/internal/assembly/connections"
+	"github.com/lorelum/agent-platform/internal/assembly/instructions"
 	"github.com/lorelum/agent-platform/internal/assembly/mcp"
+	"github.com/lorelum/agent-platform/internal/assembly/plugins"
+	"github.com/lorelum/agent-platform/internal/assembly/skills"
 	"github.com/lorelum/agent-platform/internal/controlplane"
 	"github.com/lorelum/agent-platform/internal/environment"
+	taskenv "github.com/lorelum/agent-platform/internal/execution/environment"
+	execservice "github.com/lorelum/agent-platform/internal/execution/service"
 	config "github.com/lorelum/agent-platform/internal/settings"
 	_ "modernc.org/sqlite"
 )
@@ -392,7 +400,7 @@ func TestCorruptContainerRefsRejectReadAndInjection(t *testing.T) {
 		t.Fatal(err)
 	}
 	s.logReader = &fakeLogReader{body: "unexpected logs"}
-	s.SetMCPService(mcp.New(store, nil, nil, controlplane.ContentFacts{Environment: s.lifecycle}))
+	s.mcp = mcp.New(store, nil, nil, controlplane.ContentFacts{Environment: s.lifecycle})
 	for _, tc := range []struct {
 		method, suffix, body string
 		status              int
@@ -1127,7 +1135,7 @@ func TestContainerDetailRuntimeSnapshot(t *testing.T) {
 
 	// 装配快照提供方：返回 worker TCP 状态。
 	hb := time.Unix(1700000000, 0).UTC()
-	s.SetRuntimeSnapshotProvider(func(containerID string) (workerops.Snapshot, bool) {
+	s.runtimeSnap = func(containerID string) (workerops.Snapshot, bool) {
 		if containerID != "c-rt" {
 			return workerops.Snapshot{State: workerops.StateUnregistered, Transport: "tcp"}, false
 		}
@@ -1136,7 +1144,7 @@ func TestContainerDetailRuntimeSnapshot(t *testing.T) {
 			RuntimeInstanceID: "ri-1", RuntimeVersion: "0.1.0", PodUID: "pod-1",
 			LastHeartbeatAt: &hb, LastErrorClass: "",
 		}, true
-	})
+	}
 	rec = doReq(t, s.Handler(), "GET", "/v1/containers/c-rt", "test-token")
 	if rec.Code != http.StatusOK {
 		t.Fatalf("detail = %d", rec.Code)
@@ -1159,9 +1167,9 @@ func TestContainerDetailRuntimeSnapshot(t *testing.T) {
 	}
 	// 无心跳（connecting 零值快照）：lastHeartbeatAt 省略——不输出
 	// 0001-01-01 伪时间（review #90 F4）
-	s.SetRuntimeSnapshotProvider(func(string) (workerops.Snapshot, bool) {
+	s.runtimeSnap = func(string) (workerops.Snapshot, bool) {
 		return workerops.Snapshot{State: workerops.StateConnecting, Transport: "tcp"}, true
-	})
+	}
 	rec = doReq(t, s.Handler(), "GET", "/v1/containers/c-rt", "test-token")
 	if rec.Code != http.StatusOK || strings.Contains(rec.Body.String(), "0001-01-01") {
 		t.Fatalf("零值心跳泄漏: %d %s", rec.Code, rec.Body.String())
@@ -1222,4 +1230,128 @@ func TestRouteMethodsAndAllow(t *testing.T) {
 
 func (f *httpFakeOperator) ReconcileConfig(ctx context.Context, spec environment.WorkerSpec) (environment.ReconcileResult, error) {
 	return f.Reconcile(ctx, spec)
+}
+
+func TestNewServerWiresFullDepsAndInternalDefaults(t *testing.T) {
+	ctx := context.Background()
+	store, err := openHTTPFixtureStore(ctx, filepath.Join(t.TempDir(), "full.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+
+	accountService, err := accounts.New(store)
+	if err != nil {
+		t.Fatal(err)
+	}
+	owner, err := accountService.Initialize(ctx, "operator", fixturePassword)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.RegisterEnvironment(ctx, &environment.Container{
+		ID: "ctr-full", Name: "full-worker", Framework: "codex", Status: "running", OwnerUserID: owner.ID,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	cfg := &config.Config{
+		APIToken:          "admin-token",
+		ExecutionToken:    "exec-token",
+		ExecutionCallerID: "caller-1",
+		K8sConfigured:     false,
+	}
+	lifecycle := environment.NewService(store, nil, nil, nil, cfg, nil)
+	ompSvc := agentconfig.New(store, nil)
+	configApp := agentconfig.NewApplication(store, ompSvc, lifecycle, nil, nil)
+	facts := controlplane.ContentFacts{Environment: lifecycle}
+	skillsApp := skills.NewApplication(store, nil, facts, lifecycle, nil)
+	instructionsApp := instructions.NewApplication(store, nil, facts, lifecycle, nil)
+	githubSvc := connections.New(store, nil, nil)
+	defer githubSvc.Close()
+	larkSvc := connections.NewLark(store, nil, nil)
+	mcpSvc := mcp.New(store, nil, nil, facts)
+	pluginSvc := plugins.New(nil, facts)
+	pluginSvc.ConfigureLibrary(store, nil)
+	agentRuns := agentrun.New(store, nil, slog.New(slog.DiscardHandler))
+	envSvc := taskenv.New(store, nil, nil, "admission", []string{"ghcr.io/allowed/"})
+	files, err := execservice.OpenFileStore(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer files.Close()
+	execSvc := execservice.New(store, files, envSvc, nil)
+	creator := controlplane.NewCreator(controlplane.CreatorDeps{
+		Store:        store,
+		Environment:  lifecycle,
+		AgentConfig:  configApp,
+		OMPConfig:    ompSvc,
+		GitHub:       githubSvc,
+		Lark:         larkSvc,
+		Skills:       skillsApp,
+		Instructions: instructionsApp,
+		MCP:          mcpSvc,
+	})
+
+	srv := NewServer(ServerDeps{
+		Config: cfg,
+		Repositories: Repositories{
+			Containers: store, Combinations: store, Catalog: store, TaskAssets: store,
+			Skills: store, Instructions: store, Connections: store, Audit: store, Health: store,
+		},
+		Logger:        nil, // Verify default discard logger initializes cleanly.
+		Creator:       creator,
+		Lifecycle:     lifecycle,
+		Accounts:      accountService,
+		AgentRuns:     agentRuns,
+		Skills:        skillsApp,
+		SkillContent:  skills.New(store),
+		Instructions:  instructionsApp,
+		CodexConfig:   agentconfig.NewCodexService(store),
+		AgentConfig:   configApp,
+		OMPConfig:     ompSvc,
+		GitHub:        githubSvc,
+		Lark:          larkSvc,
+		MCP:           mcpSvc,
+		Plugins:       pluginSvc,
+		PublicLibrary: store,
+		Environments:  envSvc,
+		Executions:    execSvc,
+		RuntimeSnapshot: func(containerID string) (workerops.Snapshot, bool) {
+			if containerID != "ctr-full" {
+				return workerops.Snapshot{}, false
+			}
+			return workerops.Snapshot{State: workerops.StateHealthy, Transport: "tcp"}, true
+		},
+	})
+
+	for _, path := range []string{
+		"/healthz", "/readyz",
+		"/v1/public-resources", "/v1/omp-configs", "/v1/github-configs",
+		"/v1/lark-configs", "/v1/mcp-sources", "/v1/plugin-sources?agent=omp",
+		"/v1/agent-runs", "/v1/users",
+	} {
+		if rec := doReq(t, srv.Handler(), http.MethodGet, path, "admin-token"); rec.Code != http.StatusOK {
+			t.Fatalf("GET %s = %d %s, want 200", path, rec.Code, rec.Body.String())
+		}
+	}
+
+	// RuntimeSnapshot wired through ServerDeps appears in container detail.
+	if rec := doReq(t, srv.Handler(), http.MethodGet, "/v1/containers/ctr-full", "admin-token"); rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"state":"healthy"`) {
+		t.Fatalf("GET /v1/containers/ctr-full = %d %s", rec.Code, rec.Body.String())
+	}
+
+	// Environments wired through ServerDeps parses request instead of returning 503.
+	if rec := doBodyReq(t, srv.Handler(), http.MethodPut, "/v1/environments/task", "admin-token", `{invalid`); rec.Code != http.StatusBadRequest {
+		t.Fatalf("PUT /v1/environments/task = %d %s, want 400", rec.Code, rec.Body.String())
+	}
+
+	// Executions wired through ServerDeps reaches lookup (404) instead of 503 EXECUTION_UNAVAILABLE.
+	if rec := doReq(t, srv.Handler(), http.MethodGet, "/v1/executions/missing-id", "exec-token"); rec.Code != http.StatusNotFound {
+		t.Fatalf("GET /v1/executions/missing-id = %d %s, want 404", rec.Code, rec.Body.String())
+	}
+
+	// K8sConfigured=false keeps RESTLogReader unconfigured (503).
+	if rec := doReq(t, srv.Handler(), http.MethodGet, "/v1/containers/ctr-full/logs", "admin-token"); rec.Code != http.StatusServiceUnavailable {
+		t.Fatalf("GET /v1/containers/ctr-full/logs = %d %s, want 503", rec.Code, rec.Body.String())
+	}
 }

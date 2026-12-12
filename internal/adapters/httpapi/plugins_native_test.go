@@ -55,7 +55,7 @@ func TestPluginsNativeHTTPChain(t *testing.T) {
 	}
 	service := plugins.New(manager, controlplane.ContentFacts{Environment: server.lifecycle})
 	service.ConfigureLibrary(store, nil)
-	server.SetPluginService(service)
+	server.plugins = service
 	path := "/v1/containers/plugins-native/plugins/"
 	if response := doReq(t, server.Handler(), "GET", path+"codex", ""); response.Code != 401 {
 		t.Fatalf("unauthenticated read: %d", response.Code)

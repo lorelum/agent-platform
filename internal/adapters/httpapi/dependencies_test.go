@@ -52,15 +52,13 @@ func seedHTTPAdmission(t *testing.T, server *Server) k8stest.GitHubFixture {
 		t.Fatal(err)
 	}
 	service := connections.New(store, fixture.Secrets, nil)
-	server.SetGitHubConfigService(service)
-	server.creator.SetGitHubConfigService(service)
+	server.github = service
 	if err := fixture.LarkSecrets.WriteLarkSecret(ctx, "lark-000000000001", []byte("synthetic-lark-credential")); err != nil {
 		t.Fatal(err)
 	}
 	lark := connections.NewLark(store, fixture.LarkSecrets, nil)
-	server.SetLarkService(lark)
-	server.creator.SetLarkService(lark)
-	server.creator.SetResponsesUpstream(func(context.Context) (string, error) { return "fixture-responses", nil })
+	server.lark = lark
+	rebuildHTTPTestCreator(server, func(context.Context) (string, error) { return "fixture-responses", nil })
 	return fixture
 }
 
@@ -71,9 +69,37 @@ func newHTTPTestCreator(store *sqlite.Store, operator environment.WorkerOperator
 		max = cfg.MaxContainers
 	}
 	app := agentconfig.NewApplication(store, nil, lifecycle, nil, nil)
-	return &httpTestCreator{Creator: controlplane.NewCreator(store, lifecycle, app, max), lifecycle: lifecycle, configApp: app}
+	return &httpTestCreator{
+		Creator: controlplane.NewCreator(controlplane.CreatorDeps{
+			Store:         store,
+			Environment:   lifecycle,
+			AgentConfig:   app,
+			MaxContainers: max,
+		}),
+		lifecycle: lifecycle,
+		configApp: app,
+	}
 }
 func fixtureStore(server *Server) *sqlite.Store { return server.containers.(*sqlite.Store) }
+func rebuildHTTPTestCreator(server *Server, responsesUpstream func(context.Context) (string, error)) {
+	max := 10
+	if server.cfg != nil && server.cfg.MaxContainers > 0 {
+		max = server.cfg.MaxContainers
+	}
+	server.creator = controlplane.NewCreator(controlplane.CreatorDeps{
+		Store:             fixtureStore(server),
+		Environment:       server.lifecycle,
+		AgentConfig:       server.agentconfig,
+		OMPConfig:         server.omp,
+		GitHub:            server.github,
+		Lark:              server.lark,
+		Skills:            server.skillsApp,
+		Instructions:      server.instructionsApp,
+		MCP:               server.mcp,
+		ResponsesUpstream: responsesUpstream,
+		MaxContainers:     max,
+	})
+}
 func setHTTPTestCreator(server *Server, creator *httpTestCreator) {
 	server.creator = creator.Creator
 	server.lifecycle = creator.lifecycle
@@ -85,8 +111,7 @@ func setHTTPRuntime(server *Server, runtime skills.SkillsRuntime) {
 	facts := controlplane.ContentFacts{Environment: server.lifecycle}
 	server.skillsApp = skills.NewApplication(store, runtime, facts, server.lifecycle, server.logger)
 	server.instructionsApp = instructions.NewApplication(store, runtime, facts, server.lifecycle, server.logger)
-	server.creator.SetSkillsApplication(server.skillsApp)
-	server.creator.SetInstructionsApplication(server.instructionsApp)
+	rebuildHTTPTestCreator(server, nil)
 }
 
 var fixturePassword = func() string {
@@ -98,8 +123,6 @@ var fixturePassword = func() string {
 }()
 
 func newServer(cfg *config.Config, store *sqlite.Store, logger *slog.Logger, gateway gatewayclient.Client, creator *httpTestCreator) *Server {
-	repositories := Repositories{Containers: store, Combinations: store, Catalog: store, TaskAssets: store, Skills: store, Instructions: store, Connections: store, Audit: store, Health: store}
-	server := NewServerWithCreator(cfg, repositories, logger, gateway, nil, nil, nil, skills.New(store), nil, agentconfig.NewCodexService(store), nil)
 	accountService, err := accounts.New(store)
 	if err != nil {
 		panic(err)
@@ -111,10 +134,19 @@ func newServer(cfg *config.Config, store *sqlite.Store, logger *slog.Logger, gat
 	} else if err != nil {
 		panic(err)
 	}
-	server.SetAccounts(accountService)
 	if creator == nil {
 		creator = newHTTPTestCreator(store, nil, nil, nil, cfg, logger)
 	}
+	repositories := Repositories{Containers: store, Combinations: store, Catalog: store, TaskAssets: store, Skills: store, Instructions: store, Connections: store, Audit: store, Health: store}
+	server := NewServer(ServerDeps{
+		Config:       cfg,
+		Repositories: repositories,
+		Logger:       logger,
+		Gateway:      gateway,
+		Accounts:     accountService,
+		SkillContent: skills.New(store),
+		CodexConfig:  agentconfig.NewCodexService(store),
+	})
 	setHTTPTestCreator(server, creator)
 	return server
 }

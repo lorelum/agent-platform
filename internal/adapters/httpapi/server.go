@@ -80,39 +80,90 @@ type Server struct {
 	accounts *accounts.Service
 }
 
-// NewServerWithCreator wires existing application services and route-specific repositories.
-func NewServerWithCreator(cfg *config.Config, repositories Repositories, logger *slog.Logger, gw gatewayclient.Client, creator *controlplane.Creator, lifecycle *environment.Service, skillsApp *skills.Application, skillContent *skills.Service, instructionsApp *instructions.Application, codexConfig *agentconfig.CodexService, configApp *agentconfig.Application) *Server {
+// ServerDeps collects external dependencies and narrow repositories for Server.
+// Server retains ownership of internal routing, session state, default logger,
+// and Kubernetes log reader initialization.
+type ServerDeps struct {
+	Config          *config.Config
+	Repositories    Repositories
+	Logger          *slog.Logger
+	Gateway         gatewayclient.Client
+	Creator         *controlplane.Creator
+	Lifecycle       *environment.Service
+	Accounts        *accounts.Service
+	AgentRuns       *agentrun.Service
+	Skills          *skills.Application
+	SkillContent    *skills.Service
+	Instructions    *instructions.Application
+	CodexConfig     *agentconfig.CodexService
+	AgentConfig     *agentconfig.Application
+	OMPConfig       *agentconfig.Service
+	GitHub          *connections.Service
+	Lark            *connections.LarkService
+	MCP             *mcp.Service
+	Plugins         *plugins.Service
+	PublicLibrary   controlplane.PublicLibrary
+	Environments    *taskenv.Service
+	Executions      *service.Service
+	RuntimeSnapshot func(containerID string) (workerops.Snapshot, bool)
+}
+
+// NewServer wires existing application services and route-specific repositories.
+func NewServer(deps ServerDeps) *Server {
+	logger := deps.Logger
 	if logger == nil {
 		logger = slog.New(slog.NewTextHandler(io.Discard, nil))
 	}
 	var logReader k8s.LogReader
-	if cfg != nil && cfg.K8sConfigured {
-		reader, err := k8s.NewRESTLogReader(cfg.K8sAPIURL, k8s.ClientAuth{
-			BearerToken:     cfg.K8sToken,
-			BearerTokenFile: cfg.K8sTokenFile,
-		}, cfg.K8sCAFile, cfg.K8sNamespace, nil)
+	if deps.Config != nil && deps.Config.K8sConfigured {
+		reader, err := k8s.NewRESTLogReader(deps.Config.K8sAPIURL, k8s.ClientAuth{
+			BearerToken:     deps.Config.K8sToken,
+			BearerTokenFile: deps.Config.K8sTokenFile,
+		}, deps.Config.K8sCAFile, deps.Config.K8sNamespace, nil)
 		if err != nil {
 			logger.Error("Kubernetes logs reader 配置非法", "err", err)
 		} else {
 			logReader = reader
 		}
 	}
-	s := &Server{cfg: cfg, gateway: gw, logReader: logReader, creator: creator, lifecycle: lifecycle, skillsApp: skillsApp, skillContent: skillContent, instructionsApp: instructionsApp, codexConfig: codexConfig, logger: logger, mux: http.NewServeMux(), sessions: newSessionStore(), containers: repositories.Containers, combinations: repositories.Combinations, catalog: repositories.Catalog, taskAssets: repositories.TaskAssets, skills: repositories.Skills, instructions: repositories.Instructions, connections: repositories.Connections, audit: repositories.Audit, health: repositories.Health}
-	s.agentconfig = configApp
+	s := &Server{
+		environments:    deps.Environments,
+		executions:      deps.Executions,
+		agentRuns:       deps.AgentRuns,
+		cfg:             deps.Config,
+		containers:      deps.Repositories.Containers,
+		combinations:    deps.Repositories.Combinations,
+		catalog:         deps.Repositories.Catalog,
+		taskAssets:      deps.Repositories.TaskAssets,
+		skills:          deps.Repositories.Skills,
+		instructions:    deps.Repositories.Instructions,
+		connections:     deps.Repositories.Connections,
+		audit:           deps.Repositories.Audit,
+		health:          deps.Repositories.Health,
+		lifecycle:       deps.Lifecycle,
+		skillsApp:       deps.Skills,
+		skillContent:    deps.SkillContent,
+		instructionsApp: deps.Instructions,
+		codexConfig:     deps.CodexConfig,
+		agentconfig:     deps.AgentConfig,
+		gateway:         deps.Gateway,
+		logReader:       logReader,
+		creator:         deps.Creator,
+		omp:             deps.OMPConfig,
+		github:          deps.GitHub,
+		lark:            deps.Lark,
+		mcp:             deps.MCP,
+		plugins:         deps.Plugins,
+		publicLibrary:   deps.PublicLibrary,
+		logger:          logger,
+		mux:             http.NewServeMux(),
+		runtimeSnap:     deps.RuntimeSnapshot,
+		sessions:        newSessionStore(),
+		accounts:        deps.Accounts,
+	}
 	s.routes()
 	return s
 }
-
-// SetRuntimeSnapshotProvider 装配容器详情的 TCP IPC 通道快照提供方。
-func (s *Server) SetRuntimeSnapshotProvider(f func(containerID string) (workerops.Snapshot, bool)) {
-	s.runtimeSnap = f
-}
-
-// SetOMPConfigService installs OMP profile CRUD and apply status.
-func (s *Server) SetOMPConfigService(service *agentconfig.Service) { s.omp = service }
-
-func (s *Server) SetMCPService(service *mcp.Service)        { s.mcp = service }
-func (s *Server) SetPluginService(service *plugins.Service) { s.plugins = service }
 func (s *Server) routes() {
 	// 健康探针：不走业务鉴权；路径保持不变。
 	s.mux.Handle("/healthz", methodHandler("GET", s.handleHealthz))
@@ -744,5 +795,3 @@ func writeJSON(w http.ResponseWriter, code int, v any) {
 	w.WriteHeader(code)
 	_ = json.NewEncoder(w).Encode(v)
 }
-
-func (s *Server) SetEnvironmentService(service *taskenv.Service) { s.environments = service }

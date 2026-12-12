@@ -19,7 +19,6 @@ func writeConnectionError(w http.ResponseWriter, err error) {
 		writeMappedAPIError(w, err)
 	}
 }
-func (s *Server) SetGitHubConfigService(service *connections.Service) { s.github = service }
 func (s *Server) handleGitHubConfigs(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
 	if s.github == nil {

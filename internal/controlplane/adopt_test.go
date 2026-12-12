@@ -86,7 +86,11 @@ func TestAdoptExistingRegistersRunning(t *testing.T) {
 	if _, err := store.ResourceOwner(scoped, "containers", got.ID); !errors.Is(err, apperr.ErrConflict) {
 		t.Fatalf("pending registration should require explicit mapping: %v", err)
 	}
-	creator := controlplane.NewCreator(store, environment.NewService(store, op, nil, nil, lifecycleConfig(), nil), nil, 10)
+	creator := controlplane.NewCreator(controlplane.CreatorDeps{
+		Store:         store,
+		Environment:   environment.NewService(store, op, nil, nil, lifecycleConfig(), nil),
+		MaxContainers: 10,
+	})
 	if _, _, _, err := creator.PrepareProjection(ctx, got, codexProjectionAgents()); err == nil {
 		t.Fatal("pending registration recovered without accepted catalog")
 	}

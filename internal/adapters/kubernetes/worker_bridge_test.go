@@ -137,7 +137,11 @@ func TestBridgeWorkerReleaseWakeAndTargetIsolation(t *testing.T) {
 	ownerCtx := accounts.WithAccess(ctx, accounts.Access{ActorID: owner.ID, OwnerID: owner.ID})
 	env := environment.NewService(store, operator, operator, registrar, &settings.Config{K8sNamespace: "agents"}, logger)
 	app := agentconfig.NewApplication(store, nil, env, nil, nil)
-	controlplane.NewCreator(store, env, app, 0)
+	controlplane.NewCreator(controlplane.CreatorDeps{
+		Store:       store,
+		Environment: env,
+		AgentConfig: app,
+	})
 	workerBridge := func(id string, _ environment.ResidentCombination) (environment.BridgeWorker, error) {
 		return environment.BridgeWorker{
 			WorkerURL:           "wss://paseo-central.agents.svc:6767/ws",

@@ -20,8 +20,6 @@ const (
 	maxIdempotencyKeyBytes       = 128
 )
 
-func (s *Server) SetExecutionService(svc *service.Service) { s.executions = svc }
-
 // requireExecutions 在执行服务未装配时拒绝（配置了执行凭据才会装配）。
 func (s *Server) requireExecutions(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

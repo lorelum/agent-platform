@@ -50,29 +50,48 @@ type CreationStore interface {
 	GetResidentCandidate(context.Context) (environment.ResidentCombination, error)
 }
 
-func NewCreator(store CreationStore, env *environment.Service, config *agentconfig.Application, maxContainers int) *Creator {
+// CreatorDeps collects external dependencies and configuration for Creator.
+// Internal synchronization state remains private to Creator.
+type CreatorDeps struct {
+	Store                CreationStore
+	Environment          *environment.Service
+	AgentConfig          *agentconfig.Application
+	OMPConfig            *agentconfig.Service
+	GitHub               *connections.Service
+	Lark                 *connections.LarkService
+	Skills               *skills.Application
+	Instructions         *instructions.Application
+	MCP                  *mcp.Service
+	ResponsesUpstream    func(context.Context) (string, error)
+	PaseoExposureEnabled bool
+	PaseoDomainSuffix    string
+	MaxContainers        int
+}
+
+func NewCreator(deps CreatorDeps) *Creator {
+	maxContainers := deps.MaxContainers
 	if maxContainers <= 0 {
 		maxContainers = 10
 	}
-	c := &Creator{store: store, environment: env, maxContainers: maxContainers, agentconfig: config}
-	env.SetProjectionProvider(c)
-	env.SetPostReady(c.PostReady)
+	c := &Creator{
+		store:                deps.Store,
+		environment:          deps.Environment,
+		agentconfig:          deps.AgentConfig,
+		omp:                  deps.OMPConfig,
+		github:               deps.GitHub,
+		lark:                 deps.Lark,
+		skills:               deps.Skills,
+		instructions:         deps.Instructions,
+		mcp:                  deps.MCP,
+		responsesUpstream:    deps.ResponsesUpstream,
+		paseoExposureEnabled: deps.PaseoExposureEnabled,
+		paseoDomainSuffix:    deps.PaseoDomainSuffix,
+		maxContainers:        maxContainers,
+	}
+	// Register lifecycle callbacks only after all Creator dependencies are assigned.
+	deps.Environment.SetProjectionProvider(c)
+	deps.Environment.SetPostReady(c.PostReady)
 	return c
-}
-func (c *Creator) SetOMPConfigService(s *agentconfig.Service) {
-	c.omp = s
-}
-func (c *Creator) SetGitHubConfigService(s *connections.Service)          { c.github = s }
-func (c *Creator) SetLarkService(s *connections.LarkService)              { c.lark = s }
-func (c *Creator) SetSkillsApplication(s *skills.Application)             { c.skills = s }
-func (c *Creator) SetInstructionsApplication(s *instructions.Application) { c.instructions = s }
-func (c *Creator) SetMCPService(s *mcp.Service)                           { c.mcp = s }
-func (c *Creator) SetResponsesUpstream(read func(context.Context) (string, error)) {
-	c.responsesUpstream = read
-}
-func (c *Creator) SetPaseoProjection(enabled bool, suffix string) {
-	c.paseoExposureEnabled = enabled
-	c.paseoDomainSuffix = suffix
 }
 func (c *Creator) PostReady(ctx context.Context, id string) {
 	if c.skills != nil {

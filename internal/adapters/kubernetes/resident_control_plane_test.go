@@ -68,7 +68,11 @@ func TestResidentCandidateAndMappingDoNotUpgradeExistingWorker(t *testing.T) {
 	}
 	env := environment.NewService(store, operator, nil, nil, &config.Config{K8sNamespace: "agents"}, nil)
 	configApp := agentconfig.NewApplication(store, nil, env, nil, nil)
-	creator := controlplane.NewCreator(store, env, configApp, 0)
+	creator := controlplane.NewCreator(controlplane.CreatorDeps{
+		Store:       store,
+		Environment: env,
+		AgentConfig: configApp,
+	})
 	reconciler := environment.NewReconciler(env, nil)
 	if err := reconciler.ReconcileOnce(ctx); err != nil {
 		t.Fatal(err)

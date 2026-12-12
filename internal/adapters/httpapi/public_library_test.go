@@ -21,7 +21,7 @@ import (
 func TestPublicHTTPAuthenticatedReleaseAndManagementCopyOwnership(t *testing.T) {
 	s := newTestServer(t, "test-token")
 	store := fixtureStore(s)
-	s.SetPublicLibrary(store)
+	s.publicLibrary = store
 	ctx := context.Background()
 	admin, err := s.accounts.Administrator(ctx)
 	if err != nil {
@@ -167,8 +167,8 @@ func TestPublicMCPCopyUpdateKeepsAcceptedWorkerSnapshot(t *testing.T) {
 	store := fixtureStore(s)
 	secrets := k8stest.NewMCPSecrets(t)
 	service := mcp.New(store, secrets, nil, nil)
-	s.SetMCPService(service)
-	s.SetPublicLibrary(store)
+	s.mcp = service
+	s.publicLibrary = store
 	ctx := context.Background()
 	admin, err := s.accounts.Administrator(ctx)
 	if err != nil {

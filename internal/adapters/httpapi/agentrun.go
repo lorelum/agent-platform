@@ -11,8 +11,6 @@ import (
 	"github.com/lorelum/agent-platform/internal/apperr"
 )
 
-func (s *Server) SetAgentRuns(service *agentrun.Service) { s.agentRuns = service }
-
 func (s *Server) agentRunRoutes() {
 	s.mux.Handle("/v1/agent-definitions/{definitionId}/versions", s.requireUser(methodHandler(http.MethodPost, s.publishAgentDefinition)))
 	s.mux.Handle("/v1/agent-runs", s.requireUser(methodHandlers(map[string]http.HandlerFunc{

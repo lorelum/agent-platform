@@ -31,7 +31,7 @@ func TestCustomProfileHTTPRevisionAssignmentAndProbe(t *testing.T) {
 		t.Fatal(err)
 	}
 	pods := &fixtureConversationPods{uids: map[string]string{worker: "unavailable-pod"}}
-	s.SetAgentRuns(agentrun.New(store, pods, slog.New(slog.DiscardHandler)))
+	s.agentRuns = agentrun.New(store, pods, slog.New(slog.DiscardHandler))
 	request := func(who *http.Cookie, method, path string, body any, status int) []byte {
 		t.Helper()
 		rec := accountRequestTest(s, method, path, who, body)
@@ -210,7 +210,7 @@ func TestProfileHTTPSelectionNullOmittedAndEmpty(t *testing.T) {
 	s := newTestServer(t, "")
 	ctx := t.Context()
 	store := fixtureStore(s)
-	s.SetAgentRuns(agentrun.New(store, nil, slog.New(slog.DiscardHandler)))
+	s.agentRuns = agentrun.New(store, nil, slog.New(slog.DiscardHandler))
 	cookie := authenticatedFixtureCookie(t, s, createSessionFixtureUser(t, s, ctx, "selection-owner"))
 	const profiles = "/v1/custom-agent-profiles"
 	const profile = profiles + "/shell-agent"

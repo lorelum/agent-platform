@@ -13,7 +13,6 @@ import (
 	"github.com/lorelum/agent-platform/internal/controlplane"
 )
 
-func (s *Server) SetPublicLibrary(library controlplane.PublicLibrary) { s.publicLibrary = library }
 func (s *Server) publicResourceRoutes() {
 	s.mux.Handle("/v1/public-resources", s.requireBusiness(methodHandlers(map[string]http.HandlerFunc{"GET": s.handlePublicLibrary, "POST": s.handlePublishPublic})))
 	s.mux.Handle("/v1/public-resources/{versionID}", s.requireBusiness(methodHandler("GET", s.handlePublicVersion)))

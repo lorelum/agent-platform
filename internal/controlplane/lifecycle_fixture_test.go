@@ -33,15 +33,14 @@ func seedCreationFixtures(t *testing.T, store *storage.Store) {
 }
 
 // newLifecycleServices wires real owners against the isolated SQL and runtime fixtures.
-func newLifecycleServices(store *storage.Store, operator environment.WorkerOperator, waiter environment.ReadyWaiter, registrar environment.RuntimeRegistrar, cfg *config.Config, logger *slog.Logger) (*controlplane.Creator, *environment.Service) {
-	coordinator, lifecycle, _ := newLifecycleServicesWithConfig(store, operator, waiter, registrar, cfg, logger, nil, nil, nil)
+func newLifecycleServices(store *storage.Store, operator environment.WorkerOperator, waiter environment.ReadyWaiter, registrar environment.RuntimeRegistrar, cfg *config.Config, logger *slog.Logger, opts ...func(*controlplane.CreatorDeps)) (*controlplane.Creator, *environment.Service) {
+	coordinator, lifecycle, _ := newLifecycleServicesWithConfig(store, operator, waiter, registrar, cfg, logger, nil, nil, nil, opts...)
 	return coordinator, lifecycle
 }
 
-func newLifecycleServicesWithConfig(store *storage.Store, operator environment.WorkerOperator, waiter environment.ReadyWaiter, registrar environment.RuntimeRegistrar, cfg *config.Config, logger *slog.Logger, profiles *agentconfig.Service, catalog agentconfig.CatalogReloader, omp agentconfig.OMPConfigReloader) (*controlplane.Creator, *environment.Service, *agentconfig.Application) {
+func newLifecycleServicesWithConfig(store *storage.Store, operator environment.WorkerOperator, waiter environment.ReadyWaiter, registrar environment.RuntimeRegistrar, cfg *config.Config, logger *slog.Logger, profiles *agentconfig.Service, catalog agentconfig.CatalogReloader, omp agentconfig.OMPConfigReloader, opts ...func(*controlplane.CreatorDeps)) (*controlplane.Creator, *environment.Service, *agentconfig.Application) {
 	lifecycle := environment.NewService(store, operator, waiter, registrar, cfg, logger)
 	app := agentconfig.NewApplication(store, profiles, lifecycle, catalog, omp)
-	coordinator := controlplane.NewCreator(store, lifecycle, app, cfg.MaxContainers)
 	fixture, err := k8stest.OpenGitHubFixture()
 	if err != nil {
 		panic(err)
@@ -50,11 +49,22 @@ func newLifecycleServicesWithConfig(store *storage.Store, operator environment.W
 	if err := secrets.WriteGitHubToken(context.Background(), fixtureGitHubConfigID, []byte("synthetic-creation-credential")); err != nil {
 		panic(err)
 	}
-	coordinator.SetGitHubConfigService(connections.New(store, secrets, nil))
 	if err := fixture.LarkSecrets.WriteLarkSecret(context.Background(), fixtureLarkConfigID, []byte("synthetic-lark-credential")); err != nil {
 		panic(err)
 	}
-	coordinator.SetLarkService(connections.NewLark(store, fixture.LarkSecrets, nil))
-	coordinator.SetResponsesUpstream(func(context.Context) (string, error) { return "fixture-responses", nil })
+	deps := controlplane.CreatorDeps{
+		Store:             store,
+		Environment:       lifecycle,
+		AgentConfig:       app,
+		OMPConfig:         profiles,
+		GitHub:            connections.New(store, secrets, nil),
+		Lark:              connections.NewLark(store, fixture.LarkSecrets, nil),
+		ResponsesUpstream: func(context.Context) (string, error) { return "fixture-responses", nil },
+		MaxContainers:     cfg.MaxContainers,
+	}
+	for _, opt := range opts {
+		opt(&deps)
+	}
+	coordinator := controlplane.NewCreator(deps)
 	return coordinator, lifecycle, app
 }

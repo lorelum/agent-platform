@@ -45,7 +45,7 @@ func newExecutionServer(t *testing.T) (*Server, http.Handler) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = files.Close() })
-	s.SetExecutionService(service.New(fixtureStore(s), files, envs, nil))
+	s.executions = service.New(fixtureStore(s), files, envs, nil)
 	// 此 fixture 未装配编排依赖；直接挂载操作本体以覆盖受理契约。
 	mux := http.NewServeMux()
 	mux.Handle("POST /v1/executions", s.requireExecutionAuth(http.HandlerFunc(s.startExecution)))
