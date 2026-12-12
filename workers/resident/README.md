@@ -66,6 +66,6 @@ python3 workers/resident/test/image-smoke.py \
 
 ## 运行时与数据边界
 
-- 生产基座 `supervisord` 托管 `worker-bridge` 与 `agent-runtime`，不包含容器内独立 Paseo daemon。历史 `agents/omp/custom-agent` 目录插件不参与常驻镜像构建。
+- 生产基座 `supervisord` 托管 `worker-bridge` 与 `agent-runtime`，不包含容器内独立 Paseo daemon。
 - 显式配置应用按「文件 SHA-256 到位 → 经 Central 定向刷新目标 provider/cwd 目录与模型确认 → 逐项原生 reload 顶层会话」执行，只重载选定 provider，不重启 Pod 或破坏其他会话；部分失败如实报告，不自动重建。详见 [ADR 0030](../../docs/adr/0030-targeted-codex-catalog-reload.md)。
 - 程序卷可重建，不属于持久数据或备份；持久卷与敏感凭据边界见[常驻环境数据保留边界](../../docs/operations/resident-and-paseo.md#常驻环境数据保留边界)。

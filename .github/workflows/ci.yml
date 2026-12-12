@@ -31,7 +31,6 @@ on:
       - "**"
       - "!docs/**"
       - "!**/*.md"
-      - "!agents/omp/custom-agent/**"
   workflow_call: {}
   workflow_dispatch: {}
 
@@ -215,7 +214,6 @@ jobs:
               - '!.github/workflows/ci.yml'
               - '!web/**'
               - '!agents/pi/execution/**'
-              - '!agents/omp/custom-agent/**'
               - '!agents/omp/resident/runner/**'
               - '!workers/resident/test/{agent-run-image-probe.mjs,bridge-image-probe.mjs,bridge-image-smoke.sh}'
               - '!workers/resident/test/{github-native-probe.py,github-native-smoke.mjs,github-smoke.py,lark-smoke.mjs}'
