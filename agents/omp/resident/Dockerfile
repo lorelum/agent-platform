@@ -1,6 +1,6 @@
 # Fixed OMP assets; build context is the repository root.
 FROM oven/bun:1.4.4@sha256:1d22548f177f4ff38e0c15baa3c2c46c6c2060ba2d1bc573bb4720b407548f1d AS bun
-FROM node:24-trixie-slim@sha256:8ec5d7557396cfe32d21c3f9c13072355ceab22b584578ca4bb28af31120cffe
+FROM node:24-trixie-slim@sha256:8ec5d7557396cfe32d21c3f9c13072355ceab22b584578ca4bb28af31120cffe AS builder
 COPY agents/omp/resident/package.json /opt/agent-assets/omp/package.json
 COPY agents/omp/resident/package-lock.json /opt/agent-assets/omp/package-lock.json
 RUN npm ci --prefix /opt/agent-assets/omp --omit=dev --registry=https://registry.npmmirror.com \
@@ -22,5 +22,11 @@ COPY --chmod=0444 internal/customruntime/custom-runtime.json /opt/agent-assets/o
 COPY --chmod=0444 agents/omp/resident/runner/tools/save-report.ts /opt/agent-assets/omp-custom/runner/tools/
 # COPY sets asset file modes; directories also need execute permission for non-root readers.
 RUN chmod 0555 /opt/agent-assets/omp-custom/runner /opt/agent-assets/omp-custom/runner/tools
+
+# Share the pinned resident-worker Node base layers while discarding builder npm cache
+# and intermediate overlay copies; keep omp and omp-custom in separate layers for cache reuse.
+FROM node:24-trixie-slim@sha256:8ec5d7557396cfe32d21c3f9c13072355ceab22b584578ca4bb28af31120cffe
+COPY --from=builder /opt/agent-assets/omp /opt/agent-assets/omp
+COPY --from=builder /opt/agent-assets/omp-custom /opt/agent-assets/omp-custom
 COPY --chmod=755 agents/omp/resident/export-agent-assets /usr/local/bin/export-agent-assets
 ENTRYPOINT ["/usr/local/bin/export-agent-assets"]
