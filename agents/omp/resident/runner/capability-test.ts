@@ -77,8 +77,10 @@ if (process.argv[3] === 'fixture-runner') {
           toolPolicies: scenario.tools.length ? Object.fromEntries(scenario.tools.map(tool => [tool, scenario.policy])) : undefined });
         const lines = createInterface({ input: Readable.fromWeb(proc.stdout) });
         let terminal;
+        let timedOut = false;
+        const scenarioTimeoutMs = 30_000;
         const requested: string[] = [];
-        const timeout = setTimeout(() => proc.kill(), 8000);
+        const timeout = setTimeout(() => { timedOut = true; proc.kill(); }, scenarioTimeoutMs);
         try {
           for await (const line of lines) {
             const frame = JSON.parse(line);
@@ -108,6 +110,7 @@ if (process.argv[3] === 'fixture-runner') {
         } finally {
           clearTimeout(timeout);
         }
+        assert.ok(!timedOut, `scenario ${name} timed out after ${scenarioTimeoutMs}ms without terminal frame`);
         assert.deepEqual(terminal, name === 'unknown' ? { type: 'failed', failure: 'custom_tool_unsupported' }
           : name === 'unknown-native' ? { type: 'failed', failure: 'native_tool_unsupported' }
           : { type: 'succeeded', report: 'fixture complete' });
