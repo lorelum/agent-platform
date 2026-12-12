@@ -8,6 +8,7 @@ import (
 	"net/http/httputil"
 	"net/url"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -146,6 +147,25 @@ func (dp *DataPlane) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}).ServeHTTP(w, r)
 }
 
+const proxyBufferSize = 32 << 10
+
+type proxyBufferPool struct{ pool sync.Pool }
+
+var proxyBuffers proxyBufferPool
+
+func (p *proxyBufferPool) Get() []byte {
+	if b, ok := p.pool.Get().(*[proxyBufferSize]byte); ok {
+		return b[:]
+	}
+	return make([]byte, proxyBufferSize)
+}
+
+func (p *proxyBufferPool) Put(b []byte) {
+	if cap(b) == proxyBufferSize {
+		p.pool.Put((*[proxyBufferSize]byte)(b[:proxyBufferSize]))
+	}
+}
+
 // newUpstreamProxy 是 :8080 与 :8082 共用的转发内核：上游 URL = origin-only 基址 +
 // 入站 path/query 原样透传（无拼接/补全）；setCredential 负责删除入站凭据并注入上游凭据。
 func newUpstreamProxy(rt http.RoundTripper, origin *url.URL, setCredential func(http.Header)) http.Handler {
@@ -157,6 +177,7 @@ func newUpstreamProxy(rt http.RoundTripper, origin *url.URL, setCredential func(
 			setCredential(req.Header)
 		},
 		Transport:     rt,
+		BufferPool:    &proxyBuffers,
 		FlushInterval: -1, // SSE 逐块下发（等价 nginx proxy_buffering off）
 		ErrorHandler:  upstreamError,
 	}
