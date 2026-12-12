@@ -57,10 +57,11 @@ type ConfigProjection struct {
 
 // WorkerSpec is the prepared resource target plus deployment settings.
 type WorkerSpec struct {
-	ContainerID string // 默认对象命名主键（ExistingRefs 可覆盖）：Deployment/Service=<id>，ConfigMap=<id>-config，PVC=<id>-{workspace,codex,paseo}
-	Name        string // 展示名（仅进 annotation）
-	Framework   string // 当前仅 codex
-	Namespace   string // 由 control-plane 配置提供，不落 storage.K8sRefs
+	OMPModelsChanged bool   // Only for this accepted delivery, not persisted desired state.
+	ContainerID      string // 默认对象命名主键（ExistingRefs 可覆盖）：Deployment/Service=<id>，ConfigMap=<id>-config，PVC=<id>-{workspace,codex,paseo}
+	Name             string // 展示名（仅进 annotation）
+	Framework        string // 当前仅 codex
+	Namespace        string // 由 control-plane 配置提供，不落 storage.K8sRefs
 
 	Image                ImageSpec
 	AgentImages          map[string]ImageSpec

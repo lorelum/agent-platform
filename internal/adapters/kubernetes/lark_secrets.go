@@ -124,13 +124,14 @@ func (s *LarkSecrets) LarkRevision(ctx context.Context, config connections.LarkC
 	return revision, err
 }
 
-func (s *LarkSecrets) ProjectLark(ctx context.Context, worker string, config connections.LarkConfig) (string, error) {
+func (s *LarkSecrets) ProjectLark(ctx context.Context, worker string, config connections.LarkConfig) (connections.LarkProjection, error) {
+	var projection connections.LarkProjection
 	if !dns1035LabelRe.MatchString(worker) {
-		return "", fmt.Errorf("invalid Lark worker identity: %w", environment.ErrInvalidSpec)
+		return projection, fmt.Errorf("invalid Lark worker identity: %w", environment.ErrInvalidSpec)
 	}
 	data, revision, err := s.deliveryData(ctx, config)
 	if err != nil {
-		return "", err
+		return projection, err
 	}
 	name, labels := worker+"-lark", ompInstanceSecretLabels(worker)
 	secrets := s.client.clientset.CoreV1().Secrets(s.client.namespace)
@@ -139,16 +140,18 @@ func (s *LarkSecrets) ProjectLark(ctx context.Context, worker string, config con
 		_, err = secrets.Create(ctx, &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: name, Labels: labels}, Type: corev1.SecretTypeOpaque, Data: data}, metav1.CreateOptions{})
 	} else if err == nil {
 		if err = verifyOwnership("Lark worker delivery", name, secret.Labels, labels); err != nil {
-			return "", err
+			return projection, err
 		}
 		if len(secret.Data) == len(data) && bytes.Equal(secret.Data["selection.json"], data["selection.json"]) && bytes.Equal(secret.Data["app-secret"], data["app-secret"]) {
-			return revision, nil
+			return connections.LarkProjection{Revision: revision}, nil
 		}
 		secret.Data = data
 		_, err = secrets.Update(ctx, secret, metav1.UpdateOptions{})
 	}
 	if err != nil {
-		return "", fmt.Errorf("write Lark worker delivery: %w", err)
+		return projection, fmt.Errorf("write Lark worker delivery: %w", err)
 	}
-	return revision, nil
+	projection.Revision = revision
+	projection.RefreshForbidden = s.client.refreshProjection(ctx, labels)
+	return projection, nil
 }

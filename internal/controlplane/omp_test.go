@@ -7,6 +7,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/lorelum/agent-platform/internal/adapters/kubernetes/k8stest"
@@ -414,6 +415,92 @@ func TestRuntimeUpdatePreservesCreationAgentsAndAcceptedOMPSnapshot(t *testing.T
 	if _, _, err := creator.UpdateCombination(ctx, both.ID, "keep-exact", 1, bothTarget); err != nil {
 		t.Fatalf("exact snapshot rejected: %v", err)
 	}
+}
+
+type ompAcceptanceStore struct {
+	ompconfig.RuntimeStore
+	reject    bool
+	supersede func(*ompconfig.AppliedOMPConfig)
+}
+
+func (s *ompAcceptanceStore) SetAppliedOMPConfig(ctx context.Context, id string, input *ompconfig.AppliedOMPInput) error {
+	if s.reject {
+		return apperr.ErrConflict
+	}
+	return s.RuntimeStore.SetAppliedOMPConfig(ctx, id, input)
+}
+
+func (s *ompAcceptanceStore) GetAppliedOMPConfig(ctx context.Context, id string) (ompconfig.AppliedOMPConfig, bool, error) {
+	current, found, err := s.RuntimeStore.GetAppliedOMPConfig(ctx, id)
+	if s.supersede != nil {
+		s.supersede(&current)
+	}
+	return current, found, err
+}
+
+type ompDeliveryOperator struct {
+	*completeOMPOperator
+	deliveries []bool
+}
+
+func (o *ompDeliveryOperator) ReconcileConfig(ctx context.Context, spec environment.WorkerSpec) (environment.ReconcileResult, error) {
+	o.deliveries = append(o.deliveries, spec.OMPModelsChanged)
+	return o.completeOMPOperator.ReconcileConfig(ctx, spec)
+}
+
+func TestOMPProjectionAfterAcceptance(t *testing.T) {
+	ctx := t.Context()
+	store := openLifecycleStore(t)
+	if err := store.SetResidentCandidate(ctx, ompResidentCandidate()); err != nil {
+		t.Fatal(err)
+	}
+	service := ompconfig.New(store, k8stest.NewOMPFixture(t).Secrets)
+	first, err := service.Create(ctx, ompconfig.WriteRequest{Name: "first", ConfigYAML: "a: 1\n", ModelsYAML: residentModelsYAML})
+	if err != nil {
+		t.Fatal(err)
+	}
+	second, err := service.Create(ctx, ompconfig.WriteRequest{Name: "second", ConfigYAML: "a: 1\n", ModelsYAML: strings.Replace(residentModelsYAML, "synthetic-resident-credential", "synthetic-replacement", 1)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	op := &ompDeliveryOperator{completeOMPOperator: &completeOMPOperator{fakeOperator: &fakeOperator{}}}
+	creator, env, _ := newLifecycleServicesWithConfig(store, op, fakeWaiter{}, &fakeRegistrar{}, lifecycleConfig(), nil, service, nil, nil)
+	creator.SetOMPConfigService(service)
+	worker, _, err := creator.Submit(ctx, controlplane.CreateRequest{Name: "projection", Framework: "codex", Agents: []string{"codex", "omp"}, OMPConfigID: first.ID, GitHubConfigID: fixtureGitHubConfigID, LarkConfigID: fixtureLarkConfigID, CatalogProfileID: fixtureCatalogProfileID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	waitForStatus(t, store, worker.ID, "running")
+	s := &ompAcceptanceStore{RuntimeStore: store, reject: true}
+	app := ompconfig.NewApplication(s, service, env, nil, nil)
+	synctest.Test(t, func(t *testing.T) {
+		if _, err := app.ApplyOMPConfig(ctx, worker.ID, second.ID, "reject"); !errors.Is(err, apperr.ErrConflict) {
+			t.Fatalf("acceptance error: %v", err)
+		}
+		synctest.Wait()
+		exact, err := service.ReadInstanceModels(ctx, worker.ID)
+		if err != nil || !strings.Contains(string(exact), "synthetic-resident-credential") || len(op.deliveries) != 0 {
+			t.Fatalf("rejected change: read=%v deliveries=%v", err, op.deliveries)
+		}
+		s.reject = false
+		apply := func(operation string) {
+			t.Helper()
+			if _, err := app.ApplyOMPConfig(ctx, worker.ID, second.ID, operation); err != nil {
+				t.Fatal(err)
+			}
+			synctest.Wait()
+		}
+		apply("models-only")
+		apply("unchanged")
+		// Same bytes, but a different selection or newer version owns delivery.
+		s.supersede = func(current *ompconfig.AppliedOMPConfig) { current.ConfigID = first.ID }
+		apply("different-selection")
+		s.supersede = func(current *ompconfig.AppliedOMPConfig) { current.Version++ }
+		apply("newer-version")
+		if len(op.deliveries) != 2 || !op.deliveries[0] || op.deliveries[1] {
+			t.Fatalf("expected only changed and unchanged accepted deliveries, got %v", op.deliveries)
+		}
+	})
 }
 
 func TestApplyOMPConfigRevealsStatusAndRejectsCodexOnly(t *testing.T) {

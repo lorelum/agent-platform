@@ -69,7 +69,7 @@ func (c *Client) reconcile(ctx context.Context, spec environment.WorkerSpec, mod
 	ownership := map[string]string{LabelManagedBy: ManagedByValue, LabelContainerID: spec.ContainerID, LabelWorker: bundle.Deployment.Name}
 
 	if configOnly && retained.deployment != nil {
-		return c.finishReconcile(ctx, bundle, retained.configMap, ownership, result, configOnly)
+		return c.finishReconcile(ctx, bundle, retained.configMap, ownership, result, configOnly, spec.OMPModelsChanged)
 	}
 
 	// The Resume preflight ran after token recovery. Use the exact Deployment
@@ -292,10 +292,10 @@ func (c *Client) reconcile(ctx context.Context, spec environment.WorkerSpec, mod
 		result.Changed = true
 	}
 
-	return c.finishReconcile(ctx, bundle, nil, ownership, result, configOnly)
+	return c.finishReconcile(ctx, bundle, nil, ownership, result, configOnly, spec.OMPModelsChanged)
 }
 
-func (c *Client) finishReconcile(ctx context.Context, bundle *renderedBundle, cm *corev1.ConfigMap, ownership map[string]string, result environment.ReconcileResult, configOnly bool) (environment.ReconcileResult, error) {
+func (c *Client) finishReconcile(ctx context.Context, bundle *renderedBundle, cm *corev1.ConfigMap, ownership map[string]string, result environment.ReconcileResult, configOnly, modelsChanged bool) (environment.ReconcileResult, error) {
 	if cm == nil {
 		// A Pod or Service write may have intervened since the retained preflight.
 		var err error
@@ -311,7 +311,8 @@ func (c *Client) finishReconcile(ctx context.Context, bundle *renderedBundle, cm
 		}
 	}
 	configMapChanged := mergeLabelsInto(&cm.Labels, bundle.ConfigMap.Labels)
-	if !reflect.DeepEqual(cm.Data, bundle.ConfigMap.Data) {
+	dataChanged := !reflect.DeepEqual(cm.Data, bundle.ConfigMap.Data)
+	if dataChanged {
 		cm.Data = bundle.ConfigMap.Data
 		configMapChanged = true
 	}
@@ -324,6 +325,9 @@ func (c *Client) finishReconcile(ctx context.Context, bundle *renderedBundle, cm
 	}
 
 	if configOnly && !result.ConfigMapChanged {
+		if modelsChanged {
+			c.refreshProjection(ctx, ownership)
+		}
 		return result, nil
 	}
 
@@ -340,6 +344,9 @@ func (c *Client) finishReconcile(ctx context.Context, bundle *renderedBundle, cm
 		if err := verifyOwnership("pvc", pvc.Name, pvc.Labels, ownership); err != nil {
 			return result, err
 		}
+	}
+	if configOnly && (dataChanged || modelsChanged) {
+		c.refreshProjection(ctx, ownership)
 	}
 	return result, nil
 }

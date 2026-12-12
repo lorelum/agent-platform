@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"testing"
+	"time"
 
 	k8s "github.com/lorelum/agent-platform/internal/adapters/kubernetes"
 	storage "github.com/lorelum/agent-platform/internal/adapters/sqlite"
@@ -26,11 +27,17 @@ import (
 	k8stesting "k8s.io/client-go/testing"
 )
 
-type larkRuntimeGate struct{ busy bool }
+type larkRuntimeGate struct {
+	busy   bool
+	status func(context.Context, string, string) (json.RawMessage, error)
+}
 
-func (r *larkRuntimeGate) Call(_ context.Context, _ string, method string, params any) (json.RawMessage, error) {
+func (r *larkRuntimeGate) Call(ctx context.Context, worker string, method string, params any) (json.RawMessage, error) {
 	if p, ok := params.(map[string]any); method == "lark/status" && ok && p["revision"] == nil {
 		return json.Marshal(map[string]bool{"supported": true, "busy": r.busy})
+	}
+	if method == "lark/status" && r.status != nil {
+		return r.status(ctx, worker, params.(map[string]any)["revision"].(string))
 	}
 	return nil, errors.New("runtime disconnected")
 }
@@ -228,6 +235,17 @@ func TestLarkCreationBindingRecoveryAndSharedSecretPurge(t *testing.T) {
 		t.Fatal("old layout reconciliation mutated cluster resources")
 	}
 	cs.ClearActions()
+	checks := 0
+	runtime.status = func(callCtx context.Context, worker, revision string) (json.RawMessage, error) {
+		checks++
+		if checks == 1 {
+			return json.RawMessage(`{"revision":"old","delivery":"unknown"}`), nil
+		}
+		if deadline, ok := callCtx.Deadline(); !ok || time.Until(deadline) <= 2*time.Second {
+			t.Fatal("projection wait truncated the native auth status deadline")
+		}
+		return json.Marshal(map[string]string{"revision": revision, "delivery": "succeeded", "adoption": "failed"})
+	}
 	renamed, err := service.Save(ctx, a.ID, connections.LarkWrite{Name: "renamed A", AppID: a.AppID, Brand: a.Brand, AppSecret: "synthetic-rotated"})
 	if err != nil {
 		t.Fatal(err)
@@ -235,6 +253,10 @@ func TestLarkCreationBindingRecoveryAndSharedSecretPurge(t *testing.T) {
 	if renamed.ID != a.ID || !renamed.SecretSaved || !reflect.DeepEqual(renamed.Workers, []string{"ctr-second"}) {
 		t.Fatal("same-app update changed binding", renamed)
 	}
+	if checks != 2 || len(renamed.Deliveries) != 1 || renamed.Deliveries[0].Delivery != "succeeded" || renamed.Deliveries[0].Adoption != "failed" {
+		t.Fatalf("delivery after revision change: %+v, checks=%d", renamed.Deliveries, checks)
+	}
+	runtime.status = nil
 	savedSecret, err := cs.CoreV1().Secrets("agents").Get(ctx, appSecretName, metav1.GetOptions{})
 	if err != nil || string(savedSecret.Data["app-secret"]) != "synthetic-other" {
 		t.Fatal("A rotation replaced worker B's credential", err)
@@ -244,7 +266,7 @@ func TestLarkCreationBindingRecoveryAndSharedSecretPurge(t *testing.T) {
 		t.Fatal("A rotation did not reach its remaining worker", err)
 	}
 	for _, action := range cs.Actions() {
-		if action.GetResource().Resource != "secrets" {
+		if action.GetResource().Resource != "secrets" && !action.Matches("list", "pods") {
 			t.Fatal("Secret update changed worker resources")
 		}
 	}
@@ -271,6 +293,44 @@ func TestLarkCreationBindingRecoveryAndSharedSecretPurge(t *testing.T) {
 	if _, err = service.Inject(ctx, "ctr-first", a.ID); err != nil {
 		t.Fatal(err)
 	}
+	counts := map[string]int{}
+	runtime.status = func(_ context.Context, worker, revision string) (json.RawMessage, error) {
+		counts[worker]++
+		return json.RawMessage(`{"revision":"old","delivery":"unknown"}`), nil
+	}
+	rotation, err := service.Save(ctx, a.ID, connections.LarkWrite{Name: "renamed A", AppID: a.AppID, Brand: a.Brand, AppSecret: "synthetic-refresh"})
+	if err != nil || len(rotation.Deliveries) != 2 || counts[rotation.Workers[0]] < 2 || counts[rotation.Workers[1]] != 1 {
+		t.Fatalf("shared budget: %v %v", counts, err)
+	}
+	for _, d := range rotation.Deliveries {
+		if d.Reason != "projection-unconfirmed" {
+			t.Fatalf("stale projection: %+v", d)
+		}
+	}
+	clear(counts)
+	for _, id := range rotation.Workers {
+		pod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: id, ResourceVersion: "12", Labels: map[string]string{
+			k8s.LabelManagedBy: k8s.ManagedByValue, k8s.LabelWorker: id, k8s.LabelContainerID: id,
+		}}, Status: corev1.PodStatus{Phase: corev1.PodRunning}}
+		if _, err := cs.CoreV1().Pods("agents").Create(ctx, pod, metav1.CreateOptions{}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	denied := 0
+	cs.PrependReactor("patch", "pods", func(action k8stesting.Action) (bool, k8sruntime.Object, error) {
+		denied++
+		return true, nil, apierrors.NewForbidden(corev1.Resource("pods"), action.(k8stesting.PatchAction).GetName(), errors.New("read only"))
+	})
+	rotation, err = service.Save(ctx, a.ID, connections.LarkWrite{Name: "renamed A", AppID: a.AppID, Brand: a.Brand, AppSecret: "synthetic-denied"})
+	if err != nil || len(rotation.Deliveries) != 2 || denied != 2 || counts["ctr-first"] != 1 || counts["ctr-second"] != 1 {
+		t.Fatalf("forbidden patch: %d, status calls=%v err=%v", denied, counts, err)
+	}
+	for _, id := range rotation.Workers {
+		if err := cs.CoreV1().Pods("agents").Delete(ctx, id, metav1.DeleteOptions{}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	runtime.status = nil
 	candidate.LarkVersion = ""
 	if err = store.SetResidentCandidate(ctx, candidate); err != nil {
 		t.Fatal(err)

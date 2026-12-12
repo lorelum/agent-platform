@@ -150,7 +150,21 @@ func (ep *ExecPlane) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	var body []byte
 	if r.Body != nil {
 		var err error
-		body, err = io.ReadAll(http.MaxBytesReader(w, r.Body, reserved))
+		reader := http.MaxBytesReader(w, r.Body, reserved)
+		if r.ContentLength < 0 {
+			body, err = io.ReadAll(reader)
+		} else {
+			body = make([]byte, reserved)
+			if _, err = io.ReadFull(reader, body); err == nil {
+				// Probe the handler body, not the HTTP connection. MaxBytesReader
+				// reports any extra byte as a MaxBytesError.
+				var extra [1]byte
+				_, err = io.ReadFull(reader, extra[:])
+				if err == io.EOF {
+					err = nil
+				}
+			}
+		}
 		if err != nil {
 			var mbe *http.MaxBytesError
 			if errors.As(err, &mbe) {

@@ -6,7 +6,7 @@
   "description": "AgentPlatform 前端：运维控制台（vite + react + ts strict）+ OpenAPI 契约生成目标。",
   "scripts": {
     "dev": "vite",
-    "build": "npm run typecheck && vite build",
+    "build": "npm run typecheck && vite build && node precompress.mjs",
     "typecheck": "tsc --noEmit -p tsconfig.json && tsc --noEmit -p tsconfig.node.json",
     "preview": "vite preview",
     "gen:api": "openapi-typescript ../contracts/http/control-plane.yaml -o src/api/types.ts",

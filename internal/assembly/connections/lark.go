@@ -51,7 +51,7 @@ type LarkSecrets interface {
 	HasLarkSecret(context.Context, string) (bool, error)
 	WriteLarkSecret(context.Context, string, []byte) error
 	DeleteLarkSecret(context.Context, string) error
-	ProjectLark(context.Context, string, LarkConfig) (string, error)
+	ProjectLark(context.Context, string, LarkConfig) (LarkProjection, error)
 	LarkRevision(context.Context, LarkConfig) (string, error)
 }
 type LarkRuntime interface {
@@ -107,8 +107,9 @@ func (s *LarkService) Save(ctx context.Context, id string, req LarkWrite) (LarkV
 		return result, err
 	}
 	if req.AppSecret != "" {
+		budget := larkRecheckBudget
 		for _, worker := range result.Workers {
-			result.Deliveries = append(result.Deliveries, s.redeliver(ctx, worker, result.ID))
+			result.Deliveries = append(result.Deliveries, s.redeliver(ctx, worker, result.ID, &budget))
 		}
 	}
 	return result, nil

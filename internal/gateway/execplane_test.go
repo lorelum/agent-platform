@@ -497,6 +497,21 @@ func TestExecBodyLargerThanDeclaredIsCut(t *testing.T) {
 	env := newExecEnv(t, execEnvOpts{})
 	env.register(t, "e", authSpec{token: "tok"})
 	snap := env.plane.store.Load()
+	for _, tc := range []struct {
+		length int64
+		want   int
+	}{
+		{snap.MaxBodyBytes + 1, 413}, {int64(len(reqBody)) + 1, 400}, {int64(len(reqBody)) - 1, 413}, {0, 413},
+	} {
+		req := httptest.NewRequest("POST", "/v1/responses", strings.NewReader(reqBody))
+		req.ContentLength = tc.length
+		req.Header.Set("Authorization", "Bearer tok")
+		w := httptest.NewRecorder()
+		env.plane.ServeHTTP(w, req)
+		if w.Code != tc.want || env.hits.Load() != 0 || env.bufInUse() != 0 {
+			t.Fatalf("declared %d: status=%d hits=%d reserved=%d", tc.length, w.Code, env.hits.Load(), env.bufInUse())
+		}
+	}
 	big := strings.NewReader(strings.Repeat("x", int(snap.MaxBodyBytes)+1))
 	req, _ := http.NewRequest("POST", env.exec.URL+"/v1/responses", opaqueReader{big})
 	req.Header.Set("Authorization", "Bearer tok")
@@ -505,8 +520,38 @@ func TestExecBodyLargerThanDeclaredIsCut(t *testing.T) {
 		t.Fatal(err)
 	}
 	resp.Body.Close()
-	if resp.StatusCode != 413 || env.hits.Load() != 0 {
+	if resp.StatusCode != 413 || env.hits.Load() != 0 || env.bufInUse() != 0 {
 		t.Fatalf("超限 chunked: %d hits=%d", resp.StatusCode, env.hits.Load())
+	}
+}
+
+func TestExecEarlyResponseRetainsUploads(t *testing.T) {
+	const size = int64(len(reqBody))
+	var pending []io.ReadCloser
+	env := newExecEnv(t, execEnvOpts{maxBufferBytes: 2 * size, transport: execTestTransport(func(r *http.Request) (*http.Response, error) {
+		pending = append(pending, r.Body)
+		return &http.Response{StatusCode: 204, Body: http.NoBody}, nil
+	})})
+	env.register(t, "e", authSpec{token: "tok"})
+	for _, want := range []int{204, 204, 503} {
+		req := httptest.NewRequest("POST", "/v1/responses", strings.NewReader(reqBody))
+		req.Header.Set("Authorization", "Bearer tok")
+		w := httptest.NewRecorder()
+		env.plane.ServeHTTP(w, req)
+		if w.Code != want {
+			t.Fatalf("status %d want %d", w.Code, want)
+		}
+	}
+	if len(pending) != 2 || env.bufInUse() != 2*size {
+		t.Fatal("pending uploads not charged")
+	}
+	for _, body := range pending {
+		if err := body.Close(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if env.bufInUse() != 0 {
+		t.Fatal("upload reservation leaked")
 	}
 }
 

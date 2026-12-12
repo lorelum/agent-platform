@@ -220,7 +220,7 @@ func (c *Service) Reconcile(ctx context.Context, container Container) error {
 	_, err = c.operator.Reconcile(ctx, spec)
 	return err
 }
-func (c *Service) ReconcileConfig(ctx context.Context, container Container) (ConfigProjection, error) {
+func (c *Service) ReconcileConfig(ctx context.Context, container Container, modelsChanged bool) (ConfigProjection, error) {
 	if c.operator == nil {
 		return ConfigProjection{}, ErrOperatorUnavailable
 	}
@@ -230,6 +230,7 @@ func (c *Service) ReconcileConfig(ctx context.Context, container Container) (Con
 	}
 	opCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
+	spec.OMPModelsChanged = modelsChanged
 	_, err = c.operator.ReconcileConfig(opCtx, spec)
 	return spec.Config, err
 }

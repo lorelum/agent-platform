@@ -48,7 +48,10 @@ func TestRetainedReconcileActions(t *testing.T) {
 				t.Fatalf("changed config = %+v, %v", result, err)
 			}
 			actions := cs.Actions()
-			assertRetainedActions(t, actions, tc.configReads, []string{"update configmaps/" + refs.ConfigMap})
+			if !actions[len(actions)-1].Matches("list", "pods") {
+				t.Fatal("missing projection lookup")
+			}
+			assertRetainedActions(t, actions[:len(actions)-1], tc.configReads, []string{"update configmaps/" + refs.ConfigMap})
 			for _, action := range actions {
 				if update, ok := action.(k8stesting.UpdateAction); ok {
 					updated := update.GetObject().(*corev1.ConfigMap)

@@ -32,6 +32,6 @@ func (f ContentFacts) ProjectMCP(ctx context.Context, id string) error {
 	if err != nil {
 		return err
 	}
-	_, err = f.Environment.ReconcileConfig(ctx, container)
+	_, err = f.Environment.ReconcileConfig(ctx, container, false)
 	return err
 }
