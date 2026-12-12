@@ -6,7 +6,6 @@ import (
 	"net/http"
 )
 
-func (s *Server) SetLarkService(service *connections.LarkService) { s.lark = service }
 func (s *Server) larkRoutes() {
 	s.mux.Handle("/v1/lark-configs", s.requireBusiness(methodHandlers(map[string]http.HandlerFunc{"GET": s.handleLarkConfigs, "POST": s.handleLarkConfigs})))
 	s.mux.Handle("/v1/lark-configs/{configID}", s.requireBusiness(methodHandlers(map[string]http.HandlerFunc{"PUT": s.handleLarkConfigs, "DELETE": s.handleLarkConfigs})))

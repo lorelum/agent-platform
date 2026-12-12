@@ -58,8 +58,13 @@ func TestWakeUsesPersistedRefsAndOnlyQueuesReconcile(t *testing.T) {
 	snapshots := &snapshotLifecycleStore{Store: store}
 	creator := environment.NewService(snapshots, op, fakeWaiter{}, &fakeRegistrar{}, lifecycleConfig(), nil)
 	configApp := agentconfig.NewApplication(store, nil, creator, nil, nil)
-	coordinator := controlplane.NewCreator(store, creator, configApp, 10)
-	coordinator.SetLarkService(connections.NewLark(store, k8stest.NewGitHubFixture(t).LarkSecrets, nil))
+	_ = controlplane.NewCreator(controlplane.CreatorDeps{
+		Store:         store,
+		Environment:   creator,
+		AgentConfig:   configApp,
+		Lark:          connections.NewLark(store, k8stest.NewGitHubFixture(t).LarkSecrets, nil),
+		MaxContainers: 10,
+	})
 	if err := createFixtureContainer(store, ctx, &environment.Container{ID: "c", Name: "different-name", Framework: "codex", Status: "released"}); err != nil {
 		t.Fatal(err)
 	}
@@ -261,8 +266,13 @@ func newWakeRunService(t *testing.T, store *storage.Store, op *wakeRunOperator, 
 	snapshots := &snapshotLifecycleStore{Store: store, afterList: func() { lists.Add(1) }}
 	creator := environment.NewService(snapshots, op, waiter, &fakeRegistrar{}, lifecycleConfig(), nil)
 	configApp := agentconfig.NewApplication(store, nil, creator, nil, nil)
-	coordinator := controlplane.NewCreator(store, creator, configApp, 10)
-	coordinator.SetLarkService(connections.NewLark(store, k8stest.NewGitHubFixture(t).LarkSecrets, nil))
+	_ = controlplane.NewCreator(controlplane.CreatorDeps{
+		Store:         store,
+		Environment:   creator,
+		AgentConfig:   configApp,
+		Lark:          connections.NewLark(store, k8stest.NewGitHubFixture(t).LarkSecrets, nil),
+		MaxContainers: 10,
+	})
 	return creator, &lists
 }
 

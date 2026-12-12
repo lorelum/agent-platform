@@ -4,6 +4,7 @@ package main
 import (
 	"context"
 	"flag"
+	"fmt"
 	"log"
 	"log/slog"
 	"net"
@@ -109,209 +110,25 @@ func main() {
 	}
 	defer store.Close()
 	logger.Info("storage 就绪", "path", cfg.DBPath)
-	accountService, err := accounts.New(store)
+
+	app, err := assembleControlPlane(ctx, cfg, store, logger)
 	if err != nil {
-		log.Fatalf("accounts: %v", err)
-	}
-
-	// 3b. 容器供给依赖；未配置 Kubernetes 时创建接口显式返回 503。
-	var operator residentenv.WorkerOperator
-	var waiter residentenv.ReadyWaiter
-	var k8sClient *k8s.Client
-	if cfg.K8sConfigured {
-		client, err := k8s.NewClient(cfg.K8sAPIURL, k8s.ClientAuth{
-			BearerToken:     cfg.K8sToken,
-			BearerTokenFile: cfg.K8sTokenFile,
-		}, cfg.K8sCAFile, cfg.K8sNamespace)
-		if err != nil {
-			logger.Error("Kubernetes client 初始化失败", "err", err)
-			os.Exit(1)
-		}
-		k8sClient, operator, waiter = client, client, client
-	}
-
-	// Worker IPC is available only with Kubernetes resource and token access.
-	var ipcManager *workerops.Manager
-	var mgrRegistrar *workerops.ManagerRegistrar
-	registrar := residentenv.NewUnavailableRuntimeRegistrar()
-	if cfg.K8sConfigured {
-		tokenSrc, err := k8s.NewIPCTokenSource(k8sClient)
-		if err != nil {
-			logger.Error("ipc token source 初始化失败", "err", err)
-			os.Exit(1)
-		}
-		ipcManager = workerops.NewManager(logger, tokenSrc)
-		mgrRegistrar = workerops.NewManagerRegistrar(ipcManager, tokenSrc, cfg.K8sNamespace, cfg.RuntimeDialTemplate, logger)
-		registrar = mgrRegistrar
-	}
-	var ompSecrets omp.SecretStore
-	if k8sClient != nil {
-		secrets, err := k8s.NewOMPSecrets(k8sClient)
-		if err != nil {
-			logger.Error("OMP credential store 初始化失败", "err", err)
-			os.Exit(1)
-		}
-		ompSecrets = secrets
-	}
-	ompService := agentconfig.New(store, ompSecrets)
-	var githubSecrets connections.Secrets
-	if k8sClient != nil {
-		githubSecrets = k8s.NewGitHubSecrets(k8sClient)
-	}
-	githubService := connections.New(store, githubSecrets, github.NewAccountChecker())
-	if k8sClient != nil {
-		login, err := github.NewLogin(ctx)
-		if err != nil {
-			logger.Error("GitHub native authorization unavailable", "err", err)
-			os.Exit(1)
-		}
-		if err := githubService.EnableAuthorization(ctx, login); err != nil {
-			logger.Error("GitHub credential cutover failed", "err", err)
-			os.Exit(1)
-		}
-	}
-	defer githubService.Close()
-	lifecycle := residentenv.NewService(store, operator, waiter, registrar, cfg, logger)
-	var catalogReloader agentconfig.CatalogReloader
-	var ompReloader agentconfig.OMPConfigReloader
-	if ipcManager != nil {
-		catalogReloader = codex.NewCatalogReloader(ipcManager)
-		ompReloader = omp.NewConfigReloader(ipcManager)
-	}
-	configApp := agentconfig.NewApplication(store, ompService, lifecycle, catalogReloader, ompReloader)
-	creator := controlplane.NewCreator(store, lifecycle, configApp, cfg.MaxContainers)
-	if err := configureCentralPaseo(ctx, cfg, k8sClient, lifecycle); err != nil {
-		logger.Error("Central Paseo setup failed", "err", err)
 		os.Exit(1)
 	}
-	codexService := agentconfig.NewCodexService(store)
-	creator.SetOMPConfigService(ompService)
-	creator.SetGitHubConfigService(githubService)
-	creator.SetPaseoProjection(cfg.PaseoExposureEnabled, cfg.PaseoDomainSuffix)
-	var skillsRuntime skills.SkillsRuntime
-	var instructionsRuntime instructions.Runtime
-	if ipcManager != nil {
-		skillsRuntime, instructionsRuntime = ipcManager, ipcManager
-	}
-	facts := controlplane.ContentFacts{Environment: lifecycle}
-	skillsApp := skills.NewApplication(store, skillsRuntime, facts, lifecycle, logger)
-	instructionsApp := instructions.NewApplication(store, instructionsRuntime, facts, lifecycle, logger)
-	creator.SetSkillsApplication(skillsApp)
-	creator.SetInstructionsApplication(instructionsApp)
-	var mcpSecrets mcp.Secrets
-	var mcpRuntime mcp.Runtime
-	if k8sClient != nil {
-		mcpSecrets = k8s.NewMCPSecrets(k8sClient)
-	}
-	if ipcManager != nil {
-		mcpRuntime = ipcManager
-	}
-	mcpService := mcp.New(store, mcpSecrets, mcpRuntime, facts)
-	var larkSecrets connections.LarkSecrets
-	if k8sClient != nil {
-		larkSecrets = k8s.NewLarkSecrets(k8sClient)
-	}
-	larkService := connections.NewLark(store, larkSecrets, mcpRuntime)
-	larkService.SetEnvironment(facts)
-	creator.SetLarkService(larkService)
-	pluginService := plugins.New(mcpRuntime, facts)
-	pluginService.ConfigureLibrary(store, github.FetchPluginCatalog)
-	if err := mcpService.Recover(ctx); err != nil {
-		logger.Error("MCP operation recovery failed")
-		os.Exit(1)
-	}
-	creator.SetMCPService(mcpService)
+	defer app.cleanup()
 
-	// gateway 客户端：启动期构造一次，HTTP 管理代理与 execution 共用。
-	gateway, err := gatewayclient.NewHTTPClient(cfg.GatewayAdminURL, cfg.GatewayAdminToken, nil)
-	if err != nil {
-		logger.Error("gateway client 配置非法", "err", err)
-		os.Exit(1)
+	if app.execSvc != nil {
+		go app.execSvc.RunCleanup(ctx, time.Hour)
+		go app.execSvc.RunReconcile(ctx)
 	}
-	if cfg.GatewayAdminToken == "" {
-		logger.Warn("gateway admin token 未配置；gateway 管理代理将返回 503")
-	}
-	creator.SetResponsesUpstream(func(ctx context.Context) (string, error) {
-		view, err := gateway.ListProtocolUpstreams(ctx, "responses")
-		if err != nil || view.ActiveAlias == nil {
-			return "", err
-		}
-		return *view.ActiveAlias, nil
-	})
-	// http server（探针 + 认证 + API）
-	srv := httpsrv.NewServerWithCreator(cfg, httpsrv.Repositories{
-		Containers: store, Combinations: store, Catalog: store, TaskAssets: store,
-		Skills: store, Instructions: store, Connections: store, Audit: store, Health: store,
-	}, logger, gateway, creator, lifecycle, skillsApp, skills.New(store), instructionsApp, codexService, configApp)
-	srv.SetAccounts(accountService)
-	var runWorkers agentrun.Workers
-	var workerClient *runworker.Workers
-	if k8sClient != nil {
-		workerClient = runworker.New(store, k8sClient)
-		if cfg.PaseoExposureEnabled {
-			runWorkers = workerClient
-		}
-	}
-	agentRuns := agentrun.New(store, runWorkers, logger)
-	if k8sClient != nil {
-		agentRuns.ConfigureWebhookSecrets(k8sClient)
-		agentRuns.ConfigureReleaseWorkers(workerClient)
-		lifecycle.SetRunReleaseCoordinator(agentRuns)
-	}
-	srv.SetAgentRuns(agentRuns)
-	srv.SetOMPConfigService(ompService)
-	srv.SetGitHubConfigService(githubService)
-	srv.SetLarkService(larkService)
-	srv.SetMCPService(mcpService)
-	srv.SetPluginService(pluginService)
-	srv.SetPublicLibrary(store)
-	var envService *environment.Service
-	if cfg.AdmissionNamespace != "" {
-		envService = environment.New(store, registry.RegistryClient{}, k8sClient, cfg.AdmissionNamespace, cfg.EnvironmentRegistries)
-		srv.SetEnvironmentService(envService)
-	}
-	if cfg.ExecutionToken != "" {
-		files, err := execservice.OpenFileStore(execservice.StoreRoot)
-		if err != nil {
-			logger.Error("execution store 打开失败", "err", err)
-			os.Exit(1)
-		}
-		defer files.Close()
-		execSvc := execservice.New(store, files, envService, logger)
-		if err := execSvc.SetOrchestration(k8sClient, gateway, cfg.ExecutionCPImage); err != nil {
-			logger.Error("execution dependencies missing")
-			os.Exit(1)
-		}
-		_, instanceErr := waitExecutionGatewayInstance(ctx, gateway.ExecutionInstance, executionGatewayBudget, executionGatewayInterval)
-		if instanceErr != nil {
-			logger.Error("execution gateway instance unavailable", "reason", executionGatewayReason(instanceErr))
-			os.Exit(1)
-		}
-		// 在提供执行服务之前同步回收崩溃残留：此时没有活跃写入者。
-		if err := execSvc.Recover(ctx); err != nil {
-			logger.Error("execution 残留回收失败", "err", err)
-			os.Exit(1)
-		}
-		srv.SetExecutionService(execSvc)
-		go execSvc.RunCleanup(ctx, time.Hour)
-		go execSvc.RunReconcile(ctx)
-	}
-	if ipcManager != nil {
-		mgr := ipcManager
-		// 容器详情 runtime 一等字段：无句柄 → unregistered（tcp 态恒有该对象）
-		srv.SetRuntimeSnapshotProvider(func(containerID string) (workerops.Snapshot, bool) {
-			snap, _ := mgr.Snapshot(containerID)
-			return snap, true
-		})
 
-	}
 	httpServer := &http.Server{
 		Addr:    cfg.ListenAddr,
-		Handler: httpsrv.WithConsole(srv.Handler(), os.DirFS("console")),
+		Handler: httpsrv.WithConsole(app.server.Handler(), os.DirFS("console")),
 	}
 
 	if cfg.PaseoExposureEnabled {
-		admission, err := startPaseoAdmission(cfg, store, k8sClient, lifecycle, agentRuns, logger)
+		admission, err := startPaseoAdmission(cfg, store, app.k8sClient, app.lifecycle, app.agentRuns, logger)
 		if err != nil {
 			logger.Error("Paseo admission startup", "err", err)
 			os.Exit(1)
@@ -332,18 +149,18 @@ func main() {
 		lifecycleDone = make(chan struct{})
 		go func() {
 			defer close(lifecycleDone)
-			runLifecycleBackground(ctx, lifecycle, logger)
+			runLifecycleBackground(ctx, app.lifecycle, logger)
 		}()
 	}
 	runsDone := make(chan struct{})
 	go func() {
 		defer close(runsDone)
-		agentRuns.Serve(ctx)
+		app.agentRuns.Serve(ctx)
 	}()
 	schedulesDone := make(chan struct{})
 	go func() {
 		defer close(schedulesDone)
-		agentRuns.ServeSchedules(ctx)
+		app.agentRuns.ServeSchedules(ctx)
 	}()
 	shutdownDone := make(chan struct{})
 	go func() {
@@ -367,6 +184,263 @@ func main() {
 	if lifecycleDone != nil {
 		<-lifecycleDone
 	}
+}
+
+type assembledControlPlane struct {
+	server    *httpsrv.Server
+	lifecycle *residentenv.Service
+	agentRuns *agentrun.Service
+	execSvc   *execservice.Service
+	k8sClient *k8s.Client
+	cleanup   func()
+}
+
+func assembleControlPlane(ctx context.Context, cfg *config.Config, store *sqlite.Store, logger *slog.Logger) (*assembledControlPlane, error) {
+	var closers []func()
+	closeAll := func() {
+		for i := len(closers) - 1; i >= 0; i-- {
+			closers[i]()
+		}
+	}
+	ok := false
+	defer func() {
+		if !ok {
+			closeAll()
+		}
+	}()
+
+	accountService, err := accounts.New(store)
+	if err != nil {
+		logger.Error("accounts 初始化失败", "err", err)
+		return nil, fmt.Errorf("accounts: %w", err)
+	}
+
+	// 3b. 容器供给依赖；未配置 Kubernetes 时创建接口显式返回 503。
+	var operator residentenv.WorkerOperator
+	var waiter residentenv.ReadyWaiter
+	var k8sClient *k8s.Client
+	if cfg.K8sConfigured {
+		client, err := k8s.NewClient(cfg.K8sAPIURL, k8s.ClientAuth{
+			BearerToken:     cfg.K8sToken,
+			BearerTokenFile: cfg.K8sTokenFile,
+		}, cfg.K8sCAFile, cfg.K8sNamespace)
+		if err != nil {
+			logger.Error("Kubernetes client 初始化失败", "err", err)
+			return nil, fmt.Errorf("kubernetes client: %w", err)
+		}
+		k8sClient, operator, waiter = client, client, client
+	}
+
+	// Worker IPC is available only with Kubernetes resource and token access.
+	var ipcManager *workerops.Manager
+	var mgrRegistrar *workerops.ManagerRegistrar
+	registrar := residentenv.NewUnavailableRuntimeRegistrar()
+	if cfg.K8sConfigured {
+		tokenSrc, err := k8s.NewIPCTokenSource(k8sClient)
+		if err != nil {
+			logger.Error("ipc token source 初始化失败", "err", err)
+			return nil, fmt.Errorf("ipc token source: %w", err)
+		}
+		ipcManager = workerops.NewManager(logger, tokenSrc)
+		mgrRegistrar = workerops.NewManagerRegistrar(ipcManager, tokenSrc, cfg.K8sNamespace, cfg.RuntimeDialTemplate, logger)
+		registrar = mgrRegistrar
+	}
+	var ompSecrets omp.SecretStore
+	if k8sClient != nil {
+		secrets, err := k8s.NewOMPSecrets(k8sClient)
+		if err != nil {
+			logger.Error("OMP credential store 初始化失败", "err", err)
+			return nil, fmt.Errorf("omp credential store: %w", err)
+		}
+		ompSecrets = secrets
+	}
+	ompService := agentconfig.New(store, ompSecrets)
+	var githubSecrets connections.Secrets
+	if k8sClient != nil {
+		githubSecrets = k8s.NewGitHubSecrets(k8sClient)
+	}
+	githubService := connections.New(store, githubSecrets, github.NewAccountChecker())
+	closers = append(closers, githubService.Close)
+	if k8sClient != nil {
+		login, err := github.NewLogin(ctx)
+		if err != nil {
+			logger.Error("GitHub native authorization unavailable", "err", err)
+			return nil, fmt.Errorf("github login: %w", err)
+		}
+		if err := githubService.EnableAuthorization(ctx, login); err != nil {
+			logger.Error("GitHub credential cutover failed", "err", err)
+			return nil, fmt.Errorf("github authorization: %w", err)
+		}
+	}
+
+	lifecycle := residentenv.NewService(store, operator, waiter, registrar, cfg, logger)
+	var catalogReloader agentconfig.CatalogReloader
+	var ompReloader agentconfig.OMPConfigReloader
+	if ipcManager != nil {
+		catalogReloader = codex.NewCatalogReloader(ipcManager)
+		ompReloader = omp.NewConfigReloader(ipcManager)
+	}
+	configApp := agentconfig.NewApplication(store, ompService, lifecycle, catalogReloader, ompReloader)
+	if err := configureCentralPaseo(ctx, cfg, k8sClient, lifecycle); err != nil {
+		logger.Error("Central Paseo setup failed", "err", err)
+		return nil, fmt.Errorf("central paseo setup: %w", err)
+	}
+	codexService := agentconfig.NewCodexService(store)
+	var skillsRuntime skills.SkillsRuntime
+	var instructionsRuntime instructions.Runtime
+	if ipcManager != nil {
+		skillsRuntime, instructionsRuntime = ipcManager, ipcManager
+	}
+	facts := controlplane.ContentFacts{Environment: lifecycle}
+	skillsApp := skills.NewApplication(store, skillsRuntime, facts, lifecycle, logger)
+	instructionsApp := instructions.NewApplication(store, instructionsRuntime, facts, lifecycle, logger)
+	var mcpSecrets mcp.Secrets
+	var mcpRuntime mcp.Runtime
+	if k8sClient != nil {
+		mcpSecrets = k8s.NewMCPSecrets(k8sClient)
+	}
+	if ipcManager != nil {
+		mcpRuntime = ipcManager
+	}
+	mcpService := mcp.New(store, mcpSecrets, mcpRuntime, facts)
+	var larkSecrets connections.LarkSecrets
+	if k8sClient != nil {
+		larkSecrets = k8s.NewLarkSecrets(k8sClient)
+	}
+	larkService := connections.NewLark(store, larkSecrets, mcpRuntime)
+	larkService.SetEnvironment(facts)
+	pluginService := plugins.New(mcpRuntime, facts)
+	pluginService.ConfigureLibrary(store, github.FetchPluginCatalog)
+	if err := mcpService.Recover(ctx); err != nil {
+		logger.Error("MCP operation recovery failed")
+		return nil, fmt.Errorf("mcp recovery: %w", err)
+	}
+
+	// gateway 客户端：启动期构造一次，HTTP 管理代理与 execution 共用。
+	gateway, err := gatewayclient.NewHTTPClient(cfg.GatewayAdminURL, cfg.GatewayAdminToken, nil)
+	if err != nil {
+		logger.Error("gateway client 配置非法", "err", err)
+		return nil, fmt.Errorf("gateway client: %w", err)
+	}
+	if cfg.GatewayAdminToken == "" {
+		logger.Warn("gateway admin token 未配置；gateway 管理代理将返回 503")
+	}
+
+	creator := controlplane.NewCreator(controlplane.CreatorDeps{
+		Store:        store,
+		Environment:  lifecycle,
+		AgentConfig:  configApp,
+		OMPConfig:    ompService,
+		GitHub:       githubService,
+		Lark:         larkService,
+		Skills:       skillsApp,
+		Instructions: instructionsApp,
+		MCP:          mcpService,
+		ResponsesUpstream: func(ctx context.Context) (string, error) {
+			view, err := gateway.ListProtocolUpstreams(ctx, "responses")
+			if err != nil || view.ActiveAlias == nil {
+				return "", err
+			}
+			return *view.ActiveAlias, nil
+		},
+		PaseoExposureEnabled: cfg.PaseoExposureEnabled,
+		PaseoDomainSuffix:    cfg.PaseoDomainSuffix,
+		MaxContainers:        cfg.MaxContainers,
+	})
+
+	var runWorkers agentrun.Workers
+	var workerClient *runworker.Workers
+	if k8sClient != nil {
+		workerClient = runworker.New(store, k8sClient)
+		if cfg.PaseoExposureEnabled {
+			runWorkers = workerClient
+		}
+	}
+	agentRuns := agentrun.New(store, runWorkers, logger)
+	if k8sClient != nil {
+		agentRuns.ConfigureWebhookSecrets(k8sClient)
+		agentRuns.ConfigureReleaseWorkers(workerClient)
+		lifecycle.SetRunReleaseCoordinator(agentRuns)
+	}
+
+	var envService *environment.Service
+	if cfg.AdmissionNamespace != "" {
+		envService = environment.New(store, registry.RegistryClient{}, k8sClient, cfg.AdmissionNamespace, cfg.EnvironmentRegistries)
+	}
+
+	var execSvc *execservice.Service
+	if cfg.ExecutionToken != "" {
+		files, err := execservice.OpenFileStore(execservice.StoreRoot)
+		if err != nil {
+			logger.Error("execution store 打开失败", "err", err)
+			return nil, fmt.Errorf("execution store: %w", err)
+		}
+		closers = append(closers, func() { _ = files.Close() })
+		execSvc = execservice.New(store, files, envService, logger)
+		if err := execSvc.SetOrchestration(k8sClient, gateway, cfg.ExecutionCPImage); err != nil {
+			logger.Error("execution dependencies missing")
+			return nil, fmt.Errorf("execution orchestration: %w", err)
+		}
+		_, instanceErr := waitExecutionGatewayInstance(ctx, gateway.ExecutionInstance, executionGatewayBudget, executionGatewayInterval)
+		if instanceErr != nil {
+			logger.Error("execution gateway instance unavailable", "reason", executionGatewayReason(instanceErr))
+			return nil, fmt.Errorf("execution gateway instance: %w", instanceErr)
+		}
+		// 在提供执行服务之前同步回收崩溃残留：此时没有活跃写入者。
+		if err := execSvc.Recover(ctx); err != nil {
+			logger.Error("execution 残留回收失败", "err", err)
+			return nil, fmt.Errorf("execution recovery: %w", err)
+		}
+	}
+
+	var runtimeSnap func(containerID string) (workerops.Snapshot, bool)
+	if ipcManager != nil {
+		mgr := ipcManager
+		// 容器详情 runtime 一等字段：无句柄 → unregistered（tcp 态恒有该对象）
+		runtimeSnap = func(containerID string) (workerops.Snapshot, bool) {
+			snap, _ := mgr.Snapshot(containerID)
+			return snap, true
+		}
+	}
+
+	// http server（探针 + 认证 + API）
+	srv := httpsrv.NewServer(httpsrv.ServerDeps{
+		Config: cfg,
+		Repositories: httpsrv.Repositories{
+			Containers: store, Combinations: store, Catalog: store, TaskAssets: store,
+			Skills: store, Instructions: store, Connections: store, Audit: store, Health: store,
+		},
+		Logger:          logger,
+		Gateway:         gateway,
+		Creator:         creator,
+		Lifecycle:       lifecycle,
+		Accounts:        accountService,
+		AgentRuns:       agentRuns,
+		Skills:          skillsApp,
+		SkillContent:    skills.New(store),
+		Instructions:    instructionsApp,
+		CodexConfig:     codexService,
+		AgentConfig:     configApp,
+		OMPConfig:       ompService,
+		GitHub:          githubService,
+		Lark:            larkService,
+		MCP:             mcpService,
+		Plugins:         pluginService,
+		PublicLibrary:   store,
+		Environments:    envService,
+		Executions:      execSvc,
+		RuntimeSnapshot: runtimeSnap,
+	})
+
+	ok = true
+	return &assembledControlPlane{
+		server:    srv,
+		lifecycle: lifecycle,
+		agentRuns: agentRuns,
+		execSvc:   execSvc,
+		k8sClient: k8sClient,
+		cleanup:   closeAll,
+	}, nil
 }
 
 // runLifecycleBackground is shared by production and its lifecycle regression test.

@@ -29,10 +29,11 @@ func TestCreateReplaySurvivesDependencyChanges(t *testing.T) {
 	}
 	// Restarted CP has no supply dependency. Replaying already accepted work must
 	// still return its original instance, before checking any mutable dependency.
-	restarted, _ := newLifecycleServices(store, nil, nil, nil, lifecycleConfig(), nil)
-	restarted.SetGitHubConfigService(nil)
-	restarted.SetResponsesUpstream(func(context.Context) (string, error) {
-		return "", errors.New("gateway unavailable after acceptance")
+	restarted, _ := newLifecycleServices(store, nil, nil, nil, lifecycleConfig(), nil, func(d *controlplane.CreatorDeps) {
+		d.GitHub = nil
+		d.ResponsesUpstream = func(context.Context) (string, error) {
+			return "", errors.New("gateway unavailable after acceptance")
+		}
 	})
 	got, replay, err := restarted.Submit(ctx, request)
 	if err != nil || !replay || got.ID != accepted.ID {

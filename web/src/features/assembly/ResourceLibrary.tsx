@@ -14,7 +14,7 @@ import {
   SelectMenu,
   StatusBadge,
 } from '../../shared/ui';
-import { injectionTargets } from '../environments/api';
+import { injectionTargets } from '../../api/containers';
 import { listNativePlugins, listPluginSources } from './plugins-api';
 import { listMCPSources } from './mcp-api';
 import { listInstructions } from './instructions-api';

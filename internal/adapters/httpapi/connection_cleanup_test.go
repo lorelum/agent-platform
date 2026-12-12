@@ -82,7 +82,7 @@ func TestConnectionCleanupRetriesRetainOwnerAuthorization(t *testing.T) {
 				}
 				secret := &cleanupGitHubSecrets{Secrets: fixture.Secrets}
 				service := connections.New(store, secret, nil)
-				s.SetGitHubConfigService(service)
+				s.github = service
 				path, table, calls = "/v1/github-configs/"+id, "github_configs", &secret.calls
 				remove = func(c context.Context) error { return service.Delete(c, id) }
 				absent = func() error { _, err := store.GetGitHubConfig(ctx, id); return err }
@@ -99,7 +99,7 @@ func TestConnectionCleanupRetriesRetainOwnerAuthorization(t *testing.T) {
 				}
 				secret := &cleanupLarkSecrets{LarkSecrets: fixture.LarkSecrets}
 				service := connections.NewLark(store, secret, nil)
-				s.SetLarkService(service)
+				s.lark = service
 				path, table, calls = "/v1/lark-configs/"+id, "lark_configs", &secret.calls
 				remove = func(c context.Context) error { return service.Delete(c, id) }
 				absent = func() error { _, err := store.GetLarkConfig(ctx, id); return err }
@@ -116,7 +116,7 @@ func TestConnectionCleanupRetriesRetainOwnerAuthorization(t *testing.T) {
 				}
 				secret := &cleanupMCPSecrets{Secrets: k8stest.NewMCPSecrets(t)}
 				service := mcp.New(store, secret, nil, nil)
-				s.SetMCPService(service)
+				s.mcp = service
 				path, table, calls = "/v1/mcp-sources/"+id+"?revision=1", "mcp_sources", &secret.calls
 				remove = func(c context.Context) error { return service.Delete(c, id, 1) }
 				absent = func() error { _, err := store.GetMCPSource(ctx, id); return err }

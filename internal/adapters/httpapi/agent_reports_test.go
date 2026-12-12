@@ -41,7 +41,7 @@ func TestAgentWebhookReceiptsSurviveRuleEditsAndRejectForgedOrChangedDeliveries(
 		t.Fatal(err)
 	}
 	service.ConfigureWebhookSecrets(secret)
-	s.SetAgentRuns(service)
+	s.agentRuns = service
 	profile := agentrun.ProfileContent{Name: "Daily", Model: "offline/summary", SystemInstructions: "Summarize",
 		ProfileCapabilities: agentrun.ProfileCapabilities{Tools: []string{wire.ReportTool}, ToolPolicies: map[string]string{wire.ReportTool: "allow"}}}
 	if _, err := store.CreateProfile(ctx, owner.ID, "daily", "", profile); err != nil {
@@ -182,7 +182,7 @@ func TestAgentArtifactDownloadIsRunScopedAndKeepsTextWhenWorkerIsOffline(t *test
 	}
 	fixture := &reportReadFixture{contents: []byte("# 原件\n")}
 	svc := agentrun.New(store, fixture, slog.New(slog.DiscardHandler))
-	s.SetAgentRuns(svc)
+	s.agentRuns = svc
 	d := agentrun.Definition{Model: "offline/summary", SystemInstructions: "Summarize", Tools: []string{wire.ReportTool}, ToolPolicies: map[string]string{wire.ReportTool: "allow"}}
 	if _, err := svc.Publish(ctx, owner.ID, "daily", d); err != nil {
 		t.Fatal(err)
@@ -245,7 +245,7 @@ func TestAgentArtifactDownloadIsRunScopedAndKeepsTextWhenWorkerIsOffline(t *test
 	}
 	// The production adapter detects a purged Worker from SQLite before
 	// consulting the cluster or attempting a file read.
-	s.SetAgentRuns(agentrun.New(store, runworker.New(store, nil), slog.New(slog.DiscardHandler)))
+	s.agentRuns = agentrun.New(store, runworker.New(store, nil), slog.New(slog.DiscardHandler))
 	if res := serveSession(s, http.MethodGet, path, cookie, ""); res.Code != http.StatusGone {
 		t.Fatalf("purged Worker download: %d %s", res.Code, res.Body)
 	}

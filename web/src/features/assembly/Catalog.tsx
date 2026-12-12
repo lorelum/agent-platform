@@ -29,7 +29,7 @@ import {
 import { useNavigate } from 'react-router-dom';
 import { ActivateDialog } from './CatalogActivateDialog';
 import { AGENT_CONFIG_PATHS, AgentConfigTabs } from './AgentConfigTabs';
-import { PROTOCOLS, PROTOCOL_LABEL } from '../gateway/gateway-helpers';
+import { PROTOCOLS, PROTOCOL_LABEL } from '../../shared/protocols';
 import './config-pages.css';
 
 type CatalogProfile = Schemas['CatalogProfile'];

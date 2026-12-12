@@ -7,7 +7,10 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"net/http"
+	"net/http/httptest"
 	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -123,7 +126,12 @@ func TestProductionBackgroundNeverAutomaticallyReleasesEnvironment(t *testing.T)
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
 	lifecycle := environment.NewService(store, operator, nil, nil, &config.Config{K8sNamespace: "agents"}, logger)
 	configApp := agentconfig.NewApplication(store, nil, lifecycle, nil, nil)
-	creator := controlplane.NewCreator(store, lifecycle, configApp, 10)
+	creator := controlplane.NewCreator(controlplane.CreatorDeps{
+		Store:         store,
+		Environment:   lifecycle,
+		AgentConfig:   configApp,
+		MaxContainers: 10,
+	})
 	_ = creator // Installs the same projection and post-ready coordination as main.
 	// Run exactly the production background entry and observe completed cycles.
 	runCycle := func() {
@@ -176,4 +184,134 @@ func TestProductionBackgroundNeverAutomaticallyReleasesEnvironment(t *testing.T)
 	if zeroed != 1 {
 		t.Fatalf("positive control must zero exactly once, got %d", zeroed)
 	}
+}
+
+func TestAssembleControlPlaneOptionalModes(t *testing.T) {
+	ctx := context.Background()
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+
+	t.Run("local HTTP/DB mode without K8s, Admission, or Execution", func(t *testing.T) {
+		store, err := sqlite.Open(ctx, filepath.Join(t.TempDir(), "local.db"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer store.Close()
+		accountService, err := accounts.New(store)
+		if err != nil {
+			t.Fatal(err)
+		}
+		owner, err := accountService.Initialize(ctx, "operator", rand.Text())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := store.RegisterEnvironment(ctx, &environment.Container{
+			ID: "ctr-local", Name: "local-worker", Framework: "codex", Status: "running", OwnerUserID: owner.ID,
+		}); err != nil {
+			t.Fatal(err)
+		}
+
+		cfg := &config.Config{
+			APIToken:        "admin-token",
+			GatewayAdminURL: "http://127.0.0.1:18080",
+			K8sConfigured:   false,
+		}
+		app, err := assembleControlPlane(ctx, cfg, store, logger)
+		if err != nil {
+			t.Fatalf("assemble local mode: %v", err)
+		}
+		defer app.cleanup()
+		if app.k8sClient != nil {
+			t.Fatal("local mode unexpectedly initialized K8s client")
+		}
+		if app.execSvc != nil {
+			t.Fatal("disabled Execution unexpectedly initialized execution service")
+		}
+
+		req := func(method, path, body string) *httptest.ResponseRecorder {
+			t.Helper()
+			r := httptest.NewRequest(method, path, strings.NewReader(body))
+			r.Header.Set("Authorization", "Bearer admin-token")
+			if body != "" {
+				r.Header.Set("Content-Type", "application/json")
+			}
+			rec := httptest.NewRecorder()
+			app.server.Handler().ServeHTTP(rec, r)
+			return rec
+		}
+
+		for _, path := range []string{
+			"/healthz", "/readyz",
+			"/v1/public-resources", "/v1/omp-configs", "/v1/github-configs",
+			"/v1/lark-configs", "/v1/mcp-sources", "/v1/plugin-sources?agent=omp",
+			"/v1/agent-runs", "/v1/users",
+		} {
+			if rec := req(http.MethodGet, path, ""); rec.Code != http.StatusOK {
+				t.Fatalf("GET %s = %d %s, want 200", path, rec.Code, rec.Body.String())
+			}
+		}
+
+		// Without ipcManager, container responses omit runtime snapshots.
+		if rec := req(http.MethodGet, "/v1/containers", ""); rec.Code != http.StatusOK || strings.Contains(rec.Body.String(), `"runtime"`) {
+			t.Fatalf("GET /v1/containers = %d %s", rec.Code, rec.Body.String())
+		}
+
+		// Without K8s, worker creation and container logs keep unavailable 503 semantics.
+		if rec := req(http.MethodPost, "/v1/containers", `{"name":"w","agents":["codex"]}`); rec.Code != http.StatusServiceUnavailable {
+			t.Fatalf("POST /v1/containers without K8s = %d %s, want 503", rec.Code, rec.Body.String())
+		}
+		if rec := req(http.MethodGet, "/v1/containers/ctr-local/logs", ""); rec.Code != http.StatusServiceUnavailable {
+			t.Fatalf("GET /v1/containers/ctr-local/logs without K8s = %d %s, want 503", rec.Code, rec.Body.String())
+		}
+
+		// Without AdmissionNamespace, environment admission remains disabled (503).
+		if rec := req(http.MethodPut, "/v1/environments/task", `{"image":"ghcr.io/allowed/img:v1"}`); rec.Code != http.StatusServiceUnavailable || !strings.Contains(rec.Body.String(), "ENVIRONMENT_ADMISSION_UNAVAILABLE") {
+			t.Fatalf("PUT /v1/environments/task without Admission = %d %s", rec.Code, rec.Body.String())
+		}
+
+		// Without ExecutionToken, execution endpoint rejects without starting execution service.
+		if rec := req(http.MethodPost, "/v1/executions", ""); rec.Code != http.StatusUnauthorized {
+			t.Fatalf("POST /v1/executions without Execution = %d %s, want 401", rec.Code, rec.Body.String())
+		}
+	})
+
+	t.Run("Admission enabled while Execution remains disabled", func(t *testing.T) {
+		store, err := sqlite.Open(ctx, filepath.Join(t.TempDir(), "admission.db"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer store.Close()
+		accountService, err := accounts.New(store)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := accountService.Initialize(ctx, "operator", rand.Text()); err != nil {
+			t.Fatal(err)
+		}
+
+		cfg := &config.Config{
+			APIToken:              "admin-token",
+			GatewayAdminURL:       "http://127.0.0.1:18080",
+			AdmissionNamespace:    "agent-admission",
+			EnvironmentRegistries: []string{"ghcr.io/allowed/"},
+		}
+		app, err := assembleControlPlane(ctx, cfg, store, logger)
+		if err != nil {
+			t.Fatalf("assemble admission mode: %v", err)
+		}
+		defer app.cleanup()
+		if app.execSvc != nil {
+			t.Fatal("disabled Execution unexpectedly initialized execution service")
+		}
+
+		// With admin initialized, invalid JSON passes requireAuth and enters the wired
+		// environment admission handler (400), rather than failing auth or returning 503.
+		r := httptest.NewRequest(http.MethodPut, "/v1/environments/task", strings.NewReader(`{invalid`))
+		r.Header.Set("Authorization", "Bearer admin-token")
+		r.Header.Set("Content-Type", "application/json")
+		rec := httptest.NewRecorder()
+		app.server.Handler().ServeHTTP(rec, r)
+		if rec.Code != http.StatusBadRequest {
+			t.Fatalf("PUT /v1/environments/task with Admission = %d %s, want 400", rec.Code, rec.Body.String())
+		}
+	})
 }

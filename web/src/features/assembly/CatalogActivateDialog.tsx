@@ -5,13 +5,13 @@ import { useQuery } from '@tanstack/react-query';
 import type { Schemas } from '../../api/client';
 import { isRecord, withNetworkGuard } from '../../api/client';
 import { activateProfile } from './catalog/api';
-import { injectionTargets } from '../environments/api';
+import { injectionTargets } from '../../api/containers';
 import { providedModels as listUpstreamModels } from './provided-models';
 import { Dialog, ErrorBanner, Icon, Loading, SelectMenu, StatusBadge, statusLabel } from '../../shared/ui';
 import { entriesOf } from './catalog-model';
 import { NativeApplyEvidence } from './NativeApplyEvidence';
 import { useAssemblyFeedback } from './AssemblyFeedback';
-import '../environments/environments.css';
+import '../../shared/apply-panels.css';
 
 type CatalogProfile = Schemas['CatalogProfile'];
 type CatalogActivationState = Schemas['CatalogActivationStatus'];

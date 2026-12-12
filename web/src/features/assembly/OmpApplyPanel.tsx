@@ -7,7 +7,7 @@ import { applyContainerOmpConfig, getContainerOmpConfigStatus, listOmpConfigs } 
 import { ErrorBanner, Icon, Loading, SelectMenu, StatusBadge } from '../../shared/ui';
 import { NativeApplyEvidence } from './NativeApplyEvidence';
 import { useAssemblyFeedback } from './AssemblyFeedback';
-import '../environments/environments.css';
+import '../../shared/apply-panels.css';
 
 // The shell tracks accepted operations after the dialog or route closes.
 export function OmpApplyPanel({

@@ -26,7 +26,7 @@ func TestAgentRunRoutesUseAccountOwner(t *testing.T) {
 	ctx := context.Background()
 	store := fixtureStore(s)
 	// No dispatcher runs in this test. The production route only accepts work.
-	s.SetAgentRuns(agentrun.New(store, unavailableRunTarget{}, slog.New(slog.DiscardHandler)))
+	s.agentRuns = agentrun.New(store, unavailableRunTarget{}, slog.New(slog.DiscardHandler))
 	alice := createSessionFixtureUser(t, s, ctx, "alice")
 	bob := createSessionFixtureUser(t, s, ctx, "bob")
 	aliceCookie, bobCookie := authenticatedFixtureCookie(t, s, alice), authenticatedFixtureCookie(t, s, bob)
@@ -117,7 +117,7 @@ func TestAgentRunRoutesUseAccountOwner(t *testing.T) {
 		}
 	}
 
-	s.SetAgentRuns(agentrun.New(store, nil, slog.New(slog.DiscardHandler)))
+	s.agentRuns = agentrun.New(store, nil, slog.New(slog.DiscardHandler))
 	rec = accountRequestTest(s, http.MethodPost, collection, aliceCookie, submission)
 	var replay agentrun.Receipt
 	if rec.Code != http.StatusAccepted || json.Unmarshal(rec.Body.Bytes(), &replay) != nil || replay != receipt {

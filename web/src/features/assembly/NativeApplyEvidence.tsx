@@ -1,5 +1,6 @@
 import type { Schemas } from '../../api/client';
 import { StatusBadge, statusLabel } from '../../shared/ui';
+import '../../shared/apply-panels.css';
 
 function reasonLabel(reason: string): string {
   switch (reason) {

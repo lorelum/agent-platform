@@ -90,12 +90,12 @@ func TestContainerListFiltersAndPagination(t *testing.T) {
 func TestContainerListAgentsAndRuntimeAreFactual(t *testing.T) {
 	s := newTestServer(t, "test-token")
 	seedFilterContainers(t, s)
-	s.SetRuntimeSnapshotProvider(func(containerID string) (workerops.Snapshot, bool) {
+	s.runtimeSnap = func(containerID string) (workerops.Snapshot, bool) {
 		if containerID != "c2" {
 			return workerops.Snapshot{}, false
 		}
 		return workerops.Snapshot{State: workerops.StateHealthy, Transport: "tcp"}, true
-	})
+	}
 
 	page := listContainers(t, s, "/v1/containers?q=beta")
 	if len(page.Items) != 1 {

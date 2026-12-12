@@ -6,13 +6,7 @@ import { gatewayProtocolConfig, gatewayProtocolUpstreams, gatewayUpstreams } fro
 export type GatewayConfigView = Schemas['GatewayConfigView'];
 export type GatewayGroup = Schemas['GatewayUpstreamGroup'];
 
-export const PROTOCOLS: GatewayProtocol[] = ['responses', 'chat', 'messages'];
-
-export const PROTOCOL_LABEL: Record<GatewayProtocol, string> = {
-  responses: 'Responses',
-  chat: 'Chat Completions',
-  messages: 'Messages',
-};
+export { PROTOCOLS, PROTOCOL_LABEL } from '../../shared/protocols';
 
 export const gatewayKeys = {
   groups: ['gateway', 'upstreams'] as const,

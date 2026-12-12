@@ -27,8 +27,8 @@ func TestLarkCreationAdmissionLeavesNoPartialWorker(t *testing.T) {
 	}
 	ctx = accounts.WithAccess(ctx, accounts.Access{ActorID: admin.ID, OwnerID: admin.ID})
 	service := connections.NewLark(store, k8stest.NewGitHubFixture(t).LarkSecrets, nil)
-	server.SetLarkService(service)
-	server.creator.SetLarkService(service)
+	server.lark = service
+	rebuildHTTPTestCreator(server, func(context.Context) (string, error) { return "fixture-responses", nil })
 	pending := connections.LarkConfig{ID: "lark-000000000002", Name: "pending", AppID: "cli_httpPending", Brand: "feishu"}
 	if err := store.SaveLarkConfig(ctx, pending); err != nil {
 		t.Fatal(err)
@@ -90,7 +90,7 @@ func TestLarkInjectionHTTPDistinguishesMissingSelectionFromRemoval(t *testing.T)
 	ctx = accounts.WithAccess(ctx, accounts.Access{ActorID: admin.ID, OwnerID: admin.ID})
 	service := connections.NewLark(store, k8stest.NewGitHubFixture(t).LarkSecrets, larkHTTPRuntime{})
 	service.SetEnvironment(controlplane.ContentFacts{Environment: server.lifecycle})
-	server.SetLarkService(service)
+	server.lark = service
 	app, err := service.Save(ctx, "", connections.LarkWrite{Name: "HTTP", AppID: "cli_httpRemove", Brand: "feishu", AppSecret: "synthetic-http-remove"})
 	if err != nil {
 		t.Fatal(err)

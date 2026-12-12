@@ -56,8 +56,12 @@ func TestGitHubDowngradeRemovesAuthorizationAndCapability(t *testing.T) {
 			}
 			env := environment.NewService(store, operator, nil, nil, &config.Config{K8sNamespace: "agents"}, nil)
 			configApp := agentconfig.NewApplication(store, nil, env, nil, nil)
-			creator := controlplane.NewCreator(store, env, configApp, 0)
-			creator.SetGitHubConfigService(connections.New(store, secrets, github.NewAccountChecker()))
+			_ = controlplane.NewCreator(controlplane.CreatorDeps{
+				Store:       store,
+				Environment: env,
+				AgentConfig: configApp,
+				GitHub:      connections.New(store, secrets, github.NewAccountChecker()),
+			})
 			reconciler := environment.NewReconciler(env, nil)
 			id := "ctr-downgrade"
 			container, _, err := store.CreateContainerIdempotent(ctx, &controlplane.CreateEnvironmentInput{Container: environment.Container{ID: id, Name: id, Framework: "codex", CatalogSnapshotJSON: string(acceptedCatalog), ResourcesJSON: `{"requests":{"cpu":"250m","memory":"512Mi"},"limits":{"cpu":"2","memory":"4Gi"}}`, ConfigJSON: `{}`}, ResidentAgents: []string{"codex"}}, id, id, 0)

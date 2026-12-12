@@ -18,7 +18,7 @@ func TestPluginLibraryHTTPWithoutWorker(t *testing.T) {
 	service.ConfigureLibrary(fixtureStore(server), func(context.Context, string, string) ([]skills.File, skills.Source, error) {
 		return []skills.File{{Path: ".omp-plugin/marketplace.json", Data: []byte(catalog)}}, skills.Source{Commit: strings.Repeat("a", 40)}, nil
 	})
-	server.SetPluginService(service)
+	server.plugins = service
 	if r := doReq(t, server.Handler(), "GET", "/v1/plugin-sources?agent=omp", ""); r.Code != 401 {
 		t.Fatalf("unauthenticated library read: %d", r.Code)
 	}

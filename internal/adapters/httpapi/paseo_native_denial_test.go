@@ -313,7 +313,7 @@ func TestPaseoUnselectedNativeToolMTLS(t *testing.T) {
 	}
 
 	pods.runtimeVersion, pods.commandsV2 = customruntime.Version, true
-	server.SetAgentRuns(runs)
+	server.agentRuns = runs
 	ownerCookie, otherCookie := authenticatedFixtureCookie(t, server, owner), authenticatedFixtureCookie(t, server, other)
 	sub := agentrun.Submission{WorkerID: worker, DefinitionID: profile, RequestKey: "direct-default", Input: "Summarize"}
 	direct := func(cookie *http.Cookie, status int, code string) (receipt agentrun.Receipt) {

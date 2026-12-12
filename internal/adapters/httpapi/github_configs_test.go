@@ -35,7 +35,7 @@ func TestGitHubAuthorizationHTTPBoundary(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(service.Close)
-	s.SetGitHubConfigService(service)
+	s.github = service
 	id := "00000000-0000-0000-0000-000000000001"
 	path := "/v1/github-authorizations/" + id
 	for _, body := range []string{`{"name":"new","pat":"synthetic-browser-input"}`, `{"name":"new","configId":"another"}`} {

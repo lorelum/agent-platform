@@ -29,7 +29,7 @@ func TestEnvironmentRoutesAuthRegistrationAndReadmission(t *testing.T) {
 		t.Fatal(err)
 	}
 	failure := false
-	s.SetEnvironmentService(taskenv.New(fixtureStore(s), admissionRegistryFunc(func(_ context.Context, ref string) (taskenv.Image, error) {
+	s.environments = taskenv.New(fixtureStore(s), admissionRegistryFunc(func(_ context.Context, ref string) (taskenv.Image, error) {
 		if strings.Contains(ref, ":baseline-") {
 			ref = rt
 		}
@@ -39,7 +39,7 @@ func TestEnvironmentRoutesAuthRegistrationAndReadmission(t *testing.T) {
 			return &taskenv.AdmissionError{Code: "ENVIRONMENT_BASH_UNAVAILABLE", Err: errors.New("private image controlled text")}
 		}
 		return nil
-	}), "admission", []string{"ghcr.io/tasks/"}))
+	}), "admission", []string{"ghcr.io/tasks/"})
 	for _, route := range []struct{ method, path string }{{"GET", "/v1/environments"}, {"GET", "/v1/environments/task"}, {"PUT", "/v1/environments/task"}, {"POST", "/v1/environments/task/admission"}} {
 		rec := doReq(t, s.Handler(), route.method, route.path, "")
 		if rec.Code != 401 {

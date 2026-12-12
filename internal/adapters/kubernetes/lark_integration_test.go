@@ -93,8 +93,13 @@ func TestLarkCreationBindingRecoveryAndSharedSecretPurge(t *testing.T) {
 		t.Fatal("failed binding did not roll back worker creation", err)
 	}
 	env := environment.NewService(store, operator, nil, nil, &config.Config{K8sNamespace: "agents"}, nil)
-	creator := controlplane.NewCreator(store, env, agentconfig.NewApplication(store, nil, env, nil, nil), 0)
-	creator.SetLarkService(service)
+	configApp := agentconfig.NewApplication(store, nil, env, nil, nil)
+	creator := controlplane.NewCreator(controlplane.CreatorDeps{
+		Store:       store,
+		Environment: env,
+		AgentConfig: configApp,
+		Lark:        service,
+	})
 	service.SetEnvironment(controlplane.ContentFacts{Environment: env})
 	reconcile := func(id string) {
 		t.Helper()
@@ -197,7 +202,12 @@ func TestLarkCreationBindingRecoveryAndSharedSecretPurge(t *testing.T) {
 	}
 	service = connections.NewLark(store, secrets, runtime)
 	service.SetEnvironment(controlplane.ContentFacts{Environment: env})
-	creator.SetLarkService(service)
+	creator = controlplane.NewCreator(controlplane.CreatorDeps{
+		Store:       store,
+		Environment: env,
+		AgentConfig: configApp,
+		Lark:        service,
+	})
 	reconcile("ctr-first")
 	state, err := service.Native(ctx, "ctr-first", "status", map[string]any{})
 	if err != nil {
