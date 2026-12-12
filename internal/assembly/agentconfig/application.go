@@ -62,6 +62,7 @@ func (c *Application) ApplyOMPConfig(ctx context.Context, containerID, configID,
 		return AppliedOMPConfig{}, fmt.Errorf("%w: target does not include OMP", apperr.ErrInvalid)
 	}
 	var applied AppliedOMPConfig
+	var modelsChanged bool
 	if configID != "" {
 		if c.omp == nil {
 			return AppliedOMPConfig{}, ErrSecretsUnavailable
@@ -75,7 +76,7 @@ func (c *Application) ApplyOMPConfig(ctx context.Context, containerID, configID,
 		if readErr != nil && !errors.Is(readErr, omp.ErrSecretMissing) {
 			return AppliedOMPConfig{}, readErr
 		}
-		modelsChanged := !previousExists || !bytes.Equal(previousSecret, snapshot.RealModelsYAML)
+		modelsChanged = !previousExists || !bytes.Equal(previousSecret, snapshot.RealModelsYAML)
 		if modelsChanged {
 			if err := c.omp.WriteInstanceModels(ctx, containerID, snapshot.RealModelsYAML); err != nil {
 				return AppliedOMPConfig{}, err
@@ -117,14 +118,14 @@ func (c *Application) ApplyOMPConfig(ctx context.Context, containerID, configID,
 		"configSHA256": applied.ConfigSHA256, "modelsSHA256": applied.ModelsSHA256,
 		"operationId": operationID,
 	})
-	go c.applyOMPChain(context.WithoutCancel(ctx), containerID, applied, operationID)
+	go c.applyOMPChain(context.WithoutCancel(ctx), containerID, applied, operationID, modelsChanged)
 	return applied, nil
 }
 
 // applyOMPChain delivers files, confirms provider directories and reloads only
 // targeted native sessions inside the existing Pod. Failures and unknown results
 // preserve the Pod and are reported as evidence.
-func (c *Application) applyOMPChain(ctx context.Context, containerID string, accepted AppliedOMPConfig, operationID string) {
+func (c *Application) applyOMPChain(ctx context.Context, containerID string, accepted AppliedOMPConfig, operationID string, modelsChanged bool) {
 	unlock := c.environment.Lock(containerID)
 	defer unlock()
 	container, err := c.store.GetContainer(ctx, containerID)
@@ -137,13 +138,14 @@ func (c *Application) applyOMPChain(ctx context.Context, containerID string, acc
 		return
 	}
 	current, found, err := c.store.GetAppliedOMPConfig(ctx, containerID)
-	if err != nil || !found || current.ModelsSHA256 != accepted.ModelsSHA256 || current.ConfigSHA256 != accepted.ConfigSHA256 {
+	if err != nil || !found || current.ConfigID != accepted.ConfigID || current.Version != accepted.Version ||
+		current.ModelsSHA256 != accepted.ModelsSHA256 || current.ConfigSHA256 != accepted.ConfigSHA256 {
 		// A newer explicit apply/update superseded this chain.
 		return
 	}
 	opCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	projectionStart := time.Now()
-	_, err = c.environment.ReconcileConfig(opCtx, container)
+	_, err = c.environment.ReconcileConfig(opCtx, container, modelsChanged)
 	slog.DebugContext(ctx, "Native config projection request timing", "provider", "omp", "elapsed", time.Since(projectionStart), "ok", err == nil)
 	cancel()
 	if err != nil {

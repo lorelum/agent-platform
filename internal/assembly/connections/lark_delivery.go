@@ -28,6 +28,13 @@ type LarkDelivery struct {
 	Reason   string `json:"reason,omitempty"`
 }
 
+type LarkProjection struct {
+	Revision         string
+	RefreshForbidden bool
+}
+
+const larkRecheckBudget = 2 * time.Second
+
 func (s *LarkService) SetEnvironment(environment LarkEnvironment) { s.environment = environment }
 
 // Project reconstructs a derived delivery from the current accepted choice.
@@ -40,7 +47,8 @@ func (s *LarkService) Project(ctx context.Context, worker string) (string, error
 	if err != nil {
 		return "", err
 	}
-	return s.secrets.ProjectLark(ctx, worker, selected)
+	projection, err := s.secrets.ProjectLark(ctx, worker, selected)
+	return projection.Revision, err
 }
 
 func (s *LarkService) Inject(ctx context.Context, worker, configID string) (LarkDelivery, error) {
@@ -91,10 +99,11 @@ func (s *LarkService) Inject(ctx context.Context, worker, configID string) (Lark
 	if err != nil {
 		return result, err
 	}
-	return s.deliver(ctx, worker, selected), nil
+	budget := larkRecheckBudget
+	return s.deliver(ctx, worker, selected, &budget), nil
 }
 
-func (s *LarkService) redeliver(ctx context.Context, worker, configID string) LarkDelivery {
+func (s *LarkService) redeliver(ctx context.Context, worker, configID string, budget *time.Duration) LarkDelivery {
 	result := LarkDelivery{WorkerID: worker, ConfigID: configID, Delivery: "unknown", Adoption: "unknown"}
 	if s.environment == nil {
 		result.Reason = "runtime-unavailable"
@@ -123,38 +132,57 @@ func (s *LarkService) redeliver(ctx context.Context, worker, configID string) La
 		result.Reason = "explicit-maintenance-required"
 		return result
 	}
-	return s.deliver(ctx, worker, selected)
+	return s.deliver(ctx, worker, selected, budget)
 }
 
-func (s *LarkService) deliver(ctx context.Context, worker string, selected LarkConfig) LarkDelivery {
+func (s *LarkService) deliver(ctx context.Context, worker string, selected LarkConfig, budget *time.Duration) LarkDelivery {
 	result := LarkDelivery{WorkerID: worker, ConfigID: selected.ID, Delivery: "unknown", Adoption: "unknown"}
-	revision, err := s.secrets.ProjectLark(ctx, worker, selected)
+	projection, err := s.secrets.ProjectLark(ctx, worker, selected)
 	if err != nil {
 		result.Delivery = "failed"
 		result.Reason = "delivery-write-unconfirmed"
 		return result
 	}
+	revision := projection.Revision
 	result.Revision = revision
+	result.Reason = "projection-unconfirmed"
 	if s.runtime == nil {
-		result.Reason = "projection-unconfirmed"
 		return result
 	}
-	bounded, cancel := context.WithTimeout(ctx, 30*time.Second)
-	defer cancel()
-	raw, err := s.runtime.Call(bounded, worker, "lark/status", map[string]any{"configId": selected.ID, "appId": selected.AppID, "revision": revision})
-	if err != nil {
-		result.Reason = "projection-unconfirmed"
-		return result
-	}
-	var status struct {
+	params := map[string]any{"configId": selected.ID, "appId": selected.AppID, "revision": revision}
+	type statusReply struct {
 		Revision string `json:"revision"`
 		Delivery string `json:"delivery"`
 		Adoption string `json:"adoption"`
 	}
-	if json.Unmarshal(raw, &status) != nil || status.Revision != revision || status.Delivery != "succeeded" {
-		result.Reason = "projection-unconfirmed"
+	check := func(callCtx context.Context) (statusReply, bool) {
+		var reply statusReply
+		raw, err := s.runtime.Call(callCtx, worker, "lark/status", params)
+		ok := err == nil && json.Unmarshal(raw, &reply) == nil
+		return reply, ok
+	}
+	bounded, cancel := context.WithTimeout(ctx, 30*time.Second)
+	status, ok := check(bounded)
+	cancel()
+	// Charge only extra waits and calls to the serial fanout. Every worker
+	// retains its initial status call even if an earlier projection was slow.
+	if ok && status.Revision != revision && !projection.RefreshForbidden && *budget > 0 {
+		start := time.Now()
+		recheck, stop := context.WithTimeout(ctx, *budget)
+		defer func() { stop(); *budget -= time.Since(start) }()
+		for ok && status.Revision != revision {
+			select {
+			case <-recheck.Done():
+				return result
+			case <-time.After(200 * time.Millisecond):
+				status, ok = check(recheck)
+			}
+		}
+	}
+	if !ok || status.Revision != revision || status.Delivery != "succeeded" {
 		return result
 	}
+	result.Reason = ""
 	result.Delivery = "succeeded"
 	if status.Adoption == "succeeded" || status.Adoption == "failed" {
 		result.Adoption = status.Adoption

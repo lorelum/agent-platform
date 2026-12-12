@@ -16,7 +16,7 @@ type RuntimeStore interface {
 }
 type Environment interface {
 	Lock(string) func()
-	ReconcileConfig(context.Context, environment.Container) (environment.ConfigProjection, error)
+	ReconcileConfig(ctx context.Context, container environment.Container, modelsChanged bool) (environment.ConfigProjection, error)
 	AuditFor(context.Context, string, string, any)
 	OperatorAvailable() bool
 }

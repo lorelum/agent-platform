@@ -72,7 +72,7 @@ func (c *Application) activateCatalogProfileChain(ctx context.Context, container
 	container.CatalogSnapshotJSON = snapshot
 	opCtx, opCancel := context.WithTimeout(ctx, 30*time.Second)
 	projectionStart := time.Now()
-	projection, err := c.environment.ReconcileConfig(opCtx, container)
+	projection, err := c.environment.ReconcileConfig(opCtx, container, false)
 	slog.DebugContext(ctx, "Native config projection request timing", "provider", "codex", "elapsed", time.Since(projectionStart), "ok", err == nil)
 	opCancel()
 	if err != nil {
