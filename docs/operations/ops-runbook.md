@@ -61,9 +61,10 @@ kubectl -n agents get pods -l worker=<containerId>
 ### 列表与状态
 
 ```bash
-# GET /v1/containers 为游标分页接口，以下仅展示当前页；查看后续页需按响应中的 nextCursor 继续查询
-curl -s -H "Authorization: Bearer $TOKEN" "$BASE/v1/containers" \
-  | python3 -m json.tool | grep -E '"containerId"|"status"|"nextCursor"'
+# GET /v1/containers 为游标分页接口，以下仅展示当前页；
+# next_page_token 非空时，以 page_token 参数继续查询，并保持其他过滤条件不变。
+curl -fsS -H "Authorization: Bearer $TOKEN" "$BASE/v1/containers" \
+  | jq '{items: [.items[] | {id, name, status}], next_page_token}'
 ```
 
 生命周期状态（见 [control-plane.yaml](../../contracts/http/control-plane.yaml)）：
