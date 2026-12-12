@@ -4,6 +4,7 @@ import { ArrowUpRight, CheckCircle, WarningCircle } from '@phosphor-icons/react'
 import type { Schemas } from '../../api/client';
 import { ApiError, authedFetch, readJson } from '../../api/client';
 import { Dialog, ErrorBanner, Icon, Loading } from '../../shared/ui';
+import '../../shared/apply-panels.css';
 
 type Check = Schemas['ResidentUpdateCheck'];
 const STATE_LABELS: Record<Schemas['ResidentObservation']['state'], string> = {

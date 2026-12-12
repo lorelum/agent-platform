@@ -3,7 +3,7 @@ import { Link, useSearchParams } from 'react-router-dom';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import type { Schemas } from '../../api/client';
 import { authedFetch, expectNoContent, readJson } from '../../api/client';
-import { injectionTargets } from '../environments/api';
+import { injectionTargets } from '../../api/containers';
 import { listSkills, listSkillTemplates } from './skills-api';
 import { Dialog, EmptyState, ErrorBanner, Icon, Loading, SelectMenu, useEditorDismiss } from '../../shared/ui';
 import { SkillsPanel } from './SkillsPanel';

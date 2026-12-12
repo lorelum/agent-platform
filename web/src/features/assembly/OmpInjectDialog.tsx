@@ -3,10 +3,9 @@ import { useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { withNetworkGuard } from '../../api/client';
 import type { OmpConfigProfile } from './agentconfig/api';
-import { getContainer, injectionTargets } from '../environments/api';
+import { getContainer, injectionTargets } from '../../api/containers';
 import { Dialog, ErrorBanner, Loading, SelectMenu, StatusBadge } from '../../shared/ui';
 import { OmpApplyPanel } from './OmpApplyPanel';
-import '../environments/environments.css';
 
 export default function OmpInjectDialog({
   profile,

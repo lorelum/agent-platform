@@ -16,6 +16,7 @@ import {
 import { listContainers } from './api';
 import { getSession } from '../../shared/auth';
 import { OwnerBadge, useOwnerNames } from './OwnerBadge';
+import '../../shared/apply-panels.css';
 import './environments.css';
 
 const STATUS_OPTIONS = [

@@ -25,6 +25,7 @@ import {
 import { OmpApplyPanel } from '../assembly/OmpApplyPanel';
 import { ActivateDialog, ActivationEvidence } from '../assembly/CatalogActivateDialog';
 import { parseYaml } from '../../shared/yaml';
+import '../../shared/apply-panels.css';
 import './environments.css';
 import { SkillsPanel } from '../assembly/SkillsPanel';
 import { useAssemblyFeedback } from '../assembly/AssemblyFeedback';
