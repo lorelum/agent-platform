@@ -108,6 +108,7 @@ jobs:
               - .github/workflows/ci.yml
               - scripts/ci-measure.py
             # Match the production COPY inputs and retain checkout-only acceptance triggers.
+            # 当前各镜像与 go:embed 均不消费 .md；若未来将 .md 编入运行时，须同步放行对应路径。
             control-plane:
               - .dockerignore
               - go.mod
@@ -128,6 +129,7 @@ jobs:
               - deploy/platform/Dockerfile.control-plane
               # 验收用例变化也需构建，以便实际执行镜像回归。
               - deploy/platform/*_test.go
+              - '!**/*.md'
             resident-worker:
               - .dockerignore
               - .github/buildkitd.toml
@@ -146,6 +148,7 @@ jobs:
               - workers/resident/**
               - '!workers/resident/test/**'
               - workers/ops-runtime/**
+              - '!**/*.md'
             # These checkout inputs change the smoke, not the published image.
             # Paseo identity and catalog inputs are used by the offline protocol fixture only.
             resident-smoke:
@@ -155,6 +158,7 @@ jobs:
               - scripts/ci-fetch-resident-proof.sh
               - internal/native/paseo/**
               - internal/native/codex/defaults/model-catalog.json
+              - '!**/*.md'
             # Native providers and the base/fixture can change behavior without changing the plugin API.
             plugin-matrix:
               - .github/workflows/ci.yml
@@ -166,6 +170,7 @@ jobs:
               - '!agents/omp/resident/runner/**'
               - '!workers/resident/test/{agent-run-image-probe.mjs,bridge-image-probe.mjs,bridge-image-smoke.sh}'
               - '!workers/resident/test/{github-native-probe.py,github-native-smoke.mjs,github-smoke.py,lark-smoke.mjs}'
+              - '!**/*.md'
             connector-smoke:
               - workers/resident/test/{github-native-probe.py,github-native-smoke.mjs,github-smoke.py,lark-smoke.mjs}
             resident-identity:
@@ -180,14 +185,17 @@ jobs:
               - agents/codex/resident/**
               - go.mod
               - go.sum
+              - '!**/*.md'
             codex-assets:
               - .dockerignore
               - agents/codex/resident/**
+              - '!**/*.md'
             omp-assets:
               - .dockerignore
               - agents/omp/resident/**
               - '!agents/omp/resident/runner/capability-test.ts'
               - internal/customruntime/custom-runtime.json
+              - '!**/*.md'
             llm-gateway-v2:
               - .dockerignore
               # Keep module metadata in the build and invalidate on toolchain or module updates.
@@ -197,8 +205,10 @@ jobs:
               - cmd/llm-gateway/**
               - internal/gateway/**
               - '!**/*_test.go'
+              - '!**/*.md'
             pi-runtime:
               - agents/pi/execution/**
+              - '!**/*.md'
             # 排除已确认不参与 Go 构建/测试的独立目录；未知输入仍跑全量。
             go:
               - '**'
@@ -214,6 +224,7 @@ jobs:
             web:
               - web/**
               - contracts/http/**
+              - '!**/*.md'
 
       - name: Require production image checks for main CI changes
         id: production-ci
