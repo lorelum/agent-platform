@@ -11,7 +11,7 @@ import (
 	wire "github.com/lorelum/agent-platform/contracts/agent-run/v1"
 	"github.com/lorelum/agent-platform/internal/agentrun"
 	"github.com/lorelum/agent-platform/internal/apperr"
-	"github.com/lorelum/agent-platform/internal/customruntime"
+	"github.com/lorelum/agent-platform/internal/workercontract/customruntime"
 )
 
 var errProfileJSON = errors.New("invalid custom agent request JSON")

@@ -6,7 +6,7 @@ import (
 	"strings"
 
 	"github.com/lorelum/agent-platform/internal/assembly/mcp"
-	"github.com/lorelum/agent-platform/internal/mcpprojection"
+	"github.com/lorelum/agent-platform/internal/workercontract/mcpprojection"
 )
 
 func (s *Server) handleMCPSources(w http.ResponseWriter, r *http.Request) {

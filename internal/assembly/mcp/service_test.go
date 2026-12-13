@@ -17,7 +17,7 @@ import (
 	"github.com/lorelum/agent-platform/internal/assembly/mcp"
 	"github.com/lorelum/agent-platform/internal/controlplane"
 	"github.com/lorelum/agent-platform/internal/environment"
-	"github.com/lorelum/agent-platform/internal/mcpprojection"
+	"github.com/lorelum/agent-platform/internal/workercontract/mcpprojection"
 )
 
 func TestAcceptedMCPRemainsSecretAndIndependentOfSource(t *testing.T) {

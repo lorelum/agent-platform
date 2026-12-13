@@ -13,7 +13,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/lorelum/agent-platform/internal/agentrun"
 	"github.com/lorelum/agent-platform/internal/apperr"
-	"github.com/lorelum/agent-platform/internal/customruntime"
+	"github.com/lorelum/agent-platform/internal/workercontract/customruntime"
 )
 
 const ruleColumns = `id,owner_user_id,worker_id,definition_id,enabled,requires_report,source,event_type,input_template`

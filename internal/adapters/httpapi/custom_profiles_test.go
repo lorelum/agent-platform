@@ -10,7 +10,7 @@ import (
 	"testing"
 
 	"github.com/lorelum/agent-platform/internal/agentrun"
-	"github.com/lorelum/agent-platform/internal/customruntime"
+	"github.com/lorelum/agent-platform/internal/workercontract/customruntime"
 	"github.com/lorelum/agent-platform/internal/environment"
 )
 

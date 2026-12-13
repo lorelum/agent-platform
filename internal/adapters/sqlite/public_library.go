@@ -16,7 +16,7 @@ import (
 	"github.com/lorelum/agent-platform/internal/assembly/plugins"
 	"github.com/lorelum/agent-platform/internal/assembly/skills"
 	"github.com/lorelum/agent-platform/internal/controlplane"
-	"github.com/lorelum/agent-platform/internal/mcpprojection"
+	"github.com/lorelum/agent-platform/internal/workercontract/mcpprojection"
 )
 
 const publicColumns = `v.id,r.id,r.kind,r.author_id,a.username,v.version,r.source_id,v.source_revision,v.published_at,v.withdrawn`

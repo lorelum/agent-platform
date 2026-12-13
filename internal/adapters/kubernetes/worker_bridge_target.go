@@ -21,7 +21,7 @@ import (
 	"time"
 
 	"github.com/lorelum/agent-platform/internal/environment"
-	"github.com/lorelum/agent-platform/internal/workerprotocol"
+	"github.com/lorelum/agent-platform/internal/workercontract"
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -361,7 +361,7 @@ type bridgeTarget struct {
 
 func targetForPod(uid, dns string) *bridgeTarget {
 	return &bridgeTarget{
-		URL: "wss://" + net.JoinHostPort(dns, strconv.Itoa(bridgePort)) + workerprotocol.ProcessEndpoint, PodUID: uid, TLSServerName: dns,
+		URL: "wss://" + net.JoinHostPort(dns, strconv.Itoa(bridgePort)) + workercontract.ProcessEndpoint, PodUID: uid, TLSServerName: dns,
 		WorkerCAFile: bridgeTLSMount + "worker-ca.pem", ClientCert: bridgeTLSMount + "client.pem", ClientKey: bridgeTLSMount + "client.key",
 	}
 }

@@ -137,9 +137,7 @@ jobs:
               - go.sum
               - cmd/worker-bridge/**
               - internal/workerbridge/**
-              - internal/workerprotocol/**
-              - internal/customruntime/**
-              - internal/mcpprojection/**
+              - internal/workercontract/**
               - contracts/agent-run/v1/*.go
               - '!**/*_test.go'
               - workers/resident/**
@@ -191,7 +189,7 @@ jobs:
               - .dockerignore
               - agents/omp/resident/**
               - '!agents/omp/resident/runner/capability-test.ts'
-              - internal/customruntime/custom-runtime.json
+              - internal/workercontract/customruntime/custom-runtime.json
               - '!**/*.md'
             llm-gateway-v2:
               - .dockerignore

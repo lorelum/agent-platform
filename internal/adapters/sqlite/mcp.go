@@ -11,7 +11,7 @@ import (
 
 	"github.com/lorelum/agent-platform/internal/apperr"
 	"github.com/lorelum/agent-platform/internal/assembly/mcp"
-	"github.com/lorelum/agent-platform/internal/mcpprojection"
+	"github.com/lorelum/agent-platform/internal/workercontract/mcpprojection"
 )
 
 func (s *Store) ListMCPSources(ctx context.Context) ([]mcpprojection.Source, error) {

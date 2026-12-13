@@ -17,7 +17,7 @@ import (
 	"github.com/lorelum/agent-platform/internal/agentrun"
 	"github.com/lorelum/agent-platform/internal/apperr"
 	"github.com/lorelum/agent-platform/internal/environment"
-	"github.com/lorelum/agent-platform/internal/workerprotocol"
+	"github.com/lorelum/agent-platform/internal/workercontract"
 )
 
 var paseoWorkerID = regexp.MustCompile(`^` + environment.PaseoHostnamePrefix + `[a-f0-9]{12}$`)
@@ -274,7 +274,7 @@ func (s *PaseoAdmission) current(ctx context.Context, before *environment.Contai
 		return worker, paseoRejection(PaseoTargetUnavailable, "server_identity", "missing_or_invalid")
 	}
 	dns := refs.Service + "." + s.namespace + ".svc.cluster.local"
-	target := PaseoExecutionTarget{URL: "wss://" + net.JoinHostPort(dns, "4601") + workerprotocol.ProcessEndpoint, TLSServerName: dns}
+	target := PaseoExecutionTarget{URL: "wss://" + net.JoinHostPort(dns, "4601") + workercontract.ProcessEndpoint, TLSServerName: dns}
 	start = time.Now()
 	uid, err := s.environment.VerifiedBridgeWorker(ctx, before, refs, "")
 	targetElapsed = time.Since(start)

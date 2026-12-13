@@ -14,8 +14,8 @@ import (
 	"path/filepath"
 
 	wire "github.com/lorelum/agent-platform/contracts/agent-run/v1"
-	"github.com/lorelum/agent-platform/internal/customruntime"
-	"github.com/lorelum/agent-platform/internal/mcpprojection"
+	"github.com/lorelum/agent-platform/internal/workercontract/customruntime"
+	"github.com/lorelum/agent-platform/internal/workercontract/mcpprojection"
 )
 
 // The bridge reads the optional private MCP projection. Neither the recipe nor the

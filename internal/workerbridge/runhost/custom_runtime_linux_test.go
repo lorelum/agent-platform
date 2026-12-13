@@ -8,7 +8,7 @@ import (
 	"testing"
 
 	wire "github.com/lorelum/agent-platform/contracts/agent-run/v1"
-	"github.com/lorelum/agent-platform/internal/customruntime"
+	"github.com/lorelum/agent-platform/internal/workercontract/customruntime"
 )
 
 func TestCustomLookupRequiresAnExplicitHTTPSource(t *testing.T) {

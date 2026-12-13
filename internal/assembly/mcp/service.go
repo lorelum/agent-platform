@@ -18,7 +18,7 @@ import (
 	"time"
 
 	"github.com/lorelum/agent-platform/internal/apperr"
-	"github.com/lorelum/agent-platform/internal/mcpprojection"
+	"github.com/lorelum/agent-platform/internal/workercontract/mcpprojection"
 	"github.com/lorelum/agent-platform/internal/secretpolicy"
 )
 

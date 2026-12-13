@@ -6,7 +6,7 @@ import (
 
 	"github.com/lorelum/agent-platform/internal/agentrun"
 	"github.com/lorelum/agent-platform/internal/apperr"
-	"github.com/lorelum/agent-platform/internal/customruntime"
+	"github.com/lorelum/agent-platform/internal/workercontract/customruntime"
 )
 
 func TestManagedRunKeepsBoundRevisionAndPodEvidence(t *testing.T) {

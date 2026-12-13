@@ -7,7 +7,7 @@ import (
 	"os"
 	"testing"
 
-	"github.com/lorelum/agent-platform/internal/workerprotocol"
+	"github.com/lorelum/agent-platform/internal/workercontract"
 )
 
 type vectorFrame struct {
@@ -42,7 +42,7 @@ func vectors(t *testing.T) wireVector {
 
 func TestWireVectors(t *testing.T) {
 	v := vectors(t)
-	if v.Subprotocol != subprotocol || v.Path != workerprotocol.ProcessEndpoint {
+	if v.Subprotocol != subprotocol || v.Path != workercontract.ProcessEndpoint {
 		t.Fatalf("wire endpoint: %s %s", v.Subprotocol, v.Path)
 	}
 	var prepare prepareRequest

@@ -37,10 +37,23 @@ if ! bridge_deps=$(GOOS=linux CGO_ENABLED=0 go list -f '{{ join .Deps "\n" }}' .
 fi
 bridge_extra=$(printf '%s\n' "$bridge_deps" \
   | grep '^github\.com/lorelum/agent-platform/' \
-  | grep -Ev '^github\.com/lorelum/agent-platform/(contracts/agent-run/v1|internal/workerbridge|internal/workerbridge/runhost|internal/workerprotocol|internal/customruntime|internal/mcpprojection)$' || true)
+  | grep -Ev '^github\.com/lorelum/agent-platform/(contracts/agent-run/v1|internal/workerbridge(/.*)?|internal/workercontract(/.*)?)$' || true)
 if [ -n "$bridge_extra" ]; then
-  echo "worker-bridge 新增了仓内依赖（resident-worker 仅允许 bridge/mcpprojection 输入），请同步检查 Dockerfile 与 ci.yml 过滤器："
+  echo "worker-bridge 新增了仓内依赖（resident-worker 仅允许 workerbridge/workercontract 输入），请同步检查 Dockerfile 与 ci.yml 过滤器："
   echo "$bridge_extra"
+  fail=1
+fi
+
+if ! contract_deps=$(GOOS=linux CGO_ENABLED=0 go list -f '{{ join .Deps "\n" }}' ./internal/workercontract/...); then
+  echo "workercontract 依赖闭包查询失败" >&2
+  exit 1
+fi
+contract_extra=$(printf '%s\n' "$contract_deps" \
+  | grep -E '\.' \
+  | grep -Ev '^github\.com/lorelum/agent-platform/(contracts/agent-run/v1|internal/workercontract(/.*)?)$' || true)
+if [ -n "$contract_extra" ]; then
+  echo "workercontract 仅允许依赖标准库、同目录定义与 contracts/agent-run/v1："
+  echo "$contract_extra"
   fail=1
 fi
 
@@ -72,11 +85,10 @@ for filename, roots in inputs.items():
         for source in sources:
             if filename == "workers/resident/Dockerfile" and stage == "bridge-builder":
                 if source in ("go.mod", "go.sum", "contracts/agent-run/v1/*.go") or source.startswith(
-                    ("cmd/worker-bridge/", "internal/workerbridge/", "internal/workerprotocol/",
-                     "internal/customruntime/", "internal/mcpprojection/")
+                    ("cmd/worker-bridge/", "internal/workerbridge/", "internal/workercontract/")
                 ):
                     continue
-            if filename == "agents/omp/resident/Dockerfile" and source == "internal/customruntime/custom-runtime.json":
+            if filename == "agents/omp/resident/Dockerfile" and source == "internal/workercontract/customruntime/custom-runtime.json":
                 continue
             if filename == "workers/resident/Dockerfile" and source.startswith("workers/resident/test/"):
                 raise SystemExit(f"{filename}: cannot include offline test fixtures in the resident artifact")
