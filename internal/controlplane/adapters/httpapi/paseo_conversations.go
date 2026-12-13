@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"net/url"
 	"strconv"
 
 	wire "github.com/lorelum/agent-platform/contracts/agent-run/v1"
@@ -63,10 +64,20 @@ func paseoConversationRoutes(mux *http.ServeMux, admission *usecase.PaseoAdmissi
 		}{conversations}, err
 	})
 	add("GET "+prefix+"/{conversationId}", func(r *http.Request, _ http.ResponseWriter, s *agentrun.Service, scope agentrun.Scope) (any, error) {
+		delta, err := parseEventDelta(r.URL.Query())
+		if err != nil {
+			return nil, err
+		}
+		scope.EventDelta = delta
 		return s.Snapshot(r.Context(), scope, r.PathValue("conversationId"))
 	})
 	add("GET "+prefix+"/{conversationId}/events", func(r *http.Request, _ http.ResponseWriter, s *agentrun.Service, scope agentrun.Scope) (any, error) {
 		query := r.URL.Query()
+		delta, err := parseEventDelta(query)
+		if err != nil {
+			return nil, err
+		}
+		scope.EventDelta = delta
 		after, err := strconv.ParseInt(query.Get("after"), 10, 64)
 		if err != nil || len(query["after"]) != 1 {
 			after = -1
@@ -129,6 +140,23 @@ func paseoConversationRoutes(mux *http.ServeMux, admission *usecase.PaseoAdmissi
 				Status string `json:"status"`
 			}{"accepted"}, err
 		})
+	}
+}
+
+func parseEventDelta(query url.Values) (bool, error) {
+	if !query.Has("delta") {
+		return false, nil
+	}
+	if len(query["delta"]) != 1 {
+		return false, apperr.ErrInvalid
+	}
+	switch query.Get("delta") {
+	case "1":
+		return true, nil
+	case "0":
+		return false, nil
+	default:
+		return false, apperr.ErrInvalid
 	}
 }
 

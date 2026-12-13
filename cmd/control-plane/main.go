@@ -273,7 +273,7 @@ func assembleControlPlane(ctx context.Context, cfg *config.Config, store *sqlite
 		}
 	}
 
-	lifecycle := residentenv.NewService(store, operator, waiter, registrar, cfg, logger)
+	lifecycle := residentenv.NewService(store, operator, waiter, registrar, cfg.K8sNamespace, logger)
 	var catalogReloader agentconfig.CatalogReloader
 	var ompReloader agentconfig.OMPConfigReloader
 	if ipcManager != nil {

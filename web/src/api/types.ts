@@ -3528,6 +3528,11 @@ export interface components {
              * @enum {string}
              */
             workerSkillsVersion?: "1";
+            /**
+             * @description Fixed combination supporting zero-copy dual read-only ImageVolume subPath mounts for CustomEnabled OMP Workers.
+             * @enum {string}
+             */
+            ompCustomImageVolumeVersion?: "1";
             base: components["schemas"]["ResidentImage"];
             /** @description 至少包含 codex 或 omp 之一；创建选择两者时必须同时存在。旧 Codex-only 候选仍可登记与恢复。 */
             agents: {

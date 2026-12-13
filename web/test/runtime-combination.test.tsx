@@ -100,6 +100,7 @@ it('shows registered capability versions and refreshes them after candidate regi
     pluginInstallVersion: '2',
     workerTerminalVersion: '1',
     workerSkillsVersion: '1',
+    ompCustomImageVolumeVersion: '1',
     futureCapabilityVersion: '3',
   };
   let registered: typeof old | typeof next = old;
@@ -147,6 +148,7 @@ it('shows registered capability versions and refreshes them after candidate regi
       Plugin: next.pluginInstallVersion,
       'Worker Terminal': next.workerTerminalVersion,
       'Worker Skills': next.workerSkillsVersion,
+      'OMP Custom Image Volume': next.ompCustomImageVolumeVersion,
       futureCapability: next.futureCapabilityVersion,
     }));
     expect(host.textContent).toContain(next.base.tag);

@@ -17,7 +17,6 @@ import (
 
 	k8s "github.com/lorelum/agent-platform/internal/controlplane/adapters/kubernetes"
 	storage "github.com/lorelum/agent-platform/internal/controlplane/adapters/sqlite"
-	"github.com/lorelum/agent-platform/internal/controlplane/config"
 	"github.com/lorelum/agent-platform/internal/controlplane/environment"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -66,7 +65,7 @@ func TestResidentCandidateAndMappingDoNotUpgradeExistingWorker(t *testing.T) {
 	if err := store.SetContainerStatus(ctx, container.ID, "running"); err != nil {
 		t.Fatal(err)
 	}
-	env := environment.NewService(store, operator, nil, nil, &config.Config{K8sNamespace: "agents"}, nil)
+	env := environment.NewService(store, operator, nil, nil, "agents", nil)
 	configApp := agentconfig.NewApplication(store, nil, env, nil, nil)
 	creator := usecase.NewCreator(usecase.CreatorDeps{
 		Store:       store,

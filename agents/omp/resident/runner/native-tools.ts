@@ -1,4 +1,5 @@
-import { readFileSync, writeSync } from 'node:fs';
+import { readFileSync } from 'node:fs';
+import { createInterface } from 'node:readline';
 import type { AgentTool, AgentToolResult } from '@oh-my-pi/pi-agent-core';
 import { validateAgentToolArguments } from '@oh-my-pi/pi-agent-core/tool-arguments';
 import { Settings } from '@oh-my-pi/pi-coding-agent/config/settings';
@@ -52,16 +53,61 @@ export function nativeTools(
   });
 }
 
+function isObject(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === 'object' && !Array.isArray(value);
+}
+
+function writeStdout(data: string): Promise<void> {
+  const { promise, resolve, reject } = Promise.withResolvers<void>();
+  process.stdout.write(data, err => err ? reject(err) : resolve());
+  return promise;
+}
+
 if (import.meta.main) {
   console.log = console.info = console.debug = console.error.bind(console);
+  if (process.argv.includes('--worker')) {
+    const tools = new Map<string, AgentTool>();
+    const rl = createInterface({ input: process.stdin, crlfDelay: Infinity });
+    try {
+      for await (const line of rl) {
+        if (!line.trim()) continue;
+        let id = '';
+        try {
+          const req: unknown = JSON.parse(line);
+          if (!isObject(req)) throw new Error('Invalid native tool request');
+          if (typeof req.id === 'string') id = req.id;
+          if (!id || typeof req.name !== 'string' || typeof req.toolCallId !== 'string') {
+            throw new Error('Invalid native tool request');
+          }
+          let tool = tools.get(req.name);
+          if (!tool) {
+            tool = sdkTool(req.name);
+            tools.set(req.name, tool);
+          }
+          const validated = validateAgentToolArguments(
+            tool,
+            { type: 'toolCall', id: req.toolCallId, name: req.name, arguments: req.params },
+            'parsed',
+          );
+          const result = await tool.execute(req.toolCallId, validated);
+          await writeStdout(JSON.stringify({ id, result }) + '\n');
+        } catch (error) {
+          await writeStdout(JSON.stringify({ id, error: error instanceof Error ? error.message : 'Native tool failed' }) + '\n');
+        }
+      }
+    } finally {
+      rl.close();
+    }
+    process.exit(0);
+  }
   try {
     const { name, toolCallId, params } = JSON.parse(readFileSync(0, 'utf8'));
     const tool = sdkTool(name);
     const validated = validateAgentToolArguments(tool, { type: 'toolCall', id: toolCallId, name, arguments: params }, 'parsed');
     const result = await tool.execute(toolCallId, validated);
-    writeSync(1, JSON.stringify({ result }));
+    await writeStdout(JSON.stringify({ result }));
   } catch (error) {
-    writeSync(1, JSON.stringify({ error: error instanceof Error ? error.message : 'Native tool failed' }));
+    await writeStdout(JSON.stringify({ error: error instanceof Error ? error.message : 'Native tool failed' }));
   }
   process.exit(0);
 }

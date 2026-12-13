@@ -33,6 +33,7 @@ type Scope struct {
 	RequiredMCPTool         string
 	DefinitionFilter        string
 	OmitCommands            bool
+	EventDelta              bool
 }
 
 type RunCapabilities struct {

@@ -22,6 +22,7 @@ const capabilityLabels: Readonly<Record<string, string>> = {
   pluginInstallVersion: 'Plugin',
   workerTerminalVersion: 'Worker Terminal',
   workerSkillsVersion: 'Worker Skills',
+  ompCustomImageVolumeVersion: 'OMP Custom Image Volume',
 };
 
 export default function RuntimeAssets() {

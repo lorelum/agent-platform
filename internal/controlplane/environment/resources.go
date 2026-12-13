@@ -79,8 +79,9 @@ type WorkerSpec struct {
 	MCPVersion            string
 	LarkVersion           string
 	PluginInstallVersion  string
-	WorkerTerminalVersion string
-	WorkerSkillsVersion   string
+	WorkerTerminalVersion       string
+	WorkerSkillsVersion         string
+	OMPCustomImageVolumeVersion string
 
 	// OMP carries the accepted config.yml and the exact hashes of both
 	// projected files. Required when AgentImages contains "omp"; absent

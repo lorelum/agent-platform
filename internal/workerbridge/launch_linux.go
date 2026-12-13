@@ -9,15 +9,18 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/lorelum/agent-platform/internal/workerbridge/runhost"
 	"golang.org/x/sys/unix"
 )
 
 const (
-	bridgeBwrap  = "/usr/libexec/worker-bridge/bwrap"
-	codexBinary  = "/opt/agents/codex/node_modules/.bin/codex"
-	ompBinary    = "/opt/agents/omp/bin/omp"
-	ompExtension = "/opt/paseo-worker-assets/paseo-background-work.mjs"
-	workspace    = "/workspace"
+	bridgeBwrap        = "/usr/libexec/worker-bridge/bwrap"
+	codexBinary        = "/opt/agents/codex/node_modules/.bin/codex"
+	ompProgramDir      = "/opt/agents/omp"
+	ompLegacyRunnerDir = ompProgramDir + "/runner"
+	ompBinary          = ompProgramDir + "/bin/omp"
+	ompExtension       = "/opt/paseo-worker-assets/paseo-background-work.mjs"
+	workspace          = "/workspace"
 )
 
 func workspaceDir(rootPath, cwd string) (*os.File, error) {
@@ -98,7 +101,13 @@ func namespaceArgs() []string {
 
 // The sandbox sees its own writable directories, not the container root or
 // credential mounts. Only report-capable Runs get a dedicated result mount.
-func isolatedRunCommand(ctx context.Context, dir, result string) *exec.Cmd {
+func isolatedRunCommandAt(hostRunnerDir string) func(context.Context, string, string) *exec.Cmd {
+	return func(ctx context.Context, dir, result string) *exec.Cmd {
+		return isolatedRunCommandFor(ctx, bridgeBwrap, ompProgramDir, hostRunnerDir, dir, result)
+	}
+}
+
+func isolatedRunCommandFor(ctx context.Context, bwrap, ompDir, hostRunnerDir, dir, result string) *exec.Cmd {
 	args := append(namespaceArgs(),
 		"--dev", "/dev", "--proc", "/proc", "--tmpfs", "/tmp",
 		"--ro-bind", "/usr", "/usr",
@@ -108,7 +117,19 @@ func isolatedRunCommand(ctx context.Context, dir, result string) *exec.Cmd {
 		"--ro-bind", "/etc/resolv.conf", "/etc/resolv.conf",
 		"--ro-bind", "/etc/hosts", "/etc/hosts",
 		"--ro-bind", "/etc/nsswitch.conf", "/etc/nsswitch.conf",
-		"--ro-bind", "/opt/agents/omp", "/opt/agents/omp",
+	)
+	if hostRunnerDir == filepath.Join(ompDir, "runner") {
+		args = append(args, "--ro-bind", ompDir, ompProgramDir)
+	} else {
+		args = append(args,
+			"--dir", ompProgramDir,
+			"--ro-bind", filepath.Join(ompDir, "bin"), ompProgramDir+"/bin",
+			"--ro-bind", filepath.Join(ompDir, "node_modules"), ompProgramDir+"/node_modules",
+			"--ro-bind", filepath.Join(ompDir, "package.json"), ompProgramDir+"/package.json",
+			"--ro-bind", hostRunnerDir, ompLegacyRunnerDir,
+		)
+	}
+	args = append(args,
 		"--ro-bind", "/etc/omp-config", "/etc/omp-config",
 		"--bind", filepath.Join(dir, "work"), "/run/agent/work",
 		"--bind", filepath.Join(dir, "home"), "/run/agent/home",
@@ -118,9 +139,9 @@ func isolatedRunCommand(ctx context.Context, dir, result string) *exec.Cmd {
 		args = append(args, "--bind", result, "/run/agent/result")
 	}
 	args = append(args, "--chdir", "/run/agent/work", "--",
-		"/opt/agents/omp/bin/bun", "run", "--no-env-file", "/opt/agents/omp/runner/run.ts", "/run/agent/history",
+		ompProgramDir+"/bin/bun", "run", "--no-env-file", ompLegacyRunnerDir+"/run.ts", "/run/agent/history",
 	)
-	cmd := exec.CommandContext(ctx, bridgeBwrap, args...)
+	cmd := exec.CommandContext(ctx, bwrap, args...)
 	cmd.Env = []string{
 		"HOME=/run/agent/home", "XDG_CONFIG_HOME=/run/agent/home/config", "XDG_DATA_HOME=/run/agent/home/data",
 		"XDG_CACHE_HOME=/run/agent/home/cache", "XDG_STATE_HOME=/run/agent/home/state", "TMPDIR=/tmp",
@@ -131,13 +152,30 @@ func isolatedRunCommand(ctx context.Context, dir, result string) *exec.Cmd {
 
 // Launch from the bridge namespace so the tool can mount proc for its own
 // PID namespace. The Run sandbox never passes its proc or model mounts here.
-func isolatedNativeToolCommand(ctx context.Context, work, toolName string) *exec.Cmd {
-	const omp = "/opt/agents/omp"
-	const runner = omp + "/runner"
-	const entry = runner + "/native-tools.ts"
+func isolatedNativeToolCommandAt(hostRunnerDir string) func(context.Context, string, string) *exec.Cmd {
+	return func(ctx context.Context, work, toolName string) *exec.Cmd {
+		return isolatedNativeToolCommandFor(ctx, bridgeBwrap, ompProgramDir, hostRunnerDir, work, toolName)
+	}
+}
+
+func isolatedNativeToolCommandFor(ctx context.Context, bwrap, ompDir, hostRunnerDir, work, toolName string) *exec.Cmd {
+	return nativeToolSandboxCommandFor(ctx, bwrap, ompDir, hostRunnerDir, work, runhost.IsReadOnlyNativeTool(toolName), toolName == "lsp", false)
+}
+
+func isolatedNativeToolWorkerCommandAt(hostRunnerDir string) func(context.Context, string, bool, bool) *exec.Cmd {
+	return func(ctx context.Context, work string, readOnly, withNode bool) *exec.Cmd {
+		return isolatedNativeToolWorkerCommandFor(ctx, bridgeBwrap, ompProgramDir, hostRunnerDir, work, readOnly, withNode)
+	}
+}
+
+func isolatedNativeToolWorkerCommandFor(ctx context.Context, bwrap, ompDir, hostRunnerDir, work string, readOnly, withNode bool) *exec.Cmd {
+	return nativeToolSandboxCommandFor(ctx, bwrap, ompDir, hostRunnerDir, work, readOnly, withNode, true)
+}
+
+func nativeToolSandboxCommandFor(ctx context.Context, bwrap, ompDir, hostRunnerDir, work string, readOnly, withNode, worker bool) *exec.Cmd {
+	const entry = ompLegacyRunnerDir + "/native-tools.ts"
 	workspaceBind := "--bind"
-	switch toolName {
-	case "lsp", "glob", "grep", "ast_grep":
+	if readOnly {
 		workspaceBind = "--ro-bind"
 	}
 	args := append(namespaceArgs(),
@@ -146,19 +184,22 @@ func isolatedNativeToolCommand(ctx context.Context, work, toolName string) *exec
 		"--ro-bind", "/usr/bin", "/usr/bin", "--ro-bind", "/usr/lib", "/usr/lib",
 		"--symlink", "usr/lib", "/lib", "--symlink", "usr/lib64", "/lib64", "--symlink", "usr/bin", "/bin",
 		"--ro-bind", "/usr/lib64", "/usr/lib64",
-		"--ro-bind", omp+"/bin/bun", omp+"/bin/bun",
-		"--ro-bind", omp+"/node_modules", omp+"/node_modules",
-		"--ro-bind", runner, runner,
+		"--ro-bind", filepath.Join(ompDir, "bin", "bun"), ompProgramDir+"/bin/bun",
+		"--ro-bind", filepath.Join(ompDir, "node_modules"), ompProgramDir+"/node_modules",
+		"--ro-bind", hostRunnerDir, ompLegacyRunnerDir,
 		workspaceBind, work, "/run/agent/work",
 	)
-	if toolName == "lsp" {
+	if readOnly && withNode {
 		args = append(args, "--ro-bind", "/usr/local/bin/node", "/usr/local/bin/node")
 	}
 	args = append(args,
 		"--chdir", "/run/agent/work", "--",
-		omp+"/bin/bun", "run", "--no-env-file", entry,
+		ompProgramDir+"/bin/bun", "run", "--no-env-file", entry,
 	)
-	cmd := exec.CommandContext(ctx, bridgeBwrap, args...)
+	if worker {
+		args = append(args, "--worker")
+	}
+	cmd := exec.CommandContext(ctx, bwrap, args...)
 	cmd.Env = []string{
 		"HOME=/tmp", "TMPDIR=/tmp", "LANG=C.UTF-8", "PATH=/usr/bin:/bin",
 		"XDG_CONFIG_HOME=/tmp/config", "XDG_DATA_HOME=/tmp/data",

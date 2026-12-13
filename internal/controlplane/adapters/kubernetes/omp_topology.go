@@ -5,6 +5,8 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
+	"slices"
+
 	"github.com/lorelum/agent-platform/internal/controlplane/environment"
 
 	corev1 "k8s.io/api/core/v1"
@@ -13,11 +15,13 @@ import (
 )
 
 const (
-	ompConfigVolume   = "omp-config"
-	ompProgramVolume  = "omp-program"
-	ompProgramPath    = "/opt/agents/omp"
-	ompImageSubPath   = "opt/agent-assets/omp"
-	ompAssetContainer = "omp-assets"
+	ompConfigVolume        = "omp-config"
+	ompProgramVolume       = "omp-program"
+	ompProgramPath         = "/opt/agents/omp"
+	ompImageSubPath        = "opt/agent-assets/omp"
+	ompCustomRunnerPath    = "/opt/agents/omp-custom/runner"
+	ompCustomRunnerSubPath = "opt/agent-assets/omp-custom/runner"
+	ompAssetContainer      = "omp-assets"
 )
 
 func ompAssetImageVolume(spec corev1.PodSpec) *corev1.ImageVolumeSource {
@@ -29,9 +33,27 @@ func ompAssetImageVolume(spec corev1.PodSpec) *corev1.ImageVolumeSource {
 	return nil
 }
 
+func addOMPCustomImageMount(pod *corev1.PodSpec) {
+	if ompAssetImageVolume(*pod) == nil || len(pod.Containers) == 0 {
+		return
+	}
+	worker := &pod.Containers[0]
+	if slices.ContainsFunc(worker.VolumeMounts, func(mount corev1.VolumeMount) bool {
+		return mount.MountPath == ompCustomRunnerPath
+	}) {
+		return
+	}
+	worker.VolumeMounts = append(worker.VolumeMounts, corev1.VolumeMount{
+		Name:      ompProgramVolume,
+		MountPath: ompCustomRunnerPath,
+		SubPath:   ompCustomRunnerSubPath,
+		ReadOnly:  true,
+	})
+}
+
 // Keep the copy layout for a retained Deployment using the same OMP image.
 // Reconcile must not turn an unchanged image target into a Pod replacement.
-func retainOMPAssetCopy(live, want *corev1.PodSpec) {
+func retainOMPAssetCopy(live, want *corev1.PodSpec, customEnabled bool) bool {
 	for i := range want.Volumes {
 		volume := &want.Volumes[i]
 		if volume.Name != ompProgramVolume || volume.Image == nil {
@@ -41,10 +63,11 @@ func retainOMPAssetCopy(live, want *corev1.PodSpec) {
 			if init.Name != ompAssetContainer || init.Image != volume.Image.Reference {
 				continue
 			}
-			useOMPAssetCopy(want, false)
-			return
+			useOMPAssetCopy(want, customEnabled)
+			return true
 		}
 	}
+	return false
 }
 
 func useOMPAssetCopy(pod *corev1.PodSpec, customEnabled bool) {
@@ -68,9 +91,12 @@ func useOMPAssetCopy(pod *corev1.PodSpec, customEnabled bool) {
 			Resources: *worker.Resources.DeepCopy(),
 		})
 		volume.VolumeSource = corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{}}
+		worker.VolumeMounts = slices.DeleteFunc(worker.VolumeMounts, func(mount corev1.VolumeMount) bool {
+			return mount.Name == ompProgramVolume && mount.MountPath == ompCustomRunnerPath
+		})
 		for j := range worker.VolumeMounts {
 			mount := &worker.VolumeMounts[j]
-			if mount.Name == ompProgramVolume {
+			if mount.Name == ompProgramVolume && mount.MountPath == ompProgramPath {
 				mount.SubPath = ""
 				mount.ReadOnly = customEnabled
 				break

@@ -5755,6 +5755,10 @@ components:
           type: string
           enum: ['1']
           description: Fixed combination supporting managed Paseo Skills file operations in the Worker.
+        ompCustomImageVolumeVersion:
+          type: string
+          enum: ['1']
+          description: Fixed combination supporting zero-copy dual read-only ImageVolume subPath mounts for CustomEnabled OMP Workers.
         base:
           $ref: '#/components/schemas/ResidentImage'
         agents:

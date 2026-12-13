@@ -6,7 +6,7 @@
 
 ## 常驻完整候选与固定组合
 
-常驻环境以 `resident-worker` 为公共基座，入口为 `/usr/local/bin/resident-start`。Codex 通过 initContainer 将 `codex-assets` 导出到 `emptyDir`；新 OMP 模板通过 Kubernetes 只读 `image` 卷将 `omp-assets` 中的 `opt/agent-assets/omp` 挂载到 `/opt/agents/omp`。程序卷随 Pod 重建，不属于 PVC 备份或删除范围。
+常驻环境以 `resident-worker` 为公共基座，入口为 `/usr/local/bin/resident-start`。Codex 通过 initContainer 将 `codex-assets` 导出到 `emptyDir`；新 OMP 模板通过 Kubernetes 只读 `image` 卷将 `omp-assets` 中的 `opt/agent-assets/omp` 挂载到 `/opt/agents/omp`；当固定组合声明 `ompCustomImageVolumeVersion: "1"` 且实例启用 AP Custom 时，同一只读 `image` 卷追加独立的 `subPath`（`opt/agent-assets/omp-custom/runner` 到 `/opt/agents/omp-custom/runner`），不再运行 `omp-assets` 复制 initContainer（已使用复制布局的存量 Deployment 在镜像未变前保持原布局，不触发 Pod 替换）。程序卷随 Pod 重建，不属于 PVC 备份或删除范围。
 
 实例的 `resident.combination` 固定基座与所选资产引用。创建受理事务一次性固定完整候选；重启、故障恢复与 `release/wake` 不解析共享最新引用。候选登记、CP 升级均不会自动滚动旧实例。
 

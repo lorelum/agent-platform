@@ -28,7 +28,7 @@ python3 workers/resident/test/image-smoke.py \
 ### 资产挂载与目录布局
 
 - **Codex**：`codex-assets` 的 `/opt/agent-assets/codex` 为完整 npm prefix；Kubernetes 通过 `codex-assets` initContainer 将其导出到 `emptyDir`（`/opt/agents/codex`），主容器只读挂载。
-- **OMP**：新实例通过 Kubernetes 只读 `image` 卷挂载 `omp-assets`（`subPath: opt/agent-assets/omp` 到 `/opt/agents/omp`，PATH 提供 `bin/omp` 与 `bin/bun`）；原生 `config.yml`/`models.yml` 链接到只读 `/etc/omp-config` 投影，持久状态链接到 `/var/lib/omp-state`。
+- **OMP**：新实例通过 Kubernetes 只读 `image` 卷挂载 `omp-assets`（`subPath: opt/agent-assets/omp` 到 `/opt/agents/omp`，PATH 提供 `bin/omp` 与 `bin/bun`）；启用 AP Custom 且固定组合包含 `ompCustomImageVolumeVersion: "1"` 时，同一只读 `image` 卷以第二个非嵌套 `subPath`（`opt/agent-assets/omp-custom/runner` 到 `/opt/agents/omp-custom/runner`）零复制挂载 Custom runner，已有复制布局 Deployment 在镜像更新前保持原布局；原生 `config.yml`/`models.yml` 链接到只读 `/etc/omp-config` 投影，持久状态链接到 `/var/lib/omp-state`。
 - **MCP 与用户指令**：MCP 敏感文件由 `mcp-config` 校验 Secret 投影摘要后在内存 `emptyDir` 生成，Codex 普通卷只保留不含平台 MCP 的基础配置；Codex 用户指令留在 `/root/.codex/AGENTS.md`，OMP 链接到 `/var/lib/omp-state/instructions/AGENTS.md`。恢复与边界详见[装配与外部集成运维](../../docs/operations/assembly-and-integrations.md)。
 
 ### 专项冒烟脚本
@@ -58,7 +58,8 @@ python3 workers/resident/test/image-smoke.py \
   "larkVersion": "1.0.99",
   "pluginInstallVersion": "1",
   "workerTerminalVersion": "1",
-  "workerSkillsVersion": "1"
+  "workerSkillsVersion": "1",
+  "ompCustomImageVolumeVersion": "1"
 }
 ```
 

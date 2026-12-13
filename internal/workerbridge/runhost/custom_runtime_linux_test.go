@@ -72,3 +72,64 @@ func TestExplicitNativeToolRequiresRunSelection(t *testing.T) {
 		t.Fatalf("selected native tool: %s", got)
 	}
 }
+
+func TestResolveRunnerDirAndResidentCapabilities(t *testing.T) {
+	root := t.TempDir()
+	customDir := filepath.Join(root, "omp-custom", "runner")
+	legacyDir := filepath.Join(root, "omp", "runner")
+
+	// Absent: Run host stays disabled.
+	if got, err := resolveRunnerDir(customDir, legacyDir); err != nil || got != "" {
+		t.Fatalf("absent runner = (%q, %v), want (\"\", nil)", got, err)
+	}
+
+	// Legacy fallback when only /opt/agents/omp/runner/run.ts exists.
+	if err := os.MkdirAll(legacyDir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(legacyDir, "run.ts"), []byte("// legacy\n"), 0444); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := resolveRunnerDir(customDir, legacyDir); err != nil || got != legacyDir {
+		t.Fatalf("legacy runner = (%q, %v), want (%q, nil)", got, err, legacyDir)
+	}
+
+	// Split custom path takes precedence once /opt/agents/omp-custom/runner/run.ts exists.
+	if err := os.MkdirAll(filepath.Join(customDir, "tools"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	for name, content := range map[string]string{
+		"run.ts":            "// custom\n",
+		"save-report-v1":    "save_report/v1\n",
+		"run-commands-v1":   "run_commands/v1\n",
+		"run-commands-v2":   "run_commands/v2\n",
+		"thinking-level-v1": "thinking_level/v1\n",
+	} {
+		if err := os.WriteFile(filepath.Join(customDir, name), []byte(content), 0444); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(customDir, "tools", "save-report.ts"), []byte("export {};\n"), 0444); err != nil {
+		t.Fatal(err)
+	}
+	bundleRaw, err := os.ReadFile(filepath.Join("..", "..", "workercontract", "customruntime", "custom-runtime.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(customDir, "custom-runtime.json"), bundleRaw, 0444); err != nil {
+		t.Fatal(err)
+	}
+	got, err := resolveRunnerDir(customDir, legacyDir)
+	if err != nil || got != customDir {
+		t.Fatalf("preferred custom runner = (%q, %v), want (%q, nil)", got, err, customDir)
+	}
+	stateDir := t.TempDir()
+	h, err := residentAt(t.Context(), "pod-uid-1", stateDir, got, nil, nil)
+	if err != nil {
+		t.Fatalf("residentAt custom runner: %v", err)
+	}
+	if !h.reportTool || !h.runCommands || !h.runCommandsV2 || !h.thinkingLevel || h.customBundle == nil || h.customBundle.Version != customruntime.Version {
+		t.Fatalf("residentAt did not read capabilities from custom runner dir: report=%v cmd=%v cmdV2=%v thinking=%v bundle=%+v",
+			h.reportTool, h.runCommands, h.runCommandsV2, h.thinkingLevel, h.customBundle)
+	}
+}

@@ -566,6 +566,43 @@ try {
   assert.ok(usage.contextWindowUsedTokens > 0);
   assert.ok(usage.contextWindowMaxTokens >= usage.contextWindowUsedTokens);
 
+  // Verify M1 incremental textDelta wire format via ?delta=1 on the same live Run.
+  const reconstructAssistant = (events, seed = new Map()) => {
+    const items = new Map(seed);
+    let lastUsage;
+    let deltaCount = 0;
+    for (const event of events) {
+      if (event.type !== 'assistant') continue;
+      const key = `${event.runId}:${event.id}`;
+      if (event.text !== undefined) {
+        assert.equal(event.textDelta, undefined);
+        items.set(key, event.text);
+      } else if (event.textDelta !== undefined) {
+        deltaCount++;
+        assert.ok(items.has(key), `textDelta arrived without prefix for ${key}`);
+        items.set(key, items.get(key) + event.textDelta);
+      }
+      if (event.usage) lastUsage = event.usage;
+    }
+    return { items, lastUsage, deltaCount };
+  };
+  const deltaReplay = (await call('GET', `${path(first.runId)}?after=${partial.seq}&delta=1`)).body;
+  assert.ok(deltaReplay.events.every(event => event.seq > partial.seq));
+  const replayState = reconstructAssistant(
+    deltaReplay.events,
+    new Map([[`${partial.runId}:${partial.id}`, partial.text]]),
+  );
+  assert.ok(replayState.deltaCount > 0, 'real streaming Run did not emit assistant textDelta');
+  assert.equal(replayState.items.get(`${partial.runId}:${partial.id}`), 'same output done');
+  const fullDelta = (await call('GET', `${path(first.runId)}?delta=1`)).body;
+  const fullState = reconstructAssistant(fullDelta.events);
+  assert.ok(fullState.deltaCount > 0);
+  assert.ok(fullDelta.events.some(event => event.type === 'assistant' && event.textDelta === '' && event.usage));
+  const matchingDeltaItems = [...fullState.items.entries()].filter(([, text]) => text === 'same output done');
+  assert.equal(matchingDeltaItems.length, 2);
+  assert.ok(fullState.lastUsage.contextWindowUsedTokens > 0);
+  assert.ok(fullState.lastUsage.contextWindowMaxTokens >= fullState.lastUsage.contextWindowUsedTokens);
+
   const second = { ...first, runId: randomUUID(), previousRunId: first.runId, input: followUp };
   assert.equal((await call('POST', path(second.runId), { body: second })).status, 202);
   assert.equal((await control(first, { action: 'cancel', messageId: randomUUID() })).status, 409);

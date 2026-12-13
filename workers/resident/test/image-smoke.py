@@ -333,6 +333,7 @@ def main():
     candidate["pluginInstallVersion"] = "2"
     candidate["workerTerminalVersion"] = "1"
     candidate["workerSkillsVersion"] = "1"
+    candidate["ompCustomImageVolumeVersion"] = "1"
     scope = "matrix" if args.plugin_matrix else "core"
     reused = False
     if args.record_proof or args.reuse_proof:

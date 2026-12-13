@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -438,6 +439,167 @@ func TestPaseoAgentConversationRoutesScopeToCurrentWorker(t *testing.T) {
 	call(http.MethodGet, a, "pod-a", path+"/events?after=0", "", http.StatusConflict)
 	delete(pods.uids, a)
 	call(http.MethodGet, a, "replacement-pod", path, "", http.StatusForbidden)
+}
+
+func TestPaseoConversationDeltaQueryParam(t *testing.T) {
+	ctx := t.Context()
+	server, store := newCreatorTestServer(t, &httpFakeOperator{}, &httpFakeRegistrar{})
+	owner := createSessionFixtureUser(t, server, ctx, "delta-http-owner")
+	const workerID = "ctr-000000000099"
+	const refs = `{"complete":true,"service":"worker","combination":{"agents":{"omp":{"repository":"fixture"}}}}`
+	if err := store.RegisterEnvironment(ctx, &environment.Container{
+		ID: workerID, Name: workerID, Framework: "omp", CustomEnabled: true, Status: "running", OwnerUserID: owner.ID, K8sRefsJSON: refs,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	pods := &fixtureConversationPods{uids: map[string]string{workerID: "pod-99"}}
+	admission, err := usecase.NewPaseoAdmission(ctx, server.lifecycle, store, pods, "example.test", "agents")
+	if err != nil {
+		t.Fatal(err)
+	}
+	runs := agentrun.New(store, pods, slog.New(slog.DiscardHandler))
+	admission.SetAgentConversations(runs)
+	if _, err := runs.Publish(ctx, owner.ID, "summary", agentrun.Definition{
+		Model: "offline/smoke", SystemInstructions: "Summarize", Tools: []string{},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	assignHTTPTestProfile(t, store, owner.ID, workerID, "summary")
+	receipt, err := runs.StartConversation(ctx, agentrun.Scope{Owner: owner.ID, WorkerID: workerID, PodUID: "pod-99"}, "", agentrun.ConversationInput{
+		DefinitionID: "summary", WorkspaceID: "ws-1", MessageID: "m1", Input: "hello",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	jobs, err := store.PendingAgentRuns(ctx)
+	if err != nil || len(jobs) != 1 {
+		t.Fatalf("pending = %+v, %v", jobs, err)
+	}
+	job := jobs[0]
+	v, bound, err := store.BindAgentRun(ctx, job, "pod-99")
+	if err != nil || !bound {
+		t.Fatalf("bind: %v, %v", bound, err)
+	}
+	job.Status, job.Revision = agentrun.Dispatching, v.Revision
+	t1, d2, d3 := "Hello", " world", ""
+	inTok := int64(42)
+	if committed, err := store.RecordRunObservation(ctx, job, agentrun.Running, "", "", []wire.Event{
+		{Seq: 1, RunID: job.RunID, Type: "assistant", ID: "a1", Text: &t1},
+		{Seq: 2, RunID: job.RunID, Type: "assistant", ID: "a1", TextDelta: &d2},
+		{Seq: 3, RunID: job.RunID, Type: "assistant", ID: "a1", TextDelta: &d3, Usage: &wire.Usage{InputTokens: &inTok}},
+	}); err != nil || !committed {
+		t.Fatalf("RecordRunObservation: committed=%v err=%v", committed, err)
+	}
+
+	uri, err := url.Parse(paseoCentralIdentity)
+	if err != nil {
+		t.Fatal(err)
+	}
+	leaf := &x509.Certificate{URIs: []*url.URL{uri}}
+	handler := NewPaseoAdmissionHandler(admission)
+	get := func(suffix string, want int) *httptest.ResponseRecorder {
+		t.Helper()
+		r := httptest.NewRequest(http.MethodGet, "/internal/paseo/v1/workers/"+workerID+"/agent-conversations/"+receipt.ConversationID+suffix, nil)
+		r.Header.Set("X-AP-Pod-UID", "pod-99")
+		r.TLS = &tls.ConnectionState{PeerCertificates: []*x509.Certificate{leaf}, VerifiedChains: [][]*x509.Certificate{{leaf}}}
+		w := httptest.NewRecorder()
+		handler.ServeHTTP(w, r)
+		if w.Code != want {
+			t.Fatalf("GET %s = %d (%s), want %d", suffix, w.Code, w.Body, want)
+		}
+		return w
+	}
+
+	// Malformed or duplicate delta query values return 400.
+	get("?delta=true", http.StatusBadRequest)
+	get("?delta=1&delta=0", http.StatusBadRequest)
+	get("/events?after=0&delta=bogus", http.StatusBadRequest)
+	// Invalid cursor still returns 409 with delta=1.
+	get("/events?after=999&delta=1", http.StatusConflict)
+
+	// ?delta=1 returns compact textDelta events.
+	wDelta := get("?delta=1", http.StatusOK)
+	var snapDelta agentrun.Snapshot
+	if err := json.Unmarshal(wDelta.Body.Bytes(), &snapDelta); err != nil {
+		t.Fatal(err)
+	}
+	var deltaEvs []wire.Event
+	for _, raw := range snapDelta.Events {
+		var ev wire.Event
+		if err := json.Unmarshal(raw, &ev); err != nil {
+			t.Fatal(err)
+		}
+		if ev.Type == "assistant" {
+			deltaEvs = append(deltaEvs, ev)
+		}
+	}
+	if len(deltaEvs) != 3 ||
+		deltaEvs[0].Text == nil || *deltaEvs[0].Text != "Hello" || deltaEvs[0].TextDelta != nil ||
+		deltaEvs[1].Text != nil || deltaEvs[1].TextDelta == nil || *deltaEvs[1].TextDelta != " world" ||
+		deltaEvs[2].Text != nil || deltaEvs[2].TextDelta == nil || *deltaEvs[2].TextDelta != "" || deltaEvs[2].Usage == nil {
+		t.Fatalf("unexpected delta=1 assistant events: %+v", deltaEvs)
+	}
+
+	// Legacy snapshot (no delta param and delta=0) materializes full text.
+	for _, suffix := range []string{"", "?delta=0"} {
+		wLegacy := get(suffix, http.StatusOK)
+		var snap agentrun.Snapshot
+		if err := json.Unmarshal(wLegacy.Body.Bytes(), &snap); err != nil {
+			t.Fatal(err)
+		}
+		var evs []wire.Event
+		for _, raw := range snap.Events {
+			var ev wire.Event
+			if err := json.Unmarshal(raw, &ev); err != nil {
+				t.Fatal(err)
+			}
+			if ev.Type == "assistant" {
+				evs = append(evs, ev)
+			}
+		}
+		if len(evs) != 3 ||
+			evs[0].Text == nil || *evs[0].Text != "Hello" || evs[0].TextDelta != nil ||
+			evs[1].Text == nil || *evs[1].Text != "Hello world" || evs[1].TextDelta != nil ||
+			evs[2].Text == nil || *evs[2].Text != "Hello world" || evs[2].TextDelta != nil || evs[2].Usage == nil {
+			t.Fatalf("unexpected legacy (%s) assistant events: %+v", suffix, evs)
+		}
+	}
+
+	// Paginated after>0 legacy read reconstructs preceding text; delta=1 keeps delta.
+	// Remaining events after assistant[0]: assistant[1], assistant[2] (usage-only), and run(running).
+	firstAssistantSeq := deltaEvs[0].Seq
+	wLegacyPage := get("/events?after="+strconv.FormatInt(firstAssistantSeq, 10), http.StatusOK)
+	var legacyPage agentrun.EventPage
+	if err := json.Unmarshal(wLegacyPage.Body.Bytes(), &legacyPage); err != nil {
+		t.Fatal(err)
+	}
+	if len(legacyPage.Events) != 3 {
+		t.Fatalf("legacy page len = %d, want 3", len(legacyPage.Events))
+	}
+	var pEv0, pEv1 wire.Event
+	if err := json.Unmarshal(legacyPage.Events[0], &pEv0); err != nil || pEv0.Text == nil || *pEv0.Text != "Hello world" || pEv0.TextDelta != nil {
+		t.Fatalf("legacy after>0 event[0] = %+v, err=%v", pEv0, err)
+	}
+	if err := json.Unmarshal(legacyPage.Events[1], &pEv1); err != nil || pEv1.Text == nil || *pEv1.Text != "Hello world" || pEv1.TextDelta != nil || pEv1.Usage == nil {
+		t.Fatalf("legacy after>0 event[1] = %+v, err=%v", pEv1, err)
+	}
+
+	wDeltaPage := get("/events?after="+strconv.FormatInt(firstAssistantSeq, 10)+"&delta=1", http.StatusOK)
+	var deltaPage agentrun.EventPage
+	if err := json.Unmarshal(wDeltaPage.Body.Bytes(), &deltaPage); err != nil {
+		t.Fatal(err)
+	}
+	if len(deltaPage.Events) != 3 {
+		t.Fatalf("delta page len = %d, want 3", len(deltaPage.Events))
+	}
+	pEv0 = wire.Event{}
+	if err := json.Unmarshal(deltaPage.Events[0], &pEv0); err != nil || pEv0.Text != nil || pEv0.TextDelta == nil || *pEv0.TextDelta != " world" {
+		t.Fatalf("delta after>0 event[0] = %+v, err=%v", pEv0, err)
+	}
+	pEv1 = wire.Event{}
+	if err := json.Unmarshal(deltaPage.Events[1], &pEv1); err != nil || pEv1.Text != nil || pEv1.TextDelta == nil || *pEv1.TextDelta != "" || pEv1.Usage == nil {
+		t.Fatalf("delta after>0 event[1] = %+v, err=%v", pEv1, err)
+	}
 }
 
 type fixtureConversationPods struct {

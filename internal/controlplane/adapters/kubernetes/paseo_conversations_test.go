@@ -23,7 +23,6 @@ import (
 	storage "github.com/lorelum/agent-platform/internal/controlplane/adapters/sqlite"
 	"github.com/lorelum/agent-platform/internal/controlplane/agentrun"
 	"github.com/lorelum/agent-platform/internal/controlplane/assembly/mcp"
-	settings "github.com/lorelum/agent-platform/internal/controlplane/config"
 	"github.com/lorelum/agent-platform/internal/controlplane/environment"
 	"github.com/lorelum/agent-platform/internal/controlplane/usecase"
 	"github.com/lorelum/agent-platform/internal/workercontract/customruntime"
@@ -188,7 +187,7 @@ func TestPaseoAgentConversationTwoIdleTabsClientGoRequests(t *testing.T) {
 		t.Fatal(err)
 	}
 	logger := slog.New(slog.DiscardHandler)
-	env := environment.NewService(store, operator, operator, nil, &settings.Config{K8sNamespace: ns}, logger)
+	env := environment.NewService(store, operator, operator, nil, ns, logger)
 	admission := bridgeMust(usecase.NewPaseoAdmission(ctx, env, store, operator, "example.test", ns))
 	runs := agentrun.New(store, runworker.New(store, operator), logger)
 	admission.SetAgentConversations(runs)

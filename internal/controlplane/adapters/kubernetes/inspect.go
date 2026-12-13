@@ -125,8 +125,9 @@ func (c *Client) InspectWorker(ctx context.Context, containerID string) (environ
 		MCPVersion:            dep.Spec.Template.Annotations["agentplatform.io/mcp-version"],
 		LarkVersion:           dep.Spec.Template.Annotations["agentplatform.io/lark-version"],
 		PluginInstallVersion:  dep.Spec.Template.Annotations["agentplatform.io/plugin-install-version"],
-		WorkerTerminalVersion: dep.Spec.Template.Labels["agentplatform.io/worker-terminal"],
-		WorkerSkillsVersion:   dep.Spec.Template.Annotations["agentplatform.io/worker-skills-version"],
+		WorkerTerminalVersion:       dep.Spec.Template.Labels["agentplatform.io/worker-terminal"],
+		WorkerSkillsVersion:         dep.Spec.Template.Annotations["agentplatform.io/worker-skills-version"],
+		OMPCustomImageVolumeVersion: dep.Spec.Template.Annotations["agentplatform.io/omp-custom-image-volume-version"],
 		Replicas:              dep.Spec.Replicas,
 		Resources: environment.ResourceSpec{
 			Requests: environment.ResourceValues{CPU: ctn.Resources.Requests.Cpu().String(), Memory: ctn.Resources.Requests.Memory().String()},

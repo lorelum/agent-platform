@@ -56,7 +56,7 @@ func TestWakeUsesPersistedRefsAndOnlyQueuesReconcile(t *testing.T) {
 	store := openLifecycleStore(t)
 	op := &fakeOperator{}
 	snapshots := &snapshotLifecycleStore{Store: store}
-	creator := environment.NewService(snapshots, op, fakeWaiter{}, &fakeRegistrar{}, lifecycleConfig(), nil)
+	creator := environment.NewService(snapshots, op, fakeWaiter{}, &fakeRegistrar{}, "agents", nil)
 	configApp := agentconfig.NewApplication(store, nil, creator, nil, nil)
 	_ = usecase.NewCreator(usecase.CreatorDeps{
 		Store:         store,
@@ -264,7 +264,7 @@ func newWakeRunService(t *testing.T, store *storage.Store, op *wakeRunOperator, 
 	t.Helper()
 	var lists atomic.Int32
 	snapshots := &snapshotLifecycleStore{Store: store, afterList: func() { lists.Add(1) }}
-	creator := environment.NewService(snapshots, op, waiter, &fakeRegistrar{}, lifecycleConfig(), nil)
+	creator := environment.NewService(snapshots, op, waiter, &fakeRegistrar{}, "agents", nil)
 	configApp := agentconfig.NewApplication(store, nil, creator, nil, nil)
 	_ = usecase.NewCreator(usecase.CreatorDeps{
 		Store:         store,
@@ -480,7 +480,7 @@ func TestStaleCreateSnapshotCannotReprovisionRetainedWorker(t *testing.T) {
 			t.Fatal(err)
 		}
 	}}
-	creator := environment.NewService(snapshots, op, fakeWaiter{}, &fakeRegistrar{}, lifecycleConfig(), nil)
+	creator := environment.NewService(snapshots, op, fakeWaiter{}, &fakeRegistrar{}, "agents", nil)
 	if err := environment.NewReconciler(creator, nil).ReconcileOnce(ctx); err != nil {
 		t.Fatal(err)
 	}

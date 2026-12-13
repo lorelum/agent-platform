@@ -270,10 +270,8 @@ func TestNewCreatorWiresProjectionAndPostReadyCallbacks(t *testing.T) {
 		},
 	}
 	runtime := &postReadyCallRuntime{called: make(chan string, 16)}
-	cfg := lifecycleConfig()
-	cfg.MaxContainers = 0 // Verify <= 0 defaults to 10.
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
-	env := environment.NewService(store, op, fakeWaiter{}, &fakeRegistrar{}, cfg, logger)
+	env := environment.NewService(store, op, fakeWaiter{}, &fakeRegistrar{}, "agents", logger)
 	facts := usecase.ContentFacts{Environment: env}
 	skillsApp := skills.NewApplication(store, runtime, facts, env, logger)
 	instructionsApp := instructions.NewApplication(store, runtime, facts, env, logger)

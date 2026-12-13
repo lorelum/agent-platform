@@ -14,7 +14,6 @@ import (
 	storage "github.com/lorelum/agent-platform/internal/controlplane/adapters/sqlite"
 	"github.com/lorelum/agent-platform/internal/controlplane/assembly/agentconfig"
 	"github.com/lorelum/agent-platform/internal/controlplane/assembly/connections"
-	"github.com/lorelum/agent-platform/internal/controlplane/config"
 	"github.com/lorelum/agent-platform/internal/controlplane/environment"
 	"github.com/lorelum/agent-platform/internal/controlplane/support/apperr"
 	"github.com/lorelum/agent-platform/internal/controlplane/usecase"
@@ -92,7 +91,7 @@ func TestLarkCreationBindingRecoveryAndSharedSecretPurge(t *testing.T) {
 	if _, err = store.GetContainer(ctx, "disappeared"); !errors.Is(err, apperr.ErrNotFound) {
 		t.Fatal("failed binding did not roll back worker creation", err)
 	}
-	env := environment.NewService(store, operator, nil, nil, &config.Config{K8sNamespace: "agents"}, nil)
+	env := environment.NewService(store, operator, nil, nil, "agents", nil)
 	configApp := agentconfig.NewApplication(store, nil, env, nil, nil)
 	creator := usecase.NewCreator(usecase.CreatorDeps{
 		Store:       store,

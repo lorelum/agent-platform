@@ -1,6 +1,8 @@
 package environment
 
 import (
+	"context"
+	"encoding/json"
 	"testing"
 	"time"
 )
@@ -60,5 +62,70 @@ func TestRetryableFailureReasons(t *testing.T) {
 	}
 	if retryEligible(time.Now().UTC().Format("2006-01-02 15:04:05"), time.Now().UTC()) {
 		t.Error("fresh failure should not be immediately retryable")
+	}
+}
+
+type noopProjectionProvider struct{}
+
+func (noopProjectionProvider) PrepareProjection(context.Context, Container, map[string]ResidentImage) (ConfigProjection, *OMPProjection, string, error) {
+	return ConfigProjection{}, nil, "", nil
+}
+
+func TestServiceNamespaceNormalization(t *testing.T) {
+	combination := ResidentCombination{
+		Base:   ResidentImage{Repository: "ghcr.io/example/resident-worker", Tag: "baseline-v1.0"},
+		Agents: map[string]ResidentImage{"codex": {Repository: "ghcr.io/example/codex-assets", Tag: "baseline-v1.0"}},
+	}
+	refsJSON, err := json.Marshal(K8sRefs{
+		Deployment:     "ctr-ns",
+		Service:        "ctr-ns",
+		ConfigMap:      "ctr-ns-config",
+		VolumeClaims:   map[string]string{"workspace": "ws"},
+		IdentitySecret: "ctr-ns-paseo-identity",
+		Combination:    &combination,
+		Complete:       true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	container := Container{
+		ID:          "ctr-ns",
+		Name:        "ns-worker",
+		Framework:   "codex",
+		Status:      "running",
+		K8sRefsJSON: string(refsJSON),
+	}
+
+	cases := []struct {
+		name  string
+		input string
+		want  string
+	}{
+		{name: "empty defaults to agents", input: "", want: "agents"},
+		{name: "whitespace defaults to agents", input: " \t\n ", want: "agents"},
+		{name: "explicit namespace propagates", input: "custom-ns", want: "custom-ns"},
+		{name: "explicit namespace trims whitespace", input: "  custom-ns  ", want: "custom-ns"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			svc := NewService(nil, nil, nil, nil, tc.input, nil)
+			svc.projection = noopProjectionProvider{}
+			if got := svc.namespace(); got != tc.want {
+				t.Fatalf("namespace() = %q, want %q", got, tc.want)
+			}
+			spec, err := svc.workerSpec(context.Background(), container)
+			if err != nil {
+				t.Fatalf("workerSpec: %v", err)
+			}
+			if spec.Namespace != tc.want {
+				t.Fatalf("WorkerSpec.Namespace = %q, want %q", spec.Namespace, tc.want)
+			}
+			if spec.ExistingRefs == nil {
+				t.Fatal("WorkerSpec.ExistingRefs = nil, want non-nil")
+			}
+			if spec.ExistingRefs.Namespace != tc.want {
+				t.Fatalf("ExistingRefs.Namespace = %q, want %q", spec.ExistingRefs.Namespace, tc.want)
+			}
+		})
 	}
 }
