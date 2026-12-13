@@ -299,6 +299,9 @@ func TestServeFastActiveObservationAndZeroIdlePolling(t *testing.T) {
 	if driver.waitUsed.Load() == 0 {
 		t.Fatal("Serve did not call ObserveEventsWait")
 	}
+	if calls := driver.targetCalls.Load(); calls != 1 {
+		t.Fatalf("continuous streaming within one window called Target %d times, want 1", calls)
+	}
 
 	// Once terminal, idle polling stays at zero new Worker observations.
 	afterDoneCalls := driver.observeCalls.Load()
@@ -318,6 +321,7 @@ type longPollDriver struct {
 	doneCh       chan struct{}
 	recordedEv   chan struct{}
 	finished     chan struct{}
+	targetCalls  atomic.Int64
 	observeCalls atomic.Int64
 	waitUsed     atomic.Int64
 }
@@ -336,7 +340,10 @@ func (d *longPollDriver) PendingAgentRuns(context.Context) ([]Job, error) {
 	}}, nil
 }
 
-func (d *longPollDriver) Target(context.Context, Job) (Target, error) { return d, nil }
+func (d *longPollDriver) Target(context.Context, Job) (Target, error) {
+	d.targetCalls.Add(1)
+	return d, nil
+}
 func (*longPollDriver) PodUID() string                                { return "pod-fast" }
 func (*longPollDriver) Start(context.Context, wire.Manifest) (wire.Observation, error) {
 	return wire.Observation{}, nil
@@ -501,4 +508,62 @@ func (d *wakeInterruptDriver) RecordAgentRun(context.Context, Job, string, strin
 }
 func (*wakeInterruptDriver) RecordRunObservation(context.Context, Job, string, string, string, []wire.Event, ...wire.Artifact) (bool, error) {
 	return false, nil
+}
+
+func TestObserveBoundTargetDoesNotHotLoopOnExistingArtifact(t *testing.T) {
+	artifact := wire.Artifact{
+		ID:     "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+		Name:   "summary.md",
+		Size:   12,
+		SHA256: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+	}
+	driver := &existingArtifactDriver{artifact: artifact}
+	svc := New(driver, driver, slog.New(slog.DiscardHandler))
+	job := Job{
+		Run:        Run{Receipt: Receipt{RunID: "run-art"}, Status: Running, Revision: 1, ContentID: "cid-art", VolumeUID: "vol-art"},
+		PodUID:     "pod-art",
+		DispatchAt: time.Now(),
+	}
+	progressed, err := svc.stepWithObserve(t.Context(), t.Context(), 50*time.Millisecond, job)
+	if err != nil {
+		t.Fatalf("stepWithObserve: %v", err)
+	}
+	if progressed {
+		t.Fatal("quiet Run with existing artifact falsely reported progress")
+	}
+	if calls := driver.observeCalls.Load(); calls != 1 {
+		t.Fatalf("quiet Run with existing artifact performed %d observe calls, want 1", calls)
+	}
+}
+
+type existingArtifactDriver struct {
+	Store
+	artifact     wire.Artifact
+	observeCalls atomic.Int64
+}
+
+func (d *existingArtifactDriver) Target(context.Context, Job) (Target, error) { return d, nil }
+func (*existingArtifactDriver) PodUID() string                                { return "pod-art" }
+func (*existingArtifactDriver) Start(context.Context, wire.Manifest) (wire.Observation, error) {
+	return wire.Observation{}, nil
+}
+func (*existingArtifactDriver) Observe(context.Context, string) (wire.Observation, error) {
+	return wire.Observation{}, nil
+}
+func (d *existingArtifactDriver) ObserveEventsWait(ctx context.Context, id string, after int64, wait time.Duration) (wire.Observation, error) {
+	d.observeCalls.Add(1)
+	timer := time.NewTimer(wait)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		return wire.Observation{}, ctx.Err()
+	case <-timer.C:
+		return wire.Observation{
+			RunID: id, PodUID: "pod-art", Revision: 1, ContentID: "cid-art",
+			Status: wire.Running, EventCursor: after, Artifacts: []wire.Artifact{d.artifact},
+		}, nil
+	}
+}
+func (*existingArtifactDriver) RecordRunObservation(context.Context, Job, string, string, string, []wire.Event, ...wire.Artifact) (bool, error) {
+	return true, nil
 }

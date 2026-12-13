@@ -14,7 +14,6 @@ import (
 	"path/filepath"
 	"slices"
 	"strconv"
-	"sync"
 	"syscall"
 	"time"
 
@@ -28,7 +27,9 @@ const (
 
 var errNativeLineTooLong = errors.New("native tool response too large")
 
-func isReadOnlyNativeTool(name string) bool {
+// IsReadOnlyNativeTool reports whether a native workspace tool runs with a
+// read-only workspace mount in both one-shot and per-Run pooled sandboxes.
+func IsReadOnlyNativeTool(name string) bool {
 	switch name {
 	case "lsp", "glob", "grep", "ast_grep":
 		return true
@@ -116,6 +117,7 @@ func (h *Host) executeNativeToolWithPool(ctx context.Context, state string, m wi
 	return reply
 }
 
+// nativeToolPool is owned exclusively by one Run's serial tool goroutine.
 type nativeToolPool struct {
 	ctx         context.Context
 	cancel      context.CancelFunc
@@ -124,8 +126,6 @@ type nativeToolPool struct {
 	spawn       func(ctx context.Context, work string, readOnly, withNode bool) *exec.Cmd
 	callTimeout time.Duration
 
-	mu     sync.Mutex
-	closed bool
 	ro     *nativeToolWorker
 	rw     *nativeToolWorker
 	nextID uint64
@@ -145,26 +145,21 @@ func newNativeToolPool(parentCtx context.Context, work string, withNode bool, sp
 
 func (p *nativeToolPool) Close() {
 	p.cancel()
-	p.mu.Lock()
-	p.closed = true
-	ro, rw := p.ro, p.rw
-	p.ro, p.rw = nil, nil
-	p.mu.Unlock()
-	if ro != nil {
-		ro.close(false)
+	if p.ro != nil {
+		p.ro.close()
+		p.ro = nil
 	}
-	if rw != nil {
-		rw.close(false)
+	if p.rw != nil {
+		p.rw.close()
+		p.rw = nil
 	}
 }
 
 func (p *nativeToolPool) call(ctx context.Context, toolName, toolCallID string, arguments json.RawMessage) (string, bool) {
-	readOnly := isReadOnlyNativeTool(toolName)
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	if p.closed || p.ctx.Err() != nil || ctx.Err() != nil {
+	if p.ctx.Err() != nil || ctx.Err() != nil {
 		return "", false
 	}
+	readOnly := IsReadOnlyNativeTool(toolName)
 	slot := &p.rw
 	withNode := false
 	if readOnly {
@@ -172,7 +167,7 @@ func (p *nativeToolPool) call(ctx context.Context, toolName, toolCallID string, 
 		withNode = p.withNode
 	}
 	if *slot != nil && (*slot).exited() {
-		(*slot).close(true)
+		(*slot).close()
 		*slot = nil
 	}
 	if *slot == nil {
@@ -210,7 +205,7 @@ func (p *nativeToolPool) call(ctx context.Context, toolName, toolCallID string, 
 	defer stopKill()
 	if _, err := w.stdin.Write(line); err != nil {
 		stopKill()
-		w.close(true)
+		w.close()
 		*slot = nil
 		if callCtx.Err() != nil {
 			log.Printf("agent-run native worker failure=timeout")
@@ -221,18 +216,18 @@ func (p *nativeToolPool) call(ctx context.Context, toolName, toolCallID string, 
 	}
 	select {
 	case <-callCtx.Done():
-		w.close(true)
+		w.close()
 		*slot = nil
 		log.Printf("agent-run native worker failure=timeout")
 		return "", false
 	case <-p.ctx.Done():
-		w.close(true)
+		w.close()
 		*slot = nil
 		log.Printf("agent-run native worker failure=cancelled")
 		return "", false
 	case resp, ok := <-w.lines:
 		if !ok || resp.err != nil {
-			w.close(true)
+			w.close()
 			*slot = nil
 			if errors.Is(resp.err, errNativeLineTooLong) {
 				log.Printf("agent-run native worker failure=output")
@@ -242,7 +237,7 @@ func (p *nativeToolPool) call(ctx context.Context, toolName, toolCallID string, 
 			return "", false
 		}
 		if !validWorkerResponse(resp.data, reqID) {
-			w.close(true)
+			w.close()
 			*slot = nil
 			log.Printf("agent-run native worker failure=invalid_response")
 			return "", false
@@ -274,13 +269,11 @@ type workerLine struct {
 }
 
 type nativeToolWorker struct {
-	cmd      *exec.Cmd
-	cancel   context.CancelFunc
-	stdin    io.WriteCloser
-	lines    chan workerLine
-	stop     chan struct{}
-	stopOnce sync.Once
-	done     chan struct{}
+	cmd    *exec.Cmd
+	cancel context.CancelFunc
+	stdin  io.WriteCloser
+	lines  chan workerLine
+	done   chan struct{}
 }
 
 func (p *nativeToolPool) startWorker(readOnly, withNode bool) (*nativeToolWorker, error) {
@@ -315,20 +308,15 @@ func (p *nativeToolPool) startWorker(readOnly, withNode bool) (*nativeToolWorker
 		cancel: cancel,
 		stdin:  stdin,
 		lines:  make(chan workerLine, 1),
-		stop:   make(chan struct{}),
 		done:   make(chan struct{}),
 	}
 	go func() {
-		defer close(w.done)
 		defer close(w.lines)
+		defer close(w.done)
 		reader := bufio.NewReaderSize(stdout, 4096)
 		for {
 			data, err := readBoundedLine(reader, maxNativeResult)
-			select {
-			case w.lines <- workerLine{data: data, err: err}:
-			case <-w.stop:
-				return
-			}
+			w.lines <- workerLine{data: data, err: err}
 			if err != nil {
 				return
 			}
@@ -346,22 +334,11 @@ func (w *nativeToolWorker) exited() bool {
 	}
 }
 
-func (w *nativeToolWorker) close(immediate bool) {
-	w.stopOnce.Do(func() { close(w.stop) })
-	_ = w.stdin.Close()
-	if !immediate {
-		timer := time.NewTimer(100 * time.Millisecond)
-		select {
-		case <-w.done:
-			timer.Stop()
-			_ = w.cmd.Wait()
-			w.cancel()
-			return
-		case <-timer.C:
-		}
-	}
+func (w *nativeToolWorker) close() {
 	w.cancel()
-	<-w.done
+	_ = w.stdin.Close()
+	for range w.lines {
+	}
 	_ = w.cmd.Wait()
 }
 

@@ -49,6 +49,7 @@ type Host struct {
 	runCommands         bool
 	runCommandsV2       bool
 	thinkingLevel       bool
+	nativeToolWorker    bool
 	customBundle        *customBundle
 	draining            bool
 }
@@ -91,6 +92,11 @@ func Resident(ctx context.Context, uid string, command, nativeCommand func(conte
 	if err != nil || assetDir == "" {
 		return nil, err
 	}
+	return ResidentAt(ctx, uid, assetDir, command, nativeCommand)
+}
+
+// ResidentAt opens the Run host using a runner asset directory already resolved at startup.
+func ResidentAt(ctx context.Context, uid, assetDir string, command, nativeCommand func(context.Context, string, string) *exec.Cmd) (*Host, error) {
 	return residentAt(ctx, uid, residentState, assetDir, command, nativeCommand)
 }
 
@@ -106,9 +112,11 @@ func residentAt(ctx context.Context, uid, stateDir, assetDir string, command, na
 	commands, _ := os.ReadFile(filepath.Join(assetDir, "run-commands-v1"))
 	commandsV2, _ := os.ReadFile(filepath.Join(assetDir, "run-commands-v2"))
 	thinking, _ := os.ReadFile(filepath.Join(assetDir, "thinking-level-v1"))
+	nativeWorker, _ := os.ReadFile(filepath.Join(assetDir, "native-tool-worker-v1"))
 	h := &Host{ctx: ctx, uid: uid, root: root, command: command, active: make(map[string]*activeRun),
-		nativeCommand: nativeCommand,
-		thinkingLevel: string(thinking) == "thinking_level/v1\n",
+		nativeCommand:    nativeCommand,
+		thinkingLevel:    string(thinking) == "thinking_level/v1\n",
+		nativeToolWorker: string(nativeWorker) == "native_tool_worker/v1\n",
 		reportTool: string(report) == "save_report/v1\n", runCommands: string(commands) == "run_commands/v1\n",
 		runCommandsV2: string(commandsV2) == "run_commands/v2\n"}
 	if h.reportTool && h.runCommands && h.runCommandsV2 {
@@ -210,6 +218,22 @@ func (h *Host) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 		}
+		eventDelta := false
+		if query.Has("delta") {
+			if len(query["delta"]) != 1 {
+				http.Error(w, "invalid delta parameter", http.StatusBadRequest)
+				return
+			}
+			switch query.Get("delta") {
+			case "1":
+				eventDelta = true
+			case "0":
+				eventDelta = false
+			default:
+				http.Error(w, "invalid delta parameter", http.StatusBadRequest)
+				return
+			}
+		}
 		var wait time.Duration
 		if raw := query.Get("waitMs"); raw != "" {
 			if ms, err := strconv.ParseInt(raw, 10, 64); err == nil && ms > 0 {
@@ -222,7 +246,7 @@ func (h *Host) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		if wait > 0 {
 			_ = http.NewResponseController(w).SetWriteDeadline(time.Now().Add(wait + 5*time.Second))
 		}
-		rec, status = h.observeWait(r.Context(), id, after, wait)
+		rec, status = h.observeWait(r.Context(), id, after, wait, eventDelta)
 	case http.MethodPost:
 		r.Body = http.MaxBytesReader(w, r.Body, wire.MaxManifest)
 		var m wire.Manifest
@@ -290,7 +314,7 @@ func readRecord(dir string) (record, error) {
 	return rec, nil
 }
 
-func (h *Host) observeWait(ctx context.Context, id string, after int64, wait time.Duration) (record, int) {
+func (h *Host) observeWait(ctx context.Context, id string, after int64, wait time.Duration, eventDelta bool) (record, int) {
 	if wait > 0 {
 		h.mu.Lock()
 		run := h.active[id]
@@ -310,10 +334,14 @@ func (h *Host) observeWait(ctx context.Context, id string, after int64, wait tim
 			}
 		}
 	}
-	return h.observe(id, after)
+	return h.observeEvents(id, after, eventDelta)
 }
 
 func (h *Host) observe(id string, after int64) (record, int) {
+	return h.observeEvents(id, after, false)
+}
+
+func (h *Host) observeEvents(id string, after int64, eventDelta bool) (record, int) {
 	h.mu.Lock()
 	rec, err := h.load(id)
 	h.mu.Unlock()
@@ -330,7 +358,7 @@ func (h *Host) observe(id string, after int64) (record, int) {
 	case after > rec.EventCursor:
 		return record{}, http.StatusConflict
 	default:
-		if err := h.readEvents(id, &rec.Observation, after); err != nil {
+		if err := h.readEvents(id, &rec.Observation, after, eventDelta); err != nil {
 			return record{}, http.StatusInternalServerError
 		}
 		return rec, http.StatusOK
@@ -558,7 +586,7 @@ func (h *Host) execute(ctx context.Context, dir string, m wire.Manifest, run *ac
 		go func() {
 			defer close(modelDone)
 			var pool *nativeToolPool
-			if h.nativeWorkerCommand != nil {
+			if h.nativeToolWorker && h.nativeWorkerCommand != nil {
 				pool = newNativeToolPool(mcpCtx, filepath.Join(state, "work"), slices.Contains(m.NativeTools, "lsp"), h.nativeWorkerCommand)
 				defer pool.Close()
 			}

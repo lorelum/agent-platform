@@ -99,17 +99,12 @@ func namespaceArgs() []string {
 	return []string{"--unshare-user", "--unshare-pid", "--die-with-parent"}
 }
 
-func resolveHostRunnerDir() string {
-	if dir, err := runhost.ResolveRunnerDir(); err == nil && dir != "" {
-		return dir
-	}
-	return ompLegacyRunnerDir
-}
-
 // The sandbox sees its own writable directories, not the container root or
 // credential mounts. Only report-capable Runs get a dedicated result mount.
-func isolatedRunCommand(ctx context.Context, dir, result string) *exec.Cmd {
-	return isolatedRunCommandFor(ctx, bridgeBwrap, ompProgramDir, resolveHostRunnerDir(), dir, result)
+func isolatedRunCommandAt(hostRunnerDir string) func(context.Context, string, string) *exec.Cmd {
+	return func(ctx context.Context, dir, result string) *exec.Cmd {
+		return isolatedRunCommandFor(ctx, bridgeBwrap, ompProgramDir, hostRunnerDir, dir, result)
+	}
 }
 
 func isolatedRunCommandFor(ctx context.Context, bwrap, ompDir, hostRunnerDir, dir, result string) *exec.Cmd {
@@ -157,21 +152,20 @@ func isolatedRunCommandFor(ctx context.Context, bwrap, ompDir, hostRunnerDir, di
 
 // Launch from the bridge namespace so the tool can mount proc for its own
 // PID namespace. The Run sandbox never passes its proc or model mounts here.
-func isolatedNativeToolCommand(ctx context.Context, work, toolName string) *exec.Cmd {
-	return isolatedNativeToolCommandFor(ctx, bridgeBwrap, ompProgramDir, resolveHostRunnerDir(), work, toolName)
+func isolatedNativeToolCommandAt(hostRunnerDir string) func(context.Context, string, string) *exec.Cmd {
+	return func(ctx context.Context, work, toolName string) *exec.Cmd {
+		return isolatedNativeToolCommandFor(ctx, bridgeBwrap, ompProgramDir, hostRunnerDir, work, toolName)
+	}
 }
 
 func isolatedNativeToolCommandFor(ctx context.Context, bwrap, ompDir, hostRunnerDir, work, toolName string) *exec.Cmd {
-	readOnly := false
-	switch toolName {
-	case "lsp", "glob", "grep", "ast_grep":
-		readOnly = true
-	}
-	return nativeToolSandboxCommandFor(ctx, bwrap, ompDir, hostRunnerDir, work, readOnly, toolName == "lsp", false)
+	return nativeToolSandboxCommandFor(ctx, bwrap, ompDir, hostRunnerDir, work, runhost.IsReadOnlyNativeTool(toolName), toolName == "lsp", false)
 }
 
-func isolatedNativeToolWorkerCommand(ctx context.Context, work string, readOnly, withNode bool) *exec.Cmd {
-	return isolatedNativeToolWorkerCommandFor(ctx, bridgeBwrap, ompProgramDir, resolveHostRunnerDir(), work, readOnly, withNode)
+func isolatedNativeToolWorkerCommandAt(hostRunnerDir string) func(context.Context, string, bool, bool) *exec.Cmd {
+	return func(ctx context.Context, work string, readOnly, withNode bool) *exec.Cmd {
+		return isolatedNativeToolWorkerCommandFor(ctx, bridgeBwrap, ompProgramDir, hostRunnerDir, work, readOnly, withNode)
+	}
 }
 
 func isolatedNativeToolWorkerCommandFor(ctx context.Context, bwrap, ompDir, hostRunnerDir, work string, readOnly, withNode bool) *exec.Cmd {

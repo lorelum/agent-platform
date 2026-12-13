@@ -109,12 +109,19 @@ func Run(ctx context.Context) error {
 	}
 	var runHost *runhost.Host
 	if runEnabled {
-		runHost, err = runhost.Resident(ctx, uid, isolatedRunCommand, isolatedNativeToolCommand)
+		assetDir, err := runhost.ResolveRunnerDir()
 		if err != nil {
 			return err
 		}
-		if runHost != nil {
-			runHost.SetNativeWorkerCommand(isolatedNativeToolWorkerCommand)
+		if assetDir != "" {
+			runHost, err = runhost.ResidentAt(ctx, uid, assetDir,
+				isolatedRunCommandAt(assetDir),
+				isolatedNativeToolCommandAt(assetDir),
+			)
+			if err != nil {
+				return err
+			}
+			runHost.SetNativeWorkerCommand(isolatedNativeToolWorkerCommandAt(assetDir))
 			defer func() {
 				cancel()
 				runHost.Wait()

@@ -92,19 +92,28 @@ if [ -z "$shared_volume" ]; then
   docker run --rm --pull=never --network none --read-only \
     --mount "$programs" "$codex_assets" /opt/agents/codex
   docker run --rm --pull=never --network none --read-only \
-    --mount "$programs" "$omp_assets" /opt/agents/omp --custom-enabled
+    --mount "$programs" "$omp_assets" /opt/agents/omp
 else
   programs="type=volume,src=$shared_volume,dst=/opt/agents"
-  # Ordinary readers have finished with the shared program payload.
-  docker run --rm --pull=never --network none --read-only --entrypoint cp \
-    --mount "$programs" "$omp_assets" -a /opt/agent-assets/omp-custom/runner /opt/agents/omp/
 fi
+# Prepare the #520 split read-only layout (/opt/agents/omp without runner/ +
+# /opt/agents/omp-custom/runner) so bridge smoke proves real bwrap projection
+# with actual Bun, SDK, node_modules, native-tools.ts, and LSP assets.
+docker run --rm --pull=never --network none --read-only --entrypoint sh \
+  --mount "$programs" "$omp_assets" -ec '
+    mkdir -p /opt/agents/omp-custom
+    cp -a /opt/agent-assets/omp-custom/runner /opt/agents/omp-custom/runner
+  '
 docker run --rm --pull=never --network none --entrypoint sh \
   --mount "$programs,readonly" \
   --mount "type=bind,src=$PWD/agents/omp/resident/runner/capability-test.ts,dst=/tmp/capability-test.ts,readonly" \
   "$omp_assets" -ec '
-    ln -s /opt/agents/omp/node_modules /tmp/node_modules
-    ln -s /opt/agents/omp/runner/run.ts /tmp/run.ts
+    test ! -e /opt/agents/omp/runner
+    test ! -L /opt/agents/omp/runner
+    test -f /opt/agents/omp-custom/runner/run.ts
+    cp -a /opt/agents/omp-custom/runner /opt/agent-assets/omp/runner
+    ln -s /opt/agent-assets/omp/node_modules /tmp/node_modules
+    ln -s /opt/agent-assets/omp/runner/run.ts /tmp/run.ts
     exec /opt/agents/omp/bin/bun run /tmp/capability-test.ts
   '
 docker run --rm --pull=never --network none --read-only --entrypoint sh \
@@ -153,6 +162,9 @@ cat "$fixture/status"
 test "$(wc -l < "$fixture/status")" -eq 2
 docker exec "$container" sh -eu -c '
   test "$(readlink /root/.agents/skills)" = /var/lib/worker-content/skills
+  test ! -e /opt/agents/omp/runner
+  test ! -L /opt/agents/omp/runner
+  test -f /opt/agents/omp-custom/runner/run.ts
   for tool in gh git git-credential-platform-github lark-cli mcp-config; do command -v "$tool"; done
   ! pgrep -f "[c]odex app-server|[o]mp --mode rpc-ui|[p]aseo.*supervisor-entrypoint"
 '

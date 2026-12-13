@@ -175,12 +175,12 @@ func (h *Host) appendEventLocked(dir string, run *activeRun, event wire.Event) e
 			if !ok {
 				return fmt.Errorf("%w: assistant textDelta without prior item", errInvalidRunnerFrame)
 			}
-			if prev+len(*event.TextDelta) > wire.MaxReport {
-				return fmt.Errorf("%w: assistant text exceeds report limit", errInvalidRunnerFrame)
-			}
 			nextAssistantBytes = prev + len(*event.TextDelta)
 		} else if event.Text != nil {
 			nextAssistantBytes = len(*event.Text)
+		}
+		if nextAssistantBytes > wire.MaxReport {
+			return fmt.Errorf("%w: assistant text exceeds report limit", errInvalidRunnerFrame)
 		}
 	}
 	event.RunID = run.RunID
@@ -209,29 +209,90 @@ func (h *Host) appendEventLocked(dir string, run *activeRun, event wire.Event) e
 	return err
 }
 
-func (h *Host) readEvents(id string, obs *wire.Observation, after int64) error {
+func (h *Host) readEvents(id string, obs *wire.Observation, after int64, eventDelta bool) error {
 	high := obs.EventCursor
 	obs.EventCursor = after
 	dir := filepath.Join(h.root, id)
+	var assistantText map[string]string
+	if !eventDelta {
+		assistantText = make(map[string]string)
+	}
 	var size int
 	for seq := after + 1; seq <= high && len(obs.Events) < wire.EventPageCount; seq++ {
 		data, err := os.ReadFile(eventPath(dir, seq))
 		if err != nil {
 			return err
 		}
-		if len(obs.Events) > 0 && size+len(data)+1 > wire.EventPageBytes {
-			break
-		}
 		var event wire.Event
 		if err := json.Unmarshal(data, &event); err != nil {
 			return err
 		}
+		wireSize := len(data)
+		if !eventDelta && event.Type == "assistant" {
+			if event.Text != nil {
+				assistantText[event.ID] = *event.Text
+			} else if event.TextDelta != nil {
+				base, ok := assistantText[event.ID]
+				if !ok && after > 0 {
+					base, err = reconstructWorkerAssistantText(dir, after, event.ID)
+					if err != nil {
+						return err
+					}
+				}
+				full := base + *event.TextDelta
+				assistantText[event.ID] = full
+				event.Text = &full
+				event.TextDelta = nil
+				encoded, err := json.Marshal(event)
+				if err != nil {
+					return err
+				}
+				wireSize = len(encoded)
+			}
+		}
+		if len(obs.Events) > 0 && size+wireSize+1 > wire.EventPageBytes {
+			break
+		}
 		obs.Events = append(obs.Events, event)
 		obs.EventCursor = seq
-		size += len(data) + 1
+		size += wireSize + 1
 	}
 	obs.MoreEvents = obs.EventCursor < high
 	return nil
+}
+
+func reconstructWorkerAssistantText(dir string, uptoSeq int64, itemID string) (string, error) {
+	var deltas []string
+	var base string
+	for seq := uptoSeq; seq >= 1; seq-- {
+		data, err := os.ReadFile(eventPath(dir, seq))
+		if err != nil {
+			return "", err
+		}
+		var ev wire.Event
+		if err := json.Unmarshal(data, &ev); err != nil {
+			return "", err
+		}
+		if ev.Type != "assistant" || ev.ID != itemID {
+			continue
+		}
+		if ev.Text != nil {
+			base = *ev.Text
+			break
+		}
+		if ev.TextDelta != nil {
+			deltas = append(deltas, *ev.TextDelta)
+		}
+	}
+	if len(deltas) == 0 {
+		return base, nil
+	}
+	var b strings.Builder
+	b.WriteString(base)
+	for i := len(deltas) - 1; i >= 0; i-- {
+		b.WriteString(deltas[i])
+	}
+	return b.String(), nil
 }
 
 func receiptPath(dir, id string) string {

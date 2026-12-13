@@ -174,9 +174,9 @@ func (s *Service) reconcile(ctx context.Context) (int, bool, bool) {
 	if len(jobs) == 0 {
 		return 0, false, false
 	}
-	observeWait := 1500 * time.Millisecond
+	observeWindow := 2 * time.Second
 	if len(jobs) > 1 {
-		observeWait = 500 * time.Millisecond
+		observeWindow = 1500 * time.Millisecond
 	}
 	obsCtx, cancelObs := context.WithCancel(ctx)
 	var woken atomic.Bool
@@ -192,11 +192,6 @@ func (s *Service) reconcile(ctx context.Context) (int, bool, bool) {
 			cancelObs()
 		}
 	}()
-	defer func() {
-		close(reconcileDone)
-		<-watchDone
-		cancelObs()
-	}()
 	var progressed atomic.Bool
 	var work errgroup.Group
 	work.SetLimit(8)
@@ -205,7 +200,7 @@ func (s *Service) reconcile(ctx context.Context) (int, bool, bool) {
 			break
 		}
 		work.Go(func() error {
-			didProgress, err := s.stepWithObserve(ctx, obsCtx, observeWait, job)
+			didProgress, err := s.stepWithObserve(ctx, obsCtx, observeWindow, job)
 			if didProgress {
 				progressed.Store(true)
 			}
@@ -216,11 +211,16 @@ func (s *Service) reconcile(ctx context.Context) (int, bool, bool) {
 		})
 	}
 	_ = work.Wait()
+	// Stop and join the watcher before reading woken so a wake consumed right
+	// as work.Wait() returns is never dropped.
+	close(reconcileDone)
+	<-watchDone
+	cancelObs()
 	return len(jobs), progressed.Load(), woken.Load()
 }
 
 func (s *Service) step(parent context.Context, job Job) (bool, error) {
-	return s.stepWithObserve(parent, parent, 1500*time.Millisecond, job)
+	return s.stepWithObserve(parent, parent, 2*time.Second, job)
 }
 
 func (s *Service) stepWithObserve(parent, obsParent context.Context, activeObserveWait time.Duration, job Job) (bool, error) {
@@ -362,18 +362,72 @@ func (s *Service) stepWithObserve(parent, obsParent context.Context, activeObser
 		}
 		started = true
 	} else {
-		obsBase := parent
-		if obsParent != nil {
-			obsBase = obsParent
+		return s.observeBoundTarget(parent, obsParent, activeObserveWait, target, job)
+	}
+	const maxPages = 4
+	progressed := started
+	for page := 1; ; page++ {
+		committed, err := s.recordObservation(parent, job, obs)
+		if committed {
+			statusChanged := (obs.Status == wire.Running && job.Status != Running) ||
+				(obs.Status != wire.Starting && obs.Status != wire.Running)
+			if len(obs.Events) > 0 || statusChanged {
+				progressed = true
+			}
 		}
-		ctx, cancel = context.WithTimeout(obsBase, phaseTimeout)
-		if waiter, ok := target.(interface {
-			ObserveEventsWait(context.Context, string, int64, time.Duration) (wire.Observation, error)
-		}); ok && activeObserveWait > 0 {
-			obs, err = waiter.ObserveEventsWait(ctx, job.RunID, job.WorkerCursor, activeObserveWait)
-		} else if reader, ok := target.(interface {
+		if err != nil || !committed || !obs.MoreEvents || page == maxPages {
+			return progressed, err
+		}
+		reader, ok := target.(interface {
 			ObserveEvents(context.Context, string, int64) (wire.Observation, error)
-		}); ok {
+		})
+		if !ok {
+			return progressed, fmt.Errorf("paginated observation requires Worker event reader")
+		}
+		job.WorkerCursor = obs.EventCursor
+		ctx, cancel = context.WithTimeout(parent, phaseTimeout)
+		obs, err = reader.ObserveEvents(ctx, job.RunID, job.WorkerCursor)
+		cancel()
+		if err != nil {
+			return progressed, err
+		}
+	}
+}
+
+func (s *Service) observeBoundTarget(parent, obsParent context.Context, observeWindow time.Duration, target Target, job Job) (bool, error) {
+	const (
+		phaseTimeout     = 6 * time.Second
+		maxPages         = 4
+		maxObserveCycles = 16
+	)
+	obsBase := parent
+	if obsParent != nil {
+		obsBase = obsParent
+	}
+	waiter, supportsWait := target.(interface {
+		ObserveEventsWait(context.Context, string, int64, time.Duration) (wire.Observation, error)
+	})
+	reader, supportsEvents := target.(interface {
+		ObserveEvents(context.Context, string, int64) (wire.Observation, error)
+	})
+	deadline := time.Now().Add(observeWindow)
+	progressed := false
+	seenArtifacts := -1
+	for cycle := 0; cycle < maxObserveCycles; cycle++ {
+		var obs wire.Observation
+		var err error
+		ctx, cancel := context.WithTimeout(obsBase, phaseTimeout)
+		if supportsWait && observeWindow > 0 {
+			rem := time.Until(deadline)
+			if cycle > 0 && rem <= 0 {
+				cancel()
+				return progressed, nil
+			}
+			if rem < 0 {
+				rem = 0
+			}
+			obs, err = waiter.ObserveEventsWait(ctx, job.RunID, job.WorkerCursor, rem)
+		} else if supportsEvents {
 			obs, err = reader.ObserveEvents(ctx, job.RunID, job.WorkerCursor)
 		} else {
 			obs, err = target.Observe(ctx, job.RunID)
@@ -396,37 +450,61 @@ func (s *Service) stepWithObserve(parent, obsParent context.Context, activeObser
 			if !errors.Is(err, ErrUnclaimed) {
 				s.logger.Debug("Agent Run Worker observation unavailable", "runId", job.RunID, "err", err)
 			}
-			return false, nil
+			return progressed, nil
 		}
-	}
-	const maxPages = 4
-	progressed := started
-	for page := 1; ; page++ {
-		committed, err := s.recordObservation(parent, job, obs)
-		if committed {
-			statusChanged := (obs.Status == wire.Running && job.Status != Running) ||
-				(obs.Status != wire.Starting && obs.Status != wire.Running)
-			if len(obs.Events) > 0 || len(obs.Artifacts) > 0 || statusChanged {
-				progressed = true
+		cycleProgressed := false
+		for page := 1; ; page++ {
+			committed, recErr := s.recordObservation(parent, job, obs)
+			if recErr != nil {
+				return progressed, recErr
+			}
+			if !committed {
+				return progressed, nil
+			}
+			if len(obs.Events) > 0 {
+				job.WorkerCursor = obs.EventCursor
+				cycleProgressed = true
+			}
+			if seenArtifacts >= 0 && len(obs.Artifacts) > seenArtifacts {
+				cycleProgressed = true
+			}
+			if len(obs.Artifacts) > seenArtifacts {
+				seenArtifacts = len(obs.Artifacts)
+			}
+			if !obs.MoreEvents {
+				if obs.Status == wire.Running && job.Status != Running {
+					job.Status = Running
+					cycleProgressed = true
+				}
+				if obs.Status != wire.Starting && obs.Status != wire.Running {
+					return true, nil
+				}
+				break
+			}
+			if page == maxPages {
+				break
+			}
+			if !supportsEvents {
+				return progressed, fmt.Errorf("paginated observation requires Worker event reader")
+			}
+			pCtx, pCancel := context.WithTimeout(parent, phaseTimeout)
+			obs, err = reader.ObserveEvents(pCtx, job.RunID, job.WorkerCursor)
+			pCancel()
+			if err != nil {
+				return progressed || cycleProgressed, err
 			}
 		}
-		if err != nil || !committed || !obs.MoreEvents || page == maxPages {
-			return progressed, err
+		if cycleProgressed {
+			progressed = true
 		}
-		reader, ok := target.(interface {
-			ObserveEvents(context.Context, string, int64) (wire.Observation, error)
-		})
-		if !ok {
-			return progressed, fmt.Errorf("paginated observation requires Worker event reader")
-		}
-		job.WorkerCursor = obs.EventCursor
-		ctx, cancel = context.WithTimeout(parent, phaseTimeout)
-		obs, err = reader.ObserveEvents(ctx, job.RunID, job.WorkerCursor)
-		cancel()
-		if err != nil {
-			return progressed, err
+		// Reuse this already-verified Pod target only within the bounded observation window
+		// when long-polling is active and progress arrived; exit immediately on quiet timeout
+		// or non-wait drivers so K8s target discovery stays bounded at <= ~1 per window.
+		if !supportsWait || observeWindow <= 0 || !cycleProgressed || time.Now().After(deadline) {
+			return progressed, nil
 		}
 	}
+	return progressed, nil
 }
 
 func supportsRunCommandsV2(target Target) bool {

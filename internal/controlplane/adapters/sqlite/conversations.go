@@ -639,34 +639,53 @@ func conversationPage(ctx context.Context, tx *sql.Tx, cid string, after, throug
 }
 
 func reconstructAssistantText(ctx context.Context, tx *sql.Tx, cid string, uptoSeq int64, runID, itemID string) (string, error) {
+	// Walk backward on the (conversation_id, seq) primary key and stop at the
+	// most recent full-text event for (runID, itemID) instead of scanning from seq 1.
 	rows, err := tx.QueryContext(ctx, `SELECT event FROM agent_conversation_events
 	WHERE conversation_id=? AND seq<=?
-	AND json_extract(event,'$.type')='assistant'
-	AND json_extract(event,'$.runId')=?
-	AND json_extract(event,'$.id')=?
-	ORDER BY seq`, cid, uptoSeq, runID, itemID)
+	ORDER BY seq DESC`, cid, uptoSeq)
 	if err != nil {
 		return "", fmt.Errorf("reconstruct assistant text: %w", err)
 	}
 	defer rows.Close()
-	var b strings.Builder
+	itemNeedle := []byte(itemID)
+	var deltas []string
+	var base string
 	for rows.Next() {
 		var raw []byte
 		if err := rows.Scan(&raw); err != nil {
 			return "", fmt.Errorf("scan assistant text: %w", err)
 		}
+		if !bytes.Contains(raw, itemNeedle) || !bytes.Contains(raw, []byte(`"assistant"`)) {
+			continue
+		}
 		var ev wire.Event
 		if err := json.Unmarshal(raw, &ev); err != nil {
 			return "", fmt.Errorf("decode assistant event: %w", err)
 		}
+		if ev.Type != "assistant" || ev.RunID != runID || ev.ID != itemID {
+			continue
+		}
 		if ev.Text != nil {
-			b.Reset()
-			b.WriteString(*ev.Text)
-		} else if ev.TextDelta != nil {
-			b.WriteString(*ev.TextDelta)
+			base = *ev.Text
+			break
+		}
+		if ev.TextDelta != nil {
+			deltas = append(deltas, *ev.TextDelta)
 		}
 	}
-	return b.String(), rows.Err()
+	if err := rows.Err(); err != nil {
+		return "", err
+	}
+	if len(deltas) == 0 {
+		return base, nil
+	}
+	var b strings.Builder
+	b.WriteString(base)
+	for i := len(deltas) - 1; i >= 0; i-- {
+		b.WriteString(deltas[i])
+	}
+	return b.String(), nil
 }
 
 func (s *Store) ConversationControl(ctx context.Context, scope agentrun.Scope, rid string, c wire.Control) (agentrun.Job, bool, error) {

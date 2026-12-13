@@ -259,11 +259,11 @@ func (t *target) Observe(ctx context.Context, id string) (wire.Observation, erro
 	return t.request(ctx, http.MethodGet, id, nil)
 }
 func (t *target) ObserveEvents(ctx context.Context, id string, after int64) (wire.Observation, error) {
-	return t.request(ctx, http.MethodGet, id+"?after="+strconv.FormatInt(after, 10), nil)
+	return t.request(ctx, http.MethodGet, id+"?after="+strconv.FormatInt(after, 10)+"&delta=1", nil)
 }
 
 func (t *target) ObserveEventsWait(ctx context.Context, id string, after int64, wait time.Duration) (wire.Observation, error) {
-	path := id + "?after=" + strconv.FormatInt(after, 10)
+	path := id + "?after=" + strconv.FormatInt(after, 10) + "&delta=1"
 	if ms := wait.Milliseconds(); ms > 0 {
 		path += "&waitMs=" + strconv.FormatInt(ms, 10)
 	}

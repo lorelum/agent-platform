@@ -95,6 +95,15 @@ func TestAppendEventTextDeltaValidationAndBounds(t *testing.T) {
 		t.Fatalf("stored event bytes = %d (>= 2x of %d)", storedBytes, totalBytes)
 	}
 
+	// Initial full text exceeding MaxReport must be rejected without advancing cursor.
+	cursorBefore := run.EventCursor
+	if err := h.appendEvent(dir, run, wire.Event{Type: "assistant", ID: "a-too-big", Text: strPtr(strings.Repeat("z", wire.MaxReport+1))}); !errors.Is(err, errInvalidRunnerFrame) {
+		t.Fatalf("oversized initial full text = %v, want errInvalidRunnerFrame", err)
+	}
+	if run.EventCursor != cursorBefore {
+		t.Fatalf("rejected oversized full text advanced cursor %d -> %d", cursorBefore, run.EventCursor)
+	}
+
 	// Cumulative bound enforcement: reaching exact MaxReport succeeds, +1 byte fails.
 	fill := strings.Repeat("c", wire.MaxReport-totalBytes)
 	if err := h.appendEvent(dir, run, wire.Event{Type: "assistant", ID: "a1", TextDelta: strPtr(fill)}); err != nil {
@@ -103,8 +112,84 @@ func TestAppendEventTextDeltaValidationAndBounds(t *testing.T) {
 	if err := h.appendEvent(dir, run, wire.Event{Type: "assistant", ID: "a1", TextDelta: strPtr("")}); err != nil {
 		t.Fatalf("empty delta at MaxReport: %v", err)
 	}
+	cursorAtLimit := run.EventCursor
 	if err := h.appendEvent(dir, run, wire.Event{Type: "assistant", ID: "a1", TextDelta: strPtr("x")}); !errors.Is(err, errInvalidRunnerFrame) {
 		t.Fatalf("delta exceeding MaxReport = %v, want errInvalidRunnerFrame", err)
+	}
+	if run.EventCursor != cursorAtLimit {
+		t.Fatalf("rejected delta advanced cursor %d -> %d", cursorAtLimit, run.EventCursor)
+	}
+
+	// Non-prefix full text replacement resets the item's byte budget.
+	if err := h.appendEvent(dir, run, wire.Event{Type: "assistant", ID: "a1", Text: strPtr("reset")}); err != nil {
+		t.Fatalf("full text replacement after limit: %v", err)
+	}
+	if err := h.appendEvent(dir, run, wire.Event{Type: "assistant", ID: "a1", TextDelta: strPtr("-ok")}); err != nil {
+		t.Fatalf("delta after full text reset: %v", err)
+	}
+}
+
+func TestWorkerGetDeltaNegotiationAndLegacyMaterialization(t *testing.T) {
+	root := t.TempDir()
+	runID := "33333333-3333-4333-8333-333333333333"
+	dir := filepath.Join(root, runID)
+	if err := os.Mkdir(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	h := &Host{ctx: t.Context(), uid: "pod-1", root: root, active: make(map[string]*activeRun)}
+	run := &activeRun{
+		record: record{Observation: wire.Observation{RunID: runID, PodUID: "pod-1", Status: wire.Running}},
+		notify: make(chan struct{}),
+	}
+	h.active[runID] = run
+	inTok := int64(100)
+	for _, ev := range []wire.Event{
+		{Type: "assistant", ID: "a1", Text: strPtr("hello")},
+		{Type: "assistant", ID: "a1", TextDelta: strPtr(" world")},
+		{Type: "assistant", ID: "a1", TextDelta: strPtr(""), Usage: &wire.Usage{InputTokens: &inTok}},
+	} {
+		if err := h.appendEvent(dir, run, ev); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	get := func(query string, want int) wire.Observation {
+		t.Helper()
+		req := httptest.NewRequest(http.MethodGet, wire.Path+runID+query, nil)
+		req.Header.Set(wire.PodHeader, "pod-1")
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, req)
+		if w.Code != want {
+			t.Fatalf("GET %s = %d (%s), want %d", query, w.Code, w.Body.String(), want)
+		}
+		if want != http.StatusOK {
+			return wire.Observation{}
+		}
+		var obs wire.Observation
+		if err := json.Unmarshal(w.Body.Bytes(), &obs); err != nil {
+			t.Fatal(err)
+		}
+		return obs
+	}
+
+	// Invalid delta query fails closed with 400.
+	get("?delta=bogus", http.StatusBadRequest)
+	get("?delta=1&delta=0", http.StatusBadRequest)
+
+	// New CP (?delta=1) receives compact textDelta verbatim.
+	deltaObs := get("?after=1&delta=1", http.StatusOK)
+	if len(deltaObs.Events) != 2 ||
+		deltaObs.Events[0].Text != nil || deltaObs.Events[0].TextDelta == nil || *deltaObs.Events[0].TextDelta != " world" ||
+		deltaObs.Events[1].Text != nil || deltaObs.Events[1].TextDelta == nil || *deltaObs.Events[1].TextDelta != "" || deltaObs.Events[1].Usage == nil {
+		t.Fatalf("unexpected ?delta=1 observation: %+v", deltaObs.Events)
+	}
+
+	// Legacy CP (no delta param, after=1) transparently receives materialized full text.
+	legacyObs := get("?after=1", http.StatusOK)
+	if len(legacyObs.Events) != 2 ||
+		legacyObs.Events[0].TextDelta != nil || legacyObs.Events[0].Text == nil || *legacyObs.Events[0].Text != "hello world" ||
+		legacyObs.Events[1].TextDelta != nil || legacyObs.Events[1].Text == nil || *legacyObs.Events[1].Text != "hello world" || legacyObs.Events[1].Usage == nil {
+		t.Fatalf("unexpected legacy materialized observation: %+v", legacyObs.Events)
 	}
 }
 
