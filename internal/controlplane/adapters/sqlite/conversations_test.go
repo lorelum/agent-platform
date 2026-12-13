@@ -732,3 +732,84 @@ func TestConversationTextDeltaNegotiationAndLegacyMaterialization(t *testing.T) 
 		t.Fatalf("legacy invalid cursor = %v, want ErrConflict", err)
 	}
 }
+
+func TestLegacyMaterializationHandlesJSONEscapedItemID(t *testing.T) {
+	store := openTestStore(t)
+	ctx := context.Background()
+	const owner = "escaped-id-owner"
+	scope := agentrun.Scope{Owner: owner, WorkerID: "ctr-000000000098", PodUID: "pod-escaped"}
+	if _, err := store.db.Exec(`INSERT INTO accounts(id,username,password_hash,admin,enabled,credential_revision) VALUES (?,?,'',0,1,1)`, owner, owner); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.db.Exec(`INSERT INTO containers(id,name,framework,status,owner_user_id,custom_enabled) VALUES (?,?,'omp','running',?,1)`, scope.WorkerID, scope.WorkerID, owner); err != nil {
+		t.Fatal(err)
+	}
+	svc := agentrun.New(store, &lostRunStart{}, slog.New(slog.DiscardHandler))
+	if _, err := svc.Publish(ctx, owner, "summary", agentrun.Definition{Model: "offline/summary", SystemInstructions: "s", Tools: []string{}}); err != nil {
+		t.Fatal(err)
+	}
+	assignTestProfile(t, store, owner, scope.WorkerID, "summary")
+	receipt, err := svc.StartConversation(ctx, scope, "", agentrun.ConversationInput{
+		DefinitionID: "summary", WorkspaceID: "ws-1", MessageID: "m1", Input: "go",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	jobs, err := store.PendingAgentRuns(ctx)
+	if err != nil || len(jobs) != 1 {
+		t.Fatalf("pending = %+v, %v", jobs, err)
+	}
+	job := jobs[0]
+	v, bound, err := store.BindAgentRun(ctx, job, scope.PodUID)
+	if err != nil || !bound {
+		t.Fatalf("bind: %v %v", bound, err)
+	}
+	job.Status, job.Revision = agentrun.Dispatching, v.Revision
+	// Characters '<', '>', '&' are escaped as \u003c/\u003e/\u0026 by encoding/json.
+	const itemID = "answer<1>&x"
+	p1, p2 := "prefix", "-suffix"
+	if committed, err := store.RecordRunObservation(ctx, job, agentrun.Running, "", "", []wire.Event{
+		{Seq: 1, RunID: job.RunID, Type: "assistant", ID: itemID, Text: &p1},
+		{Seq: 2, RunID: job.RunID, Type: "assistant", ID: itemID, TextDelta: &p2},
+	}); err != nil || !committed {
+		t.Fatalf("RecordRunObservation: committed=%v err=%v", committed, err)
+	}
+	snap, err := svc.Snapshot(ctx, scope, receipt.ConversationID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Read strictly after the first assistant event so reconstructAssistantText runs.
+	var firstAssistantSeq int64
+	for _, raw := range snap.Events {
+		var ev wire.Event
+		if err := json.Unmarshal(raw, &ev); err != nil {
+			t.Fatal(err)
+		}
+		if ev.Type == "assistant" && ev.ID == itemID {
+			firstAssistantSeq = ev.Seq
+			break
+		}
+	}
+	if firstAssistantSeq == 0 {
+		t.Fatal("did not find first assistant event")
+	}
+	page, err := svc.Events(ctx, scope, receipt.ConversationID, firstAssistantSeq, &snap.SnapshotCursor)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got wire.Event
+	found := false
+	for _, raw := range page.Events {
+		var ev wire.Event
+		if err := json.Unmarshal(raw, &ev); err != nil {
+			t.Fatal(err)
+		}
+		if ev.Type == "assistant" {
+			got = ev
+			found = true
+		}
+	}
+	if !found || got.ID != itemID || got.TextDelta != nil || got.Text == nil || *got.Text != "prefix-suffix" {
+		t.Fatalf("escaped ID cross-page reconstruction failed: found=%v ev=%+v", found, got)
+	}
+}

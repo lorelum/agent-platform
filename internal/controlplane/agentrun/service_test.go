@@ -567,3 +567,135 @@ func (d *existingArtifactDriver) ObserveEventsWait(ctx context.Context, id strin
 func (*existingArtifactDriver) RecordRunObservation(context.Context, Job, string, string, string, []wire.Event, ...wire.Artifact) (bool, error) {
 	return true, nil
 }
+
+func TestServePrioritizesAcceptedOverFullLongPollSlots(t *testing.T) {
+	driver := &fullSlotsDriver{
+		waitingCount: make(chan struct{}, 16),
+		ninthStarted: make(chan struct{}, 1),
+	}
+	svc := New(driver, driver, slog.New(slog.DiscardHandler))
+	ctx, cancel := context.WithCancel(t.Context())
+	serveDone := make(chan struct{})
+	go func() {
+		defer close(serveDone)
+		svc.Serve(ctx)
+	}()
+	defer func() {
+		cancel()
+		<-serveDone
+	}()
+
+	// Wait until all 8 concurrent slots are occupied by active long-polls (7 Running + 1 Dispatching).
+	for i := 0; i < 8; i++ {
+		select {
+		case <-driver.waitingCount:
+		case <-time.After(time.Second):
+			t.Fatalf("only %d/8 active slots entered ObserveEventsWait", i)
+		}
+	}
+
+	// Accept a 9th Run (ordered AFTER the 8 earlier jobs by accepted_at) and wake Serve.
+	driver.ninthAccepted.Store(true)
+	start := time.Now()
+	svc.wakeDispatcher()
+
+	select {
+	case <-driver.ninthStarted:
+	case <-time.After(350 * time.Millisecond):
+		t.Fatal("9th Accepted Run was head-of-line blocked behind 8 full long-poll slots")
+	}
+	if elapsed := time.Since(start); elapsed >= 350*time.Millisecond {
+		t.Fatalf("9th Accepted Run waited %v behind full long-poll slots", elapsed)
+	}
+	if got := driver.dispatchingStarts.Load(); got != 0 {
+		t.Fatalf("Dispatching Run unexpectedly re-sent Start %d times", got)
+	}
+}
+
+type fullSlotsDriver struct {
+	Store
+	waitingCount      chan struct{}
+	ninthStarted      chan struct{}
+	ninthAccepted     atomic.Bool
+	ninthDone         atomic.Bool
+	dispatchingStarts atomic.Int64
+	mu                sync.Mutex
+	reportedSlot      map[string]bool
+}
+
+func (d *fullSlotsDriver) PendingAgentRuns(context.Context) ([]Job, error) {
+	jobs := make([]Job, 0, 9)
+	for i := 0; i < 8; i++ {
+		status := Running
+		if i == 7 {
+			status = Dispatching
+		}
+		jobs = append(jobs, Job{
+			Run:        Run{Receipt: Receipt{RunID: "run-active-" + string(rune('a'+i))}, Status: status, Revision: 1, ContentID: "cid"},
+			PodUID:     "pod-active",
+			DispatchAt: time.Now(),
+		})
+	}
+	if d.ninthAccepted.Load() && !d.ninthDone.Load() {
+		jobs = append(jobs, Job{
+			Run:        Run{Receipt: Receipt{RunID: "run-accepted-9"}, DefinitionID: "summary", Status: Accepted},
+			AcceptedAt: time.Now(),
+			Input:      "hello",
+		})
+	}
+	return jobs, nil
+}
+
+func (d *fullSlotsDriver) BindAgentRun(_ context.Context, j Job, _ string) (Version, bool, error) {
+	return Version{DefinitionID: j.DefinitionID, Revision: 1, ContentID: "cid-9", Definition: Definition{Model: "m", SystemInstructions: "s"}}, true, nil
+}
+func (d *fullSlotsDriver) Target(_ context.Context, j Job) (Target, error) {
+	return &fullSlotTarget{d: d, runID: j.RunID}, nil
+}
+func (d *fullSlotsDriver) RecordRunObservation(_ context.Context, j Job, _ string, _, _ string, _ []wire.Event, _ ...wire.Artifact) (bool, error) {
+	if j.RunID == "run-accepted-9" {
+		d.ninthDone.Store(true)
+	}
+	return true, nil
+}
+
+type fullSlotTarget struct {
+	d     *fullSlotsDriver
+	runID string
+}
+
+func (*fullSlotTarget) PodUID() string { return "pod-active" }
+func (t *fullSlotTarget) Start(_ context.Context, m wire.Manifest) (wire.Observation, error) {
+	if m.RunID == "run-active-h" {
+		t.d.dispatchingStarts.Add(1)
+	}
+	if m.RunID == "run-accepted-9" {
+		select {
+		case t.d.ninthStarted <- struct{}{}:
+		default:
+		}
+	}
+	return wire.Observation{RunID: m.RunID, PodUID: "pod-active", Revision: m.Revision, ContentID: m.ContentID, Status: wire.Running}, nil
+}
+func (*fullSlotTarget) Observe(context.Context, string) (wire.Observation, error) {
+	return wire.Observation{}, nil
+}
+func (t *fullSlotTarget) ObserveEventsWait(ctx context.Context, id string, after int64, wait time.Duration) (wire.Observation, error) {
+	t.d.mu.Lock()
+	if t.d.reportedSlot == nil {
+		t.d.reportedSlot = make(map[string]bool)
+	}
+	if !t.d.reportedSlot[id] {
+		t.d.reportedSlot[id] = true
+		t.d.waitingCount <- struct{}{}
+	}
+	t.d.mu.Unlock()
+	timer := time.NewTimer(wait)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		return wire.Observation{}, ctx.Err()
+	case <-timer.C:
+		return wire.Observation{RunID: id, PodUID: "pod-active", Revision: 1, ContentID: "cid", Status: wire.Running, EventCursor: after}, nil
+	}
+}

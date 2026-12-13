@@ -192,11 +192,33 @@ func (s *Service) reconcile(ctx context.Context) (int, bool, bool) {
 			cancelObs()
 		}
 	}()
+	// Schedule newly accepted Runs ahead of already-bound observations so a full
+	// batch of active long-polls cannot head-of-line block Start dispatch. Every
+	// job in the slice still runs within this reconcile pass (no starvation).
+	if len(jobs) > 1 {
+		ordered := make([]Job, 0, len(jobs))
+		for _, job := range jobs {
+			if job.Status == Accepted {
+				ordered = append(ordered, job)
+			}
+		}
+		for _, job := range jobs {
+			if job.Status != Accepted {
+				ordered = append(ordered, job)
+			}
+		}
+		jobs = ordered
+	}
 	var progressed atomic.Bool
 	var work errgroup.Group
 	work.SetLimit(8)
 	for _, job := range jobs {
 		if ctx.Err() != nil {
+			break
+		}
+		// If a wake already interrupted passive observation, skip queuing further
+		// bound observations in this aborted round so the next pass starts new work immediately.
+		if job.Status != Accepted && obsCtx.Err() != nil {
 			break
 		}
 		work.Go(func() error {
@@ -364,40 +386,14 @@ func (s *Service) stepWithObserve(parent, obsParent context.Context, activeObser
 	} else {
 		return s.observeBoundTarget(parent, obsParent, activeObserveWait, target, job)
 	}
-	const maxPages = 4
-	progressed := started
-	for page := 1; ; page++ {
-		committed, err := s.recordObservation(parent, job, obs)
-		if committed {
-			statusChanged := (obs.Status == wire.Running && job.Status != Running) ||
-				(obs.Status != wire.Starting && obs.Status != wire.Running)
-			if len(obs.Events) > 0 || statusChanged {
-				progressed = true
-			}
-		}
-		if err != nil || !committed || !obs.MoreEvents || page == maxPages {
-			return progressed, err
-		}
-		reader, ok := target.(interface {
-			ObserveEvents(context.Context, string, int64) (wire.Observation, error)
-		})
-		if !ok {
-			return progressed, fmt.Errorf("paginated observation requires Worker event reader")
-		}
-		job.WorkerCursor = obs.EventCursor
-		ctx, cancel = context.WithTimeout(parent, phaseTimeout)
-		obs, err = reader.ObserveEvents(ctx, job.RunID, job.WorkerCursor)
-		cancel()
-		if err != nil {
-			return progressed, err
-		}
-	}
+	seenArtifacts := -1
+	pageProgressed, _, _, err := s.recordObservationPages(parent, target, &job, obs, &seenArtifacts)
+	return started || pageProgressed, err
 }
 
 func (s *Service) observeBoundTarget(parent, obsParent context.Context, observeWindow time.Duration, target Target, job Job) (bool, error) {
 	const (
 		phaseTimeout     = 6 * time.Second
-		maxPages         = 4
 		maxObserveCycles = 16
 	)
 	obsBase := parent
@@ -452,47 +448,15 @@ func (s *Service) observeBoundTarget(parent, obsParent context.Context, observeW
 			}
 			return progressed, nil
 		}
-		cycleProgressed := false
-		for page := 1; ; page++ {
-			committed, recErr := s.recordObservation(parent, job, obs)
-			if recErr != nil {
-				return progressed, recErr
-			}
-			if !committed {
-				return progressed, nil
-			}
-			if len(obs.Events) > 0 {
-				job.WorkerCursor = obs.EventCursor
-				cycleProgressed = true
-			}
-			if seenArtifacts >= 0 && len(obs.Artifacts) > seenArtifacts {
-				cycleProgressed = true
-			}
-			if len(obs.Artifacts) > seenArtifacts {
-				seenArtifacts = len(obs.Artifacts)
-			}
-			if !obs.MoreEvents {
-				if obs.Status == wire.Running && job.Status != Running {
-					job.Status = Running
-					cycleProgressed = true
-				}
-				if obs.Status != wire.Starting && obs.Status != wire.Running {
-					return true, nil
-				}
-				break
-			}
-			if page == maxPages {
-				break
-			}
-			if !supportsEvents {
-				return progressed, fmt.Errorf("paginated observation requires Worker event reader")
-			}
-			pCtx, pCancel := context.WithTimeout(parent, phaseTimeout)
-			obs, err = reader.ObserveEvents(pCtx, job.RunID, job.WorkerCursor)
-			pCancel()
-			if err != nil {
-				return progressed || cycleProgressed, err
-			}
+		cycleProgressed, committed, terminal, recErr := s.recordObservationPages(parent, target, &job, obs, &seenArtifacts)
+		if recErr != nil {
+			return progressed || cycleProgressed, recErr
+		}
+		if terminal {
+			return true, nil
+		}
+		if !committed {
+			return progressed, nil
 		}
 		if cycleProgressed {
 			progressed = true
@@ -505,6 +469,59 @@ func (s *Service) observeBoundTarget(parent, obsParent context.Context, observeW
 		}
 	}
 	return progressed, nil
+}
+
+// recordObservationPages persists obs and up to maxPages-1 follow-up pages from
+// the same Worker target, updating job cursor/status and tracking true progress.
+func (s *Service) recordObservationPages(parent context.Context, target Target, job *Job, obs wire.Observation, seenArtifacts *int) (progressed, committed, terminal bool, err error) {
+	const (
+		phaseTimeout = 6 * time.Second
+		maxPages     = 4
+	)
+	reader, supportsEvents := target.(interface {
+		ObserveEvents(context.Context, string, int64) (wire.Observation, error)
+	})
+	for page := 1; ; page++ {
+		ok, recErr := s.recordObservation(parent, *job, obs)
+		if recErr != nil {
+			return progressed, false, false, recErr
+		}
+		if !ok {
+			return progressed, false, false, nil
+		}
+		if len(obs.Events) > 0 {
+			job.WorkerCursor = obs.EventCursor
+			progressed = true
+		}
+		if *seenArtifacts >= 0 && len(obs.Artifacts) > *seenArtifacts {
+			progressed = true
+		}
+		if len(obs.Artifacts) > *seenArtifacts {
+			*seenArtifacts = len(obs.Artifacts)
+		}
+		if !obs.MoreEvents {
+			if obs.Status == wire.Running && job.Status != Running {
+				job.Status = Running
+				progressed = true
+			}
+			if obs.Status != wire.Starting && obs.Status != wire.Running {
+				return true, true, true, nil
+			}
+			return progressed, true, false, nil
+		}
+		if page == maxPages {
+			return progressed, true, false, nil
+		}
+		if !supportsEvents {
+			return progressed, true, false, fmt.Errorf("paginated observation requires Worker event reader")
+		}
+		ctx, cancel := context.WithTimeout(parent, phaseTimeout)
+		obs, err = reader.ObserveEvents(ctx, job.RunID, job.WorkerCursor)
+		cancel()
+		if err != nil {
+			return progressed, true, false, err
+		}
+	}
 }
 
 func supportsRunCommandsV2(target Target) bool {

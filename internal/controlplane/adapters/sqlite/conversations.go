@@ -648,7 +648,6 @@ func reconstructAssistantText(ctx context.Context, tx *sql.Tx, cid string, uptoS
 		return "", fmt.Errorf("reconstruct assistant text: %w", err)
 	}
 	defer rows.Close()
-	itemNeedle := []byte(itemID)
 	var deltas []string
 	var base string
 	for rows.Next() {
@@ -656,7 +655,7 @@ func reconstructAssistantText(ctx context.Context, tx *sql.Tx, cid string, uptoS
 		if err := rows.Scan(&raw); err != nil {
 			return "", fmt.Errorf("scan assistant text: %w", err)
 		}
-		if !bytes.Contains(raw, itemNeedle) || !bytes.Contains(raw, []byte(`"assistant"`)) {
+		if !bytes.Contains(raw, []byte(`"assistant"`)) {
 			continue
 		}
 		var ev wire.Event
