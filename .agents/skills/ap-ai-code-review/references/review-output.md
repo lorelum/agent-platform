@@ -42,6 +42,6 @@
 - **越权与失败清理（必报 `must-fix`）**：列表查询先分页再过滤 owner，或失败回滚分支直接按名删除 Secret 未确认归属本次未受理创建 → 必报，讲清翻页越权或并发重试误删已生效资源。相反，未列清全部入口前不直接把共享鉴权 helper 判为“冗余”。
 - **契约与运行资产红线（必报 `must-fix`）**：改 `control-plane.yaml` 漏跑 `web` `gen:api`；`workers/ops-runtime` 新增测试漏登记进 `package.json` `test` 脚本，或写入 `console.log` 污染 stdout → 必报。相反，只改 `gateway.yaml` 不应要求跑 `web` `gen:api`。
 - **测试价值校准（既抓假覆盖，也防过度测试）**：
-  - 报缺口与红线：在 `internal/adapters/kubernetes` 内修竞态 bug 却用自造恒成功 stub 代替 client-go fake clientset，或只断言 `err == nil` 没断言原对象被保留 → 报 `must-fix`；在 `internal/adapters/kubernetes` 树外直接 import `k8s.io/client-go/kubernetes/fake` 会挂 CI `check-k8s-imports.sh` → 同样报 `must-fix`（改走端口或 `k8stest`）。
+  - 报缺口与红线：在 `internal/controlplane/adapters/kubernetes` 内修竞态 bug 却用自造恒成功 stub 代替 client-go fake clientset，或只断言 `err == nil` 没断言原对象被保留 → 报 `must-fix`；在 `internal/controlplane/adapters/kubernetes` 树外直接 import `k8s.io/client-go/kubernetes/fake` 会挂 CI `check-k8s-imports.sh` → 同样报 `must-fix`（改走端口或 `k8stest`）。
   - 报过度：为几行小改新建全套 CRUD/等价异常矩阵、写源码文本或私有调用次序断言、或只为测试强加生产 interface → 报 `should-fix`（指明删什么、留哪个有效用例）。
   - 禁误报：仅因复用已有 `*_test.go` 未建新文件就笼统要求“补全边界与集成测试”，或仅因并发/恢复测试行数较长就报过度测试 → 禁报。

@@ -135,19 +135,19 @@
 > 开发者希望在控制台统一登记 stdio/HTTP MCP 来源（含敏感凭据），并按需显式应用到指定运行中常驻 Worker 的 Codex/OMP 原生配置，同时能够只读回读原生配置中的脱敏结果。当前缺少统一的 MCP 来源登记与显式应用链路，手工改容器文件在 Pod 替换或恢复后会丢失且无法与敏感凭据隔离。
 >
 > ### 背景与现状链路
-> 1. **当前链路**：`Web → CP HTTP (internal/adapters/httpapi) → 装配领域 (internal/assembly/*) → SQLite / K8s Secret → TS ops-runtime (TCP IPC :4600)`。
+> 1. **当前链路**：`Web → CP HTTP (internal/controlplane/adapters/httpapi) → 装配领域 (internal/controlplane/assembly/*) → SQLite / K8s Secret → TS ops-runtime (TCP IPC :4600)`。
 > 2. **现状限制**：
->    - 现有 `internal/assembly/skills` 与 `internal/assembly/instructions` 只处理普通文本/文件注入，不承载 Secret 敏感输入与内存卷重建；
+>    - 现有 `internal/controlplane/assembly/skills` 与 `internal/controlplane/assembly/instructions` 只处理普通文本/文件注入，不承载 Secret 敏感输入与内存卷重建；
 >    - `workers/ops-runtime` 尚未提供受限的 MCP 写入与只读脱敏回读 RPC，无法区分“配置已写入”与“原生进程已连接可用”。
 >
 > ### 目标链路与组件分工
 > ```text
-> 来源登记：Web → CP HTTP → internal/assembly/mcp + SQLite（公开元数据） + adapters/kubernetes（Secret 敏感输入）
+> 来源登记：Web → CP HTTP → internal/controlplane/assembly/mcp + SQLite（公开元数据） + controlplane/adapters/kubernetes（Secret 敏感输入）
 > 显式应用：Web → CP HTTP → assembly/mcp（环境操作锁内受理快照）→ Secret 投影 + workerops IPC → workers/ops-runtime/src/mcp（写入与可选 Reload）
 > ```
 > | 组件 | 本期职责 | 不负责 |
 > |---|---|---|
-> | CP 领域与存储（`internal/assembly/mcp`、`adapters/sqlite`、`adapters/kubernetes`） | 维护统一 stdio/HTTP 来源、敏感输入 Secret、按实例记录精确接受快照与写者平台名字范围；在唯一环境操作锁内受理显式应用 | 不做 MCP 代理、自动安装、OAuth 或接管手工同名项 |
+> | CP 领域与存储（`internal/controlplane/assembly/mcp`、`controlplane/adapters/sqlite`、`controlplane/adapters/kubernetes`） | 维护统一 stdio/HTTP 来源、敏感输入 Secret、按实例记录精确接受快照与写者平台名字范围；在唯一环境操作锁内受理显式应用 | 不做 MCP 代理、自动安装、OAuth 或接管手工同名项 |
 > | Worker 运维端（`workers/ops-runtime/src/mcp`、`contracts/ipc/worker-ops.schema.json`） | 仅接收接受摘要、目标与 Reload 选择，从 Secret 投影读取敏感输入并在内存卷重建原生敏感文件；提供只读脱敏回读 | 不经 IPC 传明文密钥；不以回读或 Reload ACK 证明 MCP 连接可用 |
 > | Web 控制台（`web/src/features/assembly`、`contracts/http/control-plane.yaml`） | 提供来源管理、显式应用与阶段结果展示、脱敏回读展示，同步 `web/src/api/types.ts` | 不回显已保存的明文 Secret |
 >

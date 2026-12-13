@@ -31,7 +31,7 @@ CP requires `X-AP-Run-Commands-V2: 1` on the actual Pod for a reserved command o
 
 ### Repository-managed AP Custom runtime
 
-An opted-in OMP Worker advertises `X-AP-Custom-Runtime-Version: ap-custom/v2` after loading the read-only recipe shipped with its assets. The control plane and image build consume `internal/customruntime/custom-runtime.json`. This release catalog identifies available native tools, managed tools, text skills and individual HTTP MCP tools with their service IDs and policies.
+An opted-in OMP Worker advertises `X-AP-Custom-Runtime-Version: ap-custom/v2` after loading the read-only recipe shipped with its assets. The control plane and image build consume `internal/workercontract/customruntime/custom-runtime.json`. This release catalog identifies available native tools, managed tools, text skills and individual HTTP MCP tools with their service IDs and policies.
 
 Each personal definition revision selects entries from the catalog. Start carries its `revision`, `contentId`, `runtimeVersion`, `nativeTools`, `tools`, `toolPolicies`, `skills` and `mcpTools`. An empty selection grants no tools or skills. The Worker checks every selection against the installed recipe and resolves skill text locally. The SDK receives the bound tools and selected skill instructions for that turn. An explicit command uses the same revision. Report-dependent automation requires that revision to select `save_report` with `allow`.
 

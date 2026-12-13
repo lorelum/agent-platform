@@ -69,7 +69,7 @@
 - **Hook 审阅与信任分离**：Codex Hook 严格区分启用开关与原生 `key/currentHash` 信任，查看与取消零写入，源码预览受限或省略时明确标记 `contentComplete=false`；OMP 仅展示声明与 Hook capability 发现的入口，不推测动态事件，不提供逐 Hook 信任开关。第三方代码以 Worker 用户权限运行，变更在新会话生效。
 - **普通状态与定向验证**：Codex 原生状态复用 `codex-home`，OMP 逐项映射至 `omp-state`（不整体持久化 `.omp`）。定向离线插件冒烟命令：
   ```bash
-  GOOS=linux GOARCH=amd64 CGO_ENABLED=0 go test -c -o /tmp/plugins-http.test ./internal/adapters/httpapi
+  GOOS=linux GOARCH=amd64 CGO_ENABLED=0 go test -c -o /tmp/plugins-http.test ./internal/controlplane/adapters/httpapi
   python3 workers/resident/test/image-smoke.py <base-image> <codex-assets-image> <omp-assets-image> \
     --plugins-only --http-test /tmp/plugins-http.test
   ```

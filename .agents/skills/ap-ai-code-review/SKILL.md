@@ -25,7 +25,7 @@ description: 审查 AgentPlatform 的 PR、commit 或工作区 diff，以仓库�
   - **状态分层与恢复/更新语义**：是否混淆已保存/已受理/文件到位/Reload ACK/原生采用或 running/装配完成/模型可用；普通恢复（`release/wake`、Pod 替换、orphan adopt）是否误读最新模板/候选覆盖原快照或补空卷/新身份；显式更新首次受理是否未复核候选与修订、或已受理重放是否追随新候选。
 - **契约与消费者漂移**：对照 `docs/architecture/README.md` 契约表逐端核对协议、实现与消费方（跨仓对端不可见时写明已确认的本侧偏差与待证实的对端风险）。仅修改 `contracts/http/control-plane.yaml` 时须核对 `web/src/api/types.ts` 零漂移。
 - **密钥与部署基线红线**：密钥值入库/测试/文档/日志（发现泄露立即停止并告知轮换）；`deploy/baseline/` 修改缺少回归安排；手改生成物或将 `workers/ops-runtime/dist` 纳入提交。
-- **CI 边界与运行资产红线**：Go 依赖反转（domain→adapters / native→HTTP·SQLite·client-go / CP→gateway·workerbridge 服务端）；`internal/adapters/kubernetes` 树外直接 import `k8s.io/*`（含测试，挂 `scripts/check-k8s-imports.sh`）；违反 `scripts/check-image-inputs.sh`（如 `cmd/llm-gateway` 跨依赖或 Dockerfile `COPY` 越界）；`workers/ops-runtime` 的 `console.log` 污染 stdout 或新增测试漏登记进 `package.json` 的 `test` 脚本；`cmd/worker-bridge` 非 Linux 环境下跳过平台专属路径却宣称已验。
+- **CI 边界与运行资产红线**：Go 依赖反转（domain→adapters / native→HTTP·SQLite·client-go / CP→gateway·workerbridge 服务端）；`internal/controlplane/adapters/kubernetes` 树外直接 import `k8s.io/*`（含测试，挂 `scripts/check-k8s-imports.sh`）；违反 `scripts/check-image-inputs.sh`（如 `cmd/llm-gateway` 跨依赖、`internal/workercontract` 回引服务实现或 Dockerfile `COPY` 越界）；`workers/ops-runtime` 的 `console.log` 污染 stdout 或新增测试漏登记进 `package.json` 的 `test` 脚本；`cmd/worker-bridge` 非 Linux 环境下跳过平台专属路径却宣称已验。
 - **关键测试缺口**：先查已有覆盖，只有能指出**具体输入/状态、合理故障路径、可观察后果及现有测试为何抓不到**时才报缺口；同样严抓恒真断言和 mock 回声冒充覆盖。仅因“未新增测试文件”或覆盖率低不报 finding。无格式/lint finding。
 
 ### B. 范围、过度设计与测试膨胀（`should-fix` 主要来源）

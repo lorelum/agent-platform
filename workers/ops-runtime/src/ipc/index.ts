@@ -23,7 +23,7 @@ export const PROTOCOL_VERSION = 4;
 export const MAX_FRAME_BYTES = 4 * 1024 * 1024;
 export const DEFAULT_HELLO_DEADLINE_MS = 10_000;
 
-// JSON-RPC 错误码（与 worker-ops.schema.json / internal/adapters/workerops 对齐）
+// JSON-RPC 错误码（与 worker-ops.schema.json / internal/controlplane/adapters/workerops 对齐）
 const ErrCode = {
   business: -32000,
   authRejected: -32001,

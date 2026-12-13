@@ -14,7 +14,7 @@
 | `../../agents/{codex,omp}/resident/` | 原生 agent 固定程序、依赖锁与资产导出 |
 | `../platform/Dockerfile.control-plane` | 非 root distroless CP，静态 Go、控制台与固定 gh；worker TCP，无 Node 或 shell |
 | `../platform/Dockerfile.llm-gateway-v2` | Go 网关镜像 |
-| `config/` | 原生默认配置参照；Codex 对源为 `internal/native/codex/defaults/` embed 副本（同目录下的 `paseo-config.json` 为历史独立 daemon 兼容遗留模板） |
+| `config/` | 原生默认配置参照；Codex 对源为 `internal/controlplane/native/codex/defaults/` embed 副本（同目录下的 `paseo-config.json` 为历史独立 daemon 兼容遗留模板） |
 | `manifests/*.example`、`../platform/*.example` | 无真实值的业务 Secret 模板（`manifests/secrets.yaml.example` 属早期遗留模板，现行控制面与网关请以 `../platform/*.example` 及 Central/Bridge mTLS Secret 清单为准） |
 | `scripts/bootstrap-secrets.sh` | 早期遗留的逐键检查脚本（仅 `--fix` 写入；未覆盖 `control-plane-secrets` 与 Central/Bridge mTLS Secret） |
 | `scripts/verify.sh` | 基础设施冒烟，不替代真实客户端或模型调用 |
