@@ -1,7 +1,7 @@
 # ADR 0034: 平台本地账号、多用户资源归属与实例公共资源库
 
 - **状态**：Accepted（承接 [#386](https://github.com/lorelum/agent-platform/issues/386)、[#388](https://github.com/lorelum/agent-platform/issues/388)、[#402](https://github.com/lorelum/agent-platform/issues/402)）
-- **关联范围**：`internal/accounts`、`internal/controlplane`、`internal/adapters/{httpapi,sqlite}`、`web/`
+- **关联范围**：`internal/controlplane/accounts`、`internal/controlplane/usecase`、`internal/controlplane/adapters/{httpapi,sqlite}`、`web/`
 
 ## 决策摘要
 
@@ -15,10 +15,10 @@
 
 | 组件 / 所有者 | 负责（真源与规则） | 明确不负责（非目标） |
 |---|---|---|
-| `internal/accounts` | 账号模型、bcrypt 校验、一次性临时密码与待改密标志、凭据撤销代次、唯一管理员绑定与离线初始化/恢复 | 外部 GitHub/Lark 身份、execution token、HTTP 会话存储 |
-| `internal/adapters/httpapi` | 进程内 opaque cookie 会话、Origin 校验、来源 IP 限速、待改密路由门禁与 `X-AP-Context: management` 上下文解析 | 持久跨重启会话、账号业务规则 |
-| `internal/adapters/sqlite` | 稳定账号与管理员绑定持久化、资源 `owner_id` 过滤与分页前授权、公共库发布与当前性事务校验 | 跨进程会话同步 |
-| `internal/controlplane` | 账号禁用/重新启用与 Worker `release`/`wake` 的薄协调 | 批次队列、后台恢复循环或自动撤销第三方 OAuth |
+| `internal/controlplane/accounts` | 账号模型、bcrypt 校验、一次性临时密码与待改密标志、凭据撤销代次、唯一管理员绑定与离线初始化/恢复 | 外部 GitHub/Lark 身份、execution token、HTTP 会话存储 |
+| `internal/controlplane/adapters/httpapi` | 进程内 opaque cookie 会话、Origin 校验、来源 IP 限速、待改密路由门禁与 `X-AP-Context: management` 上下文解析 | 持久跨重启会话、账号业务规则 |
+| `internal/controlplane/adapters/sqlite` | 稳定账号与管理员绑定持久化、资源 `owner_id` 过滤与分页前授权、公共库发布与当前性事务校验 | 跨进程会话同步 |
+| `internal/controlplane/usecase` | 账号禁用/重新启用与 Worker `release`/`wake` 的薄协调 | 批次队列、后台恢复循环或自动撤销第三方 OAuth |
 
 ## 关键设计选择与权衡
 
@@ -41,5 +41,5 @@
 ## 关联真源
 
 - 契约：[control-plane.yaml](../../contracts/http/control-plane.yaml)
-- 实现入口：`internal/accounts/`、`cmd/control-plane/accounts.go`、`cmd/control-plane/ownership.go`
+- 实现入口：`internal/controlplane/accounts/`、`cmd/control-plane/accounts.go`、`cmd/control-plane/ownership.go`
 - 运维手册：[账号与资源归属运维](../operations/accounts-and-access.md)

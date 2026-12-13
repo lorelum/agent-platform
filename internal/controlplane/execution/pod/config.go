@@ -1,6 +1,6 @@
 // Package pod 实现执行 Pod 里的两个可信组件（ADR 0020 决策 5）：init 容器
 // `inputs`（接收并解包输入）与普通容器 `collector`（stop / collect / bundle / done）。
-// 二者都是 CP 镜像的子命令，经 internal/execution/protocol 的签名协议与 CP 通信。
+// 二者都是 CP 镜像的子命令，经 internal/controlplane/execution/protocol 的签名协议与 CP 通信。
 //
 // 布局与限额固定；执行参数来自环境变量，非法即启动失败（fail-closed）。密钥只从文件读取，不记日志。
 package pod

@@ -16,7 +16,7 @@ type Config struct {
 }
 
 // DefaultConfig 返回与 deploy/baseline/config 对齐的 Codex 原生基础配置。
-// baseline 变更时必须同步更新 internal/native/codex/defaults/ 下的 embed 副本。
+// baseline 变更时必须同步更新 internal/controlplane/native/codex/defaults/ 下的 embed 副本。
 func DefaultConfig() Config {
 	read := func(name string) string {
 		data, err := defaultFiles.ReadFile("defaults/" + name)

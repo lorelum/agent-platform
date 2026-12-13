@@ -18,7 +18,7 @@
 
 常驻 Codex/OMP 的交互统一经 Central Paseo 与 Worker Bridge，平台不部署专用 Codex WebSocket 进程或观察器。容器内 `supervisord` 托管 `worker-bridge` 与 `agent-runtime`，bridge 退出时直接终止容器进程以交由 Kubernetes 恢复；原生子进程由 bridge 在独立 PID namespace 内清理，不按名称杀原生进程。
 
-资源探针与配置采用证据分开：readiness 探测 Worker Bridge TCP `:4601`，liveness 观察运维 IPC，正常原生配置操作不应导致容器重启。实际程序、停止预算与探针定义以 `workers/resident/` 和 `internal/adapters/kubernetes/` 为准。
+资源探针与配置采用证据分开：readiness 探测 Worker Bridge TCP `:4601`，liveness 观察运维 IPC，正常原生配置操作不应导致容器重启。实际程序、停止预算与探针定义以 `workers/resident/` 和 `internal/controlplane/adapters/kubernetes/` 为准。
 
 配置应用只更新 owned 投影，经 IPC 做文件确认、经 Central 做目标目录刷新及原生 reload，见 [ADR 0030](./0030-targeted-codex-catalog-reload.md)。文件、目录、逐会话回执是不同证据，不证明推理或活动任务续跑；不补造历史成功。
 

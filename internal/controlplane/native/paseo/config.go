@@ -11,7 +11,7 @@ var defaultFiles embed.FS
 
 // DefaultConfig 返回与 deploy/baseline/config/paseo-config.json 对齐的 Paseo
 // daemon 配置模板（daemon 首启初始化内容）。baseline 变更时必须同步更新
-// internal/native/paseo/defaults/ 下的 embed 副本。
+// internal/controlplane/native/paseo/defaults/ 下的 embed 副本。
 func DefaultConfig() string {
 	data, err := defaultFiles.ReadFile("defaults/paseo-config.json")
 	if err != nil {

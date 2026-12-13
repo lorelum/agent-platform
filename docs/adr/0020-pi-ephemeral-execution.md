@@ -134,4 +134,4 @@
 
 ## 真源与证据边界
 
-当前调用字段和保留期限以 `contracts/http/control-plane.yaml` 为准；生命周期、准入与签名通信以 `internal/execution/` 为准，Pi 原生参数归 `internal/native/pi/`，Pod 构造归 `internal/adapters/kubernetes/`。本文状态不表示真实集群或调用方镜像已经验收；运行证据与操作步骤分别归验收记录及运维手册。
+当前调用字段和保留期限以 `contracts/http/control-plane.yaml` 为准；生命周期、准入与签名通信以 `internal/controlplane/execution/` 为准，Pi 原生参数归 `internal/controlplane/native/pi/`，Pod 构造归 `internal/controlplane/adapters/kubernetes/`。本文状态不表示真实集群或调用方镜像已经验收；运行证据与操作步骤分别归验收记录及运维手册。

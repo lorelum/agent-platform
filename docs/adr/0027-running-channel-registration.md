@@ -34,5 +34,5 @@ CP 重启后，worker 可能一直 running，但进程内的连接登记已经�
 
 ## 实现
 
-[资源对拍](../../internal/environment/reconciler.go)组织登记，[通道管理](../../internal/adapters/workerops/manager.go)维护实际连接。
+[资源对拍](../../internal/controlplane/environment/reconciler.go)组织登记，[通道管理](../../internal/controlplane/adapters/workerops/manager.go)维护实际连接。
 
