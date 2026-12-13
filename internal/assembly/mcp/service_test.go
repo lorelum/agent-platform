@@ -458,10 +458,12 @@ func (e *workerLockEnvironment) ProjectMCP(context.Context, string) error {
 }
 
 type gatedInspectRuntime struct {
-	mu      sync.Mutex
-	gateID  string
-	entered chan struct{}
-	release chan struct{}
+	mu          sync.Mutex
+	gateID      string
+	unavailable bool
+	calls       map[string]int
+	entered     chan struct{}
+	release     chan struct{}
 }
 
 func (r *gatedInspectRuntime) Call(ctx context.Context, id, method string, _ any) (json.RawMessage, error) {
@@ -469,8 +471,19 @@ func (r *gatedInspectRuntime) Call(ctx context.Context, id, method string, _ any
 		return nil, errors.New("unexpected runtime call")
 	}
 	r.mu.Lock()
+	if r.calls == nil {
+		r.calls = map[string]int{}
+	}
+	r.calls[id]++
 	gated := id == r.gateID && r.gateID != ""
+	unavailable := r.unavailable
+	if gated {
+		r.gateID = ""
+	}
 	r.mu.Unlock()
+	if unavailable {
+		return nil, errors.New("runtime unavailable")
+	}
 	if gated {
 		close(r.entered)
 		select {
@@ -480,6 +493,12 @@ func (r *gatedInspectRuntime) Call(ctx context.Context, id, method string, _ any
 		}
 	}
 	return json.RawMessage(`{"ready":true,"busy":false}`), nil
+}
+
+func (r *gatedInspectRuntime) inspectCalls(id string) int {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.calls[id]
 }
 
 type countingMCPSecrets struct {
@@ -531,6 +550,30 @@ func TestMCPApplyInspectDoesNotBlockGlobalOperations(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	// Pure request shape errors must return ErrInvalid before calling mcp/inspect, even when runtime is unavailable.
+	runtime.mu.Lock()
+	runtime.unavailable = true
+	runtime.mu.Unlock()
+	for _, invalid := range []mcp.Request{
+		{Agents: []string{"codex"}, SourceIDs: []string{srcA.ID, srcA.ID}},
+		{Agents: []string{"codex"}, SourceIDs: []string{srcA.ID}, UpsertSourceID: srcA.ID},
+		{Agents: []string{"codex"}, SourceIDs: []string{}, UpsertSourceID: srcA.ID, Bindings: map[string]mcp.Binding{srcA.ID: {}}},
+		{Agents: []string{"codex"}, SourceIDs: []string{}, UpsertSourceID: "public-000000000000000000000001"},
+	} {
+		if _, err := service.Apply(ctx, "ctr-worker-a", invalid); !errors.Is(err, apperr.ErrInvalid) {
+			t.Fatalf("invalid Apply %+v = %v, want ErrInvalid", invalid, err)
+		}
+		if got := <-env.done; got != "ctr-worker-a" {
+			t.Fatalf("expected invalid Apply unlock for ctr-worker-a, got %s", got)
+		}
+	}
+	if got := runtime.inspectCalls("ctr-worker-a"); got != 0 {
+		t.Fatalf("invalid Apply requests called mcp/inspect %d times, want 0", got)
+	}
+	runtime.mu.Lock()
+	runtime.unavailable = false
+	runtime.mu.Unlock()
+
 	reqA := mcp.Request{Agents: []string{"codex"}, SourceIDs: []string{srcA.ID}}
 	prevA, err := service.Preview(ctx, "ctr-worker-a", reqA)
 	if err != nil {
@@ -559,6 +602,13 @@ func TestMCPApplyInspectDoesNotBlockGlobalOperations(t *testing.T) {
 	case <-time.After(3 * time.Second):
 		t.Fatal("worker A did not reach mcp/inspect")
 	}
+
+	// A concurrent Apply targeting the same worker A must serialize behind A1's per-worker lock before mcp/inspect.
+	applyA2Err := make(chan error, 1)
+	go func() {
+		_, err := service.Apply(ctx, "ctr-worker-a", reqA)
+		applyA2Err <- err
+	}()
 
 	// While worker A is blocked inside mcp/inspect, unrelated Save, Delete, and worker B Apply must not block.
 	concurrentDone := make(chan error, 1)
@@ -599,15 +649,29 @@ func TestMCPApplyInspectDoesNotBlockGlobalOperations(t *testing.T) {
 	case <-time.After(3 * time.Second):
 		t.Fatal("worker B dispatch did not finish")
 	}
+	select {
+	case err := <-applyA2Err:
+		t.Fatalf("same-worker A2 returned early while A1 held worker lock: %v", err)
+	default:
+	}
+	if got := runtime.inspectCalls("ctr-worker-a"); got != 2 {
+		// 1 from initial Preview(reqA) + 1 from A1; A2 must still be blocked on WaitLock before mcp/inspect.
+		t.Fatalf("worker A inspect count while A1 blocked = %d, want 2", got)
+	}
 
 	close(runtime.release)
-	select {
-	case err := <-applyAErr:
-		if !errors.Is(err, apperr.ErrConfirmationExpired) {
-			t.Fatalf("worker A Apply after source modification = %v, want ErrConfirmationExpired", err)
+	for i, ch := range []chan error{applyAErr, applyA2Err} {
+		select {
+		case err := <-ch:
+			if !errors.Is(err, apperr.ErrConfirmationExpired) {
+				t.Fatalf("worker A Apply #%d after source modification = %v, want ErrConfirmationExpired", i+1, err)
+			}
+		case <-time.After(3 * time.Second):
+			t.Fatalf("worker A Apply #%d did not return after mcp/inspect unblocked", i+1)
 		}
-	case <-time.After(3 * time.Second):
-		t.Fatal("worker A Apply did not return after mcp/inspect unblocked")
+	}
+	if got := runtime.inspectCalls("ctr-worker-a"); got != 3 {
+		t.Fatalf("worker A inspect count after A2 ran = %d, want 3", got)
 	}
 
 	secrets.mu.Lock()

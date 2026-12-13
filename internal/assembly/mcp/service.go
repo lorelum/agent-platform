@@ -394,10 +394,20 @@ func (s *Service) validateTarget(ctx context.Context, id string, req Request) (F
 	}
 	seen := map[string]bool{}
 	for _, agent := range req.Agents {
-		if !validAgent(agent) || !facts.Agents[agent] || seen[agent] {
+		if !validAgent(agent) || !facts.Agents[agent] || seen[agent] || len(req.SourceIDs)+len(req.RetainSourceIDs[agent]) > 64 {
 			return Facts{}, apperr.ErrInvalid
 		}
 		seen[agent] = true
+	}
+	if req.UpsertSourceID != "" && (len(req.SourceIDs) != 0 || len(req.Bindings) != 0 || len(req.RetainSourceIDs) != 0 || !strings.HasPrefix(req.UpsertSourceID, "mcp-")) {
+		return Facts{}, apperr.ErrInvalid
+	}
+	seenSources := map[string]bool{}
+	for _, sourceID := range req.SourceIDs {
+		if seenSources[sourceID] {
+			return Facts{}, apperr.ErrInvalid
+		}
+		seenSources[sourceID] = true
 	}
 	return facts, nil
 }
@@ -428,15 +438,7 @@ func (s *Service) buildPreview(ctx context.Context, id string, req Request, fact
 	if req.RetainRevision != nil && state.Revision != *req.RetainRevision {
 		return p, apperr.ErrConfirmationExpired
 	}
-	for _, agent := range req.Agents {
-		if len(req.SourceIDs)+len(req.RetainSourceIDs[agent]) > 64 {
-			return p, apperr.ErrInvalid
-		}
-	}
 	if req.UpsertSourceID != "" {
-		if len(req.SourceIDs) != 0 || len(req.Bindings) != 0 || len(req.RetainSourceIDs) != 0 || !strings.HasPrefix(req.UpsertSourceID, "mcp-") {
-			return p, apperr.ErrInvalid
-		}
 		for _, agent := range req.Agents {
 			entries := state.Snapshot.Agents[agent]
 			if len(entries) >= 64 && !slices.ContainsFunc(entries, func(source Source) bool { return source.ID == req.UpsertSourceID }) {
@@ -459,12 +461,7 @@ func (s *Service) buildPreview(ctx context.Context, id string, req Request, fact
 			return p, apperr.ErrConflict
 		}
 	}
-	seen := map[string]bool{}
 	for _, sourceID := range req.SourceIDs {
-		if seen[sourceID] {
-			return p, apperr.ErrInvalid
-		}
-		seen[sourceID] = true
 		var v Source
 		var err error
 		if strings.HasPrefix(sourceID, "public-") {
