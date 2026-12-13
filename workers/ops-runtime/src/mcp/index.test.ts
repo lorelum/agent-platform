@@ -156,14 +156,17 @@ for (const scenario of ['healthy', 'disconnect', 'projection-changed'] as const)
 for (const scenario of ['immediate-ready', 'delayed-ready', 'timeout'] as const) {
   test(`MCP projection timing stderr log: ${scenario}`, { timeout: 5000 }, async (t) => {
     const stderr: string[] = [];
+    const stdoutWrites: string[] = [];
     t.mock.method(process.stderr, 'write', (chunk: string | Uint8Array) => {
       stderr.push(typeof chunk === 'string' ? chunk : Buffer.from(chunk).toString('utf8'));
       return true;
     });
+    t.mock.method(process.stdout, 'write', (chunk: string | Uint8Array) => {
+      stdoutWrites.push(typeof chunk === 'string' ? chunk : Buffer.from(chunk).toString('utf8'));
+      return true;
+    });
     const digest = 'a'.repeat(64);
-    let clockOffset = 0;
-    const now = Date.now;
-    t.mock.method(Date, 'now', () => now() + clockOffset);
+    let monotonicMs = 10_000;
     let polls = 0, sleeps = 0, nativeCalls = 0;
     const server = new IpcServer('mcp-timing-test');
     registerMCPOperations(server, {
@@ -182,27 +185,30 @@ for (const scenario of ['immediate-ready', 'delayed-ready', 'timeout'] as const)
       },
       reload: { operationWaitMs: 1000, requestWaitMs: 100, connect: async () => { throw new Error('unexpected reload'); } },
       projectionWaitMs: scenario === 'immediate-ready' ? 0 : 2500,
+      now: () => monotonicMs,
       sleep: async (ms) => {
         sleeps++;
-        clockOffset += ms;
+        monotonicMs += ms;
       },
     });
     const client = connection(server);
     t.after(() => client.close());
     const reply = await client.call('mcp/apply', { digest, agents: ['codex'], reload: false });
     const wantStatus = scenario === 'timeout' ? 'timeout' : 'ready';
+    const wantMs = scenario === 'immediate-ready' ? 0 : scenario === 'delayed-ready' ? 2000 : 3000;
     const timingLines = stderr.filter((line) => line.includes('[paseo] native projection timing'));
     assert.equal(timingLines.length, 1);
     const match = /^\[paseo\] native projection timing provider=mcp projection_ms=(\d+) status=(ready|timeout)\n$/.exec(timingLines[0]);
     assert.ok(match, `unexpected timing line: ${JSON.stringify(timingLines[0])}`);
-    assert.ok(Number(match[1]) >= 0);
+    assert.equal(Number(match[1]), wantMs);
     assert.equal(match[2], wantStatus);
+    assert.deepEqual(stdoutWrites, [], 'MCP projection timing must never write to process.stdout');
     const allStderr = stderr.join('');
     assert.doesNotMatch(allStderr, new RegExp(digest));
     assert.doesNotMatch(allStderr, /secret\.example\.invalid|topsecret|Bearer|Authorization/i);
     if (scenario === 'timeout') {
       assert.equal(nativeCalls, 0);
-      assert.ok(sleeps >= 1);
+      assert.equal(sleeps, 3);
       assert.deepEqual(reply.result, {
         delivery: { codex: 'unknown' },
         native: {},

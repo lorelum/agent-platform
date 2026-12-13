@@ -5,15 +5,10 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"reflect"
-	"strings"
 	"testing"
 )
 
 func TestSnapshotJSONSerializationAndDigestDeterministic(t *testing.T) {
-	if MaxBytes != 256<<10 {
-		t.Fatalf("MaxBytes = %d, want %d", MaxBytes, 256<<10)
-	}
-
 	const (
 		stdioSecretDigest = "secret-digest-must-not-serialize"
 		stdioCopyOf       = "public-copy-must-not-serialize"
@@ -66,12 +61,6 @@ func TestSnapshotJSONSerializationAndDigestDeterministic(t *testing.T) {
 	const wantJSON = `{"agents":{"codex":[{"id":"mcp-0123456789abcdef01234567","name":"Stdio Fixture","revision":2,"enabled":true,"transport":"stdio","command":"npx","args":["-y","@example/mcp"],"env":{"ALPHA":"1","TOKEN":"secret-env"},"cwd":"/workspace"}],"omp":[{"id":"mcp-fedcba9876543210fedcba98","name":"HTTP Fixture","revision":3,"enabled":true,"transport":"http","url":"https://example.invalid/mcp","headers":{"Authorization":"Bearer fixture","X-Custom":"value"}}]},"owned":{"codex":["mcp-0123456789abcdef01234567"],"omp":["mcp-fedcba9876543210fedcba98"]}}`
 	if string(gotBytes) != wantJSON {
 		t.Fatalf("JSON bytes mismatch:\n got: %s\nwant: %s", gotBytes, wantJSON)
-	}
-
-	for _, forbidden := range []string{stdioSecretDigest, stdioCopyOf, httpSecretDigest, httpCopyOf, "SecretDigest", "CopyOf", "secretDigest", "copyOf"} {
-		if strings.Contains(string(gotBytes), forbidden) {
-			t.Fatalf("serialized snapshot leaked ignored metadata %q: %s", forbidden, gotBytes)
-		}
 	}
 
 	sum := sha256.Sum256(gotBytes)

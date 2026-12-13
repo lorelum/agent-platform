@@ -250,71 +250,39 @@ func workerGitExit(err error, code int) bool {
 	return errors.As(err, &exit) && exit.ExitCode() == code
 }
 
-type workspaceGitRefInfo struct {
-	objectType string
-	oid        string
+func parseWorkspaceGitCommitRef(expectedRef, line string) (string, bool, error) {
+	if line == "" {
+		return "", false, nil
+	}
+	actual, rest, ok := strings.Cut(line, "\t")
+	if !ok {
+		return "", false, errWorkspaceGit
+	}
+	if actual != expectedRef {
+		return "", false, nil
+	}
+	kind, oid, ok := strings.Cut(rest, "\t")
+	if !ok || kind != "commit" || !workspaceGitOID.MatchString(oid) {
+		return "", false, errWorkspaceGit
+	}
+	return oid, true, nil
 }
 
-type workspaceGitHeadInfo struct {
-	found      bool
-	objectType string
-	oid        string
-	upstream   string
-}
-
-func workspaceGitBranchCandidates(ref string, remote bool) []string {
-	if strings.HasPrefix(ref, "refs/heads/") || strings.HasPrefix(ref, "refs/remotes/") {
-		return []string{ref}
+func parseWorkspaceGitHeadRef(expectedRef, line string) (shortName, oid, upstream string, found bool, err error) {
+	if line == "" {
+		return "", "", "", false, nil
 	}
-	refs := []string{"refs/heads/" + ref}
-	if remote {
-		refs = append(refs, "refs/remotes/"+ref, "refs/remotes/origin/"+ref)
+	fields := strings.Split(line, "\t")
+	if len(fields) != 5 {
+		return "", "", "", false, errWorkspaceGit
 	}
-	return refs
-}
-
-func parseWorkspaceGitHeadRefs(out, headRef string) (workspaceGitHeadInfo, string, error) {
-	var head workspaceGitHeadInfo
-	var originHeadSymref string
-	if out == "" {
-		return head, "", nil
+	if fields[0] != expectedRef {
+		return "", "", "", false, nil
 	}
-	for line := range strings.SplitSeq(out, "\n") {
-		fields := strings.Split(line, "\t")
-		if len(fields) != 5 {
-			return head, "", errWorkspaceGit
-		}
-		switch fields[0] {
-		case headRef:
-			head = workspaceGitHeadInfo{
-				found:      true,
-				objectType: fields[1],
-				oid:        fields[2],
-				upstream:   fields[3],
-			}
-		case "refs/remotes/origin/HEAD":
-			originHeadSymref = fields[4]
-		}
+	if fields[2] != "commit" || !workspaceGitOID.MatchString(fields[3]) {
+		return "", "", "", false, errWorkspaceGit
 	}
-	return head, originHeadSymref, nil
-}
-
-func parseWorkspaceGitRefs(out string) (map[string]workspaceGitRefInfo, error) {
-	resolved := make(map[string]workspaceGitRefInfo)
-	if out == "" {
-		return resolved, nil
-	}
-	for line := range strings.SplitSeq(out, "\n") {
-		fields := strings.Split(line, "\t")
-		if len(fields) != 3 {
-			return nil, errWorkspaceGit
-		}
-		resolved[fields[0]] = workspaceGitRefInfo{
-			objectType: fields[1],
-			oid:        fields[2],
-		}
-	}
-	return resolved, nil
+	return fields[1], fields[3], fields[4], true, nil
 }
 
 func runWorkspaceGit(ctx context.Context, root string, req workspaceGitRequest, git workspaceGitCommand) (workspaceGitResult, error) {
@@ -426,7 +394,7 @@ func runWorkspaceGit(ctx context.Context, root string, req workspaceGitRequest, 
 			return result, err
 		}
 		if req.Operation == "worktrees" {
-			if checkout != projectCheckout || projectTop != projectCheckout {
+			if checkout != projectCheckout {
 				return result, errWorkspacePath
 			}
 			result.Worktrees = worktrees
@@ -461,34 +429,39 @@ func runWorkspaceGit(ctx context.Context, root string, req workspaceGitRequest, 
 	}
 	result.IsGit, result.RepoRoot, result.WorktreeRoot, result.Cwd = true, projectCheckout, checkout, req.Cwd
 
-	resolveRefs := func(refs []string) (map[string]workspaceGitRefInfo, error) {
-		args := append([]string{"for-each-ref", "--format=%(refname)%09%(objecttype)%09%(objectname)"}, refs...)
-		out, err := run(checkout, args...)
+	resolveExactRef := func(full string) (string, bool, error) {
+		entry, err := run(checkout, "for-each-ref", "--count=1", "--format=%(refname)%09%(objecttype)%09%(objectname)", full)
 		if err != nil {
-			return nil, err
+			return "", false, err
 		}
-		return parseWorkspaceGitRefs(out)
+		return parseWorkspaceGitCommitRef(full, entry)
 	}
-	resolveBranch := func(ref string, remote bool) (string, string, error) {
+	resolveBranchWithKnown := func(ref string, remote bool, known map[string]string) (string, string, error) {
 		if !workerGitValidRef(ref) {
 			return "", "", errWorkspacePath
 		}
-		refs := workspaceGitBranchCandidates(ref, remote)
-		resolved, err := resolveRefs(refs)
-		if err != nil {
-			return "", "", err
+		refs := []string{"refs/heads/" + ref}
+		if strings.HasPrefix(ref, "refs/heads/") || strings.HasPrefix(ref, "refs/remotes/") {
+			refs = []string{ref}
+		} else if remote {
+			refs = append(refs, "refs/remotes/"+ref, "refs/remotes/origin/"+ref)
 		}
 		for _, full := range refs {
-			info, ok := resolved[full]
-			if !ok {
-				continue
+			if oid, ok := known[full]; ok {
+				return full, oid, nil
 			}
-			if info.objectType != "commit" || !workspaceGitOID.MatchString(info.oid) {
-				return "", "", errWorkspaceGit
+			oid, found, err := resolveExactRef(full)
+			if err != nil {
+				return "", "", err
 			}
-			return full, info.oid, nil
+			if found {
+				return full, oid, nil
+			}
 		}
 		return "", "", errWorkspaceGitBranchNotFound
+	}
+	resolveBranch := func(ref string, remote bool) (string, string, error) {
+		return resolveBranchWithKnown(ref, remote, nil)
 	}
 	currentBranch := func() (string, error) {
 		branch, err := run(checkout, "symbolic-ref", "--quiet", "--short", "HEAD")
@@ -567,28 +540,29 @@ func runWorkspaceGit(ctx context.Context, root string, req workspaceGitRequest, 
 		if err != nil && !workerGitExit(err, 1) {
 			return result, err
 		}
-		var upstreamCandidate, originHeadSymref string
-		if branch, ok := strings.CutPrefix(headRef, "refs/heads/"); ok && branch != "" {
-			result.Branch = branch
-			args := []string{"for-each-ref", "--format=%(refname)%09%(objecttype)%09%(objectname)%09%(upstream)%09%(symref)", headRef}
-			if req.Base == "" {
-				args = append(args, "refs/remotes/origin/HEAD")
-			}
-			out, err := run(checkout, args...)
+		var upstreamCandidate string
+		knownRefs := map[string]string{}
+		if strings.HasPrefix(headRef, "refs/heads/") && len(headRef) > len("refs/heads/") {
+			entry, err := run(checkout, "for-each-ref", "--count=1",
+				"--format=%(refname)%09%(refname:short)%09%(objecttype)%09%(objectname)%09%(upstream)", headRef)
 			if err != nil {
 				return result, err
 			}
-			headInfo, originSymref, err := parseWorkspaceGitHeadRefs(out, headRef)
+			shortName, oid, upstream, found, err := parseWorkspaceGitHeadRef(headRef, entry)
 			if err != nil {
 				return result, err
 			}
-			originHeadSymref = originSymref
-			if headInfo.found {
-				if headInfo.objectType != "commit" || !workspaceGitOID.MatchString(headInfo.oid) {
-					return result, errWorkspaceGit
+			if found {
+				result.Branch = shortName
+				result.Head = oid
+				knownRefs[headRef] = oid
+				upstreamCandidate = upstream
+			} else {
+				// Unborn HEAD: preserve exact symbolic-ref --short ambiguity handling.
+				result.Branch, err = currentBranch()
+				if err != nil {
+					return result, err
 				}
-				result.Head = headInfo.oid
-				upstreamCandidate = headInfo.upstream
 			}
 		} else if headRef == "" {
 			result.Head, err = run(checkout, "rev-parse", "--verify", "--quiet", "HEAD^{commit}")
@@ -609,106 +583,56 @@ func runWorkspaceGit(ctx context.Context, root string, req workspaceGitRequest, 
 		}
 		result.HasRemote = remotes != ""
 		if result.Head != "" {
+			var upstreamOID string
+			var upstreamAhead, upstreamBehind int
+			if upstreamCandidate != "" {
+				if !workerGitValidRef(upstreamCandidate) {
+					return result, errWorkspacePath
+				}
+				oid, found, err := resolveExactRef(upstreamCandidate)
+				if err != nil {
+					return result, err
+				}
+				if found {
+					knownRefs[upstreamCandidate] = oid
+					upstreamOID = oid
+					upstreamAhead, upstreamBehind, err = divergence(result.Head, oid)
+					if err != nil {
+						return result, err
+					}
+					result.Upstream, result.AheadOfUpstream, result.BehindOfUpstream = upstreamCandidate, &upstreamAhead, &upstreamBehind
+				}
+			}
 			base := req.Base
 			if base == "" {
-				if headRef != "" {
-					if originHeadSymref != "" {
-						base = originHeadSymref
-					} else if checkout == projectCheckout {
-						base = headRef
-					} else {
-						base, err = run(projectCheckout, "symbolic-ref", "--quiet", "HEAD")
-						if err != nil && !workerGitExit(err, 1) && !workerGitExit(err, 128) {
-							return result, err
-						}
-					}
+				ref, err := run(projectCheckout, "symbolic-ref", "--quiet", "refs/remotes/origin/HEAD")
+				if err == nil {
+					base = ref
+				} else if !workerGitExit(err, 1) && !workerGitExit(err, 128) {
+					return result, err
+				} else if checkout == projectCheckout && headRef != "" {
+					base = headRef
 				} else {
-					base, err = defaultBase()
+					base, err = run(projectCheckout, "symbolic-ref", "--quiet", "HEAD")
 					if err != nil && !workerGitExit(err, 1) && !workerGitExit(err, 128) {
 						return result, err
 					}
 				}
 			}
-			if upstreamCandidate != "" && !workerGitValidRef(upstreamCandidate) {
-				return result, errWorkspacePath
-			}
-			var baseCandidates []string
 			if base != "" {
-				if !workerGitValidRef(base) {
-					return result, errWorkspacePath
-				}
-				baseCandidates = workspaceGitBranchCandidates(base, true)
-			}
-			var queryRefs []string
-			seen := make(map[string]struct{}, 1+len(baseCandidates))
-			addQuery := func(ref string) {
-				if ref == "" {
-					return
-				}
-				if _, ok := seen[ref]; ok {
-					return
-				}
-				seen[ref] = struct{}{}
-				queryRefs = append(queryRefs, ref)
-			}
-			addQuery(upstreamCandidate)
-			for _, candidate := range baseCandidates {
-				addQuery(candidate)
-			}
-			var resolved map[string]workspaceGitRefInfo
-			if len(queryRefs) == 1 && headRef != "" && queryRefs[0] == headRef {
-				resolved = map[string]workspaceGitRefInfo{
-					headRef: {objectType: "commit", oid: result.Head},
-				}
-			} else if len(queryRefs) > 0 {
-				resolved, err = resolveRefs(queryRefs)
+				ref, oid, err := resolveBranchWithKnown(base, true, knownRefs)
 				if err != nil {
 					return result, err
 				}
-			}
-			var upstreamOID string
-			if upstreamCandidate != "" {
-				if info, ok := resolved[upstreamCandidate]; ok {
-					if info.objectType != "commit" || !workspaceGitOID.MatchString(info.oid) {
-						return result, errWorkspaceGit
-					}
-					upstreamOID = info.oid
-					result.Upstream = upstreamCandidate
-				}
-			}
-			var baseRef, baseOID string
-			if base != "" {
-				for _, candidate := range baseCandidates {
-					if info, ok := resolved[candidate]; ok {
-						if info.objectType != "commit" || !workspaceGitOID.MatchString(info.oid) {
-							return result, errWorkspaceGit
-						}
-						baseRef, baseOID = candidate, info.oid
-						break
-					}
-				}
-				if baseRef == "" {
-					return result, errWorkspaceGitBranchNotFound
-				}
-			}
-			var upstreamAhead, upstreamBehind int
-			if upstreamOID != "" {
-				upstreamAhead, upstreamBehind, err = divergence(result.Head, upstreamOID)
-				if err != nil {
-					return result, err
-				}
-				result.AheadOfUpstream, result.BehindOfUpstream = &upstreamAhead, &upstreamBehind
-			}
-			if baseOID != "" {
-				if upstreamOID != "" && upstreamOID == baseOID {
+				if upstreamOID != "" && ref == upstreamCandidate {
 					result.Ahead, result.Behind = upstreamAhead, upstreamBehind
 				} else {
-					result.Ahead, result.Behind, err = divergence(result.Head, baseOID)
+					result.Ahead, result.Behind, err = divergence(result.Head, oid)
 					if err != nil {
 						return result, err
 					}
 				}
-				result.Base = baseRef
+				result.Base = ref
 			}
 		}
 	case "create":

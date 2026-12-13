@@ -630,4 +630,103 @@ func TestWorkspaceGitSnapshotSemantics(t *testing.T) {
 			t.Fatalf("expected errWorkspaceLimit when status exceeds 1 MiB, got %v", err)
 		}
 	})
+
+	t.Run("prefix-subtree-over-1mib-does-not-413", func(t *testing.T) {
+		root := t.TempDir()
+		repo := filepath.Join(root, "repo")
+		if err := os.MkdirAll(repo, 0700); err != nil {
+			t.Fatal(err)
+		}
+		mustGit(t, repo, "init", "-b", "main")
+		c1 := commitFile(t, repo, "a.txt", "1", "init")
+		var refBatch strings.Builder
+		// 14,000 refs/heads/feature/* entries (~1.2 MiB if enumerated unbounded by for-each-ref).
+		for i := range 14000 {
+			fmt.Fprintf(&refBatch, "create refs/heads/feature/sub-branch-name-padding-%05d %s\n", i, c1)
+		}
+		fmt.Fprintf(&refBatch, "create refs/remotes/origin/feature %s\n", c1)
+		updateCmd := exec.CommandContext(t.Context(), "git", "-C", repo, "update-ref", "--stdin")
+		updateCmd.Stdin = strings.NewReader(refBatch.String())
+		if out, err := updateCmd.CombinedOutput(); err != nil {
+			t.Fatalf("update-ref --stdin: %v: %s", err, out)
+		}
+		git := workspaceGitHostRunner(root)
+
+		validated, err := runWorkspaceGit(t.Context(), root, workspaceGitRequest{
+			Operation: "validate-branch", Project: "/workspace/repo", Cwd: "/workspace/repo", Ref: "feature",
+		}, git)
+		if err != nil || validated.Branch != "refs/remotes/origin/feature" {
+			t.Fatalf("validate-branch(feature) = %+v, %v; want refs/remotes/origin/feature", validated, err)
+		}
+		snap, err := runWorkspaceGit(t.Context(), root, workspaceGitRequest{
+			Operation: "snapshot", Project: "/workspace/repo", Cwd: "/workspace/repo", Base: "feature",
+		}, git)
+		if err != nil || snap.Base != "refs/remotes/origin/feature" {
+			t.Fatalf("snapshot(base=feature) = %+v, %v; want refs/remotes/origin/feature", snap, err)
+		}
+		if _, err := runWorkspaceGit(t.Context(), root, workspaceGitRequest{
+			Operation: "snapshot", Project: "/workspace/repo", Cwd: "/workspace/repo", Base: "refs/heads/feature",
+		}, git); !errors.Is(err, errWorkspaceGitBranchNotFound) {
+			t.Fatalf("snapshot(base=refs/heads/feature) err = %v, want errWorkspaceGitBranchNotFound", err)
+		}
+	})
+
+	t.Run("ambiguous-branch-and-tag-consistent-short-name", func(t *testing.T) {
+		root := t.TempDir()
+		repo := filepath.Join(root, "repo")
+		if err := os.MkdirAll(repo, 0700); err != nil {
+			t.Fatal(err)
+		}
+		mustGit(t, repo, "init", "-b", "release")
+		commitFile(t, repo, "a.txt", "1", "init")
+		mustGit(t, repo, "tag", "release", "HEAD")
+		git := workspaceGitHostRunner(root)
+
+		snap, err := runWorkspaceGit(t.Context(), root, workspaceGitRequest{
+			Operation: "snapshot", Project: "/workspace/repo", Cwd: "/workspace/repo",
+		}, git)
+		if err != nil {
+			t.Fatal(err)
+		}
+		// Add a linked worktree to also verify attach returns the exact same unambiguous short name.
+		wt := filepath.Join(root, "wt")
+		mustGit(t, repo, "worktree", "add", "-b", "topic", wt, "HEAD")
+		mustGit(t, repo, "tag", "topic", "HEAD")
+		attached, err := runWorkspaceGit(t.Context(), root, workspaceGitRequest{
+			Operation: "attach", Project: "/workspace/repo", Cwd: "/workspace/wt",
+		}, git)
+		if err != nil {
+			t.Fatal(err)
+		}
+		wtSnap, err := runWorkspaceGit(t.Context(), root, workspaceGitRequest{
+			Operation: "snapshot", Project: "/workspace/repo", Cwd: "/workspace/wt", WorkspaceID: "ws-1",
+		}, git)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if snap.Branch != "heads/release" {
+			t.Fatalf("main snapshot branch = %q, want heads/release", snap.Branch)
+		}
+		if attached.Branch != "heads/topic" || wtSnap.Branch != attached.Branch {
+			t.Fatalf("attach branch %q vs snapshot branch %q, want both heads/topic", attached.Branch, wtSnap.Branch)
+		}
+	})
+
+	t.Run("dangling-origin-head-does-not-silently-fallback", func(t *testing.T) {
+		root := t.TempDir()
+		repo := filepath.Join(root, "repo")
+		if err := os.MkdirAll(repo, 0700); err != nil {
+			t.Fatal(err)
+		}
+		mustGit(t, repo, "init", "-b", "feature")
+		commitFile(t, repo, "a.txt", "1", "init")
+		mustGit(t, repo, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main")
+		git := workspaceGitHostRunner(root)
+
+		if _, err := runWorkspaceGit(t.Context(), root, workspaceGitRequest{
+			Operation: "snapshot", Project: "/workspace/repo", Cwd: "/workspace/repo",
+		}, git); !errors.Is(err, errWorkspaceGitBranchNotFound) {
+			t.Fatalf("snapshot with dangling origin/HEAD err = %v, want errWorkspaceGitBranchNotFound", err)
+		}
+	})
 }
