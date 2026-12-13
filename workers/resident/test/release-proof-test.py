@@ -127,6 +127,63 @@ class PublishedCandidate(unittest.TestCase):
                 self.assertFalse(current.exists())
                 verify.assert_not_called()
 
+    def test_main_refreshes_older_proof_missing_new_capability_but_release_rejects_it(self):
+        repositories = ['registry/base', 'registry/codex', 'registry/omp']
+        digests = [repo + '@sha256:' + str(i) * 64 for i, repo in enumerate(repositories)]
+        with tempfile.TemporaryDirectory() as tmp, \
+                patch.object(smoke, 'resolve_published', side_effect=lambda ref: digests[repositories.index(ref.split(':')[0])]), \
+                patch.object(smoke, 'published_smoke_inputs', return_value='1' * 64), \
+                patch.object(smoke, 'run') as docker, patch.object(smoke, 'verify') as verify:
+            docker.return_value.stdout = 'linux/amd64\n'
+            prior = Path(tmp, 'prior.json')
+            current = Path(tmp, 'current.json')
+            candidate = Path(tmp, 'candidate.json')
+            image_args = ['smoke', *(repo + ':sha-aaaaaaa' for repo in repositories)]
+            with patch.dict(os.environ, COMMIT_SHA='a' * 40), \
+                    patch.object(sys, 'argv', [*image_args, '--record-proof', str(prior)]):
+                smoke.main()
+            # Simulate a valid proof recorded before ompCustomImageVolumeVersion existed.
+            older = json.loads(prior.read_text())
+            del older['composition']['ompCustomImageVolumeVersion']
+            prior.write_text(json.dumps(older))
+
+            # Main push CI must not crash; it must miss reuse, re-verify, and record the new schema.
+            main_args = ['smoke', *(repo + ':sha-bbbbbbb' for repo in repositories),
+                         '--record-proof', str(current), '--reuse-proof', str(prior),
+                         '--proof-source-commit', 'a' * 40]
+            with patch.dict(os.environ, COMMIT_SHA='b' * 40), patch.object(sys, 'argv', main_args):
+                verify.reset_mock()
+                smoke.main()
+                verify.assert_called_once_with(*digests, False, None, False, False, False)
+                recorded = json.loads(current.read_text())
+                self.assertEqual(recorded['composition']['ompCustomImageVolumeVersion'], '1')
+
+            # Tag release still fails closed when the reused proof lacks a required capability field.
+            release_args = ['smoke', *(repo + ':baseline-v9' for repo in repositories),
+                            '--candidate', str(candidate), '--reuse-proof', str(prior),
+                            '--proof-source-commit', 'a' * 40]
+            with patch.dict(os.environ, COMMIT_SHA='a' * 40), patch.object(sys, 'argv', release_args):
+                verify.reset_mock()
+                with self.assertRaisesRegex(ValueError, 'does not match the verified main composition'):
+                    smoke.main()
+                self.assertFalse(candidate.exists())
+                verify.assert_not_called()
+
+            # Unknown extra keys or missing core image keys still fail closed on main.
+            for mutated in (
+                {**older, 'composition': {**older['composition'], 'unexpectedKey': '1'}},
+                {**older, 'composition': {k: v for k, v in older['composition'].items() if k != 'base'}},
+                {**older, 'composition': {**older['composition'], 'agents': {'codex': older['composition']['agents']['codex']}}},
+            ):
+                prior.write_text(json.dumps(mutated))
+                current.unlink(missing_ok=True)
+                with patch.dict(os.environ, COMMIT_SHA='b' * 40), patch.object(sys, 'argv', main_args):
+                    verify.reset_mock()
+                    with self.assertRaisesRegex(ValueError, 'Invalid platform or composition'):
+                        smoke.main()
+                    self.assertFalse(current.exists())
+                    verify.assert_not_called()
+
 
 if __name__ == '__main__':
     unittest.main()
