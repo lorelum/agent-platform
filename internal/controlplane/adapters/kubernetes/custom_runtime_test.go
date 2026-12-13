@@ -1,11 +1,15 @@
 package k8s
 
 import (
+	"crypto/sha256"
+	"fmt"
+	"reflect"
 	"slices"
 	"testing"
 
 	"github.com/lorelum/agent-platform/internal/controlplane/environment"
 	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
 
 func TestCustomMCPProjectionPreservesTLSOnlyWorker(t *testing.T) {
@@ -70,4 +74,124 @@ func TestCustomOptInDeliversPrivateRuntimeAssets(t *testing.T) {
 			t.Fatalf("bridge wiring did not recognize its own rendered Pod, customEnabled=%v", enabled)
 		}
 	}
+}
+
+func TestCustomImageVolumeDualSubPathRendering(t *testing.T) {
+	for _, enabled := range []bool{false, true} {
+		spec := bridgeProjectionTestSpec()
+		spec.CustomEnabled = enabled
+		spec.OMPCustomImageVolumeVersion = "1"
+		bundle, err := renderWorker(spec)
+		if err != nil {
+			t.Fatal(err)
+		}
+		dep := bundle.Deployment
+		if dep.Spec.Template.Annotations["agentplatform.io/omp-custom-image-volume-version"] != "1" {
+			t.Fatalf("missing capability annotation: %+v", dep.Spec.Template.Annotations)
+		}
+		pod := dep.Spec.Template.Spec
+		program := volumeByName(pod.Volumes, ompProgramVolume)
+		if program == nil || program.EmptyDir != nil || program.Image == nil ||
+			program.Image.Reference != spec.AgentImages["omp"].Repository+":"+spec.AgentImages["omp"].Tag {
+			t.Fatalf("expected single ImageVolumeSource for omp-program, got %+v", program)
+		}
+		if slices.ContainsFunc(pod.InitContainers, func(c corev1.Container) bool { return c.Name == ompAssetContainer }) {
+			t.Fatalf("unexpected %s initContainer for customEnabled=%v with OMPCustomImageVolumeVersion=1", ompAssetContainer, enabled)
+		}
+		var ompMounts []corev1.VolumeMount
+		for _, m := range pod.Containers[0].VolumeMounts {
+			if m.Name == ompProgramVolume {
+				ompMounts = append(ompMounts, m)
+			}
+		}
+		wantMounts := []corev1.VolumeMount{
+			{Name: ompProgramVolume, MountPath: ompProgramPath, SubPath: ompImageSubPath, ReadOnly: true},
+		}
+		if enabled {
+			wantMounts = append(wantMounts, corev1.VolumeMount{
+				Name: ompProgramVolume, MountPath: ompCustomRunnerPath, SubPath: ompCustomRunnerSubPath, ReadOnly: true,
+			})
+		}
+		if !reflect.DeepEqual(ompMounts, wantMounts) {
+			t.Fatalf("customEnabled=%v omp mounts = %+v, want %+v", enabled, ompMounts, wantMounts)
+		}
+		if !bridgePodWiringMatches(&dep, spec.ContainerID, spec.Bridge, enabled) {
+			t.Fatalf("bridge wiring did not recognize dual-mount Pod, customEnabled=%v", enabled)
+		}
+		combination := environment.ResidentCombination{
+			Base: environment.ResidentImage(spec.Image),
+			Agents: map[string]environment.ResidentImage{
+				"codex": environment.ResidentImage(spec.AgentImages["codex"]),
+				"omp":   environment.ResidentImage(spec.AgentImages["omp"]),
+			},
+			OMPCustomImageVolumeVersion: "1",
+		}
+		if !residentImagesMatch(pod, &combination) {
+			t.Fatalf("residentImagesMatch rejected dual-mount Pod, customEnabled=%v", enabled)
+		}
+	}
+}
+
+func TestReconcileRetainsCustomOMPCopyWithoutReplacingOrDowngrading(t *testing.T) {
+	ctx := t.Context()
+	c, cs := newFakeOperator(t)
+	c.bridge = &bridgeTrust{}
+	spec := bridgeProjectionTestSpec()
+	spec.CustomEnabled = true
+	models := []byte("providers: {}\n")
+	spec.OMP.ModelsSHA256 = fmt.Sprintf("%x", sha256.Sum256(models))
+	modelsStore := bridgeMust(NewOMPSecrets(c))
+	bridgeMust(modelsStore.EnsureInstanceModels(ctx, spec.ContainerID, models))
+
+	// Provision an older CustomEnabled Worker (no OMPCustomImageVolumeVersion -> omp-assets --custom-enabled copy).
+	refs := bridgeMust(c.Provision(ctx, spec))
+	spec.ExistingRefs = &refs
+	deployments := cs.AppsV1().Deployments(spec.Namespace)
+
+	// Reconciling with OMPCustomImageVolumeVersion="1" and the SAME OMP image must preserve
+	// the --custom-enabled copy layout and NOT replace the Pod.
+	spec.OMPCustomImageVolumeVersion = "1"
+	cs.ClearActions()
+	if result, err := c.Reconcile(ctx, spec); err != nil || result.Changed {
+		t.Fatalf("retained CustomEnabled copy Deployment was replaced: %+v, %v", result, err)
+	}
+	assertNoRetainedWrites(t, cs)
+	dep := bridgeMust(deployments.Get(ctx, refs.Deployment, metav1.GetOptions{}))
+	pod := dep.Spec.Template.Spec
+	initIdx := slices.IndexFunc(pod.InitContainers, func(c corev1.Container) bool { return c.Name == ompAssetContainer })
+	if initIdx < 0 || !slices.Equal(pod.InitContainers[initIdx].Args, []string{ompProgramPath, "--custom-enabled"}) {
+		t.Fatalf("retained copy initContainer lost --custom-enabled: %+v", pod.InitContainers)
+	}
+	if program := volumeByName(pod.Volumes, ompProgramVolume); program == nil || program.EmptyDir == nil || program.Image != nil {
+		t.Fatalf("retained copy volume changed: %+v", program)
+	}
+
+	// Updating the OMP image tag switches cleanly to dual read-only ImageVolume subPath mounts.
+	nextOMP := spec.AgentImages["omp"]
+	nextOMP.Tag = "baseline-v2.16"
+	spec.AgentImages["omp"] = nextOMP
+	if result, err := c.Reconcile(ctx, spec); err != nil || !result.Changed {
+		t.Fatalf("image tag change did not upgrade to dual ImageVolume: %+v, %v", result, err)
+	}
+	dep = bridgeMust(deployments.Get(ctx, refs.Deployment, metav1.GetOptions{}))
+	pod = dep.Spec.Template.Spec
+	if slices.ContainsFunc(pod.InitContainers, func(c corev1.Container) bool { return c.Name == ompAssetContainer }) {
+		t.Fatalf("upgraded Deployment still has %s initContainer: %+v", ompAssetContainer, pod.InitContainers)
+	}
+	if program := volumeByName(pod.Volumes, ompProgramVolume); program == nil || program.Image == nil || program.Image.Reference != nextOMP.Repository+":"+nextOMP.Tag {
+		t.Fatalf("upgraded Deployment did not switch to ImageVolume: %+v", program)
+	}
+	if !slices.ContainsFunc(pod.Containers[0].VolumeMounts, func(m corev1.VolumeMount) bool {
+		return m.Name == ompProgramVolume && m.MountPath == ompCustomRunnerPath && m.SubPath == ompCustomRunnerSubPath && m.ReadOnly
+	}) {
+		t.Fatalf("upgraded Deployment missing custom runner subPath mount: %+v", pod.Containers[0].VolumeMounts)
+	}
+	if dep.Spec.Template.Annotations["agentplatform.io/omp-custom-image-volume-version"] != "1" {
+		t.Fatalf("upgraded Deployment missing capability annotation: %+v", dep.Spec.Template.Annotations)
+	}
+	cs.ClearActions()
+	if result, err := c.Reconcile(ctx, spec); err != nil || result.Changed {
+		t.Fatalf("steady-state dual ImageVolume Deployment drifted: %+v, %v", result, err)
+	}
+	assertNoRetainedWrites(t, cs)
 }

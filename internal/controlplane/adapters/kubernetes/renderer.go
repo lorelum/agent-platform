@@ -210,6 +210,9 @@ func validateSpec(spec *environment.WorkerSpec) error {
 	if spec.WorkerTerminalVersion != "" && spec.WorkerTerminalVersion != "1" {
 		return fmt.Errorf("%w: unsupported Worker terminal version %q", environment.ErrInvalidSpec, spec.WorkerTerminalVersion)
 	}
+	if spec.OMPCustomImageVolumeVersion != "" && spec.OMPCustomImageVolumeVersion != "1" {
+		return fmt.Errorf("%w: unsupported OMP custom image volume version %q", environment.ErrInvalidSpec, spec.OMPCustomImageVolumeVersion)
+	}
 	if err := environment.ValidateWorkerImages(*spec); err != nil {
 		return err
 	}
@@ -365,6 +368,12 @@ func renderDeployment(spec environment.WorkerSpec) (appsv1.Deployment, error) {
 		}
 		dep.Spec.Template.Annotations["agentplatform.io/worker-skills-version"] = "1"
 	}
+	if spec.OMPCustomImageVolumeVersion == "1" {
+		if dep.Spec.Template.Annotations == nil {
+			dep.Spec.Template.Annotations = map[string]string{}
+		}
+		dep.Spec.Template.Annotations["agentplatform.io/omp-custom-image-volume-version"] = "1"
+	}
 	if err := projectLark(&dep, spec); err != nil {
 		return dep, err
 	}
@@ -387,7 +396,11 @@ func renderDeployment(spec environment.WorkerSpec) (appsv1.Deployment, error) {
 	dep.Annotations[AnnotationDisplayName] = spec.Name
 	setWorkerPodUID(&dep.Spec.Template.Spec.Containers[0])
 	if spec.CustomEnabled {
-		useOMPAssetCopy(&dep.Spec.Template.Spec, true)
+		if spec.OMPCustomImageVolumeVersion == "1" {
+			addOMPCustomImageMount(&dep.Spec.Template.Spec)
+		} else {
+			useOMPAssetCopy(&dep.Spec.Template.Spec, true)
+		}
 	}
 	if spec.Bridge != nil {
 		if err := renderBridgePod(&dep, spec); err != nil {

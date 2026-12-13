@@ -327,8 +327,9 @@ func (c *Service) workerSpec(ctx context.Context, container Container) (WorkerSp
 		MCPVersion:            savedTarget.Combination.MCPVersion,
 		LarkVersion:           savedTarget.Combination.LarkVersion,
 		PluginInstallVersion:  savedTarget.Combination.PluginInstallVersion,
-		WorkerTerminalVersion: savedTarget.Combination.WorkerTerminalVersion,
-		WorkerSkillsVersion:   savedTarget.Combination.WorkerSkillsVersion,
+		WorkerTerminalVersion:       savedTarget.Combination.WorkerTerminalVersion,
+		WorkerSkillsVersion:         savedTarget.Combination.WorkerSkillsVersion,
+		OMPCustomImageVolumeVersion: savedTarget.Combination.OMPCustomImageVolumeVersion,
 		GitHubSecret:          githubSecret,
 		Resources: ResourceSpec{
 			Requests: ResourceValues{CPU: resources.Requests.CPU, Memory: resources.Requests.Memory},

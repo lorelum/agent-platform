@@ -38,6 +38,7 @@ func TestResidentCreatePinsWholeCandidateAndReplay(t *testing.T) {
 	}
 	original := releaseCandidate("baseline-v3.0")
 	original.WorkerSkillsVersion = "1"
+	original.OMPCustomImageVolumeVersion = "1"
 	if err := s.SetResidentCandidate(ctx, original); err != nil {
 		t.Fatal(err)
 	}

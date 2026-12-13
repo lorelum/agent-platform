@@ -120,7 +120,10 @@ func (c *Client) reconcile(ctx context.Context, spec environment.WorkerSpec, mod
 		}
 		// Keep non-platform scratch mounts while adding the selected program volume.
 		wantPod := &bundle.Deployment.Spec.Template.Spec
-		retainOMPAssetCopy(&dep.Spec.Template.Spec, wantPod)
+		if retainOMPAssetCopy(&dep.Spec.Template.Spec, wantPod, spec.CustomEnabled) &&
+			dep.Spec.Template.Annotations["agentplatform.io/omp-custom-image-volume-version"] == "" {
+			delete(bundle.Deployment.Spec.Template.Annotations, "agentplatform.io/omp-custom-image-volume-version")
+		}
 		for _, volume := range dep.Spec.Template.Spec.Volumes {
 			if volume.PersistentVolumeClaim != nil || volume.Name == "github-auth" {
 				continue
@@ -136,7 +139,7 @@ func (c *Client) reconcile(ctx context.Context, spec environment.WorkerSpec, mod
 		}
 		for i, container := range dep.Spec.Template.Spec.Containers {
 			for _, mount := range container.VolumeMounts {
-				if mount.Name == "github-auth" || mount.Name == bridgeVolume {
+				if mount.Name == "github-auth" || mount.Name == bridgeVolume || mount.Name == ompProgramVolume {
 					continue
 				}
 				if !slices.ContainsFunc(wantPod.Containers[i].VolumeMounts, func(want corev1.VolumeMount) bool { return want.MountPath == mount.MountPath }) {
@@ -239,6 +242,11 @@ func (c *Client) reconcile(ctx context.Context, spec environment.WorkerSpec, mod
 	}
 	if _, exists := dep.Spec.Template.Annotations["agentplatform.io/worker-skills-version"]; exists && spec.WorkerSkillsVersion == "" {
 		delete(dep.Spec.Template.Annotations, "agentplatform.io/worker-skills-version")
+		depChanged = true
+		templateChanged = true
+	}
+	if _, exists := dep.Spec.Template.Annotations["agentplatform.io/omp-custom-image-volume-version"]; exists && spec.OMPCustomImageVolumeVersion == "" {
+		delete(dep.Spec.Template.Annotations, "agentplatform.io/omp-custom-image-volume-version")
 		depChanged = true
 		templateChanged = true
 	}

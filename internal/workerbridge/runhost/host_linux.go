@@ -29,9 +29,11 @@ import (
 )
 
 const (
-	residentState  = "/var/lib/omp-state"
-	residentRunner = "/opt/agents/omp/runner/run.ts"
-	capacity       = 8
+	residentState       = "/var/lib/omp-state"
+	customRunnerDir     = "/opt/agents/omp-custom/runner"
+	legacyRunnerDir     = "/opt/agents/omp/runner"
+	runnerEntryFilename = "run.ts"
+	capacity            = 8
 )
 
 type Host struct {
@@ -58,21 +60,42 @@ type record struct {
 	PrePromptControl string `json:"prePromptControl,omitempty"`
 }
 
+// ResolveRunnerDir returns the first candidate directory containing run.ts,
+// preferring the split ImageVolume mount over the legacy in-tree copy.
+func ResolveRunnerDir() (string, error) {
+	return resolveRunnerDir(customRunnerDir, legacyRunnerDir)
+}
+
+func resolveRunnerDir(candidates ...string) (string, error) {
+	for _, dir := range candidates {
+		_, err := os.Stat(filepath.Join(dir, runnerEntryFilename))
+		if err == nil {
+			return dir, nil
+		}
+		if !errors.Is(err, os.ErrNotExist) {
+			return "", fmt.Errorf("check resident Run entry: %w", err)
+		}
+	}
+	return "", nil
+}
+
 // Resident opens the Run host only on a Worker with the OMP assets and state.
 func Resident(ctx context.Context, uid string, command, nativeCommand func(context.Context, string, string) *exec.Cmd) (*Host, error) {
-	if _, err := os.Stat(residentRunner); errors.Is(err, os.ErrNotExist) {
-		return nil, nil
-	} else if err != nil {
-		return nil, fmt.Errorf("check resident Run entry: %w", err)
+	assetDir, err := ResolveRunnerDir()
+	if err != nil || assetDir == "" {
+		return nil, err
 	}
-	root := filepath.Join(residentState, "agent-runs")
+	return residentAt(ctx, uid, residentState, assetDir, command, nativeCommand)
+}
+
+func residentAt(ctx context.Context, uid, stateDir, assetDir string, command, nativeCommand func(context.Context, string, string) *exec.Cmd) (*Host, error) {
+	root := filepath.Join(stateDir, "agent-runs")
 	if err := os.Mkdir(root, 0700); err != nil && !errors.Is(err, os.ErrExist) {
 		return nil, fmt.Errorf("open agent run state on OMP volume: %w", err)
 	}
 	if info, err := os.Lstat(root); err != nil || !info.IsDir() {
 		return nil, fmt.Errorf("agent run state is not a directory")
 	}
-	assetDir := filepath.Dir(residentRunner)
 	report, _ := os.ReadFile(filepath.Join(assetDir, "save-report-v1"))
 	commands, _ := os.ReadFile(filepath.Join(assetDir, "run-commands-v1"))
 	commandsV2, _ := os.ReadFile(filepath.Join(assetDir, "run-commands-v2"))

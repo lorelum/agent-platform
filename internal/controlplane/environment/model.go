@@ -195,8 +195,9 @@ type ResidentCombination struct {
 	MCPVersion            string `json:"mcpVersion,omitempty"`
 	LarkVersion           string `json:"larkVersion,omitempty"`
 	PluginInstallVersion  string `json:"pluginInstallVersion,omitempty"`
-	WorkerTerminalVersion string `json:"workerTerminalVersion,omitempty"`
-	WorkerSkillsVersion   string `json:"workerSkillsVersion,omitempty"`
+	WorkerTerminalVersion       string `json:"workerTerminalVersion,omitempty"`
+	WorkerSkillsVersion         string `json:"workerSkillsVersion,omitempty"`
+	OMPCustomImageVolumeVersion string `json:"ompCustomImageVolumeVersion,omitempty"`
 }
 
 type ResidentImage struct {
@@ -216,7 +217,7 @@ type ResidentFacts struct {
 
 // ValidateBridgeMode preserves legacy pins without bridge capabilities.
 func (c ResidentCombination) ValidateBridgeMode(enabled bool) error {
-	if !enabled && (c.WorkerTerminalVersion != "" || c.WorkerSkillsVersion != "") {
+	if !enabled && (c.WorkerTerminalVersion != "" || c.WorkerSkillsVersion != "" || c.OMPCustomImageVolumeVersion != "") {
 		return fmt.Errorf("resident combination requires Central Paseo (CONTROL_PLANE_PASEO_EXPOSURE_ENABLED): %w", apperr.ErrConflict)
 	}
 	return nil
@@ -240,6 +241,9 @@ func (c ResidentCombination) Validate() error {
 	}
 	if c.WorkerSkillsVersion != "" && c.WorkerSkillsVersion != "1" {
 		return fmt.Errorf("unsupported Worker Skills capability: %w", workerimage.ErrInvalid)
+	}
+	if c.OMPCustomImageVolumeVersion != "" && c.OMPCustomImageVolumeVersion != "1" {
+		return fmt.Errorf("unsupported OMP custom image volume capability: %w", workerimage.ErrInvalid)
 	}
 	if err := workerimage.Validate(c.Base.Repository, c.Base.Tag); err != nil {
 		return fmt.Errorf("resident base: %w", err)

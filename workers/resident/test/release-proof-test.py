@@ -65,6 +65,7 @@ class PublishedCandidate(unittest.TestCase):
                 output = json.loads(candidate.read_text())
                 self.assertEqual(output['agents']['omp'], {'repository': repositories[2], 'tag': 'baseline-v9'})
                 self.assertEqual(output['workerSkillsVersion'], '1')
+                self.assertEqual(output['ompCustomImageVolumeVersion'], '1')
                 candidate.unlink()
                 inputs.return_value = '2' * 64
                 smoke.main()
