@@ -270,15 +270,21 @@ def proof_decision(path, source_commit, record, release):
     if prior["commit"] != source_commit:
         raise ValueError("Published resident proof has the wrong source commit")
 
-    def matches_shape(value, expected):
+    required_composition_keys = {"base", "agents"}
+
+    def matches_shape(value, expected, optional_keys=frozenset()):
         if isinstance(expected, dict):
-            return (isinstance(value, dict) and value.keys() == expected.keys()
-                    and all(matches_shape(value[key], field) for key, field in expected.items()))
+            if not isinstance(value, dict) or not (value.keys() <= expected.keys()):
+                return False
+            if not ((expected.keys() - optional_keys) <= value.keys()):
+                return False
+            return all(matches_shape(value[key], expected[key]) for key in value)
         return (isinstance(value, str) and bool(value)
                 and ("@sha256:" not in expected or re.fullmatch(r"[^@\s]+@sha256:[0-9a-f]{64}", value)))
 
+    optional_composition_keys = set(record["composition"]) - required_composition_keys
     if (not isinstance(prior["platform"], str) or not re.fullmatch(r"[a-z0-9]+/[a-z0-9]+", prior["platform"])
-            or not matches_shape(prior["composition"], record["composition"])):
+            or not matches_shape(prior["composition"], record["composition"], optional_composition_keys)):
         raise ValueError("Invalid platform or composition in published resident proof")
     same_images = all(prior[field] == record[field] for field in ("platform", "composition"))
     if release and not same_images:
