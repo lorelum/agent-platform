@@ -11,7 +11,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/lorelum/agent-platform/internal/adapters/gatewayclient"
+	"github.com/lorelum/agent-platform/internal/controlplane/adapters/gatewayclient"
 )
 
 // catalogUpstream 是 httptest 上游，记录调用次数，用于断言零触达、单槽命中与分页次数。

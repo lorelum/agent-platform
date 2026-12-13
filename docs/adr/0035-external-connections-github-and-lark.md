@@ -1,7 +1,7 @@
 # ADR 0035: 外部连接授权与交付（GitHub OAuth 与 Lark 应用/用户授权）
 
 - **状态**：Accepted（承接 [#343](https://github.com/lorelum/agent-platform/issues/343)、[#377](https://github.com/lorelum/agent-platform/issues/377)）
-- **关联范围**：`internal/assembly/connections`、`internal/adapters/{github,kubernetes}`、`workers/resident/`、`workers/ops-runtime/src/lark`
+- **关联范围**：`internal/controlplane/assembly/connections`、`internal/controlplane/adapters/{github,kubernetes}`、`workers/resident/`、`workers/ops-runtime/src/lark`
 
 ## 决策摘要
 
@@ -15,9 +15,9 @@ GitHub 与 Lark 两类外部集成均由平台集中管理命名共享配置与�
 
 | 组件 / 所有者 | 负责（真源与规则） | 明确不负责（非目标） |
 |---|---|---|
-| `internal/assembly/connections` | GitHub 稳定数字账号/OAuth 尝试状态机、Lark 稳定 `appId`/平台命名配置、共享引用与删除守卫、显式注入政策 | 通用 OAuth 框架、持有 Lark 用户 token 刷新真源 |
-| `internal/adapters/github` | CP 内受控 `gh` device flow 进程与独立私有 tmpfs 隔离、`/user` 数字 ID 与 scopes 核验 | 在 Worker 执行 GitHub 登录、管理仓库级细粒度权限 |
-| `internal/adapters/kubernetes` | `<config-id>-oauth`、`<config-id>-app` 共享 Secret 与 `<worker-id>-lark` 派生 Secret 投影 | 跨实例复制用户原生授权 |
+| `internal/controlplane/assembly/connections` | GitHub 稳定数字账号/OAuth 尝试状态机、Lark 稳定 `appId`/平台命名配置、共享引用与删除守卫、显式注入政策 | 通用 OAuth 框架、持有 Lark 用户 token 刷新真源 |
+| `internal/controlplane/adapters/github` | CP 内受控 `gh` device flow 进程与独立私有 tmpfs 隔离、`/user` 数字 ID 与 scopes 核验 | 在 Worker 执行 GitHub 登录、管理仓库级细粒度权限 |
+| `internal/controlplane/adapters/kubernetes` | `<config-id>-oauth`、`<config-id>-app` 共享 Secret 与 `<worker-id>-lark` 派生 Secret 投影 | 跨实例复制用户原生授权 |
 | `workers/resident/` & `workers/ops-runtime/src/lark` | 固定 `gh`/Git helper 与 `lark-cli`（FD `/proc/self/fd/3` 读密钥）、Lark 受限用户状态/显式 scopes 授权/本地退出 | 任意 shell/路径透传、业务 API 探测或后台 token 刷新器 |
 
 ## 关键设计选择与权衡
@@ -45,5 +45,5 @@ GitHub 与 Lark 两类外部集成均由平台集中管理命名共享配置与�
 
 ## 关联真源
 
-- 实现入口：`internal/assembly/connections/`、`internal/adapters/github/`、`internal/adapters/kubernetes/{github,lark}_secrets.go`、`workers/ops-runtime/src/lark/`
+- 实现入口：`internal/controlplane/assembly/connections/`、`internal/controlplane/adapters/github/`、`internal/controlplane/adapters/kubernetes/{github,lark}_secrets.go`、`workers/ops-runtime/src/lark/`
 - 运维手册：[装配与外部集成运维](../operations/assembly-and-integrations.md)

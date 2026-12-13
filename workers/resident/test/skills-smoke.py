@@ -33,7 +33,7 @@ def main():
     try:
         architecture = run(*docker, "image", "inspect", "--format", "{{.Architecture}}", args.base,
                            capture_output=True, text=True).stdout.strip()
-        run("go", "test", "-c", "-o", str(scratch / "http.test"), "./internal/adapters/httpapi",
+        run("go", "test", "-c", "-o", str(scratch / "http.test"), "./internal/controlplane/adapters/httpapi",
             env={**os.environ, "GOOS": "linux", "GOARCH": architecture})
         run(*docker, "build", "--builder", "default", "--build-arg", f"RESIDENT_IMAGE={args.base}",
             "-t", fixture, "--label", label, "workers/resident/test/paseo-fixture")

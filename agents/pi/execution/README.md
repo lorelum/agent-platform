@@ -19,7 +19,7 @@
 
 ## wrapper 契约
 
-只做四件事：生成指向网关执行入口的 Pi 模型配置；把依赖映射复制进 workspace；以 `--print --mode json` 启动 Pi；日志落盘并记录退出码。**不解包、不校验输入**（由 `internal/execution/pod` 的 `inputs` 容器负责）。
+只做四件事：生成指向网关执行入口的 Pi 模型配置；把依赖映射复制进 workspace；以 `--print --mode json` 启动 Pi；日志落盘并记录退出码。**不解包、不校验输入**（由 `internal/controlplane/execution/pod` 的 `inputs` 容器负责）。
 
 调用：`ap-run --prompt-file <file> [--session <id>] [--append-system-prompt <file>] [--skill <path>]... [--extension <path>]... [--thinking <level>] [--tools <list>]`。白名单之外的参数一律拒绝（exit 64），不透传给 Pi。
 
@@ -40,7 +40,7 @@
 
 ### 失败可区分
 
-wrapper 尽力写入 `wrapper-exit.json`，但写入失败（退出 71）、wrapper 被 SIGKILL 或 OOM 终止时，可能没有有效记录。运行时本身无法启动（如 musl：`/rt/bin/node: not found`，shell 退出 127）也不会产生记录。**记录缺失只表示 wrapper 结果未知**，不能单独证明运行时未启动；须结合 kubelet 状态与日志判断。准入拒绝逻辑归 `internal/execution/environment`。
+wrapper 尽力写入 `wrapper-exit.json`，但写入失败（退出 71）、wrapper 被 SIGKILL 或 OOM 终止时，可能没有有效记录。运行时本身无法启动（如 musl：`/rt/bin/node: not found`，shell 退出 127）也不会产生记录。**记录缺失只表示 wrapper 结果未知**，不能单独证明运行时未启动；须结合 kubelet 状态与日志判断。准入拒绝逻辑归 `internal/controlplane/execution/environment`。
 
 ## 测试
 

@@ -12,7 +12,7 @@ Paseo 的原生身份私钥不能因关闭 relay 而混入普通数据卷，整�
 
 ## 决策
 
-新建实例在持久化工作数据前生成符合锁定 Paseo v2 格式的 X25519 身份，存入 `<container-id>-paseo-identity` Opaque immutable Secret，按现有 managed-by/container-id/framework/worker 标签管理。原生编码/配对校验归 `internal/native/paseo`（无集群依赖），集群操作仍只在 `internal/adapters/kubernetes`。
+新建实例在持久化工作数据前生成符合锁定 Paseo v2 格式的 X25519 身份，存入 `<container-id>-paseo-identity` Opaque immutable Secret，按现有 managed-by/container-id/framework/worker 标签管理。原生编码/配对校验归 `internal/controlplane/native/paseo`（无集群依赖），集群操作仍只在 `internal/controlplane/adapters/kubernetes`。
 
 Central 直连身份 `server-id` 由 CP 持久化在同一个 Secret 的独立键。新建时一次分配，存量迁移时复制旧 Paseo home 的确切 `server-id`。准入仅返回这个公开标识。Pod UID 与执行证书随 Pod 更换。
 

@@ -26,7 +26,7 @@ OMP 以原生 `config.yml` 和 `models.yml` 管理设置、角色、模型及 pr
 
 ## 决策
 
-`internal/native/omp` 拥有原生 YAML、凭据识别、直连发现及应用结果；`internal/assembly/agentconfig` 拥有模板与快照政策，controlplane 协调跨域受理，environment/Kubernetes 只处理固定组合、资源与准备后的投影。
+`internal/controlplane/native/omp` 拥有原生 YAML、凭据识别、直连发现及应用结果；`internal/controlplane/assembly/agentconfig` 拥有模板与快照政策，controlplane/usecase 协调跨域受理，environment/Kubernetes 只处理固定组合、资源与准备后的投影。
 
 1. 模板 CRUD 默认脱敏，凭据显式查看、复制、编辑和含凭据导出仅对已鉴权管理员开放，响应 `no-store`。删除被实例引用的模板返回冲突；purge 不删除共享模板。
 2. 创建和独立配置应用受理时先固定实例 `models.yml` Secret 和确切字节哈希，再提交脱敏快照。幂等重放先判断已接受操作，不覆盖 Secret。镜像版本更新、首次供给、恢复、释放/唤醒只使用已接受快照；实例 Secret 缺失、归属错误或哈希不符失败关闭。
@@ -59,7 +59,7 @@ OMP 以原生 `config.yml` 和 `models.yml` 管理设置、角色、模型及 pr
 ## 证据与关联
 
 - [HTTP 契约](../../contracts/http/control-plane.yaml)、[IPC 契约](../../contracts/ipc/worker-ops.schema.json)
-- [原生配置模块](../../internal/native/omp)、[模板服务](../../internal/assembly/agentconfig)
+- [原生配置模块](../../internal/controlplane/native/omp)、[模板服务](../../internal/controlplane/assembly/agentconfig)
 - [资产与构建](../../workers/resident/README.md)、[数据保留边界](../operations/resident-and-paseo.md#常驻环境数据保留边界)
 - [ADR 0030](./0030-targeted-codex-catalog-reload.md)（OMP 锁定版本见 `agents/omp/resident/package.json`）
 

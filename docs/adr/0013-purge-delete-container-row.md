@@ -24,7 +24,7 @@ deleting 表示删除执行中或失败残留，可幂等重入完成收尾；�
 
 不保留无消费者墓碑，也不增加 TTL 清扫或另一套名字唯一性规则。删除原生数据卷是不可逆操作，不承诺原生历史或活动任务恢复；DB Down 不重建已删数据。
 
-当前行为与事务归属见 `internal/environment/`、`internal/adapters/sqlite/` 和 `internal/adapters/kubernetes/`，HTTP 确认及状态条件以 `contracts/http/control-plane.yaml` 为准。
+当前行为与事务归属见 `internal/controlplane/environment/`、`internal/controlplane/adapters/sqlite/` 和 `internal/controlplane/adapters/kubernetes/`，HTTP 确认及状态条件以 `contracts/http/control-plane.yaml` 为准。
 
 ## 后果
 

@@ -1,0 +1,118 @@
+package httpapi
+
+import (
+	"errors"
+	"github.com/lorelum/agent-platform/internal/controlplane/adapters/workerops"
+	"github.com/lorelum/agent-platform/internal/controlplane/environment"
+	"github.com/lorelum/agent-platform/internal/controlplane/support/apperr"
+	"net/http"
+)
+
+func (s *Server) handleGetResidentCandidate(w http.ResponseWriter, r *http.Request) {
+	candidate, err := s.combinations.GetResidentCandidate(r.Context())
+	if err != nil {
+		writeMappedAPIError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, candidate)
+}
+
+// Keep accepting baseline-v2.58 inputs without making the retired field part
+// of the combination, its response, or any newly persisted state.
+type residentCombinationInput struct {
+	environment.ResidentCombination
+	RetiredOMPVersion string `json:"customOmpVersion"`
+}
+
+func (s *Server) handleSetResidentCandidate(w http.ResponseWriter, r *http.Request) {
+	var candidate residentCombinationInput
+	if err := decodeLimitedJSON(w, r, &candidate, maxJSONBodyBytes); err != nil ||
+		len(candidate.Agents) != 2 || candidate.Base.Tag == "" ||
+		candidate.Base.Repository != "ghcr.io/lorelum/agent-platform/resident-worker" ||
+		candidate.Agents["codex"].Repository != "ghcr.io/lorelum/agent-platform/codex-assets" ||
+		candidate.Agents["omp"].Repository != "ghcr.io/lorelum/agent-platform/omp-assets" ||
+		candidate.Agents["codex"].Tag != candidate.Base.Tag || candidate.Agents["omp"].Tag != candidate.Base.Tag {
+		writeAPIError(w, http.StatusBadRequest, "INVALID_ARGUMENT", "complete AgentPlatform candidate with matching base, codex and omp tags required")
+		return
+	}
+	if err := s.combinations.SetResidentCandidate(r.Context(), candidate.ResidentCombination); err != nil {
+		writeResidentOperationError(w, err)
+		return
+	}
+	s.recordAudit(r.Context(), "resident_candidate.register", "resident_candidate", candidate.ResidentCombination)
+	writeJSON(w, http.StatusOK, candidate.ResidentCombination)
+}
+
+type residentUpdateRequest struct {
+	Revision *int64                    `json:"revision"`
+	Target   *residentCombinationInput `json:"target"`
+}
+
+func (s *Server) handleUpdateResident(w http.ResponseWriter, r *http.Request) {
+	if s.creator == nil {
+		writeAPIError(w, http.StatusServiceUnavailable, "INTERNAL", "resident operations unavailable")
+		return
+	}
+	var req residentUpdateRequest
+	if err := decodeLimitedJSON(w, r, &req, maxJSONBodyBytes); err != nil {
+		writeAPIError(w, http.StatusBadRequest, "INVALID_ARGUMENT", "invalid resident update")
+		return
+	}
+	if req.Revision == nil || req.Target == nil || r.Header.Get("Idempotency-Key") == "" {
+		writeAPIError(w, http.StatusBadRequest, "INVALID_ARGUMENT", "revision, target and Idempotency-Key are required")
+		return
+	}
+	container, _, err := s.creator.UpdateCombination(r.Context(), r.PathValue("containerID"), r.Header.Get("Idempotency-Key"), *req.Revision, req.Target.ResidentCombination)
+	if err != nil {
+		writeResidentOperationError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusAccepted, ContainerDetailView{ContainerView: s.containerViewOf(container), Version: container.DesiredRevision})
+}
+
+func (s *Server) handleCheckResidentUpdate(w http.ResponseWriter, r *http.Request) {
+	if s.creator == nil {
+		writeAPIError(w, 503, "INTERNAL", "检查更新不可用")
+		return
+	}
+	result, err := s.creator.CheckResidentUpdate(r.Context(), r.PathValue("containerID"))
+	if err != nil {
+		writeResidentOperationError(w, err)
+		return
+	}
+	writeJSON(w, 200, result)
+}
+
+func (s *Server) handleResidentUpdateStatus(w http.ResponseWriter, r *http.Request) {
+	if s.lifecycle == nil {
+		writeAPIError(w, 503, "RUNTIME_OBSERVATION_UNAVAILABLE", "运行观测不可用")
+		return
+	}
+	id := r.PathValue("containerID")
+	var snap workerops.Snapshot
+	if s.runtimeSnap != nil {
+		snap, _ = s.runtimeSnap(id)
+	}
+	result, err := s.lifecycle.ObserveResident(r.Context(), id, snap.PodUID, snap.State == workerops.StateHealthy)
+	if err != nil {
+		if errors.Is(err, environment.ErrConflict) || errors.Is(err, apperr.ErrConflict) {
+			writeAPIError(w, 409, "CONFLICT", "实例或资源归属已变化，请刷新后核对维护状态")
+		} else {
+			writeAPIError(w, 503, "RUNTIME_OBSERVATION_UNAVAILABLE", "无法核验实际运行资源；不代表更新成功或失败")
+		}
+		return
+	}
+	writeJSON(w, 200, result)
+}
+
+func writeResidentOperationError(w http.ResponseWriter, err error) {
+	if errors.Is(err, environment.ErrIncomplete) || errors.Is(err, environment.ErrSpecDrift) || errors.Is(err, environment.ErrObjectNotFound) || errors.Is(err, environment.ErrConflict) || errors.Is(err, apperr.ErrConflict) {
+		writeAPIError(w, http.StatusConflict, "CONFLICT", err.Error())
+		return
+	}
+	if errors.Is(err, environment.ErrInvalidSpec) || errors.Is(err, apperr.ErrInvalid) {
+		writeAPIError(w, http.StatusBadRequest, "INVALID_ARGUMENT", err.Error())
+		return
+	}
+	writeMappedAPIError(w, err)
+}

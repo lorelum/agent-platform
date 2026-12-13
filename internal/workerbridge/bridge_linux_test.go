@@ -29,7 +29,7 @@ import (
 	"time"
 
 	"github.com/coder/websocket"
-	"github.com/lorelum/agent-platform/internal/workerprotocol"
+	"github.com/lorelum/agent-platform/internal/workercontract"
 	"golang.org/x/sys/unix"
 )
 
@@ -106,7 +106,7 @@ func TestBridge(t *testing.T) {
 	srv.TLS = serverTLS
 	srv.StartTLS()
 	defer srv.Close()
-	address := "wss" + srv.URL[len("https"):] + workerprotocol.ProcessEndpoint
+	address := "wss" + srv.URL[len("https"):] + workercontract.ProcessEndpoint
 	dial := func(cert *tls.Certificate, protocol string) (*websocket.Conn, error) {
 		tlsCfg := trusted.Clone()
 		if cert != nil {

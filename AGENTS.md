@@ -6,11 +6,11 @@
 
 | 要修改的行为 | 入口与边界 |
 | --- | --- |
-| 常驻环境创建、释放、唤醒或更新 | `internal/environment/` 拥有生命周期和固定镜像组合。`internal/controlplane/` 协调跨域操作，Kubernetes 适配器落实资源变更。 |
-| 配置、Skills、MCP 与 Plugin 的应用 | `internal/assembly/` 保存来源、接受内容和应用事实。`internal/native/` 解释原生格式。分别验证文件交付、运行时加载和实际采用。 |
-| 普通原生会话 | Paseo Central 管理 Host 和客户端交互。`cmd/worker-bridge/`、`internal/workerbridge/` 负责 Worker 一侧的受认证连接与原生进程。 |
-| 常驻 Worker 上的 AP 自定义会话和 Agent Run | `internal/agentrun/` 管理 conversation、每轮 Run 和有序记录。Central 展示会话，Worker 保存独立 SDK 上下文。启动回执丢失时查询原 Run，避免重复发送 prompt。 |
-| 独立临时 Pod 执行 | `internal/execution/` 管理准入、签名协议、输入和交付。Pi 镜像及 wrapper 在 `agents/pi/execution/`。 |
+| 常驻环境创建、释放、唤醒或更新 | `internal/controlplane/environment/` 拥有生命周期和固定镜像组合。`internal/controlplane/usecase/` 协调跨域操作，Kubernetes 适配器落实资源变更。 |
+| 配置、Skills、MCP 与 Plugin 的应用 | `internal/controlplane/assembly/` 保存来源、接受内容和应用事实。`internal/controlplane/native/` 解释原生格式。分别验证文件交付、运行时加载和实际采用。 |
+| 普通原生会话 | Paseo Central 管理 Host 和客户端交互。`cmd/worker-bridge/`、`internal/workerbridge/` 负责 Worker 一侧的受认证连接与原生进程，共享定义在 `internal/workercontract/`。 |
+| 常驻 Worker 上的 AP 自定义会话和 Agent Run | `internal/controlplane/agentrun/` 管理 conversation、每轮 Run 和有序记录。Central 展示会话，Worker 保存独立 SDK 上下文。启动回执丢失时查询原 Run，避免重复发送 prompt。 |
+| 独立临时 Pod 执行 | `internal/controlplane/execution/` 管理准入、签名协议、输入和交付。Pi 镜像及 wrapper 在 `agents/pi/execution/`。 |
 | 模型代理与网关管理 | `cmd/llm-gateway/` 和 `internal/gateway/`。网关数据面、管理面和执行入口各有鉴权边界。 |
 
 `cmd/control-plane/` 装配 Go 服务和依赖。本地无 Kubernetes 配置时可运行 HTTP/DB。常驻基座在 `workers/resident/`，专属资产在 `agents/{codex,omp}/resident/`，TS 运维命令由 `workers/ops-runtime/` 在 Worker 内执行。
@@ -26,7 +26,7 @@
 | 常驻镜像或原生启动链 | 用实际三镜像执行 `python3 workers/resident/test/image-smoke.py BASE CODEX OMP`，参数依次为基座、Codex 和 OMP 资产镜像。身份风险改动另覆盖 `--identity`。 |
 | Go 领域、Web 或 Pi wrapper | Go 先测改动包，全量入口为 `go build ./cmd/...`、`go vet ./...`、`go test -race ./...`；涉及依赖或 Dockerfile 输入时运行 `bash scripts/check-k8s-imports.sh` 与 `bash scripts/check-image-inputs.sh`。Web 在 `web/` 运行 `npm ci && npm test && npm run build`。Pi 在 `agents/pi/execution/` 运行 `npm ci --ignore-scripts && npm test`。 |
 
-已发布的 SQLite 迁移按原样保留，schema 变化追加[迁移文件](internal/adapters/sqlite/migrations/)。从受影响的旧 schema 准备有代表性的数据，用生产迁移路径打开副本，断言升级后仍能读到正确的资源、归属或历史。涉及卷和 Secret 时，分别说明恢复边界。[控制面存储升级与恢复](docs/operations/storage-upgrades.md)
+已发布的 SQLite 迁移按原样保留，schema 变化追加[迁移文件](internal/controlplane/adapters/sqlite/migrations/)。从受影响的旧 schema 准备有代表性的数据，用生产迁移路径打开副本，断言升级后仍能读到正确的资源、归属或历史。涉及卷和 Secret 时，分别说明恢复边界。[控制面存储升级与恢复](docs/operations/storage-upgrades.md)
 
 ## CI 与交付
 
@@ -52,7 +52,7 @@
 - fail-closed：配置非法/依赖缺失启动即报错，不降级静默
 - 新代码带测试（`*_test.go` 同目录）；修 bug 先写复现测试（先失败后通过）
 - SQL 全参数化（无拼接注入）；外部调用带超时与重试上限
-- 行为测试用真 fake：断言 k8s client / IPC 真实行为时用官方 fake 实现（`k8s.io/*` 与 client-go fake clientset 仅允许在 `internal/adapters/kubernetes` 树内导入，上层经端口或 `k8stest` 测试），不手写恒成功 stub——#119 教训：自造 Provision stub 掩盖 create-only 落空（唤醒 Scale 1 不生效），live 才暴露
+- 行为测试用真 fake：断言 k8s client / IPC 真实行为时用官方 fake 实现（`k8s.io/*` 与 client-go fake clientset 仅允许在 `internal/controlplane/adapters/kubernetes` 树内导入，上层经端口或 `k8stest` 测试），不手写恒成功 stub——#119 教训：自造 Provision stub 掩盖 create-only 落空（唤醒 Scale 1 不生效），live 才暴露
 - 密钥不入库（见红线）：token/key 走 env/Secret，日志不打
 
 ## 代码规则（agent-runtime TS）

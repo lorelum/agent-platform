@@ -20,7 +20,7 @@ import (
 	"github.com/coder/websocket"
 	wire "github.com/lorelum/agent-platform/contracts/agent-run/v1"
 	"github.com/lorelum/agent-platform/internal/workerbridge/runhost"
-	"github.com/lorelum/agent-platform/internal/workerprotocol"
+	"github.com/lorelum/agent-platform/internal/workercontract"
 	"golang.org/x/sys/unix"
 )
 
@@ -216,7 +216,7 @@ func (b *bridge) serve(w http.ResponseWriter, r *http.Request) {
 		b.serveWorkspaceGit(w, r)
 		return
 	}
-	if r.Method != http.MethodGet || r.URL.Path != workerprotocol.ProcessEndpoint {
+	if r.Method != http.MethodGet || r.URL.Path != workercontract.ProcessEndpoint {
 		http.NotFound(w, r)
 		return
 	}

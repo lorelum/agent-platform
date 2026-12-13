@@ -24,7 +24,7 @@ SQLite、环境操作锁和资源 reconciler 的一致性范围都是单一 CP�
 
 常驻部署统一资源和日志运维，避免手工二进制与静态认证桥接成为生产真源。SQLite 仍是单点，CP 重建会造成管理 API 与新准入窗口，但不中断已有原生会话，也不等于 worker 数据丢失。
 
-DB 备份需遵守 WAL 一致性；回退先停止当前写者，恢复匹配 DB/镜像再启动，不能只复制活跃主文件。静态部署、字段所有权和发布链见 [ADR 0016](./0016-static-plane-into-gitops.md)，实际参数以 `internal/settings/` 及部署方静态清单为准。
+DB 备份需遵守 WAL 一致性；回退先停止当前写者，恢复匹配 DB/镜像再启动，不能只复制活跃主文件。静态部署、字段所有权和发布链见 [ADR 0016](./0016-static-plane-into-gitops.md)，实际参数以 `internal/controlplane/config/` 及部署方静态清单为准。
 
 ## 运行后果
 

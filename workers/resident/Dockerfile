@@ -68,9 +68,7 @@ COPY go.mod go.sum ./
 COPY contracts/agent-run/v1/*.go contracts/agent-run/v1/
 COPY cmd/worker-bridge/ cmd/worker-bridge/
 COPY internal/workerbridge/ internal/workerbridge/
-COPY internal/workerprotocol/ internal/workerprotocol/
-COPY internal/customruntime/ internal/customruntime/
-COPY internal/mcpprojection/ internal/mcpprojection/
+COPY internal/workercontract/ internal/workercontract/
 RUN CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o /worker-bridge ./cmd/worker-bridge
 
 FROM ops-dependencies AS omp-extension-builder

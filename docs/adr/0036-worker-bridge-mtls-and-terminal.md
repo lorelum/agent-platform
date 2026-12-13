@@ -1,7 +1,7 @@
 # ADR 0036: Paseo Central、Worker Bridge mTLS 与工作区/终端边界
 
 - **状态**：Accepted（承接 [#445](https://github.com/lorelum/agent-platform/issues/445)–[#474](https://github.com/lorelum/agent-platform/issues/474)）
-- **关联范围**：`cmd/worker-bridge`、`internal/workerbridge`、`internal/workerprotocol`、`internal/adapters/kubernetes/worker_bridge_*.go`、`workers/resident/`
+- **关联范围**：`cmd/worker-bridge`、`internal/workerbridge`、`internal/workercontract`、`internal/controlplane/adapters/kubernetes/worker_bridge_*.go`、`workers/resident/`
 
 ## 决策摘要
 
@@ -23,7 +23,7 @@ CP runworker ──────────────────────�
 | 组件 / 所有者 | 负责（真源与规则） | 明确不负责（非目标） |
 |---|---|---|
 | `paseo-central`（外部配套服务） | 原版客户端握手、按 Worker 隔离的 Host/原生会话展示与重连 | CP 资源生命周期、多用户账号真源 |
-| CP 准入与证书签发（`cmd/control-plane`、`adapters/kubernetes`） | `:8091` 准入核验（密码、owner、目标 Pod UID）、签发 7 天 Pod 绑定叶证书与 1 小时 Run 短期叶证书 | 代理原生客户端流量、直接执行原生子进程 |
+| CP 准入与证书签发（`cmd/control-plane`、`controlplane/adapters/kubernetes`） | `:8091` 准入核验（密码、owner、目标 Pod UID）、签发 7 天 Pod 绑定叶证书与 1 小时 Run 短期叶证书 | 代理原生客户端流量、直接执行原生子进程 |
 | `cmd/worker-bridge` / `internal/workerbridge` | 校验 mTLS 客户端角色与 Pod UID、`ap-worker-bridge.v2` 进程桥、`/v1/workspace/*`、`/v1/skills`、`:4602` 终端与 `runhost` | 绕过 CP 决定跨实例权限、本地持久化账号授权 |
 
 ## 关键设计选择与权衡
@@ -47,5 +47,5 @@ CP runworker ──────────────────────�
 ## 关联真源
 
 - 契约：[paseo-admission.yaml](../../contracts/http/paseo-admission.yaml)、[worker-bridge v2](../../contracts/worker-bridge/v2/protocol.md)、[workspace-read v1](../../contracts/worker-bridge/workspace-read/v1/protocol.md)、[worker-codex-terminal-activity.yaml](../../contracts/http/worker-codex-terminal-activity.yaml)、[Agent Run v1](../../contracts/agent-run/v1/protocol.md)
-- 实现入口：`cmd/worker-bridge/`、`internal/workerbridge/`、`internal/adapters/kubernetes/worker_bridge_*.go`
+- 实现入口：`cmd/worker-bridge/`、`internal/workerbridge/`、`internal/workercontract/`、`internal/controlplane/adapters/kubernetes/worker_bridge_*.go`
 - 运维手册：[常驻环境与 Paseo 运维](../operations/resident-and-paseo.md#central-paseo-准入和-worker-证书)

@@ -1,0 +1,203 @@
+// Package pod 实现执行 Pod 里的两个可信组件（ADR 0020 决策 5）：init 容器
+// `inputs`（接收并解包输入）与普通容器 `collector`（stop / collect / bundle / done）。
+// 二者都是 CP 镜像的子命令，经 internal/controlplane/execution/protocol 的签名协议与 CP 通信。
+//
+// 布局与限额固定；执行参数来自环境变量，非法即启动失败（fail-closed）。密钥只从文件读取，不记日志。
+package pod
+
+import (
+	"bytes"
+	"errors"
+	"fmt"
+	"os"
+	"strconv"
+	"strings"
+)
+
+// 部署布局固定（CP 渲染 Pod 时照此挂载，#246），不做成配置：密钥文件、工作根、监听端口。
+const (
+	InputsPort    = 9000
+	CollectorPort = 9001
+	keyFile       = "/etc/ap-exec/key"
+	workRoot      = "/work" // workspace/session/inputs/logs 的父目录
+)
+
+// 环境变量名（CP 渲染 Pod spec 时设置，#246）：只保留执行相关的数据。
+const (
+	EnvTaskUID        = "AP_EXEC_TASK_UID"     // 必填，且不得为 0
+	EnvCollectDirs    = "AP_EXEC_COLLECT_DIRS" // 必填，逗号分隔，相对 root
+	EnvCollectExclude = "AP_EXEC_COLLECT_EXCLUDE"
+)
+
+const minKeyBytes = 32
+
+// InputLimits 是输入包的限制（决策 2 的输入限制）。
+type InputLimits struct {
+	MaxArchiveBytes int64 // 压缩包（请求体）上限
+	MaxEntries      int   // 条目数上限（文件 + 目录）
+	MaxFileBytes    int64 // 单文件展开大小上限
+	MaxTotalBytes   int64 // 总展开大小上限
+}
+
+// CollectLimits 是收集限制。超限整体拒绝，不截断。
+type CollectLimits struct {
+	MaxEntries   int   // 条目数上限（文件 + 目录）
+	MaxFileBytes int64 // 单文件大小上限
+	MaxTotal     int64 // 文件总大小上限
+}
+
+// DefaultInputLimits / DefaultCollectLimits 是 CP 与 Pod 共用的固定生产限额。
+var (
+	DefaultInputLimits   = InputLimits{MaxArchiveBytes: 64 << 20, MaxEntries: 5000, MaxFileBytes: 64 << 20, MaxTotalBytes: 256 << 20}
+	DefaultCollectLimits = CollectLimits{MaxEntries: 2000, MaxFileBytes: 8 << 20, MaxTotal: 32 << 20}
+)
+
+// InputsConfig 是 inputs 子命令配置。
+type InputsConfig struct {
+	Key    []byte
+	Root   string
+	Listen string
+	Limits InputLimits
+}
+
+// CollectorConfig 是 collector 子命令配置。
+type CollectorConfig struct {
+	Key     []byte
+	Root    string
+	Listen  string
+	TaskUID uint32
+	Dirs    []string // 声明的候选目录（含 session、日志），相对 Root，互不嵌套
+	Exclude []string // 排除路径（依赖映射目标），相对 Root
+	Limits  CollectLimits
+}
+
+// InputsConfigFromEnv 加载 inputs 密钥并使用固定布局与限额；签名保持与 collector 一致。
+func InputsConfigFromEnv(_ func(string) string) (InputsConfig, error) {
+	key, err := loadKey()
+	if err != nil {
+		return InputsConfig{}, err
+	}
+	return InputsConfig{
+		Key:    key,
+		Root:   workRoot,
+		Listen: ":" + strconv.Itoa(InputsPort),
+		Limits: DefaultInputLimits,
+	}, nil
+}
+
+// CollectorConfigFromEnv 从 getenv 加载并校验 collector 配置。
+func CollectorConfigFromEnv(getenv func(string) string) (CollectorConfig, error) {
+	key, err := loadKey()
+	if err != nil {
+		return CollectorConfig{}, err
+	}
+	cfg := CollectorConfig{
+		Key:    key,
+		Root:   workRoot,
+		Listen: ":" + strconv.Itoa(CollectorPort),
+		Limits: DefaultCollectLimits,
+	}
+	var errs []error
+	uidStr := getenv(EnvTaskUID)
+	uid, perr := strconv.ParseUint(uidStr, 10, 32)
+	switch {
+	case uidStr == "":
+		errs = append(errs, fmt.Errorf("%s is required", EnvTaskUID))
+	case perr != nil:
+		errs = append(errs, fmt.Errorf("%s: %w", EnvTaskUID, perr))
+	default:
+		cfg.TaskUID = uint32(uid)
+	}
+	cfg.Dirs = splitList(getenv(EnvCollectDirs))
+	cfg.Exclude = splitList(getenv(EnvCollectExclude))
+	if err := errors.Join(errs...); err != nil {
+		return CollectorConfig{}, err
+	}
+	if err := cfg.Validate(); err != nil {
+		return CollectorConfig{}, err
+	}
+	return cfg, nil
+}
+
+// Validate 校验 collector 配置不变量。
+func (c CollectorConfig) Validate() error {
+	if len(c.Key) < minKeyBytes {
+		return fmt.Errorf("collector key must be at least %d bytes", minKeyBytes)
+	}
+	if c.TaskUID == 0 {
+		// UID 0 即 collector 自身：stop 会杀掉自己与收集密钥的持有者。
+		return errors.New("task UID must be non-zero")
+	}
+	if len(c.Dirs) == 0 {
+		return fmt.Errorf("%s: at least one candidate directory is required", EnvCollectDirs)
+	}
+	for _, d := range c.Dirs {
+		if err := validateRel(d); err != nil {
+			return fmt.Errorf("candidate dir %q: %w", d, err)
+		}
+	}
+	for _, e := range c.Exclude {
+		if err := validateRel(e); err != nil {
+			return fmt.Errorf("exclude path %q: %w", e, err)
+		}
+		// 排除项等于或覆盖候选目录 = 整个目录被排除，配置矛盾（目录仍会入包、子项全被跳过）。
+		// 排除项位于候选目录之内（如 node_modules）是正常用法，不在此列。
+		for _, d := range c.Dirs {
+			if e == d || strings.HasPrefix(d, e+"/") {
+				return fmt.Errorf("exclude path %q covers candidate dir %q", e, d)
+			}
+		}
+	}
+	for i, a := range c.Dirs {
+		for j, b := range c.Dirs {
+			if i != j && (a == b || strings.HasPrefix(a, b+"/")) {
+				return fmt.Errorf("candidate dirs overlap: %q and %q", a, b)
+			}
+		}
+	}
+	if c.Limits.MaxEntries <= 0 || c.Limits.MaxFileBytes <= 0 || c.Limits.MaxTotal <= 0 {
+		return errors.New("collect limits must be positive")
+	}
+	return nil
+}
+
+// validateRel 要求干净的相对路径：非空、非绝对、无 "."/".."/空分量、无 NUL。
+func validateRel(p string) error {
+	if p == "" {
+		return errors.New("empty path")
+	}
+	if strings.HasPrefix(p, "/") {
+		return errors.New("absolute path")
+	}
+	if strings.ContainsRune(p, 0) {
+		return errors.New("NUL in path")
+	}
+	for _, c := range strings.Split(p, "/") {
+		if c == "" || c == "." || c == ".." {
+			return errors.New("non-canonical or escaping path")
+		}
+	}
+	return nil
+}
+
+func loadKey() ([]byte, error) {
+	b, err := os.ReadFile(keyFile)
+	if err != nil {
+		return nil, fmt.Errorf("read key file: %w", err)
+	}
+	b = bytes.TrimSpace(b)
+	if len(b) < minKeyBytes {
+		return nil, fmt.Errorf("key file %s: key shorter than %d bytes", keyFile, minKeyBytes)
+	}
+	return b, nil
+}
+
+func splitList(s string) []string {
+	var out []string
+	for _, p := range strings.Split(s, ",") {
+		if p = strings.TrimSpace(p); p != "" {
+			out = append(out, p)
+		}
+	}
+	return out
+}

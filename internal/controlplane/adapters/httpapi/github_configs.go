@@ -1,0 +1,101 @@
+package httpapi
+
+import (
+	"errors"
+	"github.com/lorelum/agent-platform/internal/controlplane/assembly/connections"
+	"github.com/lorelum/agent-platform/internal/controlplane/support/apperr"
+	"net/http"
+)
+
+func writeConnectionError(w http.ResponseWriter, err error) {
+	switch {
+	case errors.Is(err, connections.ErrUnavailable), errors.Is(err, connections.ErrLarkUnavailable):
+		writeAPIError(w, 503, "INTERNAL", err.Error())
+	case errors.Is(err, apperr.ErrInvalid):
+		writeAPIError(w, 400, "INVALID_ARGUMENT", err.Error())
+	case errors.Is(err, apperr.ErrConflict):
+		writeAPIError(w, 409, "CONFLICT", err.Error())
+	default:
+		writeMappedAPIError(w, err)
+	}
+}
+func (s *Server) handleGitHubConfigs(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
+	if s.github == nil {
+		writeAPIError(w, http.StatusServiceUnavailable, "INTERNAL", "GitHub configuration unavailable")
+		return
+	}
+	items, err := s.github.List(r.Context())
+	if err != nil {
+		writeConnectionError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"items": items, "ghVersion": connections.Version})
+}
+func (s *Server) handleGitHubConfig(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
+	if s.github == nil {
+		writeAPIError(w, http.StatusServiceUnavailable, "INTERNAL", "GitHub configuration unavailable")
+		return
+	}
+	id := r.PathValue("configID")
+	if r.Method == http.MethodDelete {
+		if err := s.github.Delete(r.Context(), id); err != nil {
+			writeConnectionError(w, err)
+			return
+		}
+		s.recordAudit(r.Context(), "github_config.delete", "github_config:"+id, nil)
+		w.WriteHeader(http.StatusNoContent)
+		return
+	}
+	view, err := s.github.Check(r.Context(), id)
+	if err != nil {
+		writeConnectionError(w, err)
+		return
+	}
+	s.recordAudit(r.Context(), "github_config.check", "github_config:"+id, map[string]any{"accountId": view.AccountID})
+	writeJSON(w, http.StatusOK, view)
+}
+
+func (s *Server) handleGitHubAuthorization(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
+	if s.github == nil {
+		writeAPIError(w, http.StatusServiceUnavailable, "INTERNAL", "GitHub authorization unavailable")
+		return
+	}
+	id := r.PathValue("attemptID")
+	if r.Method != http.MethodPut {
+		a, err := s.github.Authorization(id)
+		if err != nil {
+			writeConnectionError(w, err)
+			return
+		}
+		if _, err = s.github.Status(r.Context(), a.ConfigID); err != nil {
+			writeConnectionError(w, err)
+			return
+		}
+	}
+	var result connections.Authorization
+	var err error
+	switch r.Method {
+	case http.MethodPut:
+		var req struct {
+			Name     string `json:"name"`
+			ConfigID string `json:"configId"`
+		}
+		if decodeLimitedJSON(w, r, &req, maxJSONBodyBytes) != nil {
+			writeAPIError(w, 400, "INVALID_ARGUMENT", "invalid GitHub authorization request")
+			return
+		}
+		result, err = s.github.StartAuthorization(r.Context(), id, req.Name, req.ConfigID)
+	case http.MethodDelete:
+		result, err = s.github.CancelAuthorization(id)
+	default:
+		result, err = s.github.Authorization(id)
+	}
+	if err != nil {
+		writeConnectionError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, result)
+}

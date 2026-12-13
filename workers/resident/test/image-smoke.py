@@ -58,7 +58,7 @@ def smoke(base, fixture, codex, omp, plugins_only, http_test, identity, pr_smoke
 
     def verify_identity():
         env = dict(os.environ, PASEO_IDENTITY_TEST_IMAGE=fixture, PASEO_IDENTITY_TEST_ASSETS_IMAGE=codex)
-        run("go", "test", "-v", "./internal/native/paseo", "-run", "^TestIdentityImage$", "-count=1", cwd=root, env=env)
+        run("go", "test", "-v", "./internal/controlplane/native/paseo", "-run", "^TestIdentityImage$", "-count=1", cwd=root, env=env)
 
     try:
         if not plugins_only:
@@ -146,7 +146,7 @@ def smoke(base, fixture, codex, omp, plugins_only, http_test, identity, pr_smoke
         def worker():
             containers.append(name)
             run("docker", "run", "--name", name, "--network", "none", "-i", *mounts,
-                "--mount", "type=bind,src=" + str(root / "internal/native/codex/defaults/model-catalog.json")
+                "--mount", "type=bind,src=" + str(root / "internal/controlplane/native/codex/defaults/model-catalog.json")
                 + ",dst=/tmp/source-model-catalog.json,readonly",
                 "--mount", "type=bind,src=" + str(root / "workers/resident/test/catalog-native-smoke.mjs")
                 + ",dst=/tmp/catalog-native-smoke.mjs,readonly",
@@ -249,7 +249,7 @@ def published_smoke_inputs():
     tree = run("git", "ls-tree", "-r", "-z", "HEAD", "--",
                "workers/resident/test", ".dockerignore", ".github/workflows/ci.yml",
                "agents/omp/resident/runner/capability-test.ts",
-               "internal/native/codex/defaults/model-catalog.json",
+               "internal/controlplane/native/codex/defaults/model-catalog.json",
                cwd=root, capture_output=True).stdout
     platform_override = os.environ.get("DOCKER_DEFAULT_PLATFORM", "").encode()
     return sha256(tree + b"\0" + platform_override).hexdigest()

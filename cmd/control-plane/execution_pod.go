@@ -7,7 +7,7 @@ import (
 	"os/signal"
 	"syscall"
 
-	"github.com/lorelum/agent-platform/internal/execution/pod"
+	"github.com/lorelum/agent-platform/internal/controlplane/execution/pod"
 )
 
 // runExecPodCommand 处理执行 Pod 里的 `inputs` / `collector` 子命令（ADR 0020 决策 5）。

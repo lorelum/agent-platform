@@ -11,13 +11,13 @@ import (
 	"os"
 	"time"
 
-	"github.com/lorelum/agent-platform/internal/adapters/httpapi"
-	"github.com/lorelum/agent-platform/internal/adapters/kubernetes"
-	"github.com/lorelum/agent-platform/internal/adapters/sqlite"
-	"github.com/lorelum/agent-platform/internal/agentrun"
-	"github.com/lorelum/agent-platform/internal/controlplane"
-	"github.com/lorelum/agent-platform/internal/environment"
-	"github.com/lorelum/agent-platform/internal/settings"
+	"github.com/lorelum/agent-platform/internal/controlplane/adapters/httpapi"
+	"github.com/lorelum/agent-platform/internal/controlplane/adapters/kubernetes"
+	"github.com/lorelum/agent-platform/internal/controlplane/adapters/sqlite"
+	"github.com/lorelum/agent-platform/internal/controlplane/agentrun"
+	"github.com/lorelum/agent-platform/internal/controlplane/config"
+	"github.com/lorelum/agent-platform/internal/controlplane/environment"
+	"github.com/lorelum/agent-platform/internal/controlplane/usecase"
 )
 
 const paseoAdmissionDir = "/etc/paseo-admission/"
@@ -75,7 +75,7 @@ func startPaseoAdmission(cfg *config.Config, store *sqlite.Store, k8sClient *k8s
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
 	defer cancel()
-	admission, err := controlplane.NewPaseoAdmission(ctx, lifecycle, store, k8sClient, cfg.PaseoDomainSuffix, cfg.K8sNamespace)
+	admission, err := usecase.NewPaseoAdmission(ctx, lifecycle, store, k8sClient, cfg.PaseoDomainSuffix, cfg.K8sNamespace)
 	if err != nil {
 		return nil, err
 	}

@@ -1,7 +1,7 @@
 # ADR 0037: MCP 显式注入与原生 Plugin/Hook 治理
 
 - **状态**：Accepted（承接 [#351](https://github.com/lorelum/agent-platform/issues/351)、[#353](https://github.com/lorelum/agent-platform/issues/353)、[#380](https://github.com/lorelum/agent-platform/issues/380)）
-- **关联范围**：`internal/assembly/{mcp,plugins}`、`workers/resident/{mcp-config,omp-plugin-inventory.mjs}`、`workers/ops-runtime/src/{mcp,plugins}`、`agents/omp/resident/adapt-mcp.mjs`
+- **关联范围**：`internal/controlplane/assembly/{mcp,plugins}`、`internal/workercontract/mcpprojection`、`workers/resident/{mcp-config,omp-plugin-inventory.mjs}`、`workers/ops-runtime/src/{mcp,plugins}`、`agents/omp/resident/adapt-mcp.mjs`
 
 ## 决策摘要
 
@@ -15,8 +15,8 @@
 
 | 组件 / 所有者 | 负责（真源与规则） | 明确不负责（非目标） |
 |---|---|---|
-| `internal/assembly/mcp` | stdio/HTTP 来源元数据、Secret 摘要、实例精确接受快照与成功写者平台名字范围、显式应用政策 | MCP 代理、SSE 转换、自动装依赖、OAuth 或接管手工条目 |
-| `internal/assembly/plugins` | 公共 Git/HTTPS/npm 来源与条目库（只读清单）、显式安装/启停/更新与 Hook 审阅编排 | 后台同步、维护第二份 Worker 插件期望态、独立 Hook 编辑器 |
+| `internal/controlplane/assembly/mcp` | stdio/HTTP 来源元数据、Secret 摘要、实例精确接受快照与成功写者平台名字范围、显式应用政策 | MCP 代理、SSE 转换、自动装依赖、OAuth 或接管手工条目 |
+| `internal/controlplane/assembly/plugins` | 公共 Git/HTTPS/npm 来源与条目库（只读清单）、显式安装/启停/更新与 Hook 审阅编排 | 后台同步、维护第二份 Worker 插件期望态、独立 Hook 编辑器 |
 | `workers/resident/` & `workers/ops-runtime/src/{mcp,plugins}` | `mcp-config` 内存卷重建、OMP literal 适配、受限 `plugins/{list,apply,review}` 与原生状态回读 | 经 IPC 传输明文 MCP 凭据、自动授予 Hook 信任、绕过原生锁并发写 |
 
 ## 关键设计选择与权衡
@@ -39,5 +39,5 @@
 ## 关联真源
 
 - 契约：[control-plane.yaml](../../contracts/http/control-plane.yaml)、[worker-ops.schema.json](../../contracts/ipc/worker-ops.schema.json)
-- 实现入口：`internal/assembly/{mcp,plugins}/`、`workers/ops-runtime/src/{mcp,plugins}/`、`agents/omp/resident/adapt-mcp.mjs`
+- 实现入口：`internal/controlplane/assembly/{mcp,plugins}/`、`internal/workercontract/mcpprojection/`、`workers/ops-runtime/src/{mcp,plugins}/`、`agents/omp/resident/adapt-mcp.mjs`
 - 运维手册：[装配与外部集成运维](../operations/assembly-and-integrations.md#mcp-来源与显式应用)

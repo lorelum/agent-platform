@@ -1,0 +1,354 @@
+package k8s
+
+import (
+	"errors"
+	"reflect"
+	"strings"
+	"testing"
+
+	"github.com/lorelum/agent-platform/internal/controlplane/environment"
+	appsv1 "k8s.io/api/apps/v1"
+	corev1 "k8s.io/api/core/v1"
+)
+
+func testSpec() environment.WorkerSpec {
+	return environment.WorkerSpec{
+		ContainerID: "ctr-golden",
+		Name:        "codex-worker-golden",
+		Framework:   "codex",
+		Namespace:   "agents",
+		Image: environment.ImageSpec{
+			Repository: "ghcr.io/lorelum/agent-platform/resident-worker",
+			Tag:        "baseline-v2.15",
+		},
+		AgentImages: map[string]environment.ImageSpec{"codex": {Repository: "ghcr.io/lorelum/agent-platform/codex-assets", Tag: "baseline-v2.15"}},
+		Resources: environment.ResourceSpec{
+			Requests: environment.ResourceValues{CPU: "250m", Memory: "512Mi"},
+			Limits:   environment.ResourceValues{CPU: "2", Memory: "4Gi"},
+		},
+		Config: environment.ConfigProjection{
+			ConfigTOML:        "model_provider = \"gateway\"\n",
+			ModelCatalogJSON:  `{"models":[]}`,
+			PaseoConfigJSON:   `{"hostnames":["localhost"]}`,
+			DesiredConfigJSON: `{"revision":1}`,
+		},
+		SecretRefs: []environment.SecretRef{
+			{EnvVar: "PASEO_PASSWORD", SecretName: "ctr-golden-paseo-password", Key: "password"},
+		},
+	}
+}
+
+// TestRenderObjectSet 对象集合与命名稳定性。
+func TestRenderObjectSet(t *testing.T) {
+	spec := testSpec()
+	bundle, err := renderWorker(spec)
+	if err != nil {
+		t.Fatalf("renderWorker: %v", err)
+	}
+	if bundle.Deployment.Name != "ctr-golden" || bundle.Service.Name != "ctr-golden" {
+		t.Errorf("Deployment/Service 命名 = %q/%q，应为 container id", bundle.Deployment.Name, bundle.Service.Name)
+	}
+	if bundle.ConfigMap.Name != "ctr-golden-config" {
+		t.Errorf("ConfigMap 命名 = %q", bundle.ConfigMap.Name)
+	}
+	wantPVCs := []string{"ctr-golden-workspace", "ctr-golden-codex", "ctr-golden-paseo"}
+	if len(bundle.PVCs) != 3 {
+		t.Fatalf("PVC 数量 = %d，应为 3", len(bundle.PVCs))
+	}
+	for i, want := range wantPVCs {
+		if bundle.PVCs[i].Name != want {
+			t.Errorf("PVC[%d] 命名 = %q，应为 %q", i, bundle.PVCs[i].Name, want)
+		}
+	}
+}
+
+// TestRenderSelectors selector 拍板：Deployment/Service 均 worker 单键，
+// 与 Pod template labels 匹配；app legacy 只在 Pod template、不进 selector。
+func TestRenderSelectors(t *testing.T) {
+	bundle, err := renderWorker(testSpec())
+	if err != nil {
+		t.Fatalf("renderWorker: %v", err)
+	}
+	dep := bundle.Deployment
+	if len(dep.Spec.Selector.MatchLabels) != 1 || dep.Spec.Selector.MatchLabels[LabelWorker] != "ctr-golden" {
+		t.Errorf("Deployment selector = %v，应为 worker 单键", dep.Spec.Selector.MatchLabels)
+	}
+	if _, ok := dep.Spec.Selector.MatchLabels[LabelAppLegacy]; ok {
+		t.Errorf("Deployment selector 含 app 键（普通标签不得进 selector）")
+	}
+	for k, v := range dep.Spec.Selector.MatchLabels {
+		if dep.Spec.Template.Labels[k] != v {
+			t.Errorf("Pod labels 缺少 selector 键 %s（selector 不匹配）", k)
+		}
+	}
+	if dep.Spec.Template.Labels[LabelAppLegacy] != AppLegacyCodex {
+		t.Errorf("Pod template 缺少 app=%s 保留标签", AppLegacyCodex)
+	}
+	svc := bundle.Service
+	if len(svc.Spec.Selector) != 1 || svc.Spec.Selector[LabelWorker] != "ctr-golden" {
+		t.Errorf("Service selector = %v，应为 worker 单键", svc.Spec.Selector)
+	}
+}
+
+// TestRenderLabels 统一标签四键覆盖全部对象。
+func TestRenderLabels(t *testing.T) {
+	bundle, err := renderWorker(testSpec())
+	if err != nil {
+		t.Fatalf("renderWorker: %v", err)
+	}
+	want := map[string]string{
+		LabelManagedBy:   ManagedByValue,
+		LabelContainerID: "ctr-golden",
+		LabelFramework:   "codex",
+		LabelWorker:      "ctr-golden",
+	}
+	objs := []struct {
+		what   string
+		labels map[string]string
+	}{
+		{"deployment", bundle.Deployment.Labels},
+		{"pod template", bundle.Deployment.Spec.Template.Labels},
+		{"service", bundle.Service.Labels},
+		{"configmap", bundle.ConfigMap.Labels},
+		{"pvc[0]", bundle.PVCs[0].Labels},
+		{"pvc[1]", bundle.PVCs[1].Labels},
+		{"pvc[2]", bundle.PVCs[2].Labels},
+	}
+	for _, o := range objs {
+		for k, v := range want {
+			if o.labels[k] != v {
+				t.Errorf("%s 标签 %s=%q，应为 %q", o.what, k, o.labels[k], v)
+			}
+		}
+	}
+}
+
+// TestRenderBaselineContract baseline 运行契约：tag 拼接、探针时序、
+// /healthz 端口、Unconfined 安全上下文、启动脚本关键行、端口、卷挂载。
+func TestRenderBaselineContract(t *testing.T) {
+	bundle, err := renderWorker(testSpec())
+	if err != nil {
+		t.Fatalf("renderWorker: %v", err)
+	}
+	c := bundle.Deployment.Spec.Template.Spec.Containers[0]
+	// Recreate（#91）：单副本 + 3 块 RWO PVC，RollingUpdate 双 Pod 抢占死锁。
+	if bundle.Deployment.Spec.Strategy.Type != appsv1.RecreateDeploymentStrategyType {
+		t.Errorf("strategy = %q，应为 Recreate", bundle.Deployment.Spec.Strategy.Type)
+	}
+	if c.SecurityContext == nil ||
+		c.SecurityContext.SeccompProfile.Type != "Unconfined" ||
+		c.SecurityContext.AppArmorProfile.Type != "Unconfined" {
+		t.Errorf("securityContext 不符（bwrap 沙箱需要双 Unconfined）: %+v", c.SecurityContext)
+	}
+	rp := c.ReadinessProbe
+	if rp == nil || rp.HTTPGet == nil || rp.HTTPGet.Path != "/api/health" || rp.HTTPGet.Port.IntValue() != 6767 ||
+		rp.InitialDelaySeconds != 15 || rp.PeriodSeconds != 15 {
+		t.Errorf("readinessProbe 不符（Paseo /api/health:6767）: %+v", rp)
+	}
+	lp := c.LivenessProbe
+	if lp == nil || lp.TCPSocket == nil || lp.TCPSocket.Port.IntValue() != 4600 {
+		t.Errorf("liveness must target IPC, independent of expected Paseo restart: %+v", lp)
+	}
+	if len(c.Ports) != 2 || c.Ports[0].ContainerPort != 6767 || c.Ports[1].ContainerPort != 4600 {
+		t.Errorf("container ports 不符（6767/4600）: %+v", c.Ports)
+	}
+	if rq := c.Resources.Requests; rq.Cpu().String() != "250m" || rq.Memory().String() != "512Mi" {
+		t.Errorf("resources.requests 不符: %v", rq)
+	}
+	if lm := c.Resources.Limits; lm.Cpu().String() != "2" || lm.Memory().String() != "4Gi" {
+		t.Errorf("resources.limits 不符: %v", lm)
+	}
+	vols := bundle.Deployment.Spec.Template.Spec.Volumes
+	for _, v := range vols {
+		if v.PersistentVolumeClaim != nil && v.PersistentVolumeClaim.ClaimName == "" {
+			t.Errorf("volume %s 缺少 claimName", v.Name)
+		}
+		if v.ConfigMap != nil && v.ConfigMap.Name != "ctr-golden-config" {
+			t.Errorf("configMap 卷引用 = %q", v.ConfigMap.Name)
+		}
+	}
+	// owned ipc Secret 卷：目录投影（非 subPath），名字确定性派生。
+	var ipcVol *corev1.Volume
+	for i := range vols {
+		if vols[i].Name == "ipc-token" {
+			v := vols[i]
+			ipcVol = &v
+		}
+	}
+	if ipcVol == nil || ipcVol.Secret.SecretName != "ctr-golden-ipc" ||
+		ipcVol.Secret.Items != nil || len(ipcVol.Secret.Items) != 0 {
+		t.Errorf("ipc secret 卷不符（应目录投影 <id>-ipc，无 items）: %+v", ipcVol)
+	}
+	// PVC 容量固定。
+	for i, want := range []string{"20Gi", "1Gi", "1Gi"} {
+		got := bundle.PVCs[i].Spec.Resources.Requests.Storage().String()
+		if got != want {
+			t.Errorf("PVC[%d] capacity = %q，应为 %q", i, got, want)
+		}
+	}
+	// Service 端口（ws/paseo/ipc 命名；4600 随 IPC 监听者加入——#87）。
+	ports := bundle.Service.Spec.Ports
+	if len(ports) != 2 || ports[0].Name != "paseo" || ports[0].Port != 6767 ||
+		ports[1].Name != "ipc" || ports[1].Port != 4600 {
+		t.Errorf("Service ports 不符: %+v", ports)
+	}
+}
+
+// TestRenderSecretRefs Secret 只以 secretKeyRef 引用出现，无明文字段。
+func TestRenderSecretRefs(t *testing.T) {
+	bundle, err := renderWorker(testSpec())
+	if err != nil {
+		t.Fatalf("renderWorker: %v", err)
+	}
+	env := map[string]corev1.EnvVar{}
+	for _, e := range bundle.Deployment.Spec.Template.Spec.Containers[0].Env {
+		env[e.Name] = e
+	}
+	if e := env["IPC_TOKEN_FILE"]; e.Value != "/etc/ipc/token" || e.ValueFrom != nil {
+		t.Error("IPC_TOKEN_FILE must point to the projected token file")
+	}
+	if e := env["PASEO_PASSWORD"]; e.Value != "" || e.ValueFrom == nil || e.ValueFrom.SecretKeyRef == nil ||
+		e.ValueFrom.SecretKeyRef.Name != "ctr-golden-paseo-password" || e.ValueFrom.SecretKeyRef.Key != "password" {
+		t.Error("PASEO_PASSWORD must come from its Secret reference")
+	}
+}
+
+func TestRenderRejectsUnsupportedWorkerTerminal(t *testing.T) {
+	spec := testSpec()
+	spec.Bridge = &environment.BridgeWorker{
+		WorkerURL:           "wss://paseo-central.agents.svc:6767/ws",
+		WorkerHost:          "ctr-golden.example.test",
+		WorkerTLSServerName: "paseo-workerops.example.test",
+	}
+	spec.WorkerTerminalVersion = "2"
+	bundle, err := renderWorker(spec)
+	if !errors.Is(err, environment.ErrInvalidSpec) || bundle != nil {
+		t.Fatalf("unsupported terminal must reject the Worker spec before rendering, got bundle=%t err=%v", bundle != nil, err)
+	}
+}
+
+// TestRenderInvalidSpec 渲染入口校验矩阵（fail-closed，不等 k8s API 拒绝）。
+func TestRenderInvalidSpec(t *testing.T) {
+	cases := []struct {
+		name string
+		mut  func(*environment.WorkerSpec)
+	}{
+		{"空 container id", func(s *environment.WorkerSpec) { s.ContainerID = "" }},
+		{"container id 数字开头", func(s *environment.WorkerSpec) { s.ContainerID = "1ctr" }},
+		{"container id 大写", func(s *environment.WorkerSpec) { s.ContainerID = "Ctr-1" }},
+		{"container id 下划线", func(s *environment.WorkerSpec) { s.ContainerID = "ctr_1" }},
+		{"container id 超长", func(s *environment.WorkerSpec) { s.ContainerID = strings.Repeat("c", 64) }},
+		{"container id 连字符结尾", func(s *environment.WorkerSpec) { s.ContainerID = "ctr-" }},
+		{"空 name", func(s *environment.WorkerSpec) { s.Name = "" }},
+		{"空 namespace", func(s *environment.WorkerSpec) { s.Namespace = "" }},
+		{"namespace 非法", func(s *environment.WorkerSpec) { s.Namespace = "Agents" }},
+		{"未知 framework", func(s *environment.WorkerSpec) { s.Framework = "opencode" }},
+		{"空 repository", func(s *environment.WorkerSpec) { s.Image.Repository = "" }},
+		{"repository 带 digest 分隔", func(s *environment.WorkerSpec) { s.Image.Repository = "repo/x@sha256:abc" }},
+		{"repository 夹带 tag", func(s *environment.WorkerSpec) { s.Image.Repository = "ghcr.io/lorelum/codex-worker:baseline-v1.7" }},
+		{"无路径 repository 夹带 tag", func(s *environment.WorkerSpec) { s.Image.Repository = "codex-worker:latest" }},
+		{"digest pin 形态（已退役）", func(s *environment.WorkerSpec) { s.Image.Tag = "sha256:" + strings.Repeat("a1", 32) }},
+		{"latest tag", func(s *environment.WorkerSpec) { s.Image.Tag = "latest" }},
+		{"空 tag", func(s *environment.WorkerSpec) { s.Image.Tag = "" }},
+		{"缺次版本号", func(s *environment.WorkerSpec) { s.Image.Tag = "baseline-v2" }},
+		{"缺 baseline 前缀", func(s *environment.WorkerSpec) { s.Image.Tag = "v2.15" }},
+		{"大写 V 前缀", func(s *environment.WorkerSpec) { s.Image.Tag = "baseline-V2.15" }},
+		{"tag 带后缀", func(s *environment.WorkerSpec) { s.Image.Tag = "baseline-v2.15-beta" }},
+		{"非法 cpu quantity", func(s *environment.WorkerSpec) { s.Resources.Requests.CPU = "fast" }},
+		{"非法 memory quantity", func(s *environment.WorkerSpec) { s.Resources.Limits.Memory = "4GB内存" }},
+		{"空 cpu quantity", func(s *environment.WorkerSpec) { s.Resources.Requests.CPU = "" }},
+		{"secret env 名非法", func(s *environment.WorkerSpec) { s.SecretRefs[0].EnvVar = "1BAD" }},
+		{"secret env 重复", func(s *environment.WorkerSpec) { s.SecretRefs = append(s.SecretRefs, s.SecretRefs[0]) }},
+		{"secret 名为空", func(s *environment.WorkerSpec) { s.SecretRefs[0].SecretName = "" }},
+		{"secret key 为空", func(s *environment.WorkerSpec) { s.SecretRefs[0].Key = "" }},
+		{"secret 名带冒号", func(s *environment.WorkerSpec) { s.SecretRefs[0].SecretName = "happy-secrets:evil" }},
+		{"secret 名非法字符", func(s *environment.WorkerSpec) { s.SecretRefs[0].SecretName = "Happy_Secrets" }},
+		{"secret key 含空格", func(s *environment.WorkerSpec) { s.SecretRefs[0].Key = "bad key" }},
+	}
+	for _, tc := range cases {
+		spec := testSpec()
+		tc.mut(&spec)
+		if _, err := renderWorker(spec); err == nil {
+			t.Errorf("%s：期望 environment.ErrInvalidSpec/ErrUnsupportedFramework，实际成功", tc.name)
+		}
+	}
+}
+
+// —— #117 replicas 期望注入 ——
+
+// TestRenderReplicasNilUntouched nil（默认供给/wake 重供给路径不显式设置）→
+// 保持模板默认 1（模板硬编码 replicas: 1，golden 零漂移）。
+func TestRenderReplicasNilUntouched(t *testing.T) {
+	spec := testSpec() // Replicas nil
+	if spec.Replicas != nil {
+		t.Fatal("testSpec 前置：Replicas 应为 nil")
+	}
+	bundle, err := renderWorker(spec)
+	if err != nil {
+		t.Fatalf("renderWorker: %v", err)
+	}
+	if got := bundle.Deployment.Spec.Replicas; got == nil || *got != 1 {
+		t.Fatalf("nil Replicas 应保持模板默认 1，got %v", got)
+	}
+}
+
+// TestRenderReplicasInjected 显式设置必须生效（released⇒0 / 其余⇒1 由
+// lifecycle.workerSpec 推导，此处只验渲染层忠实传递）。
+func TestRenderReplicasInjected(t *testing.T) {
+	for _, want := range []int32{0, 1, 2} {
+		spec := testSpec()
+		spec.Replicas = &want
+		bundle, err := renderWorker(spec)
+		if err != nil {
+			t.Fatalf("renderWorker(replicas=%d): %v", want, err)
+		}
+		got := bundle.Deployment.Spec.Replicas
+		if got == nil || *got != want {
+			t.Fatalf("replicas=%d 注入失败，got %v", want, got)
+		}
+	}
+}
+
+// 默认引用推导与渲染命名（含模板内的命名）是同一事实；日志容器选择与渲染的主容器一致。
+func TestDefaultRefsAndWorkerContainerMatchRendering(t *testing.T) {
+	spec := testSpec()
+	bundle, err := renderWorker(spec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, want := DefaultRefs(spec.Namespace, spec.ContainerID), bundle.refs(spec.Namespace); !reflect.DeepEqual(got, want) {
+		t.Fatalf("DefaultRefs = %+v, rendered = %+v", got, want)
+	}
+	name, ok := workerContainerName(spec.Framework)
+	if got := bundle.Deployment.Spec.Template.Spec.Containers[0].Name; !ok || got != name {
+		t.Fatalf("main container = %q, workerContainerName = %q (%v)", got, name, ok)
+	}
+}
+
+// 存量 Deployment 的 automount 为 nil（apiserver，从未显式设置），模板期望为
+// false：drift 必须检出且 merge 必须写回。#311 只修了 drift 侧、漏了 merge 侧，
+// 导致线上 worker 永远收敛不到 false；此测试锁住“检测+合并”两端一致。
+func TestPodSpecAutomountDriftMerges(t *testing.T) {
+	spec := testSpec()
+	bundle, err := renderWorker(spec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := bundle.Deployment.Spec.Template.Spec
+	if want.AutomountServiceAccountToken == nil || *want.AutomountServiceAccountToken {
+		t.Fatalf("模板未显式设置 automount=false，got %v", want.AutomountServiceAccountToken)
+	}
+	// 模拟存量：apiserver 返回的对象 automount 为 nil（从未设置）。
+	live := want.DeepCopy()
+	live.AutomountServiceAccountToken = nil
+	if !podSpecDrifts(*live, want) {
+		t.Fatal("存量 nil vs 期望 false 未检出 drift")
+	}
+	mergePodSpecInto(live, want)
+	if live.AutomountServiceAccountToken == nil || *live.AutomountServiceAccountToken {
+		t.Fatalf("merge 后 automount 未收敛到 false，got %v", live.AutomountServiceAccountToken)
+	}
+	if podSpecDrifts(*live, want) {
+		t.Fatal("merge 后仍有 drift，说明 merge 未覆盖 drift 检测的字段")
+	}
+}

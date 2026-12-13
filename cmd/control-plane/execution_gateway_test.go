@@ -9,7 +9,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/lorelum/agent-platform/internal/adapters/gatewayclient"
+	"github.com/lorelum/agent-platform/internal/controlplane/adapters/gatewayclient"
 )
 
 // execGatewayStub 是真 HTTP 管理面替身，经真实 gatewayclient 访问；只允许 GET /admin/config。

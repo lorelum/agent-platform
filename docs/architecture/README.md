@@ -5,7 +5,7 @@
 ## 运行与信任边界
 
 ```text
-浏览器 / 管理客户端 → CP HTTP adapter → 对应领域或 controlplane 用例
+浏览器 / 管理客户端 → CP HTTP adapter → 对应领域或 controlplane/usecase 跨域用例
                                       ├─ SQLite：单一数据库与迁移序列
                                       ├─ Kubernetes：动态 worker / execution 资源
                                       └─ gatewayclient → 网关管理面 :8081
@@ -32,28 +32,29 @@ Paseo/原生客户端拥有原生 thread/turn/session。CP 对 AP 自定义 OMP 
 
 | 目录 | 责任 | 不负责 |
 | --- | --- | --- |
-| `internal/environment` | 常驻生命周期、固定组合、算力、资源角色/UID/身份、wake/adopt/恢复、唯一资源 reconciler 与环境操作锁 | 模板、账号、Skill 导入、指令和原生配置解释 |
-| `internal/assembly/agentconfig` | Codex 来源/绑定及加载事实；OMP 模板、脱敏登记、实例快照与应用事实 | 生命周期、程序组合升级；两种原生格式不能统一为模型/角色 schema |
-| `internal/assembly/skills` | 内容/模板、导入选择、固定输入、分批覆盖与累计写入责任、首次派发及回执 | 隐式同步、跨批删除或从当前文件推断未知操作已完成 |
-| `internal/assembly/instructions` | 命名文本、原生目标预览、覆盖/清除与操作事实 | 项目指令、继承拼接、统一系统提示词 |
-| `internal/assembly/connections` | GitHub 稳定账号/OAuth、Lark 稳定 appId 命名配置、共享引用/删除政策及 Lark 受限原生操作的公开输入 | 原生用户 token/刷新真源、Secret 实际存取或通用授权框架 |
-| `internal/assembly/mcp` | 统一 stdio/HTTP 来源、Secret 敏感输入、精确接受快照/名字范围、显式应用、阶段结果及脱敏原生配置回读 | MCP 代理、自动安装、OAuth、手工采纳或会话真源 |
-| `internal/assembly/plugins` | 公共 Git/HTTPS/npm marketplace 清单发现与条目库、原生 Plugin 显式安装/启停/更新及 Hook 审阅信任编排 | 后台同步、第二份 Worker 插件期望态、独立 Hook 编辑器；安装成功或启用状态不替代 Hook 信任 |
-| `internal/controlplane` | 创建时校验 Responses 生效上游、Codex profile、必选 GitHub 与可选 Lark，并原子固定首次输入；显式整组更新与必要配置准备；资源就绪后首次装配 | 已创建环境的 GitHub 补绑定、切换/断开，Lark 显式注入政策，全局 Manager、第二个 reconciler 或装配状态机 |
-| `internal/execution` | 执行事实、终止/产物、资源契约；`environment` 管任务镜像准入，`service` 管运行交付，`protocol`/`pod` 保持签名与 Pod 程序边界 | 常驻 wake 或会话治理 |
-| `internal/agentrun` | 私有定义版本、来源请求幂等、一次性 Run 派发、证据与汇报 | 原生交互、任务环境调度 |
+| `internal/controlplane/accounts` | 平台本地账号、密码校验、凭据撤销、多用户资源归属与实例公共资源库规则 | 资源编排、原生配置解释 |
+| `internal/controlplane/environment` | 常驻生命周期、固定组合、算力、资源角色/UID/身份、wake/adopt/恢复、唯一资源 reconciler 与环境操作锁 | 模板、账号、Skill 导入、指令和原生配置解释 |
+| `internal/controlplane/assembly/agentconfig` | Codex 来源/绑定及加载事实；OMP 模板、脱敏登记、实例快照与应用事实 | 生命周期、程序组合升级；两种原生格式不能统一为模型/角色 schema |
+| `internal/controlplane/assembly/skills` | 内容/模板、导入选择、固定输入、分批覆盖与累计写入责任、首次派发及回执 | 隐式同步、跨批删除或从当前文件推断未知操作已完成 |
+| `internal/controlplane/assembly/instructions` | 命名文本、原生目标预览、覆盖/清除与操作事实 | 项目指令、继承拼接、统一系统提示词 |
+| `internal/controlplane/assembly/connections` | GitHub 稳定账号/OAuth、Lark 稳定 appId 命名配置、共享引用/删除政策及 Lark 受限原生操作的公开输入 | 原生用户 token/刷新真源、Secret 实际存取或通用授权框架 |
+| `internal/controlplane/assembly/mcp` | 统一 stdio/HTTP 来源、Secret 敏感输入、精确接受快照/名字范围、显式应用、阶段结果及脱敏原生配置回读 | MCP 代理、自动安装、OAuth、手工采纳或会话真源 |
+| `internal/controlplane/assembly/plugins` | 公共 Git/HTTPS/npm marketplace 清单发现与条目库、原生 Plugin 显式安装/启停/更新及 Hook 审阅信任编排 | 后台同步、第二份 Worker 插件期望态、独立 Hook 编辑器；安装成功或启用状态不替代 Hook 信任 |
+| `internal/controlplane/usecase` | 创建时校验 Responses 生效上游、Codex profile、必选 GitHub 与可选 Lark，并原子固定首次输入；显式整组更新与必要配置准备；资源就绪后首次装配 | 已创建环境的 GitHub 补绑定、切换/断开，Lark 显式注入政策，全局 Manager、第二个 reconciler 或装配状态机 |
+| `internal/controlplane/execution` | 执行事实、终止/产物、资源契约；`environment` 管任务镜像准入，`service` 管运行交付，`protocol`/`pod` 保持签名与 Pod 程序边界 | 常驻 wake 或会话治理 |
+| `internal/controlplane/agentrun` | 私有定义版本、来源请求幂等、一次性 Run 派发、证据与汇报 | 原生交互、任务环境调度 |
+| `internal/controlplane/native/{codex,omp,pi,paseo}` | 原生格式、参数、路径、发现、身份及加载语义 | HTTP、SQLite、client-go、完整环境登记对象 |
+| `internal/controlplane/adapters` | `httpapi`、`sqlite`、`kubernetes`、`workerops`、`runworker`、`github`、`gatewayclient`、`registry` 的技术实现。OCI registry 只检查元数据，准入政策仍归 execution | 来源、账号、快照和内容选择政策 |
+| `internal/controlplane/config` / `internal/controlplane/support/{apperr,audit,secretpolicy,workerimage}` | CP 启动配置 / 共享错误身份、审计事件、普通 JSON 敏感拦截与镜像引用校验 | 镜像服务、后台流程或用户装配引擎 |
 | `internal/gateway` | 独立网关、配置快照、协议出口和临时请求授权 | Agent 配置、CP 执行阶段或第二份 CP 网关期望态 |
-| `internal/native/{codex,omp,pi,paseo}` | 原生格式、参数、路径、发现、身份及加载语义 | HTTP、SQLite、client-go、完整环境登记对象 |
-| `internal/adapters` | `httpapi`、`sqlite`、`kubernetes`、`workerops`、`runworker`、`github`、`gatewayclient`、`registry` 的技术实现。OCI registry 只检查元数据，准入政策仍归 execution | 来源、账号、快照和内容选择政策 |
 | `cmd/worker-bridge` / `internal/workerbridge` | Linux Worker 进程入口、原生 bridge 和独立 Run 监管。镜像和 supervisor 配置在 `workers/resident` | CP 不依赖服务端实现 |
-| `internal/workerprotocol` | CP 探测和 Worker 服务端共享的路由，属于两个镜像的编译输入 | 不实现探测或处理请求 |
-| `internal/image` / `internal/settings` | 共享镜像值语义与目标不可用错误 / 启动配置 | 镜像服务或用户装配引擎 |
+| `internal/workercontract` | CP 与 Worker 共享的路由常量、`customruntime` 清单与 `mcpprojection` 脱敏投影结构，属于双方镜像的编译输入 | 不实现探测、处理请求或依赖三个服务实现 |
 
-`agentconfig.Service/Profile/Snapshot/New` 是既有 OMP 专属 API；Codex 使用独立 `CodexService/NewCodexService`，不以同包为由混合原生模型。共享 `apperr` 保留跨包 `errors.Is/As` 所需的 sentinel/RPC 错误身份，`audit` 只共享审计记录，`secretpolicy` 对普通 JSON 做大小、语法及可识别凭据拒绝检查；这些包不拥有业务用例或后台流程，也不形成共享业务模型中心。
+`agentconfig.Service/Profile/Snapshot/New` 是既有 OMP 专属 API；Codex 使用独立 `CodexService/NewCodexService`，不以同包为由混合原生模型。`internal/controlplane/support/` 下的 `apperr` 保留跨包 `errors.Is/As` 所需的 sentinel/RPC 错误身份，`audit` 只共享审计记录，`secretpolicy` 对普通 JSON 做大小、语法及可识别凭据拒绝检查，`workerimage` 保留共享镜像值语义与目标不可用错误；这些包不拥有业务用例或后台流程，也不形成共享业务模型中心。
 
 ```text
 cmd/control-plane：构造真实依赖
-  → HTTP adapter → 领域用例 / controlplane 跨域协调
+  → HTTP adapter → 领域用例 / controlplane/usecase 跨域协调
 领域 → 必要原生值与消费端窄端口
 SQLite / Kubernetes / IPC / 外部 API adapter → 实现对应端口
 cmd/llm-gateway → gateway；CP 仅经管理 HTTP 客户端访问网关
@@ -103,20 +104,20 @@ release/wake、Pod 替换、恢复与显式再次应用/程序维护不同。配
 - `workers/resident`：公共基座、初始化、supervisor、gh/Git helper、固定 lark-cli 与组合冒烟；Lark 专用认证目录及敏感备份边界见 ADR 0025。
 - `agents/{codex,omp}/resident`：专属程序、依赖锁与资产导出；`agents/pi/execution`：Pi 执行镜像/wrapper。保持原镜像上下文、真实 npm/进程边界，不按组合创建新矩阵。
 - `agents/omp/resident/runner`：AP 自定义 OMP 会话入口，使用 `omp-assets` 锁定的 SDK。Worker 在创建时固定是否支持 Custom；Profile 可随时分配和移除，不安装资源。普通 OMP、Codex 和已有环境装配不从 Profile 继承资源。
-  受管能力在 `internal/customruntime/custom-runtime.json` 登记，控制面和 OMP 镜像读取同一文件。增加文本 Skill 时登记名称和指令；增加自定义工具时同时在 `runner/run.ts` 的 `registeredTools` 登记受信处理器并随 OMP 镜像交付。HTTP MCP 按服务 ID 和原始工具名登记策略，端点凭据保存在 Worker 的集群 Secret。Profile 保存所选条目，发布后由 Run 的 revision 和 contentId 绑定。
+  受管能力在 `internal/workercontract/customruntime/custom-runtime.json` 登记，控制面和 OMP 镜像读取同一文件。增加文本 Skill 时登记名称和指令；增加自定义工具时同时在 `runner/run.ts` 的 `registeredTools` 登记受信处理器并随 OMP 镜像交付。HTTP MCP 按服务 ID 和原始工具名登记策略，端点凭据保存在 Worker 的集群 Secret。Profile 保存所选条目，发布后由 Run 的 revision 和 contentId 绑定。
 - `workers/ops-runtime`：公共受限执行端。测试清单由 `package.json` 唯一登记，文件级串行执行以避免多份 SDK 争抢启动资源；用例内的并发/断连验证不变。`ipc`、`paseo`、`agents`、`skills`、`instructions`、`mcp`、`plugins`、`lark` 保留实际分工；不决定来源选择，不增加任意 shell/路径入口。Lark 只执行固定原生命令，授权等待不长期占用公共 native writer，取消先等子进程关闭再回读；不传 token/device_code。MCP IPC 只传接受摘要、目标与 Reload 选择，敏感输入来自 Secret 投影；只读原生回读不证明连接。Plugin 生命周期沿固定原生能力，与 Hook 信任/开关分离；Codex 显式更新指定原生市场，OMP 更新指定插件，均不重写启用选择或授予内容信任。GitHub Secret 投影无需新增 IPC。
 - `web/src/features/{environments,assembly,custom-agents,executions,gateway,runtime-assets}`：页面、请求与状态归所属功能。`custom-agents` 管理账号 Profile、运行环境条目及触发配置；文本和原件详情复用 `executions`。`api` 保留基础客户端和生成类型，`shared` 保留复用的展示、编辑和认证设施。
 - 按通信双方定位契约与消费者：
 
 | 通信双方 | 契约与消费者 |
 | --- | --- |
-| 运维控制台 / 管理客户端 ↔ CP | [CP HTTP](../../contracts/http/control-plane.yaml) 对应 `internal/adapters/httpapi`。只有这份 HTTP 契约进入 [web 的 gen:api](../../web/package.json)，生成 `web/src/api/types.ts`。 |
-| CP ↔ 网关管理面 | [Gateway HTTP](../../contracts/http/gateway.yaml) 对照 `internal/adapters/gatewayclient` 与 `internal/gateway`。 |
-| CP ↔ worker 内 TS 运维 runtime | [Worker ops IPC](../../contracts/ipc/worker-ops.schema.json) 对照 `internal/adapters/workerops` 与 `workers/ops-runtime`。 |
-| CP ↔ 临时执行 Pod | [签名协议与客户端](../../internal/execution/protocol) 对照 `internal/execution/pod` 的 inputs / collector。 |
+| 运维控制台 / 管理客户端 ↔ CP | [CP HTTP](../../contracts/http/control-plane.yaml) 对应 `internal/controlplane/adapters/httpapi`。只有这份 HTTP 契约进入 [web 的 gen:api](../../web/package.json)，生成 `web/src/api/types.ts`。 |
+| CP ↔ 网关管理面 | [Gateway HTTP](../../contracts/http/gateway.yaml) 对照 `internal/controlplane/adapters/gatewayclient` 与 `internal/gateway`。 |
+| CP ↔ worker 内 TS 运维 runtime | [Worker ops IPC](../../contracts/ipc/worker-ops.schema.json) 对照 `internal/controlplane/adapters/workerops` 与 `workers/ops-runtime`。 |
+| CP ↔ 临时执行 Pod | [签名协议与客户端](../../internal/controlplane/execution/protocol) 对照 `internal/controlplane/execution/pod` 的 inputs / collector。 |
 | Paseo Central ↔ AP | [私有准入 HTTP](../../contracts/http/paseo-admission.yaml) 与 [Central ↔ AP 会话](../../contracts/agent-run/v1/paseo.md) 规定准入、观测与自定义会话语义。 |
 | Paseo Central ↔ Worker bridge | [Worker bridge v2](../../contracts/worker-bridge/v2/protocol.md)、[工作区协议 v1](../../contracts/worker-bridge/workspace-read/v1/protocol.md) 与 [Codex terminal activity](../../contracts/http/worker-codex-terminal-activity.yaml)，对照 `internal/workerbridge`。 |
-| CP ↔ Worker Run host | [Agent Run v1](../../contracts/agent-run/v1/protocol.md) 规定私网派发、回读与状态语义，对照 `internal/adapters/runworker` 与 `internal/workerbridge`。 |
+| CP ↔ Worker Run host | [Agent Run v1](../../contracts/agent-run/v1/protocol.md) 规定私网派发、回读与状态语义，对照 `internal/controlplane/adapters/runworker` 与 `internal/workerbridge`。 |
 
 ## 验证导航
 
