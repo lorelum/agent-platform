@@ -1,0 +1,73 @@
+package gatewayclient
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"github.com/lorelum/agent-platform/internal/controlplane/execution"
+	"io"
+	"net/http"
+	"net/url"
+)
+
+type ExecutionRegistration struct {
+	ExecutionID string `json:"executionId"`
+	InstanceID  string `json:"instanceId"`
+	Revoked     bool   `json:"revoked,omitempty"`
+}
+
+// ExecutionInstance 只读 GET /admin/config 的实例 ID 响应头：不解析正文，不探测上游。
+func (c *HTTPClient) ExecutionInstance(ctx context.Context) (string, error) {
+	resp, err := c.adminRequest(ctx, http.MethodGet, "/admin/config", nil)
+	if err != nil {
+		return "", err
+	}
+	defer resp.Body.Close()
+	if _, err := io.Copy(io.Discard, io.LimitReader(resp.Body, maxResponseBytes)); err != nil {
+		return "", badResponse("execution instance", err)
+	}
+	if resp.StatusCode != http.StatusOK {
+		return "", remoteStatus("execution instance", resp.StatusCode)
+	}
+	instance := resp.Header.Get("X-Gateway-Instance-Id")
+	if instance == "" {
+		return "", &Error{Operation: "execution instance", Status: http.StatusBadGateway, Code: "instance_missing", Err: errors.New("gateway execution instance missing")}
+	}
+	return instance, nil
+}
+
+func (c *HTTPClient) RegisterExecution(ctx context.Context, id string, in execution.Authorization) (string, error) {
+	body, err := json.Marshal(in)
+	if err != nil {
+		return "", fmt.Errorf("encode execution authorization: %w", err)
+	}
+	resp, err := c.adminRequest(ctx, http.MethodPut, "/admin/executions/"+url.PathEscape(id)+"/authorization", bytes.NewReader(body))
+	if err != nil {
+		return "", err
+	}
+	out, err := decodeJSONResponse[ExecutionRegistration](resp, "register execution")
+	if err != nil {
+		return "", err
+	}
+	if out.ExecutionID != id || out.InstanceID == "" || out.Revoked {
+		return "", fmt.Errorf("invalid execution registration response")
+	}
+	return out.InstanceID, nil
+}
+
+func (c *HTTPClient) RevokeExecution(ctx context.Context, id string) error {
+	resp, err := c.adminRequest(ctx, http.MethodDelete, "/admin/executions/"+url.PathEscape(id)+"/authorization", nil)
+	if err != nil {
+		return err
+	}
+	out, err := decodeJSONResponse[ExecutionRegistration](resp, "revoke execution")
+	if err != nil {
+		return err
+	}
+	if out.ExecutionID != id || out.InstanceID == "" || !out.Revoked {
+		return fmt.Errorf("invalid execution revocation response")
+	}
+	return nil
+}

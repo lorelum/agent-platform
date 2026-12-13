@@ -14,29 +14,29 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/lorelum/agent-platform/internal/accounts"
-	"github.com/lorelum/agent-platform/internal/adapters/gatewayclient"
-	"github.com/lorelum/agent-platform/internal/adapters/github"
-	httpsrv "github.com/lorelum/agent-platform/internal/adapters/httpapi"
-	"github.com/lorelum/agent-platform/internal/adapters/kubernetes"
-	"github.com/lorelum/agent-platform/internal/adapters/registry"
-	"github.com/lorelum/agent-platform/internal/adapters/runworker"
-	"github.com/lorelum/agent-platform/internal/adapters/sqlite"
-	"github.com/lorelum/agent-platform/internal/adapters/workerops"
-	"github.com/lorelum/agent-platform/internal/agentrun"
-	"github.com/lorelum/agent-platform/internal/assembly/agentconfig"
-	"github.com/lorelum/agent-platform/internal/assembly/connections"
-	"github.com/lorelum/agent-platform/internal/assembly/instructions"
-	"github.com/lorelum/agent-platform/internal/assembly/mcp"
-	"github.com/lorelum/agent-platform/internal/assembly/plugins"
-	"github.com/lorelum/agent-platform/internal/assembly/skills"
-	"github.com/lorelum/agent-platform/internal/controlplane"
-	residentenv "github.com/lorelum/agent-platform/internal/environment"
-	"github.com/lorelum/agent-platform/internal/execution/environment"
-	execservice "github.com/lorelum/agent-platform/internal/execution/service"
-	"github.com/lorelum/agent-platform/internal/native/codex"
-	"github.com/lorelum/agent-platform/internal/native/omp"
-	"github.com/lorelum/agent-platform/internal/settings"
+	"github.com/lorelum/agent-platform/internal/controlplane/accounts"
+	"github.com/lorelum/agent-platform/internal/controlplane/adapters/gatewayclient"
+	"github.com/lorelum/agent-platform/internal/controlplane/adapters/github"
+	httpsrv "github.com/lorelum/agent-platform/internal/controlplane/adapters/httpapi"
+	"github.com/lorelum/agent-platform/internal/controlplane/adapters/kubernetes"
+	"github.com/lorelum/agent-platform/internal/controlplane/adapters/registry"
+	"github.com/lorelum/agent-platform/internal/controlplane/adapters/runworker"
+	"github.com/lorelum/agent-platform/internal/controlplane/adapters/sqlite"
+	"github.com/lorelum/agent-platform/internal/controlplane/adapters/workerops"
+	"github.com/lorelum/agent-platform/internal/controlplane/agentrun"
+	"github.com/lorelum/agent-platform/internal/controlplane/assembly/agentconfig"
+	"github.com/lorelum/agent-platform/internal/controlplane/assembly/connections"
+	"github.com/lorelum/agent-platform/internal/controlplane/assembly/instructions"
+	"github.com/lorelum/agent-platform/internal/controlplane/assembly/mcp"
+	"github.com/lorelum/agent-platform/internal/controlplane/assembly/plugins"
+	"github.com/lorelum/agent-platform/internal/controlplane/assembly/skills"
+	"github.com/lorelum/agent-platform/internal/controlplane/config"
+	residentenv "github.com/lorelum/agent-platform/internal/controlplane/environment"
+	"github.com/lorelum/agent-platform/internal/controlplane/execution/environment"
+	execservice "github.com/lorelum/agent-platform/internal/controlplane/execution/service"
+	"github.com/lorelum/agent-platform/internal/controlplane/native/codex"
+	"github.com/lorelum/agent-platform/internal/controlplane/native/omp"
+	"github.com/lorelum/agent-platform/internal/controlplane/usecase"
 )
 
 func main() {
@@ -291,7 +291,7 @@ func assembleControlPlane(ctx context.Context, cfg *config.Config, store *sqlite
 	if ipcManager != nil {
 		skillsRuntime, instructionsRuntime = ipcManager, ipcManager
 	}
-	facts := controlplane.ContentFacts{Environment: lifecycle}
+	facts := usecase.ContentFacts{Environment: lifecycle}
 	skillsApp := skills.NewApplication(store, skillsRuntime, facts, lifecycle, logger)
 	instructionsApp := instructions.NewApplication(store, instructionsRuntime, facts, lifecycle, logger)
 	var mcpSecrets mcp.Secrets
@@ -326,7 +326,7 @@ func assembleControlPlane(ctx context.Context, cfg *config.Config, store *sqlite
 		logger.Warn("gateway admin token 未配置；gateway 管理代理将返回 503")
 	}
 
-	creator := controlplane.NewCreator(controlplane.CreatorDeps{
+	creator := usecase.NewCreator(usecase.CreatorDeps{
 		Store:        store,
 		Environment:  lifecycle,
 		AgentConfig:  configApp,

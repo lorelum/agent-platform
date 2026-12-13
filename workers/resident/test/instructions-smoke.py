@@ -27,7 +27,7 @@ def main():
         return subprocess.run(command, cwd=repo, check=True, timeout=timeout, **kwargs)
 
     try:
-        run("go", "test", "-c", "-o", str(scratch / "http.test"), "./internal/adapters/httpapi",
+        run("go", "test", "-c", "-o", str(scratch / "http.test"), "./internal/controlplane/adapters/httpapi",
             env={**os.environ, "GOOS": "linux", "GOARCH": "amd64", "CGO_ENABLED": "0"})
         run("docker", "build", "--builder", "default", "--build-arg", f"RESIDENT_IMAGE={args.base}",
             "-t", fixture, "--label", "io.agentplatform.test=" + owner, "workers/resident/test/paseo-fixture")

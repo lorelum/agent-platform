@@ -7,7 +7,7 @@ import (
 	"net/http"
 	"time"
 
-	"github.com/lorelum/agent-platform/internal/adapters/gatewayclient"
+	"github.com/lorelum/agent-platform/internal/controlplane/adapters/gatewayclient"
 )
 
 // 启动期实例读取的总预算覆盖 CP 与网关同时 rollout 的窗口；单次 HTTP 超时（gatewayclient 默认 15s）

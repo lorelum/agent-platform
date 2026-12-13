@@ -113,9 +113,8 @@ jobs:
               - go.mod
               - go.sum
               - cmd/control-plane/**
-              - internal/**
-              - '!internal/gateway/**'
-              - '!internal/workerbridge/**'
+              - internal/controlplane/**
+              - internal/workercontract/**
               - '!internal/**/*_test.go'
               - '!cmd/**/*_test.go'
               # TS 已不进入 CP；IPC schema 也不是镜像内容输入，保留额外契约守卫。
@@ -151,8 +150,8 @@ jobs:
               - agents/omp/resident/runner/capability-test.ts
               - scripts/ci-resident-images.sh
               - scripts/ci-fetch-resident-proof.sh
-              - internal/native/paseo/**
-              - internal/native/codex/defaults/model-catalog.json
+              - internal/controlplane/native/paseo/**
+              - internal/controlplane/native/codex/defaults/model-catalog.json
               - '!**/*.md'
             # Native providers and the base/fixture can change behavior without changing the plugin API.
             plugin-matrix:
@@ -171,7 +170,7 @@ jobs:
             resident-identity:
               - .github/workflows/ci.yml
               - .dockerignore
-              - internal/native/paseo/**
+              - internal/controlplane/native/paseo/**
               - workers/resident/Dockerfile
               - workers/resident/resident-start
               - workers/resident/test/image-smoke.py

@@ -14,13 +14,13 @@ import (
 	"testing"
 	"time"
 
-	"github.com/lorelum/agent-platform/internal/accounts"
-	"github.com/lorelum/agent-platform/internal/adapters/sqlite/sqlitetest"
-	"github.com/lorelum/agent-platform/internal/assembly/agentconfig"
-	"github.com/lorelum/agent-platform/internal/controlplane"
-	"github.com/lorelum/agent-platform/internal/environment"
-	"github.com/lorelum/agent-platform/internal/native/codex"
-	"github.com/lorelum/agent-platform/internal/settings"
+	"github.com/lorelum/agent-platform/internal/controlplane/accounts"
+	"github.com/lorelum/agent-platform/internal/controlplane/adapters/sqlite/sqlitetest"
+	"github.com/lorelum/agent-platform/internal/controlplane/assembly/agentconfig"
+	"github.com/lorelum/agent-platform/internal/controlplane/config"
+	"github.com/lorelum/agent-platform/internal/controlplane/environment"
+	"github.com/lorelum/agent-platform/internal/controlplane/native/codex"
+	"github.com/lorelum/agent-platform/internal/controlplane/usecase"
 )
 
 // replicaOperator 是只经 WorkerOperator 窄接口的内存替身（issue #81：cmd 包
@@ -120,7 +120,7 @@ func TestProductionBackgroundNeverAutomaticallyReleasesEnvironment(t *testing.T)
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
 	lifecycle := environment.NewService(store, operator, nil, nil, &config.Config{K8sNamespace: "agents"}, logger)
 	configApp := agentconfig.NewApplication(store, nil, lifecycle, nil, nil)
-	creator := controlplane.NewCreator(controlplane.CreatorDeps{
+	creator := usecase.NewCreator(usecase.CreatorDeps{
 		Store:         store,
 		Environment:   lifecycle,
 		AgentConfig:   configApp,

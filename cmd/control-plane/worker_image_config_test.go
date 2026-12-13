@@ -9,8 +9,8 @@ import (
 	"path/filepath"
 	"testing"
 
-	"github.com/lorelum/agent-platform/internal/adapters/sqlite"
-	"github.com/lorelum/agent-platform/internal/apperr"
+	"github.com/lorelum/agent-platform/internal/controlplane/adapters/sqlite"
+	"github.com/lorelum/agent-platform/internal/controlplane/support/apperr"
 )
 
 func TestConfigureWorkerImageOffline(t *testing.T) {

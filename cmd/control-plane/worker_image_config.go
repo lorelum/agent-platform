@@ -7,9 +7,9 @@ import (
 	"io"
 	"time"
 
-	"github.com/lorelum/agent-platform/internal/adapters/sqlite"
-	"github.com/lorelum/agent-platform/internal/apperr"
-	taskenv "github.com/lorelum/agent-platform/internal/execution/environment"
+	"github.com/lorelum/agent-platform/internal/controlplane/adapters/sqlite"
+	taskenv "github.com/lorelum/agent-platform/internal/controlplane/execution/environment"
+	"github.com/lorelum/agent-platform/internal/controlplane/support/apperr"
 )
 
 // workerImageOptions is deliberately limited to offline image initialization /
