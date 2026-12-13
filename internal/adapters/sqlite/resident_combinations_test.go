@@ -87,11 +87,7 @@ func TestResidentCreatePinsWholeCandidateAndReplay(t *testing.T) {
 func TestResidentCandidateConcurrentReadNeverMixesBatches(t *testing.T) {
 	ctx := context.Background()
 	path := filepath.Join(t.TempDir(), "atomic.db")
-	writer, err := Open(ctx, path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer writer.Close()
+	writer := openTestStoreAt(t, path)
 	reader, err := Open(ctx, path)
 	if err != nil {
 		t.Fatal(err)
@@ -132,10 +128,7 @@ func TestResidentCandidateConcurrentReadNeverMixesBatches(t *testing.T) {
 func TestResidentUpdateTargetSurvivesRestartAndNewCandidate(t *testing.T) {
 	ctx := context.Background()
 	path := filepath.Join(t.TempDir(), "interrupted.db")
-	s, err := Open(ctx, path)
-	if err != nil {
-		t.Fatal(err)
-	}
+	s := openTestStoreAt(t, path)
 	initial := releaseCandidate("baseline-v1.0")
 	if err := s.SetResidentCandidate(ctx, initial); err != nil {
 		t.Fatal(err)

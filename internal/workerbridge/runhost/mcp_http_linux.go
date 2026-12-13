@@ -24,8 +24,8 @@ import (
 	"unicode"
 
 	wire "github.com/lorelum/agent-platform/contracts/agent-run/v1"
-	"github.com/lorelum/agent-platform/internal/assembly/mcp"
 	"github.com/lorelum/agent-platform/internal/customruntime"
+	"github.com/lorelum/agent-platform/internal/mcpprojection"
 )
 
 const (
@@ -67,32 +67,32 @@ func activeMCPDigest(descriptor string) string {
 	return digest
 }
 
-func projectedMCPSource(root, descriptor, id string) (mcp.Source, string, string) {
+func projectedMCPSource(root, descriptor, id string) (mcpprojection.Source, string, string) {
 	digest := activeMCPDigest(descriptor)
 	if digest == "" {
-		return mcp.Source{}, "", wire.MCPSourceUnavailable
+		return mcpprojection.Source{}, "", wire.MCPSourceUnavailable
 	}
-	raw, err := mcpReadBounded(filepath.Join(root, digest+".json"), mcp.MaxBytes)
+	raw, err := mcpReadBounded(filepath.Join(root, digest+".json"), mcpprojection.MaxBytes)
 	hash := sha256.Sum256(raw)
-	var snapshot mcp.Snapshot
+	var snapshot mcpprojection.Snapshot
 	if err != nil || hex.EncodeToString(hash[:]) != digest || json.Unmarshal(raw, &snapshot) != nil || activeMCPDigest(descriptor) != digest {
-		return mcp.Source{}, "", wire.MCPSourceUnavailable
+		return mcpprojection.Source{}, "", wire.MCPSourceUnavailable
 	}
 	for _, source := range snapshot.Agents["omp"] {
 		if source.ID != id || !source.Enabled {
 			continue
 		}
 		if source.Transport != "http" {
-			return mcp.Source{}, "", wire.UnsupportedTransport
+			return mcpprojection.Source{}, "", wire.UnsupportedTransport
 		}
 		return source, digest, ""
 	}
-	return mcp.Source{}, "", wire.MCPSourceUnavailable
+	return mcpprojection.Source{}, "", wire.MCPSourceUnavailable
 }
 
 type mcpHTTP struct {
 	http *http.Client
-	source mcp.Source
+	source mcpprojection.Source
 	version, session string
 	id int
 	secrets []string
@@ -106,7 +106,7 @@ type mcpEnvelope struct {
 	Error *struct { Code *int `json:"code"`; Message *string `json:"message"` } `json:"error"`
 }
 
-func openMCP(ctx context.Context, source mcp.Source) (client *mcpHTTP, _ error) {
+func openMCP(ctx context.Context, source mcpprojection.Source) (client *mcpHTTP, _ error) {
 	u, err := url.Parse(source.URL)
 	if err != nil || u.User != nil || u.Hostname() == "" || u.Fragment != "" || (u.Scheme != "https" && u.Scheme != "http") {
 		return nil, errMCPProtocol

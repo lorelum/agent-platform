@@ -15,6 +15,8 @@ import (
 )
 
 func TestExecutionCallValidation(t *testing.T) {
+	f := newFixture(t)
+	input := goodInput(t)
 	for _, tc := range []struct {
 		name   string
 		change func(*Request)
@@ -45,10 +47,9 @@ func TestExecutionCallValidation(t *testing.T) {
 		{"missing session file", func(r *Request) { r.PiArgs = []string{"--session", "session/missing"} }, CodeInputPathInvalid},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			f := newFixture(t)
 			r := goodRequest()
 			tc.change(&r)
-			_, _, err := f.svc.Accept(t.Context(), "bench", tc.name, r, goodInput(t))
+			_, _, err := f.svc.Accept(t.Context(), "bench", tc.name, r, input)
 			var rejected *RejectError
 			if !errors.As(err, &rejected) || rejected.Code != tc.code {
 				t.Fatalf("rejection: %v, want %s", err, tc.code)

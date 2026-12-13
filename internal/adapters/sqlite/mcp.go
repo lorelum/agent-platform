@@ -11,21 +11,22 @@ import (
 
 	"github.com/lorelum/agent-platform/internal/apperr"
 	"github.com/lorelum/agent-platform/internal/assembly/mcp"
+	"github.com/lorelum/agent-platform/internal/mcpprojection"
 )
 
-func (s *Store) ListMCPSources(ctx context.Context) ([]mcp.Source, error) {
+func (s *Store) ListMCPSources(ctx context.Context) ([]mcpprojection.Source, error) {
 	rows, err := s.db.QueryContext(ctx, `SELECT document,secret_digest,COALESCE(public_copy_version,'') FROM mcp_sources WHERE (?='' OR owner_user_id=?) ORDER BY id`, accounts.OwnerID(ctx), accounts.OwnerID(ctx))
 	if err != nil {
 		return nil, fmt.Errorf("list MCP sources: %w", err)
 	}
 	defer rows.Close()
-	out := []mcp.Source{}
+	out := []mcpprojection.Source{}
 	for rows.Next() {
 		var b, digest, copyVersion string
 		if err := rows.Scan(&b, &digest, &copyVersion); err != nil {
 			return nil, fmt.Errorf("read MCP source: %w", err)
 		}
-		var v mcp.Source
+		var v mcpprojection.Source
 		if err := json.Unmarshal([]byte(b), &v); err != nil {
 			return nil, fmt.Errorf("decode MCP source: %w", err)
 		}
@@ -35,35 +36,35 @@ func (s *Store) ListMCPSources(ctx context.Context) ([]mcp.Source, error) {
 	}
 	return out, rows.Err()
 }
-func (s *Store) GetMCPSource(ctx context.Context, id string) (mcp.Source, error) {
+func (s *Store) GetMCPSource(ctx context.Context, id string) (mcpprojection.Source, error) {
 	if isPublic(id) {
 		p, err := publicVersion(ctx, s.db, id, "mcp", true)
 		if err != nil {
-			return mcp.Source{}, err
+			return mcpprojection.Source{}, err
 		}
 		v := *p.MCP
 		v.ID, v.Revision = p.ID, p.Version
 		return v, nil
 	}
 	if err := checkOwner(ctx, s.db, "mcp_sources", id); err != nil {
-		return mcp.Source{}, err
+		return mcpprojection.Source{}, err
 	}
 	var b, digest string
 	err := s.db.QueryRowContext(ctx, `SELECT document,secret_digest FROM mcp_sources WHERE id=?`, id).Scan(&b, &digest)
 	if errors.Is(err, sql.ErrNoRows) {
-		return mcp.Source{}, apperr.ErrNotFound
+		return mcpprojection.Source{}, apperr.ErrNotFound
 	}
 	if err != nil {
-		return mcp.Source{}, fmt.Errorf("get MCP source: %w", err)
+		return mcpprojection.Source{}, fmt.Errorf("get MCP source: %w", err)
 	}
-	var v mcp.Source
+	var v mcpprojection.Source
 	if err := json.Unmarshal([]byte(b), &v); err != nil {
 		return v, fmt.Errorf("decode MCP source: %w", err)
 	}
 	v.SecretDigest = digest
 	return v, nil
 }
-func (s *Store) SaveMCPSource(ctx context.Context, v mcp.Source) (mcp.Source, error) {
+func (s *Store) SaveMCPSource(ctx context.Context, v mcpprojection.Source) (mcpprojection.Source, error) {
 	expected := v.Revision
 	v.Revision++
 	b, err := json.Marshal(v)
@@ -135,7 +136,7 @@ func (s *Store) GetMCPState(ctx context.Context, id string) (mcp.State, error) {
 	var b string
 	err := s.db.QueryRowContext(ctx, `SELECT document FROM container_mcp WHERE container_id=?`, id).Scan(&b)
 	if errors.Is(err, sql.ErrNoRows) {
-		return mcp.State{Snapshot: mcp.Snapshot{Agents: map[string][]mcp.Source{}, Owned: map[string][]string{}}, Operation: mcp.Operation{Status: "unknown", Agents: []string{}, Delivery: map[string]string{}, Connection: "unknown", Registration: "unknown", Adoption: "unknown"}}, nil
+		return mcp.State{Snapshot: mcpprojection.Snapshot{Agents: map[string][]mcpprojection.Source{}, Owned: map[string][]string{}}, Operation: mcp.Operation{Status: "unknown", Agents: []string{}, Delivery: map[string]string{}, Connection: "unknown", Registration: "unknown", Adoption: "unknown"}}, nil
 	}
 	if err != nil {
 		return mcp.State{}, fmt.Errorf("get accepted MCP: %w", err)

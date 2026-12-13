@@ -10,6 +10,7 @@ import (
 	"github.com/lorelum/agent-platform/internal/apperr"
 	"github.com/lorelum/agent-platform/internal/assembly/connections"
 	"github.com/lorelum/agent-platform/internal/assembly/mcp"
+	"github.com/lorelum/agent-platform/internal/mcpprojection"
 )
 
 type cleanupGitHubSecrets struct {
@@ -110,7 +111,7 @@ func TestConnectionCleanupRetriesRetainOwnerAuthorization(t *testing.T) {
 				present = func() bool { ok, err := fixture.LarkSecrets.HasLarkSecret(ctx, id); return err == nil && ok }
 			case "mcp":
 				id = "mcp-000000000000000000000001"
-				value := mcp.Source{ID: id, Name: "fixture", Enabled: true, Transport: "stdio", Command: "tool"}
+				value := mcpprojection.Source{ID: id, Name: "fixture", Enabled: true, Transport: "stdio", Command: "tool"}
 				if _, err := store.SaveMCPSource(ctx, value); err != nil {
 					t.Fatal(err)
 				}

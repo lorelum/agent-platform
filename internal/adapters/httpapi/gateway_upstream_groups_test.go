@@ -27,7 +27,7 @@ func newGroupServer(t *testing.T) (*Server, *fakeGatewayClient, *sqlite.Store) {
 		LogLevel:   "info",
 		APIToken:   "test-token",
 	}
-	store, err := sqlite.Open(context.Background(), cfg.DBPath)
+	store, err := openHTTPFixtureCopy(context.Background(), cfg.DBPath)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -16,6 +16,7 @@ import (
 	"github.com/lorelum/agent-platform/internal/assembly/mcp"
 	"github.com/lorelum/agent-platform/internal/controlplane"
 	"github.com/lorelum/agent-platform/internal/environment"
+	"github.com/lorelum/agent-platform/internal/mcpprojection"
 )
 
 func TestPublicHTTPAuthenticatedReleaseAndManagementCopyOwnership(t *testing.T) {
@@ -76,10 +77,10 @@ func TestPublicHTTPAuthenticatedReleaseAndManagementCopyOwnership(t *testing.T) 
 	}{
 		{"/v1/public-resources", 32 << 10},
 		{"/v1/public-resources/" + v.ID + "/withdraw", 4096},
-		{"/v1/public-resources/" + v.ID + "/copy", mcp.MaxBytes},
-		{"/v1/containers/" + worker.ID + "/public-resources/" + v.ID + "/preview", mcp.MaxBytes},
-		{"/v1/containers/" + worker.ID + "/public-resources/" + v.ID + "/apply", mcp.MaxBytes},
-		{"/v1/public-copies/instruction/" + adminSource.ID, mcp.MaxBytes},
+		{"/v1/public-resources/" + v.ID + "/copy", mcpprojection.MaxBytes},
+		{"/v1/containers/" + worker.ID + "/public-resources/" + v.ID + "/preview", mcpprojection.MaxBytes},
+		{"/v1/containers/" + worker.ID + "/public-resources/" + v.ID + "/apply", mcpprojection.MaxBytes},
+		{"/v1/public-copies/instruction/" + adminSource.ID, mcpprojection.MaxBytes},
 	} {
 		t.Run(endpoint.path, func(t *testing.T) {
 			for _, tc := range []struct {
@@ -182,11 +183,11 @@ func TestPublicMCPCopyUpdateKeepsAcceptedWorkerSnapshot(t *testing.T) {
 	adminCtx, memberCtx := owner(admin.ID), owner(member.ID)
 	const header = "Authorization"
 	authorValue, oldValue, newValue := rand.Text(), rand.Text(), rand.Text()
-	source, err := service.Save(adminCtx, mcp.Source{Name: "Shared MCP", Transport: "http", Enabled: true, URL: "https://example.invalid/old", Headers: map[string]string{header: authorValue}})
+	source, err := service.Save(adminCtx, mcpprojection.Source{Name: "Shared MCP", Transport: "http", Enabled: true, URL: "https://example.invalid/old", Headers: map[string]string{header: authorValue}})
 	if err != nil {
 		t.Fatal(err)
 	}
-	publish := func(source mcp.Source) controlplane.PublicVersion {
+	publish := func(source mcpprojection.Source) controlplane.PublicVersion {
 		t.Helper()
 		v, err := store.PublishResource(adminCtx, controlplane.PublishResource{Kind: "mcp", SourceID: source.ID, Revision: source.Revision})
 		if err != nil {
@@ -212,7 +213,7 @@ func TestPublicMCPCopyUpdateKeepsAcceptedWorkerSnapshot(t *testing.T) {
 		t.Fatal(err)
 	}
 	if err := store.AcceptMCP(memberCtx, worker.ID, mcp.State{
-		Snapshot: mcp.Snapshot{Agents: map[string][]mcp.Source{"codex": {before}}},
+		Snapshot: mcpprojection.Snapshot{Agents: map[string][]mcpprojection.Source{"codex": {before}}},
 		Operation: mcp.Operation{ID: "existing", Status: "completed"},
 	}, worker.DesiredRevision); err != nil {
 		t.Fatal(err)
@@ -227,7 +228,7 @@ func TestPublicMCPCopyUpdateKeepsAcceptedWorkerSnapshot(t *testing.T) {
 		t.Fatal(err)
 	}
 	v2 := publish(source)
-	ordinary, err := service.Save(memberCtx, mcp.Source{Name: "Ordinary MCP", Transport: "http", URL: "https://example.invalid/ordinary"})
+	ordinary, err := service.Save(memberCtx, mcpprojection.Source{Name: "Ordinary MCP", Transport: "http", URL: "https://example.invalid/ordinary"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -273,7 +274,7 @@ func TestPublicMCPCopyUpdateKeepsAcceptedWorkerSnapshot(t *testing.T) {
 		t.Fatal("update did not preserve copy identity and save a masked new definition")
 	}
 	raw, err := secrets.ReadMCPSecret(memberCtx, copy.ID, false, saved.SecretDigest)
-	var exact mcp.Source
+	var exact mcpprojection.Source
 	if err != nil || json.Unmarshal(raw, &exact) != nil || exact.Headers[header] != newValue {
 		t.Fatal("updated private Secret does not contain the consumer binding")
 	}

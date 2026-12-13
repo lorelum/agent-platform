@@ -27,11 +27,7 @@ func ompFixtureCombination() environment.ResidentCombination {
 
 func openOMPStore(t *testing.T) *Store {
 	t.Helper()
-	store, err := Open(context.Background(), filepath.Join(t.TempDir(), "omp.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = store.Close() })
+	store := openTestStoreAt(t, filepath.Join(t.TempDir(), "omp.db"))
 	if err := store.SetResidentCandidate(context.Background(), ompFixtureCombination()); err != nil {
 		t.Fatal(err)
 	}

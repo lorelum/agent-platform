@@ -40,6 +40,7 @@ export type MCPDeps = {
   current: (digest: string) => Promise<boolean>;
   reload: SessionReloadDeps;
   projectionWaitMs: number;
+  sleep?: (ms: number) => Promise<void>;
 };
 export function registerMCPOperations(server: IpcServer, deps: MCPDeps = {
   native,
@@ -56,11 +57,18 @@ export function registerMCPOperations(server: IpcServer, deps: MCPDeps = {
       const delivery: Partial<Record<Agent, string>> = Object.fromEntries(target.map((agent) => [agent, 'unknown']));
       const result: { delivery: Partial<Record<Agent, string>>; native: Partial<Record<Agent, ReloadResult>>; connection: 'unknown'; registration: 'unknown'; adoption: 'unknown'; reason?: string } = { delivery, native: {}, connection: 'unknown', registration: 'unknown', adoption: 'unknown' };
       const current = async () => { try { return await deps.current(digest); } catch { return false; } };
+      const projectionStart = performance.now();
       const deadline = Date.now() + deps.projectionWaitMs;
+      let projectionStatus: 'ready' | 'timeout' = 'ready';
       while (!await current()) {
-        if (Date.now() >= deadline) return { ...result, reason: 'accepted-projection-timeout' };
-        await sleep(1000);
+        if (Date.now() >= deadline) {
+          projectionStatus = 'timeout';
+          break;
+        }
+        await (deps.sleep ?? sleep)(1000);
       }
+      process.stderr.write(`[paseo] native projection timing provider=mcp projection_ms=${Math.max(0, Math.round(performance.now() - projectionStart))} status=${projectionStatus}\n`);
+      if (projectionStatus === 'timeout') return { ...result, reason: 'accepted-projection-timeout' };
       let files: Inspection;
       try { files = await deps.native(['--apply', digest, ...target]); }
       catch { return { ...result, reason: 'native-file-operation-unconfirmed' }; }

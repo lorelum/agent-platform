@@ -8,8 +8,8 @@ import (
 	"errors"
 	"github.com/lorelum/agent-platform/internal/accounts"
 	"github.com/lorelum/agent-platform/internal/adapters/sqlite"
+	"github.com/lorelum/agent-platform/internal/adapters/sqlite/sqlitetest"
 	"github.com/lorelum/agent-platform/internal/apperr"
-	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -27,11 +27,7 @@ func password(t *testing.T) string {
 }
 func TestRevocationRejectsLateCredentials(t *testing.T) {
 	ctx := context.Background()
-	store, err := sqlite.Open(ctx, filepath.Join(t.TempDir(), "accounts.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer store.Close()
+	store, _ := sqlitetest.New(t)
 	service, err := accounts.NewForTesting(t, store)
 	if err != nil {
 		t.Fatal(err)
@@ -96,11 +92,7 @@ func TestRevocationRejectsLateCredentials(t *testing.T) {
 }
 func TestAdministratorRenamePersistenceRecoveryAndAudit(t *testing.T) {
 	ctx := context.Background()
-	path := filepath.Join(t.TempDir(), "accounts.db")
-	store, err := sqlite.Open(ctx, path)
-	if err != nil {
-		t.Fatal(err)
-	}
+	store, path := sqlitetest.New(t)
 	service, err := accounts.New(store)
 	if err != nil {
 		t.Fatal(err)
@@ -182,11 +174,7 @@ func TestAdministratorRenamePersistenceRecoveryAndAudit(t *testing.T) {
 
 func TestPasswordVerificationRejectsOverlongCandidate(t *testing.T) {
 	ctx := context.Background()
-	store, err := sqlite.Open(ctx, filepath.Join(t.TempDir(), "accounts.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer store.Close()
+	store, _ := sqlitetest.New(t)
 	service, err := accounts.New(store)
 	if err != nil {
 		t.Fatal(err)

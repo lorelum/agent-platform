@@ -15,19 +15,15 @@ import (
 
 func TestSkillsAtomicImportRejectsStaleSelectionAndDirectoryChanges(t *testing.T) {
 	ctx := context.Background()
-	store, err := Open(ctx, filepath.Join(t.TempDir(), "skills.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = store.Close() })
+	store := openTestStoreAt(t, filepath.Join(t.TempDir(), "skills.db"))
 	original := skills.Skill{ID: "existing", Name: "Original", Directory: "original", Digest: strings.Repeat("a", 64), Source: json.RawMessage(`{"kind":"upload"}`), Content: []byte("complete original content")}
-	if _, err = store.SaveSkills(ctx, []skills.Skill{original}); err != nil {
+	if _, err := store.SaveSkills(ctx, []skills.Skill{original}); err != nil {
 		t.Fatal(err)
 	}
 	concurrent := original
 	concurrent.Revision = 1
 	concurrent.Content = []byte("current content")
-	if _, err = store.SaveSkills(ctx, []skills.Skill{concurrent}); err != nil {
+	if _, err := store.SaveSkills(ctx, []skills.Skill{concurrent}); err != nil {
 		t.Fatal(err)
 	}
 	stale := original
@@ -36,10 +32,10 @@ func TestSkillsAtomicImportRejectsStaleSelectionAndDirectoryChanges(t *testing.T
 	added := original
 	added.ID = "new"
 	added.Directory = "new"
-	if _, err = store.SaveSkills(ctx, []skills.Skill{added, stale}); !errors.Is(err, apperr.ErrConflict) {
+	if _, err := store.SaveSkills(ctx, []skills.Skill{added, stale}); !errors.Is(err, apperr.ErrConflict) {
 		t.Fatalf("stale import accepted: %v", err)
 	}
-	if _, err = store.GetSkill(ctx, added.ID); !errors.Is(err, apperr.ErrNotFound) {
+	if _, err := store.GetSkill(ctx, added.ID); !errors.Is(err, apperr.ErrNotFound) {
 		t.Fatalf("failed batch committed its first selection: %v", err)
 	}
 	current, err := store.GetSkill(ctx, original.ID)
@@ -59,11 +55,7 @@ func TestSkillsAtomicImportRejectsStaleSelectionAndDirectoryChanges(t *testing.T
 
 func TestListSkillsReadsOnlyMetadata(t *testing.T) {
 	ctx := context.Background()
-	store, err := Open(ctx, filepath.Join(t.TempDir(), "skills.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = store.Close() })
+	store := openTestStoreAt(t, filepath.Join(t.TempDir(), "skills.db"))
 	store.db.SetMaxOpenConns(1)
 	values := []skills.Skill{
 		{ID: "z", Name: "Alpha", Directory: "z-dir", Digest: strings.Repeat("a", 64), Source: json.RawMessage(`{"kind":"upload"}`), Content: []byte("complete z content")},
@@ -71,7 +63,7 @@ func TestListSkillsReadsOnlyMetadata(t *testing.T) {
 		{ID: "a", Name: "Alpha", Directory: "a-dir", Digest: strings.Repeat("c", 64), Source: json.RawMessage(`{"kind":"upload"}`), Content: []byte("complete a content")},
 	}
 	// SaveSkills clears returned content; keep the originals for content-reader checks.
-	if _, err = store.SaveSkills(ctx, append([]skills.Skill(nil), values...)); err != nil {
+	if _, err := store.SaveSkills(ctx, append([]skills.Skill(nil), values...)); err != nil {
 		t.Fatal(err)
 	}
 	template, err := store.SaveSkillTemplate(ctx, skills.SkillTemplate{ID: "template", Name: "Template", Members: []string{"z", "a"}}, 0)

@@ -13,10 +13,10 @@ import (
 
 	"github.com/lorelum/agent-platform/internal/accounts"
 	"github.com/lorelum/agent-platform/internal/apperr"
-	"github.com/lorelum/agent-platform/internal/assembly/mcp"
 	"github.com/lorelum/agent-platform/internal/assembly/plugins"
 	"github.com/lorelum/agent-platform/internal/assembly/skills"
 	"github.com/lorelum/agent-platform/internal/controlplane"
+	"github.com/lorelum/agent-platform/internal/mcpprojection"
 )
 
 const publicColumns = `v.id,r.id,r.kind,r.author_id,a.username,v.version,r.source_id,v.source_revision,v.published_at,v.withdrawn`
@@ -180,7 +180,7 @@ func (s *Store) PublishResource(ctx context.Context, in controlplane.PublishReso
 			if err := q.QueryRowContext(ctx, `SELECT document,revision FROM mcp_sources WHERE id=?`, in.SourceID).Scan(&raw, &revision); err != nil {
 				return err
 			}
-			var v mcp.Source
+			var v mcpprojection.Source
 			if err := json.Unmarshal([]byte(raw), &v); err != nil {
 				return err
 			}

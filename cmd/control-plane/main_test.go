@@ -9,14 +9,13 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
-	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/lorelum/agent-platform/internal/accounts"
-	"github.com/lorelum/agent-platform/internal/adapters/sqlite"
+	"github.com/lorelum/agent-platform/internal/adapters/sqlite/sqlitetest"
 	"github.com/lorelum/agent-platform/internal/assembly/agentconfig"
 	"github.com/lorelum/agent-platform/internal/controlplane"
 	"github.com/lorelum/agent-platform/internal/environment"
@@ -96,12 +95,7 @@ func (o *replicaOperator) state() (replicas int32, reads, zeroed int) {
 
 func TestProductionBackgroundNeverAutomaticallyReleasesEnvironment(t *testing.T) {
 	ctx := context.Background()
-	path := filepath.Join(t.TempDir(), "cp.db")
-	store, err := sqlite.Open(ctx, path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer store.Close()
+	store, _ := sqlitetest.New(t)
 	accountService, err := accounts.New(store)
 	if err != nil {
 		t.Fatal(err)
@@ -191,11 +185,7 @@ func TestAssembleControlPlaneOptionalModes(t *testing.T) {
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
 
 	t.Run("local HTTP/DB mode without K8s, Admission, or Execution", func(t *testing.T) {
-		store, err := sqlite.Open(ctx, filepath.Join(t.TempDir(), "local.db"))
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer store.Close()
+		store, _ := sqlitetest.New(t)
 		accountService, err := accounts.New(store)
 		if err != nil {
 			t.Fatal(err)
@@ -275,11 +265,7 @@ func TestAssembleControlPlaneOptionalModes(t *testing.T) {
 	})
 
 	t.Run("Admission enabled while Execution remains disabled", func(t *testing.T) {
-		store, err := sqlite.Open(ctx, filepath.Join(t.TempDir(), "admission.db"))
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer store.Close()
+		store, _ := sqlitetest.New(t)
 		accountService, err := accounts.New(store)
 		if err != nil {
 			t.Fatal(err)

@@ -15,12 +15,7 @@ import (
 
 func freshImageStore(t *testing.T) *Store {
 	t.Helper()
-	s, err := Open(context.Background(), filepath.Join(t.TempDir(), "images.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = s.Close() })
-	return s
+	return openTestStoreAt(t, filepath.Join(t.TempDir(), "images.db"))
 }
 
 func imageFor(framework, tag string) *taskenv.FrameworkImage {

@@ -31,6 +31,19 @@ if [ -n "$gw_extra" ]; then
   fail=1
 fi
 
+if ! bridge_deps=$(GOOS=linux CGO_ENABLED=0 go list -f '{{ join .Deps "\n" }}' ./cmd/worker-bridge); then
+  echo "worker-bridge 依赖闭包查询失败" >&2
+  exit 1
+fi
+bridge_extra=$(printf '%s\n' "$bridge_deps" \
+  | grep '^github\.com/lorelum/agent-platform/' \
+  | grep -Ev '^github\.com/lorelum/agent-platform/(contracts/agent-run/v1|internal/workerbridge|internal/workerbridge/runhost|internal/workerprotocol|internal/customruntime|internal/mcpprojection)$' || true)
+if [ -n "$bridge_extra" ]; then
+  echo "worker-bridge 新增了仓内依赖（resident-worker 仅允许 bridge/mcpprojection 输入），请同步检查 Dockerfile 与 ci.yml 过滤器："
+  echo "$bridge_extra"
+  fail=1
+fi
+
 # resident-worker: workers/resident/** + workers/ops-runtime/** and bridge Go inputs;
 # codex-assets: agents/codex/resident/**; omp-assets: agents/omp/resident/** and the shared recipe.
 # COPY inputs must stay inside these roots; the shared base must not install Codex.
@@ -60,7 +73,7 @@ for filename, roots in inputs.items():
             if filename == "workers/resident/Dockerfile" and stage == "bridge-builder":
                 if source in ("go.mod", "go.sum", "contracts/agent-run/v1/*.go") or source.startswith(
                     ("cmd/worker-bridge/", "internal/workerbridge/", "internal/workerprotocol/",
-                     "internal/customruntime/", "internal/assembly/mcp/", "internal/apperr/", "internal/secretpolicy/")
+                     "internal/customruntime/", "internal/mcpprojection/")
                 ):
                     continue
             if filename == "agents/omp/resident/Dockerfile" and source == "internal/customruntime/custom-runtime.json":
