@@ -47,30 +47,43 @@ const ids = [];
 async function create(name, extra = {}) {
   const cwd = `${dir}/${name}`; await mkdir(cwd);
   const agent = await client.createAgent({ provider: 'codex', cwd, model: 'ap275-smoke-after', ...extra });
-  const owned = [...await pids(agent.id)];
-  assert.equal(owned.length, 1, `expected one native Codex app-server for ${agent.id}`);
-  ids.push(agent.id); return { ...agent, pid: owned[0] };
+  const owned = [...(await codexAppServers(agent.id)).values()];
+  assert.equal(owned.length, 1, `expected one native Codex app-server for ${agent.id}; found ${JSON.stringify(owned)}`);
+  ids.push(agent.id); return { ...agent, pid: owned[0].pid };
 }
 async function turn(agentId, text) {
   await client.sendMessage(agentId, text);
   const result = await client.waitForFinish(agentId, 30_000);
   assert.equal(result.status, 'idle', `native turn status: ${result.status}`);
 }
-async function pids(agentId) {
-  const result = new Set();
+async function codexAppServers(agentId) {
+  const matched = new Map();
   for (const name of await readdir('/proc')) {
     if (!/^\d+$/.test(name)) continue;
     try {
-      const argv = (await readFile(`/proc/${name}/cmdline`, 'utf8')).split('\0');
-      if (!argv[0].endsWith('/codex') || !argv.includes('app-server')) continue;
+      const argv = (await readFile(`/proc/${name}/cmdline`, 'utf8')).split('\0').filter(Boolean);
+      if (!argv[0]?.endsWith('/codex') || !argv.includes('app-server')) continue;
       if (agentId) {
         const env = (await readFile(`/proc/${name}/environ`, 'utf8')).split('\0');
         if (!env.includes(`PASEO_AGENT_ID=${agentId}`)) continue;
       }
-      result.add(name);
+      const status = await readFile(`/proc/${name}/status`, 'utf8');
+      const ppid = status.match(/^PPid:\s+(\d+)/m)?.[1] ?? '';
+      const state = status.match(/^State:\s+(.+)/m)?.[1] ?? '';
+      matched.set(name, { pid: name, ppid, state, argv });
     } catch { /* exited process */ }
   }
-  return result;
+  // Ignore transient child processes caught in Linux's fork()->execve() window
+  // (for example Codex spawning background git subprocesses) whose PPid is already
+  // a matched app-server, while still failing if Paseo launches two app-servers.
+  const roots = new Map();
+  for (const [pid, info] of matched) {
+    if (!matched.has(info.ppid)) roots.set(pid, info);
+  }
+  return roots;
+}
+async function pids(agentId) {
+  return new Set((await codexAppServers(agentId)).keys());
 }
 async function apply() {
   const socket = createConnection(4600, '127.0.0.1'); await once(socket, 'connect');
