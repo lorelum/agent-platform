@@ -1,5 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
+import { once } from 'node:events';
+import { createInterface } from 'node:readline';
 import { PassThrough } from 'node:stream';
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -156,13 +159,8 @@ for (const scenario of ['healthy', 'disconnect', 'projection-changed'] as const)
 for (const scenario of ['immediate-ready', 'delayed-ready', 'timeout'] as const) {
   test(`MCP projection timing stderr log: ${scenario}`, { timeout: 5000 }, async (t) => {
     const stderr: string[] = [];
-    const stdoutWrites: string[] = [];
     t.mock.method(process.stderr, 'write', (chunk: string | Uint8Array) => {
       stderr.push(typeof chunk === 'string' ? chunk : Buffer.from(chunk).toString('utf8'));
-      return true;
-    });
-    t.mock.method(process.stdout, 'write', (chunk: string | Uint8Array) => {
-      stdoutWrites.push(typeof chunk === 'string' ? chunk : Buffer.from(chunk).toString('utf8'));
       return true;
     });
     const digest = 'a'.repeat(64);
@@ -202,7 +200,6 @@ for (const scenario of ['immediate-ready', 'delayed-ready', 'timeout'] as const)
     assert.ok(match, `unexpected timing line: ${JSON.stringify(timingLines[0])}`);
     assert.equal(Number(match[1]), wantMs);
     assert.equal(match[2], wantStatus);
-    assert.deepEqual(stdoutWrites, [], 'MCP projection timing must never write to process.stdout');
     const allStderr = stderr.join('');
     assert.doesNotMatch(allStderr, new RegExp(digest));
     assert.doesNotMatch(allStderr, /secret\.example\.invalid|topsecret|Bearer|Authorization/i);
@@ -230,3 +227,49 @@ for (const scenario of ['immediate-ready', 'delayed-ready', 'timeout'] as const)
     }
   });
 }
+
+test('MCP projection timing writes only to stderr and preserves real subprocess stdout NDJSON IPC', { timeout: 10_000 }, async (t) => {
+  const digest = 'a'.repeat(64);
+  const ipcUrl = new URL('../../dist/ipc/index.js', import.meta.url).href;
+  const mcpUrl = new URL('../../dist/mcp/index.js', import.meta.url).href;
+  const script = `
+    import { IpcServer } from ${JSON.stringify(ipcUrl)};
+    import { registerMCPOperations } from ${JSON.stringify(mcpUrl)};
+    const server = new IpcServer('mcp-stdio-check');
+    registerMCPOperations(server, {
+      native: async () => ({ ready: true, digest: ${JSON.stringify(digest)}, delivery: { codex: 'succeeded' } }),
+      current: async () => true,
+      reload: { operationWaitMs: 1000, requestWaitMs: 100, connect: async () => { throw new Error('unexpected reload'); } },
+      projectionWaitMs: 0,
+      now: () => 42,
+    });
+    server.attach(process.stdin, process.stdout, () => {});
+  `;
+  const child = spawn(process.execPath, ['--input-type=module', '-e', script], {
+    env: { ...process.env, NODE_OPTIONS: '' },
+    stdio: ['pipe', 'pipe', 'pipe'],
+  });
+  t.after(() => { if (child.exitCode === null) child.kill(); });
+  const stdoutLines: string[] = [];
+  const rl = createInterface({ input: child.stdout });
+  rl.on('line', (line) => stdoutLines.push(line));
+  let stderr = '';
+  child.stderr.on('data', (chunk: Buffer) => { stderr += chunk.toString('utf8'); });
+  child.stdin.write(JSON.stringify({ id: 1, method: 'mcp/apply', params: { digest, agents: ['codex'], reload: false } }) + '\n');
+  child.stdin.end();
+  const [code] = await once(child, 'close');
+  rl.close();
+  assert.equal(code, 0, `subprocess exited ${code}: ${stderr}`);
+  assert.equal(stdoutLines.length, 1, `unexpected stdout lines: ${JSON.stringify(stdoutLines)}`);
+  const frame: unknown = JSON.parse(stdoutLines[0]);
+  assert.ok(record(frame));
+  assert.equal(frame.id, 1);
+  assert.deepEqual(frame.result, {
+    delivery: { codex: 'succeeded' },
+    native: {},
+    connection: 'unknown',
+    registration: 'unknown',
+    adoption: 'unknown',
+  });
+  assert.match(stderr, /^\[paseo\] native projection timing provider=mcp projection_ms=0 status=ready\n$/);
+});
