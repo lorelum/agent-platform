@@ -19,7 +19,7 @@ func (r *runtimeSlot) Call(ctx context.Context, id, method string, p any) (json.
 
 func newTestApplication(s *sqlite.Store) (*Application, *runtimeSlot, *environment.Service) {
 	runtime := &runtimeSlot{}
-	lifecycle := environment.NewService(s, nil, nil, nil, nil, nil)
+	lifecycle := environment.NewService(s, nil, nil, nil, "", nil)
 	return NewApplication(s, runtime, usecase.ContentFacts{Environment: lifecycle}, lifecycle, nil), runtime, lifecycle
 }
 func openLifecycleStore(t *testing.T) *sqlite.Store {

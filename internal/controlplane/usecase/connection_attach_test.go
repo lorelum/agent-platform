@@ -164,7 +164,7 @@ func TestReconcileStaleRunningSnapshotAfterRevocation(t *testing.T) {
 			gate := &gateRegistrar{ManagerRegistrar: reg}
 			op := &fakeOperator{}
 			snapshotStore := &snapshotLifecycleStore{Store: store}
-			creator := environment.NewService(snapshotStore, op, fakeWaiter{}, gate, lifecycleConfig(), nil)
+			creator := environment.NewService(snapshotStore, op, fakeWaiter{}, gate, "agents", nil)
 			if tc.preRelease {
 				if err := creator.Release(ctx, id); err != nil {
 					t.Fatalf("release before purge: %v", err)

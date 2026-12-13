@@ -39,7 +39,13 @@ func newLifecycleServices(store *storage.Store, operator environment.WorkerOpera
 }
 
 func newLifecycleServicesWithConfig(store *storage.Store, operator environment.WorkerOperator, waiter environment.ReadyWaiter, registrar environment.RuntimeRegistrar, cfg *config.Config, logger *slog.Logger, profiles *agentconfig.Service, catalog agentconfig.CatalogReloader, omp agentconfig.OMPConfigReloader, opts ...func(*usecase.CreatorDeps)) (*usecase.Creator, *environment.Service, *agentconfig.Application) {
-	lifecycle := environment.NewService(store, operator, waiter, registrar, cfg, logger)
+	namespace := ""
+	maxContainers := 0
+	if cfg != nil {
+		namespace = cfg.K8sNamespace
+		maxContainers = cfg.MaxContainers
+	}
+	lifecycle := environment.NewService(store, operator, waiter, registrar, namespace, logger)
 	app := agentconfig.NewApplication(store, profiles, lifecycle, catalog, omp)
 	fixture, err := k8stest.OpenGitHubFixture()
 	if err != nil {
@@ -60,7 +66,7 @@ func newLifecycleServicesWithConfig(store *storage.Store, operator environment.W
 		GitHub:            connections.New(store, secrets, nil),
 		Lark:              connections.NewLark(store, fixture.LarkSecrets, nil),
 		ResponsesUpstream: func(context.Context) (string, error) { return "fixture-responses", nil },
-		MaxContainers:     cfg.MaxContainers,
+		MaxContainers:     maxContainers,
 	}
 	for _, opt := range opts {
 		opt(&deps)

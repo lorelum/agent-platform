@@ -88,7 +88,7 @@ func TestAdoptExistingRegistersRunning(t *testing.T) {
 	}
 	creator := usecase.NewCreator(usecase.CreatorDeps{
 		Store:         store,
-		Environment:   environment.NewService(store, op, nil, nil, lifecycleConfig(), nil),
+		Environment:   environment.NewService(store, op, nil, nil, "agents", nil),
 		MaxContainers: 10,
 	})
 	if _, _, _, err := creator.PrepareProjection(ctx, got, codexProjectionAgents()); err == nil {

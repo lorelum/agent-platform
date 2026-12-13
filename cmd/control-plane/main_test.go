@@ -118,7 +118,7 @@ func TestProductionBackgroundNeverAutomaticallyReleasesEnvironment(t *testing.T)
 	}
 	operator := &replicaOperator{replicas: map[string]int32{"worker-id": 1}, cycleDone: make(chan struct{}, 1)}
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
-	lifecycle := environment.NewService(store, operator, nil, nil, &config.Config{K8sNamespace: "agents"}, logger)
+	lifecycle := environment.NewService(store, operator, nil, nil, "agents", logger)
 	configApp := agentconfig.NewApplication(store, nil, lifecycle, nil, nil)
 	creator := usecase.NewCreator(usecase.CreatorDeps{
 		Store:         store,

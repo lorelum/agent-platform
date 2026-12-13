@@ -71,7 +71,7 @@ func TestOperationWaitCancellationAndIsolation(t *testing.T) {
 }
 
 func TestReconcileDefersBusyContainer(t *testing.T) {
-	service := NewService(nil, nil, nil, nil, nil, nil)
+	service := NewService(nil, nil, nil, nil, "", nil)
 	unlock := service.Lock("busy")
 	defer unlock()
 	reconciler := NewReconciler(service, slog.Default())

@@ -63,11 +63,15 @@ func seedHTTPAdmission(t *testing.T, server *Server) k8stest.GitHubFixture {
 }
 
 func newHTTPTestCreator(store *sqlite.Store, operator environment.WorkerOperator, waiter environment.ReadyWaiter, registrar environment.RuntimeRegistrar, cfg *config.Config, logger *slog.Logger) *httpTestCreator {
-	lifecycle := environment.NewService(store, operator, waiter, registrar, cfg, logger)
+	namespace := ""
 	max := 10
-	if cfg != nil && cfg.MaxContainers > 0 {
-		max = cfg.MaxContainers
+	if cfg != nil {
+		namespace = cfg.K8sNamespace
+		if cfg.MaxContainers > 0 {
+			max = cfg.MaxContainers
+		}
 	}
+	lifecycle := environment.NewService(store, operator, waiter, registrar, namespace, logger)
 	app := agentconfig.NewApplication(store, nil, lifecycle, nil, nil)
 	return &httpTestCreator{
 		Creator: usecase.NewCreator(usecase.CreatorDeps{

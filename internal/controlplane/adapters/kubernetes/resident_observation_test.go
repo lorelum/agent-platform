@@ -9,7 +9,6 @@ import (
 
 	k8s "github.com/lorelum/agent-platform/internal/controlplane/adapters/kubernetes"
 	"github.com/lorelum/agent-platform/internal/controlplane/adapters/sqlite"
-	"github.com/lorelum/agent-platform/internal/controlplane/config"
 	"github.com/lorelum/agent-platform/internal/controlplane/environment"
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
@@ -54,7 +53,7 @@ func TestResidentObservationBindsTargetPodAndIPCAndReportsReleasedDrift(t *testi
 	if err := store.RegisterEnvironment(ctx, &environment.Container{ID: "resident", Name: "resident", Framework: "codex", Status: "running", K8sRefsJSON: string(refs)}); err != nil {
 		t.Fatal(err)
 	}
-	env := environment.NewService(store, operator, nil, nil, &config.Config{K8sNamespace: "agents"}, nil)
+	env := environment.NewService(store, operator, nil, nil, "agents", nil)
 	if _, err := env.ObserveResident(ctx, "resident", "", false); !errors.Is(err, environment.ErrObjectNotFound) {
 		t.Fatalf("missing running Deployment must remain an observation error: %v", err)
 	}

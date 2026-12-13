@@ -33,7 +33,6 @@ import (
 	storage "github.com/lorelum/agent-platform/internal/controlplane/adapters/sqlite"
 	"github.com/lorelum/agent-platform/internal/controlplane/adapters/workerops"
 	"github.com/lorelum/agent-platform/internal/controlplane/assembly/agentconfig"
-	settings "github.com/lorelum/agent-platform/internal/controlplane/config"
 	"github.com/lorelum/agent-platform/internal/controlplane/environment"
 	"github.com/lorelum/agent-platform/internal/controlplane/native/codex"
 	"github.com/lorelum/agent-platform/internal/controlplane/usecase"
@@ -135,7 +134,7 @@ func TestBridgeWorkerReleaseWakeAndTargetIsolation(t *testing.T) {
 		t.Fatal(err)
 	}
 	ownerCtx := accounts.WithAccess(ctx, accounts.Access{ActorID: owner.ID, OwnerID: owner.ID})
-	env := environment.NewService(store, operator, operator, registrar, &settings.Config{K8sNamespace: "agents"}, logger)
+	env := environment.NewService(store, operator, operator, registrar, "agents", logger)
 	app := agentconfig.NewApplication(store, nil, env, nil, nil)
 	usecase.NewCreator(usecase.CreatorDeps{
 		Store:       store,
@@ -432,7 +431,7 @@ func TestBridgeWorkerReleaseWakeAndTargetIsolation(t *testing.T) {
 			t.Fatal("fixture could not consume the lifecycle Apps burst")
 		}
 		real.clientset = bridgeFixtureAppsClient{Interface: cs, apps: congested}
-		service := environment.NewService(store, real, real, registrar, &settings.Config{K8sNamespace: "agents"}, logger)
+		service := environment.NewService(store, real, real, registrar, "agents", logger)
 		if err := service.SetWorkerBridge(workerBridge); err != nil {
 			t.Fatal(err)
 		}

@@ -17,7 +17,6 @@ import (
 	k8s "github.com/lorelum/agent-platform/internal/controlplane/adapters/kubernetes"
 	storage "github.com/lorelum/agent-platform/internal/controlplane/adapters/sqlite"
 	connections "github.com/lorelum/agent-platform/internal/controlplane/assembly/connections"
-	"github.com/lorelum/agent-platform/internal/controlplane/config"
 	appsv1 "k8s.io/api/apps/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/kubernetes/fake"
@@ -51,8 +50,7 @@ func TestGitHubCreationBindingRecoveryAndSharedSecretPurge(t *testing.T) {
 	if err = store.SetResidentCandidate(ctx, candidate); err != nil {
 		t.Fatal(err)
 	}
-	cfg := &config.Config{K8sNamespace: "agents"}
-	env := environment.NewService(store, operator, nil, nil, cfg, nil)
+	env := environment.NewService(store, operator, nil, nil, "agents", nil)
 	configApp := agentconfig.NewApplication(store, nil, env, nil, nil)
 	creator := usecase.NewCreator(usecase.CreatorDeps{
 		Store:       store,

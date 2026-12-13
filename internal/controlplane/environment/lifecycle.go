@@ -7,10 +7,10 @@ import (
 	"errors"
 	"fmt"
 	"github.com/lorelum/agent-platform/internal/controlplane/accounts"
-	"github.com/lorelum/agent-platform/internal/controlplane/config"
 	"github.com/lorelum/agent-platform/internal/controlplane/support/apperr"
 	"github.com/lorelum/agent-platform/internal/controlplane/support/audit"
 	"log/slog"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -68,7 +68,7 @@ type Service struct {
 	operator         WorkerOperator
 	waiter           ReadyWaiter
 	runtime          RuntimeRegistrar
-	cfg              *config.Config
+	k8sNamespace     string
 	logger           *slog.Logger
 	ops              containerOperationLocks
 	projection       ProjectionProvider
@@ -82,19 +82,23 @@ type Service struct {
 	paseoStateChange chan struct{}
 }
 
-func NewService(store Store, operator WorkerOperator, waiter ReadyWaiter, runtime RuntimeRegistrar, cfg *config.Config, logger *slog.Logger) *Service {
+func NewService(store Store, operator WorkerOperator, waiter ReadyWaiter, runtime RuntimeRegistrar, namespace string, logger *slog.Logger) *Service {
 	if runtime == nil {
 		runtime = NewUnavailableRuntimeRegistrar()
 	}
 	if logger == nil {
 		logger = slog.Default()
 	}
-	return &Service{store: store, operator: operator, waiter: waiter, runtime: runtime, cfg: cfg, logger: logger, ops: newContainerOperationLocks(), failureAuditSeen: make(map[string]string)}
+	namespace = strings.TrimSpace(namespace)
+	if namespace == "" {
+		namespace = "agents"
+	}
+	return &Service{store: store, operator: operator, waiter: waiter, runtime: runtime, k8sNamespace: namespace, logger: logger, ops: newContainerOperationLocks(), failureAuditSeen: make(map[string]string)}
 }
 
 func (c *Service) namespace() string {
-	if c.cfg != nil && c.cfg.K8sNamespace != "" {
-		return c.cfg.K8sNamespace
+	if c.k8sNamespace != "" {
+		return c.k8sNamespace
 	}
 	return "agents"
 }
@@ -295,10 +299,7 @@ func (c *Service) workerSpec(ctx context.Context, container Container) (WorkerSp
 	if err != nil {
 		return WorkerSpec{}, err
 	}
-	namespace := "agents"
-	if c.cfg != nil {
-		namespace = c.cfg.K8sNamespace
-	}
+	namespace := c.namespace()
 	// strict stored-refs interpretation for supply/reconcile/retry: Complete is
 	// required before refs become a resume spec, malformed JSON fails closed.
 	// Deployment/Service/ConfigMap/PVC names come only from stored fields rather
@@ -307,7 +308,7 @@ func (c *Service) workerSpec(ctx context.Context, container Container) (WorkerSp
 	// semantics.
 	var existingRefs *ObjectRefs
 	if savedTarget.Complete {
-		refs := ObjectRefs{Namespace: c.namespace(), ContainerID: container.ID, Deployment: savedTarget.Deployment, Service: savedTarget.Service, ConfigMap: savedTarget.ConfigMap, VolumeClaims: savedTarget.VolumeClaims, IdentitySecret: savedTarget.IdentitySecret, Secret: IPCSecretName(container.ID)}
+		refs := ObjectRefs{Namespace: namespace, ContainerID: container.ID, Deployment: savedTarget.Deployment, Service: savedTarget.Service, ConfigMap: savedTarget.ConfigMap, VolumeClaims: savedTarget.VolumeClaims, IdentitySecret: savedTarget.IdentitySecret, Secret: IPCSecretName(container.ID)}
 		if len(savedTarget.SecretRefs) > 0 {
 			refs.Secret = savedTarget.SecretRefs[0]
 		}
