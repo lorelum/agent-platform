@@ -11,6 +11,7 @@ import (
 	"github.com/lorelum/agent-platform/internal/assembly/instructions"
 	"github.com/lorelum/agent-platform/internal/assembly/mcp"
 	"github.com/lorelum/agent-platform/internal/controlplane"
+	"github.com/lorelum/agent-platform/internal/mcpprojection"
 )
 
 func (s *Server) publicResourceRoutes() {
@@ -58,7 +59,7 @@ func (s *Server) handlePublicCopy(w http.ResponseWriter, r *http.Request) {
 		Confirmed bool        `json:"confirmed"`
 		Binding   mcp.Binding `json:"binding"`
 	}
-	if !decodePublicJSON(w, r, &req, mcp.MaxBytes) {
+	if !decodePublicJSON(w, r, &req, mcpprojection.MaxBytes) {
 		return
 	}
 	if !req.Confirmed || req.Revision < 1 || strings.TrimSpace(req.VersionID) == "" {
@@ -173,7 +174,7 @@ func (s *Server) handlePublicAction(w http.ResponseWriter, r *http.Request) {
 			Name    string      `json:"name"`
 			Binding mcp.Binding `json:"binding"`
 		}
-		if !decodePublicJSON(w, r, &req, mcp.MaxBytes) {
+		if !decodePublicJSON(w, r, &req, mcpprojection.MaxBytes) {
 			return
 		}
 		v, err := s.publicLibrary.GetPublicVersion(r.Context(), r.PathValue("versionID"))
@@ -225,7 +226,7 @@ func (s *Server) handleApplyPublic(w http.ResponseWriter, r *http.Request) {
 		Confirmation string      `json:"confirmation"`
 		Binding      mcp.Binding `json:"binding"`
 	}
-	if !decodePublicJSON(w, r, &req, mcp.MaxBytes) {
+	if !decodePublicJSON(w, r, &req, mcpprojection.MaxBytes) {
 		return
 	}
 	action := r.PathValue("action")

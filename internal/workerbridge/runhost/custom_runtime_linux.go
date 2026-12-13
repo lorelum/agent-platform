@@ -14,8 +14,8 @@ import (
 	"path/filepath"
 
 	wire "github.com/lorelum/agent-platform/contracts/agent-run/v1"
-	"github.com/lorelum/agent-platform/internal/assembly/mcp"
 	"github.com/lorelum/agent-platform/internal/customruntime"
+	"github.com/lorelum/agent-platform/internal/mcpprojection"
 )
 
 // The bridge reads the optional private MCP projection. Neither the recipe nor the
@@ -73,13 +73,13 @@ type managedSource struct {
 	Transport string `json:"transport,omitempty"`
 }
 
-func customMCPSource(path, id string) (mcp.Source, string, string) {
+func customMCPSource(path, id string) (mcpprojection.Source, string, string) {
 	raw, err := mcpReadBounded(path, 32<<10)
 	if errors.Is(err, os.ErrNotExist) {
-		return mcp.Source{}, "", wire.MCPSourceUnavailable
+		return mcpprojection.Source{}, "", wire.MCPSourceUnavailable
 	}
 	if err != nil {
-		return mcp.Source{}, "", wire.MCPSourceInvalid
+		return mcpprojection.Source{}, "", wire.MCPSourceInvalid
 	}
 	var config struct {
 		managedSource
@@ -88,30 +88,30 @@ func customMCPSource(path, id string) (mcp.Source, string, string) {
 	dec := json.NewDecoder(bytes.NewReader(raw))
 	dec.DisallowUnknownFields()
 	if dec.Decode(&config) != nil || dec.Decode(new(json.RawMessage)) != io.EOF {
-		return mcp.Source{}, "", wire.MCPSourceInvalid
+		return mcpprojection.Source{}, "", wire.MCPSourceInvalid
 	}
 	source := config.managedSource
 	if config.Sources != nil {
 		if source.URL != "" || source.Headers != nil || source.Transport != "" {
-			return mcp.Source{}, "", wire.MCPSourceInvalid
+			return mcpprojection.Source{}, "", wire.MCPSourceInvalid
 		}
 		var ok bool
 		source, ok = config.Sources[id]
 		if !ok {
-			return mcp.Source{}, "", wire.MCPSourceUnavailable
+			return mcpprojection.Source{}, "", wire.MCPSourceUnavailable
 		}
 	}
 	if source.Transport != "" && source.Transport != "http" {
-		return mcp.Source{}, "", wire.UnsupportedTransport
+		return mcpprojection.Source{}, "", wire.UnsupportedTransport
 	}
 	u, err := url.Parse(source.URL)
 	if err != nil || u.User != nil || u.Hostname() == "" || u.Fragment != "" || (u.Scheme != "http" && u.Scheme != "https") {
-		return mcp.Source{}, "", wire.MCPSourceInvalid
+		return mcpprojection.Source{}, "", wire.MCPSourceInvalid
 	}
 	if config.Sources == nil && id != customruntime.MCPSourceID {
-		return mcp.Source{}, "", wire.MCPSourceUnavailable
+		return mcpprojection.Source{}, "", wire.MCPSourceUnavailable
 	}
 	selected, _ := json.Marshal(source)
 	digest := sha256.Sum256(selected)
-	return mcp.Source{ID: id, Enabled: true, Transport: "http", URL: source.URL, Headers: source.Headers}, hex.EncodeToString(digest[:]), ""
+	return mcpprojection.Source{ID: id, Enabled: true, Transport: "http", URL: source.URL, Headers: source.Headers}, hex.EncodeToString(digest[:]), ""
 }

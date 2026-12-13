@@ -218,7 +218,10 @@ func TestAcceptRejectsWithDistinguishableCodes(t *testing.T) {
 func TestAcceptRejectsOversizedInputFile(t *testing.T) {
 	f := newFixture(t)
 	var buf bytes.Buffer
-	gz := gzip.NewWriter(&buf)
+	gz, err := gzip.NewWriterLevel(&buf, gzip.BestSpeed)
+	if err != nil {
+		t.Fatal(err)
+	}
 	tw := tar.NewWriter(gz)
 	const size = 65 << 20 // 超过单文件 64 MiB 上限；零填充压缩后很小
 	if err := tw.WriteHeader(&tar.Header{Name: "workspace/big", Mode: 0o644, Size: size, Typeflag: tar.TypeReg}); err != nil {
@@ -229,7 +232,7 @@ func TestAcceptRejectsOversizedInputFile(t *testing.T) {
 	}
 	_ = tw.Close()
 	_ = gz.Close()
-	_, _, err := f.svc.Accept(t.Context(), "bench", "big", goodRequest(), buf.Bytes())
+	_, _, err = f.svc.Accept(t.Context(), "bench", "big", goodRequest(), buf.Bytes())
 	if rejectCode(err) != CodeInputTooLarge {
 		t.Fatalf("err=%v", err)
 	}

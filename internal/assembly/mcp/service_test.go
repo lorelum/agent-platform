@@ -5,7 +5,6 @@ import (
 	"crypto/rand"
 	"encoding/json"
 	"errors"
-	"path/filepath"
 	"sync"
 	"testing"
 	"time"
@@ -13,23 +12,21 @@ import (
 	"github.com/lorelum/agent-platform/internal/accounts"
 	"github.com/lorelum/agent-platform/internal/adapters/kubernetes/k8stest"
 	"github.com/lorelum/agent-platform/internal/adapters/sqlite"
+	"github.com/lorelum/agent-platform/internal/adapters/sqlite/sqlitetest"
 	"github.com/lorelum/agent-platform/internal/apperr"
 	"github.com/lorelum/agent-platform/internal/assembly/mcp"
 	"github.com/lorelum/agent-platform/internal/controlplane"
 	"github.com/lorelum/agent-platform/internal/environment"
+	"github.com/lorelum/agent-platform/internal/mcpprojection"
 )
 
 func TestAcceptedMCPRemainsSecretAndIndependentOfSource(t *testing.T) {
 	ctx := context.Background()
-	store, err := sqlite.Open(ctx, filepath.Join(t.TempDir(), "mcp.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { store.Close() })
+	store, _ := sqlitetest.New(t)
 	fixture := k8stest.NewMCPFixture(t)
 	secrets := fixture.Secrets
 	service := mcp.New(store, secrets, nil, nil)
-	source, err := service.Save(ctx, mcp.Source{Name: "fixture", Enabled: true, Transport: "stdio", Command: "npx", Args: []string{"--", "argument with spaces", ""}, Env: map[string]string{"VALUE": "!not-a-command", "EMPTY": "", "REFERENCE": "${NOT_EXPANDED}"}, CWD: "/workspace"})
+	source, err := service.Save(ctx, mcpprojection.Source{Name: "fixture", Enabled: true, Transport: "stdio", Command: "npx", Args: []string{"--", "argument with spaces", ""}, Env: map[string]string{"VALUE": "!not-a-command", "EMPTY": "", "REFERENCE": "${NOT_EXPANDED}"}, CWD: "/workspace"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -45,7 +42,7 @@ func TestAcceptedMCPRemainsSecretAndIndependentOfSource(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	var exact mcp.Source
+	var exact mcpprojection.Source
 	if err := json.Unmarshal(exactBytes, &exact); err != nil {
 		t.Fatal(err)
 	}
@@ -99,7 +96,7 @@ func TestAcceptedMCPRemainsSecretAndIndependentOfSource(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	var snapshot mcp.Snapshot
+	var snapshot mcpprojection.Snapshot
 	if err := json.Unmarshal(accepted, &snapshot); err != nil {
 		t.Fatal(err)
 	}
@@ -148,11 +145,7 @@ func TestAcceptedMCPRemainsSecretAndIndependentOfSource(t *testing.T) {
 
 func TestMCPAcceptanceRejectsStaleWorkerRevision(t *testing.T) {
 	ctx := context.Background()
-	store, err := sqlite.Open(ctx, filepath.Join(t.TempDir(), "mcp.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { store.Close() })
+	store, _ := sqlitetest.New(t)
 	combination := environment.ResidentCombination{Base: environment.ResidentImage{Repository: "ghcr.io/example/resident-worker", Tag: "baseline-v2.15"}, Agents: map[string]environment.ResidentImage{"codex": {Repository: "ghcr.io/example/codex-assets", Tag: "baseline-v2.15"}}, MCPVersion: "1"}
 	if err := store.SetResidentCandidate(ctx, combination); err != nil {
 		t.Fatal(err)
@@ -168,7 +161,7 @@ func TestMCPAcceptanceRejectsStaleWorkerRevision(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	state := mcp.State{Digest: "accepted-fixture", Snapshot: mcp.Snapshot{Agents: map[string][]mcp.Source{}, Owned: map[string][]string{}}, Operation: mcp.Operation{ID: "operation", Status: "accepted"}}
+	state := mcp.State{Digest: "accepted-fixture", Snapshot: mcpprojection.Snapshot{Agents: map[string][]mcpprojection.Source{}, Owned: map[string][]string{}}, Operation: mcp.Operation{ID: "operation", Status: "accepted"}}
 	if err := store.AcceptMCP(ctx, worker.ID, state, worker.DesiredRevision+1); !errors.Is(err, apperr.ErrConflict) {
 		t.Fatalf("stale runtime acceptance: %v", err)
 	}
@@ -227,11 +220,7 @@ func (s beforeMCPAcceptance) AcceptMCP(ctx context.Context, id string, state mcp
 
 func TestPublicMCPPreservesEachTargetBinding(t *testing.T) {
 	ctx := context.Background()
-	store, err := sqlite.Open(ctx, filepath.Join(t.TempDir(), "bindings.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer store.Close()
+	store, _ := sqlitetest.New(t)
 	users, err := accounts.New(store)
 	if err != nil {
 		t.Fatal(err)
@@ -241,7 +230,7 @@ func TestPublicMCPPreservesEachTargetBinding(t *testing.T) {
 		t.Fatal(err)
 	}
 	ctx = accounts.WithAccess(ctx, accounts.Access{ActorID: user.ID, OwnerID: user.ID})
-	source, err := store.SaveMCPSource(ctx, mcp.Source{ID: "mcp-aaaaaaaaaaaaaaaaaaaaaaaa", Name: "Shared", Enabled: true, Transport: "http", URL: "https://example.invalid/mcp", Headers: map[string]string{"Authorization": mcp.Mask}})
+	source, err := store.SaveMCPSource(ctx, mcpprojection.Source{ID: "mcp-aaaaaaaaaaaaaaaaaaaaaaaa", Name: "Shared", Enabled: true, Transport: "http", URL: "https://example.invalid/mcp", Headers: map[string]string{"Authorization": mcp.Mask}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -253,14 +242,14 @@ func TestPublicMCPPreservesEachTargetBinding(t *testing.T) {
 	if err := store.RegisterEnvironment(ctx, &environment.Container{ID: "bindings", Name: "Bindings", OwnerUserID: user.ID, Framework: "codex", Status: "running", K8sRefsJSON: refs, ConfigJSON: "{}"}); err != nil {
 		t.Fatal(err)
 	}
-	snapshot := mcp.Snapshot{Agents: map[string][]mcp.Source{}, Owned: map[string][]string{}}
+	snapshot := mcpprojection.Snapshot{Agents: map[string][]mcpprojection.Source{}, Owned: map[string][]string{}}
 	for _, agent := range []string{"codex", "omp"} {
 		bound, err := mcp.BindPublic(*version.MCP, mcp.Binding{Headers: map[string]string{"Authorization": agent + "-fixture"}})
 		if err != nil {
 			t.Fatal(err)
 		}
 		bound.ID, bound.Revision = version.ID, version.Version
-		snapshot.Agents[agent] = []mcp.Source{bound}
+		snapshot.Agents[agent] = []mcpprojection.Source{bound}
 		snapshot.Owned[agent] = []string{version.ID}
 	}
 	raw, err := json.Marshal(snapshot)
@@ -312,7 +301,7 @@ func TestPublicMCPPreservesEachTargetBinding(t *testing.T) {
 			t.Fatalf("%s binding replaced by another Agent's binding", agent)
 		}
 	}
-	private, err := service.Save(ctx, mcp.Source{Name: "Private", Enabled: true, Transport: "http", URL: "https://example.invalid/private-original", Headers: map[string]string{"Authorization": "private-fixture"}})
+	private, err := service.Save(ctx, mcpprojection.Source{Name: "Private", Enabled: true, Transport: "http", URL: "https://example.invalid/private-original", Headers: map[string]string{"Authorization": "private-fixture"}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -337,7 +326,7 @@ func TestPublicMCPPreservesEachTargetBinding(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		var accepted mcp.Snapshot
+		var accepted mcpprojection.Snapshot
 		if err := json.Unmarshal(raw, &accepted); err != nil {
 			t.Fatal(err)
 		}
@@ -366,7 +355,7 @@ func TestPublicMCPPreservesEachTargetBinding(t *testing.T) {
 			t.Fatalf("%s did not receive the supplied binding for the selected release", agent)
 		}
 	}
-	added, err := service.Save(ctx, mcp.Source{Name: "Added", Enabled: true, Transport: "http", URL: "https://example.invalid/added"})
+	added, err := service.Save(ctx, mcpprojection.Source{Name: "Added", Enabled: true, Transport: "http", URL: "https://example.invalid/added"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -521,11 +510,7 @@ func (c *countingMCPSecrets) WriteMCPSecret(ctx context.Context, id string, work
 
 func TestMCPApplyInspectDoesNotBlockGlobalOperations(t *testing.T) {
 	ctx := context.Background()
-	store, err := sqlite.Open(ctx, filepath.Join(t.TempDir(), "mcp-lock.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { store.Close() })
+	store, _ := sqlitetest.New(t)
 	secrets := &countingMCPSecrets{Secrets: k8stest.NewMCPSecrets(t)}
 	env := &workerLockEnvironment{done: make(chan string, 4)}
 	runtime := &gatedInspectRuntime{entered: make(chan struct{}), release: make(chan struct{})}
@@ -537,15 +522,15 @@ func TestMCPApplyInspectDoesNotBlockGlobalOperations(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	srcA, err := service.Save(ctx, mcp.Source{Name: "src-a", Enabled: true, Transport: "http", URL: "https://example.invalid/a"})
+	srcA, err := service.Save(ctx, mcpprojection.Source{Name: "src-a", Enabled: true, Transport: "http", URL: "https://example.invalid/a"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	srcB, err := service.Save(ctx, mcp.Source{Name: "src-b", Enabled: true, Transport: "http", URL: "https://example.invalid/b"})
+	srcB, err := service.Save(ctx, mcpprojection.Source{Name: "src-b", Enabled: true, Transport: "http", URL: "https://example.invalid/b"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	srcDel, err := service.Save(ctx, mcp.Source{Name: "src-del", Enabled: true, Transport: "http", URL: "https://example.invalid/del"})
+	srcDel, err := service.Save(ctx, mcpprojection.Source{Name: "src-del", Enabled: true, Transport: "http", URL: "https://example.invalid/del"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -613,7 +598,7 @@ func TestMCPApplyInspectDoesNotBlockGlobalOperations(t *testing.T) {
 	// While worker A is blocked inside mcp/inspect, unrelated Save, Delete, and worker B Apply must not block.
 	concurrentDone := make(chan error, 1)
 	go func() {
-		if _, err := service.Save(ctx, mcp.Source{Name: "unrelated", Enabled: true, Transport: "http", URL: "https://example.invalid/unrelated"}); err != nil {
+		if _, err := service.Save(ctx, mcpprojection.Source{Name: "unrelated", Enabled: true, Transport: "http", URL: "https://example.invalid/unrelated"}); err != nil {
 			concurrentDone <- err
 			return
 		}

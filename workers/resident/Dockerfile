@@ -70,9 +70,7 @@ COPY cmd/worker-bridge/ cmd/worker-bridge/
 COPY internal/workerbridge/ internal/workerbridge/
 COPY internal/workerprotocol/ internal/workerprotocol/
 COPY internal/customruntime/ internal/customruntime/
-COPY internal/assembly/mcp/ internal/assembly/mcp/
-COPY internal/apperr/ internal/apperr/
-COPY internal/secretpolicy/ internal/secretpolicy/
+COPY internal/mcpprojection/ internal/mcpprojection/
 RUN CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o /worker-bridge ./cmd/worker-bridge
 
 FROM ops-dependencies AS omp-extension-builder

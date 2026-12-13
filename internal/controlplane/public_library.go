@@ -5,9 +5,9 @@ import (
 	"errors"
 
 	"github.com/lorelum/agent-platform/internal/assembly/instructions"
-	"github.com/lorelum/agent-platform/internal/assembly/mcp"
 	"github.com/lorelum/agent-platform/internal/assembly/plugins"
 	"github.com/lorelum/agent-platform/internal/assembly/skills"
+	"github.com/lorelum/agent-platform/internal/mcpprojection"
 )
 
 var ErrPublicResourceUnchanged = errors.New("public resource content unchanged")
@@ -32,7 +32,7 @@ type PublicVersion struct {
 	SourceLabel    string                    `json:"sourceLabel,omitempty"`
 	SourceKind     string                    `json:"sourceKind,omitempty"`
 	PluginVersion  string                    `json:"pluginVersion,omitempty"`
-	MCP            *mcp.Source               `json:"mcp,omitempty"`
+	MCP            *mcpprojection.Source     `json:"mcp,omitempty"`
 	Plugin         *plugins.LibrarySource    `json:"plugin,omitempty"`
 	Skill          *skills.Skill             `json:"skill,omitempty"`
 	Files          []skills.File             `json:"files,omitempty"`

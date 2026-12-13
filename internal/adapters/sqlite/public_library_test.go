@@ -17,6 +17,7 @@ import (
 	"github.com/lorelum/agent-platform/internal/assembly/plugins"
 	"github.com/lorelum/agent-platform/internal/assembly/skills"
 	"github.com/lorelum/agent-platform/internal/controlplane"
+	"github.com/lorelum/agent-platform/internal/mcpprojection"
 )
 
 func publicOwners(t *testing.T, s *Store) (context.Context, context.Context) {
@@ -286,7 +287,7 @@ func TestPublicMCPKeysOnlyAndRetainedAcceptance(t *testing.T) {
 	s := openTestStore(t)
 	a, b := publicOwners(t, s)
 	authorDigest := rand.Text()
-	source, err := s.SaveMCPSource(a, mcp.Source{ID: "mcp-" + strings.Repeat("a", 24), Name: "Authenticated", Enabled: true, Transport: "http", URL: "https://example.invalid/mcp", Headers: map[string]string{"Authorization": mcp.Mask}, SecretDigest: authorDigest})
+	source, err := s.SaveMCPSource(a, mcpprojection.Source{ID: "mcp-" + strings.Repeat("a", 24), Name: "Authenticated", Enabled: true, Transport: "http", URL: "https://example.invalid/mcp", Headers: map[string]string{"Authorization": mcp.Mask}, SecretDigest: authorDigest})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -336,7 +337,7 @@ func TestPublicMCPKeysOnlyAndRetainedAcceptance(t *testing.T) {
 	if _, err = s.db.Exec(`INSERT INTO containers(id,name,framework,status,owner_user_id,k8s_refs_json) VALUES('consumer-worker','consumer-worker','codex','running',?,?)`, accounts.OwnerID(b), `{"combination":{"mcpVersion":"1"}}`); err != nil {
 		t.Fatal(err)
 	}
-	accepted := mcp.State{Snapshot: mcp.Snapshot{Agents: map[string][]mcp.Source{"codex": {bound}}}, Operation: mcp.Operation{ID: "before-withdrawal", Status: "accepted"}}
+	accepted := mcp.State{Snapshot: mcpprojection.Snapshot{Agents: map[string][]mcpprojection.Source{"codex": {bound}}}, Operation: mcp.Operation{ID: "before-withdrawal", Status: "accepted"}}
 	// Persist only a masked snapshot, just as the existing MCP service does.
 	accepted.Snapshot.Agents["codex"][0].Headers["Authorization"] = mcp.Mask
 	if err = s.AcceptMCP(b, "consumer-worker", accepted, 0); err != nil {

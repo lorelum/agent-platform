@@ -26,6 +26,7 @@ import (
 	"github.com/lorelum/agent-platform/internal/controlplane"
 	"github.com/lorelum/agent-platform/internal/customruntime"
 	"github.com/lorelum/agent-platform/internal/environment"
+	"github.com/lorelum/agent-platform/internal/mcpprojection"
 	settings "github.com/lorelum/agent-platform/internal/settings"
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
@@ -311,8 +312,8 @@ func TestPaseoAgentConversationTwoIdleTabsClientGoRequests(t *testing.T) {
 		const sourceID = "mcp-aaaaaaaaaaaaaaaaaaaaaaaa"
 		const missingID = "mcp-bbbbbbbbbbbbbbbbbbbbbbbb"
 		ownerCtx := accounts.WithAccess(ctx, accounts.Access{ActorID: owner.ID, OwnerID: owner.ID})
-		source := bridgeMust(store.SaveMCPSource(ownerCtx, mcp.Source{ID: sourceID, Name: "fixture-mcp", Enabled: true, Transport: "http", URL: "https://example.invalid/mcp"}))
-		state := mcp.State{Digest: mcp.Digest([]byte("fixture")), Snapshot: mcp.Snapshot{Agents: map[string][]mcp.Source{"omp": {source}}}}
+		source := bridgeMust(store.SaveMCPSource(ownerCtx, mcpprojection.Source{ID: sourceID, Name: "fixture-mcp", Enabled: true, Transport: "http", URL: "https://example.invalid/mcp"}))
+		state := mcp.State{Digest: mcp.Digest([]byte("fixture")), Snapshot: mcpprojection.Snapshot{Agents: map[string][]mcpprojection.Source{"omp": {source}}}}
 		worker := bridgeMust(store.GetContainer(ctx, id))
 		if err := store.AcceptMCP(ownerCtx, id, state, worker.DesiredRevision); err != nil {
 			t.Fatal(err)

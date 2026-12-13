@@ -18,15 +18,15 @@ import (
 	"time"
 
 	wire "github.com/lorelum/agent-platform/contracts/agent-run/v1"
-	"github.com/lorelum/agent-platform/internal/assembly/mcp"
 	"github.com/lorelum/agent-platform/internal/customruntime"
+	"github.com/lorelum/agent-platform/internal/mcpprojection"
 )
 
 func TestMCPProjectionRejectsTamperingAndStdio(t *testing.T) {
 	root := t.TempDir()
 	descriptor := filepath.Join(root, "mcp-digest")
 	const id = "mcp-012345678901234567890123"
-	projection := mcp.Snapshot{Agents: map[string][]mcp.Source{
+	projection := mcpprojection.Snapshot{Agents: map[string][]mcpprojection.Source{
 		"omp":   {{ID: id, Transport: "stdio", Enabled: true}},
 		"codex": {{ID: id, Transport: "http", Enabled: true}},
 	}}
@@ -148,7 +148,7 @@ func TestMCPHTTPFiltersCredentialsAndNeverFollowsCallRedirect(t *testing.T) {
 		fmt.Fprintf(w, `{"jsonrpc":"2.0","id":%s,"result":%s}`, request.ID, result)
 	}))
 	defer source.Close()
-	client, err := openMCP(t.Context(), mcp.Source{URL: source.URL, Headers: map[string]string{"Authorization": "Bearer " + token}})
+	client, err := openMCP(t.Context(), mcpprojection.Source{URL: source.URL, Headers: map[string]string{"Authorization": "Bearer " + token}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -203,7 +203,7 @@ func TestMCPHTTPDeletesSessionOnInitializationFailure(t *testing.T) {
 		}
 	}))
 	defer source.Close()
-	client, err := openMCP(ctx, mcp.Source{URL: source.URL, Headers: map[string]string{"Authorization": "Bearer fixture"}})
+	client, err := openMCP(ctx, mcpprojection.Source{URL: source.URL, Headers: map[string]string{"Authorization": "Bearer fixture"}})
 	if client != nil || err != errMCPProtocol || deletes.Load() != 1 {
 		t.Fatalf("wanted initialization failure and one DELETE; err=%v deletes=%d", err, deletes.Load())
 	}

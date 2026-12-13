@@ -12,8 +12,8 @@ import (
 	"time"
 
 	wire "github.com/lorelum/agent-platform/contracts/agent-run/v1"
-	"github.com/lorelum/agent-platform/internal/assembly/mcp"
 	"github.com/lorelum/agent-platform/internal/customruntime"
+	"github.com/lorelum/agent-platform/internal/mcpprojection"
 )
 
 type mcpApproval struct {
@@ -118,7 +118,7 @@ func (h *Host) approveMCP(ctx context.Context, dir string, run *activeRun, callI
 }
 
 type mcpInvocation struct {
-	source mcp.Source
+	source mcpprojection.Source
 	digest string
 	policy string
 	customPath string

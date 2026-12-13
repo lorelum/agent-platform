@@ -139,9 +139,7 @@ jobs:
               - internal/workerbridge/**
               - internal/workerprotocol/**
               - internal/customruntime/**
-              - internal/assembly/mcp/**
-              - internal/apperr/**
-              - internal/secretpolicy/**
+              - internal/mcpprojection/**
               - contracts/agent-run/v1/*.go
               - '!**/*_test.go'
               - workers/resident/**

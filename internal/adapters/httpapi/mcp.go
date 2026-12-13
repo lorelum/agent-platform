@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"github.com/lorelum/agent-platform/internal/assembly/mcp"
+	"github.com/lorelum/agent-platform/internal/mcpprojection"
 )
 
 func (s *Server) handleMCPSources(w http.ResponseWriter, r *http.Request) {
@@ -20,7 +21,7 @@ func (s *Server) handleMCPSources(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		type listItem struct {
-			mcp.Source
+			mcpprojection.Source
 			PublicCopy bool `json:"publicCopy,omitempty"`
 		}
 		views := make([]listItem, len(items))
@@ -62,8 +63,8 @@ func (s *Server) handleMCPSource(w http.ResponseWriter, r *http.Request) {
 	}
 }
 func (s *Server) saveMCPSource(w http.ResponseWriter, r *http.Request, id string) {
-	var value mcp.Source
-	if decodeLimitedJSON(w, r, &value, mcp.MaxBytes) != nil || (id == "" && (value.ID != "" || value.Revision != 0)) || (id != "" && (value.Revision < 1 || (value.ID != "" && value.ID != id))) {
+	var value mcpprojection.Source
+	if decodeLimitedJSON(w, r, &value, mcpprojection.MaxBytes) != nil || (id == "" && (value.ID != "" || value.Revision != 0)) || (id != "" && (value.Revision < 1 || (value.ID != "" && value.ID != id))) {
 		writeAPIError(w, 400, "INVALID_ARGUMENT", "MCP connection and current revision required")
 		return
 	}
@@ -99,7 +100,7 @@ func (s *Server) handleWorkerMCP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var req mcp.Request
-	if decodeLimitedJSON(w, r, &req, mcp.MaxBytes) != nil {
+	if decodeLimitedJSON(w, r, &req, mcpprojection.MaxBytes) != nil {
 		writeAPIError(w, 400, "INVALID_ARGUMENT", "MCP application request required")
 		return
 	}

@@ -18,38 +18,19 @@ import (
 	"time"
 
 	"github.com/lorelum/agent-platform/internal/apperr"
+	"github.com/lorelum/agent-platform/internal/mcpprojection"
 	"github.com/lorelum/agent-platform/internal/secretpolicy"
 )
 
 const Mask = "********"
-const MaxBytes = 256 << 10
 
 var identifier = regexp.MustCompile(`^(mcp|public)-[0-9a-f]{24}$`)
 var envName = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
 var headerName = regexp.MustCompile("^[!#$%&'*+.^_`|~0-9A-Za-z-]+$")
 
-type Source struct {
-	ID           string            `json:"id"`
-	Name         string            `json:"name"`
-	Revision     int64             `json:"revision"`
-	SecretDigest string            `json:"-"`
-	CopyOf       string            `json:"-"`
-	Enabled      bool              `json:"enabled"`
-	Transport    string            `json:"transport"`
-	Command      string            `json:"command,omitempty"`
-	Args         []string          `json:"args,omitempty"`
-	Env          map[string]string `json:"env,omitempty"`
-	CWD          string            `json:"cwd,omitempty"`
-	URL          string            `json:"url,omitempty"`
-	Headers      map[string]string `json:"headers,omitempty"`
-}
 type Binding struct {
 	Env     map[string]string `json:"env,omitempty"`
 	Headers map[string]string `json:"headers,omitempty"`
-}
-type Snapshot struct {
-	Agents map[string][]Source `json:"agents"`
-	Owned  map[string][]string `json:"owned"`
 }
 type Request struct {
 	Agents         []string           `json:"agents"`
@@ -75,16 +56,16 @@ type Operation struct {
 	Reason       string            `json:"reason,omitempty"`
 }
 type State struct {
-	Revision  int64     `json:"revision"`
-	Digest    string    `json:"digest"`
-	Snapshot  Snapshot  `json:"snapshot"`
-	Operation Operation `json:"operation"`
+	Revision  int64                  `json:"revision"`
+	Digest    string                 `json:"digest"`
+	Snapshot  mcpprojection.Snapshot `json:"snapshot"`
+	Operation Operation              `json:"operation"`
 }
 type Preview struct {
 	Request
-	Revision        int64    `json:"revision"`
-	RuntimeRevision int64    `json:"runtimeRevision"`
-	Sources         []Source `json:"sources"`
+	Revision        int64                  `json:"revision"`
+	RuntimeRevision int64                  `json:"runtimeRevision"`
+	Sources         []mcpprojection.Source `json:"sources"`
 }
 type Facts struct {
 	Running               bool
@@ -93,9 +74,9 @@ type Facts struct {
 	ExtendedPluginInstall bool
 }
 type Store interface {
-	ListMCPSources(context.Context) ([]Source, error)
-	GetMCPSource(context.Context, string) (Source, error)
-	SaveMCPSource(context.Context, Source) (Source, error)
+	ListMCPSources(context.Context) ([]mcpprojection.Source, error)
+	GetMCPSource(context.Context, string) (mcpprojection.Source, error)
+	SaveMCPSource(context.Context, mcpprojection.Source) (mcpprojection.Source, error)
 	DeleteMCPSource(context.Context, string, int64) error
 	GetMCPState(context.Context, string) (State, error)
 	AcceptMCP(context.Context, string, State, int64, ...string) error
@@ -136,7 +117,7 @@ func newID() (string, error) {
 }
 func Digest(b []byte) string       { return fmt.Sprintf("%x", sha256.Sum256(b)) }
 func validAgent(agent string) bool { return agent == "codex" || agent == "omp" }
-func validate(v Source) error {
+func validate(v mcpprojection.Source) error {
 	invalid := func() error { return fmt.Errorf("invalid MCP connection fields: %w", apperr.ErrInvalid) }
 	if !identifier.MatchString(v.ID) || strings.TrimSpace(v.Name) == "" || len(v.Name) > 256 {
 		return invalid()
@@ -167,7 +148,7 @@ func validate(v Source) error {
 		seenHeaders[name] = true
 	}
 	b, err := json.Marshal(v)
-	if err != nil || len(b) > MaxBytes || strings.ContainsRune(v.Command+v.CWD+v.URL+strings.Join(v.Args, ""), 0) {
+	if err != nil || len(b) > mcpprojection.MaxBytes || strings.ContainsRune(v.Command+v.CWD+v.URL+strings.Join(v.Args, ""), 0) {
 		return invalid()
 	}
 	ordinary, err := json.Marshal(struct {
@@ -179,7 +160,7 @@ func validate(v Source) error {
 	}
 	return nil
 }
-func masked(v Source) Source {
+func masked(v mcpprojection.Source) mcpprojection.Source {
 	v.Env = maskMap(v.Env)
 	v.Headers = maskMap(v.Headers)
 	return v
@@ -207,13 +188,15 @@ func mergeValues(next, previous map[string]string) error {
 	}
 	return nil
 }
-func (s *Service) List(ctx context.Context) ([]Source, error) { return s.store.ListMCPSources(ctx) }
-func (s *Service) Get(ctx context.Context, id string) (Source, error) {
+func (s *Service) List(ctx context.Context) ([]mcpprojection.Source, error) {
+	return s.store.ListMCPSources(ctx)
+}
+func (s *Service) Get(ctx context.Context, id string) (mcpprojection.Source, error) {
 	return s.store.GetMCPSource(ctx, id)
 }
-func (s *Service) Save(ctx context.Context, v Source) (Source, error) {
+func (s *Service) Save(ctx context.Context, v mcpprojection.Source) (mcpprojection.Source, error) {
 	if s.secrets == nil {
-		return Source{}, fmt.Errorf("MCP Secret storage unavailable: %w", apperr.ErrConflict)
+		return mcpprojection.Source{}, fmt.Errorf("MCP Secret storage unavailable: %w", apperr.ErrConflict)
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -222,53 +205,53 @@ func (s *Service) Save(ctx context.Context, v Source) (Source, error) {
 		var err error
 		v.ID, err = newID()
 		if err != nil {
-			return Source{}, err
+			return mcpprojection.Source{}, err
 		}
 		if v.Revision != 0 {
-			return Source{}, apperr.ErrInvalid
+			return mcpprojection.Source{}, apperr.ErrInvalid
 		}
 	}
 	var before []byte
 	if !create {
 		old, err := s.store.GetMCPSource(ctx, v.ID)
 		if err != nil {
-			return Source{}, err
+			return mcpprojection.Source{}, err
 		}
 		if old.Revision != v.Revision {
-			return Source{}, apperr.ErrConflict
+			return mcpprojection.Source{}, apperr.ErrConflict
 		}
 		before, err = s.secrets.ReadMCPSecret(ctx, v.ID, false, old.SecretDigest)
 		if err != nil {
-			return Source{}, err
+			return mcpprojection.Source{}, err
 		}
-		var exact Source
+		var exact mcpprojection.Source
 		if json.Unmarshal(before, &exact) != nil || exact.ID != old.ID || exact.Revision != old.Revision {
-			return Source{}, fmt.Errorf("MCP source Secret differs from saved revision: %w", apperr.ErrConflict)
+			return mcpprojection.Source{}, fmt.Errorf("MCP source Secret differs from saved revision: %w", apperr.ErrConflict)
 		}
 		if err := mergeValues(v.Env, exact.Env); err != nil {
-			return Source{}, err
+			return mcpprojection.Source{}, err
 		}
 		if err := mergeValues(v.Headers, exact.Headers); err != nil {
-			return Source{}, err
+			return mcpprojection.Source{}, err
 		}
 	} else {
 		if err := mergeValues(v.Env, nil); err != nil {
-			return Source{}, err
+			return mcpprojection.Source{}, err
 		}
 		if err := mergeValues(v.Headers, nil); err != nil {
-			return Source{}, err
+			return mcpprojection.Source{}, err
 		}
 	}
 	if err := validate(v); err != nil {
-		return Source{}, err
+		return mcpprojection.Source{}, err
 	}
 	v.Revision++
 	encoded, err := json.Marshal(v)
 	if err != nil {
-		return Source{}, fmt.Errorf("encode MCP source: %w", err)
+		return mcpprojection.Source{}, fmt.Errorf("encode MCP source: %w", err)
 	}
 	if err := s.secrets.WriteMCPSecret(ctx, v.ID, false, encoded, before); err != nil {
-		return Source{}, errors.Join(err, s.restore(ctx, v.ID, false, before))
+		return mcpprojection.Source{}, errors.Join(err, s.restore(ctx, v.ID, false, before))
 	}
 	public := masked(v)
 	public.SecretDigest = Digest(encoded)
@@ -282,9 +265,9 @@ func (s *Service) Save(ctx context.Context, v Source) (Source, error) {
 			return current, nil
 		}
 		if checkErr != nil && !errors.Is(checkErr, apperr.ErrNotFound) {
-			return Source{}, errors.Join(err, checkErr)
+			return mcpprojection.Source{}, errors.Join(err, checkErr)
 		}
-		return Source{}, errors.Join(err, s.restore(ctx, v.ID, false, before))
+		return mcpprojection.Source{}, errors.Join(err, s.restore(ctx, v.ID, false, before))
 	}
 	return out, nil
 }
@@ -314,27 +297,27 @@ func (s *Service) Delete(ctx context.Context, id string, revision int64) error {
 func (s *Service) State(ctx context.Context, id string) (State, error) {
 	return s.store.GetMCPState(ctx, id)
 }
-func (s *Service) exact(ctx context.Context, id string) (Source, error) {
+func (s *Service) exact(ctx context.Context, id string) (mcpprojection.Source, error) {
 	v, err := s.store.GetMCPSource(ctx, id)
 	if err != nil {
-		return Source{}, err
+		return mcpprojection.Source{}, err
 	}
 	if strings.HasPrefix(id, "public-") {
-		return Source{}, apperr.ErrInvalid
+		return mcpprojection.Source{}, apperr.ErrInvalid
 	}
 	b, err := s.secrets.ReadMCPSecret(ctx, id, false, v.SecretDigest)
 	if err != nil {
-		return Source{}, err
+		return mcpprojection.Source{}, err
 	}
-	var exact Source
+	var exact mcpprojection.Source
 	if json.Unmarshal(b, &exact) != nil || exact.ID != v.ID || exact.Revision != v.Revision {
-		return Source{}, fmt.Errorf("MCP source Secret differs from saved revision: %w", apperr.ErrConflict)
+		return mcpprojection.Source{}, fmt.Errorf("MCP source Secret differs from saved revision: %w", apperr.ErrConflict)
 	}
 	return exact, validate(exact)
 }
 
 // BindPublic only accepts the consumer's complete values; masks are never defaults.
-func BindPublic(v Source, binding Binding) (Source, error) {
+func BindPublic(v mcpprojection.Source, binding Binding) (mcpprojection.Source, error) {
 	bind := func(keys, values map[string]string) (map[string]string, error) {
 		if len(keys) != len(values) {
 			return nil, apperr.ErrInvalid
@@ -352,15 +335,15 @@ func BindPublic(v Source, binding Binding) (Source, error) {
 	var err error
 	v.Env, err = bind(v.Env, binding.Env)
 	if err != nil {
-		return Source{}, err
+		return mcpprojection.Source{}, err
 	}
 	v.Headers, err = bind(v.Headers, binding.Headers)
 	if err != nil {
-		return Source{}, err
+		return mcpprojection.Source{}, err
 	}
 	return v, validate(v)
 }
-func (s *Service) selected(ctx context.Context, id string, binding Binding, accepted []Source, retain bool) (Source, error) {
+func (s *Service) selected(ctx context.Context, id string, binding Binding, accepted []mcpprojection.Source, retain bool) (mcpprojection.Source, error) {
 	for _, source := range accepted {
 		if source.ID == id {
 			if retain || len(binding.Env) == 0 && len(binding.Headers) == 0 {
@@ -370,11 +353,11 @@ func (s *Service) selected(ctx context.Context, id string, binding Binding, acce
 		}
 	}
 	if retain {
-		return Source{}, apperr.ErrConfirmationExpired
+		return mcpprojection.Source{}, apperr.ErrConfirmationExpired
 	}
 	v, err := s.store.GetMCPSource(ctx, id)
 	if err != nil {
-		return Source{}, err
+		return mcpprojection.Source{}, err
 	}
 	return BindPublic(v, binding)
 }
@@ -428,7 +411,7 @@ func (s *Service) inspectRuntime(ctx context.Context, id string, agents []string
 	return nil
 }
 func (s *Service) buildPreview(ctx context.Context, id string, req Request, facts Facts) (Preview, error) {
-	p := Preview{Request: req, Sources: []Source{}}
+	p := Preview{Request: req, Sources: []mcpprojection.Source{}}
 	p.Confirmation = ""
 	p.Bindings = nil
 	state, err := s.store.GetMCPState(ctx, id)
@@ -441,7 +424,7 @@ func (s *Service) buildPreview(ctx context.Context, id string, req Request, fact
 	if req.UpsertSourceID != "" {
 		for _, agent := range req.Agents {
 			entries := state.Snapshot.Agents[agent]
-			if len(entries) >= 64 && !slices.ContainsFunc(entries, func(source Source) bool { return source.ID == req.UpsertSourceID }) {
+			if len(entries) >= 64 && !slices.ContainsFunc(entries, func(source mcpprojection.Source) bool { return source.ID == req.UpsertSourceID }) {
 				return p, apperr.ErrInvalid
 			}
 		}
@@ -462,7 +445,7 @@ func (s *Service) buildPreview(ctx context.Context, id string, req Request, fact
 		}
 	}
 	for _, sourceID := range req.SourceIDs {
-		var v Source
+		var v mcpprojection.Source
 		var err error
 		if strings.HasPrefix(sourceID, "public-") {
 			for _, agent := range req.Agents {
@@ -494,7 +477,7 @@ func (s *Service) buildPreview(ctx context.Context, id string, req Request, fact
 	return p, nil
 }
 func (s *Service) Preview(ctx context.Context, id string, req Request) (Preview, error) {
-	p := Preview{Request: req, Sources: []Source{}}
+	p := Preview{Request: req, Sources: []mcpprojection.Source{}}
 	p.Confirmation = ""
 	p.Bindings = nil
 	facts, err := s.validateTarget(ctx, id, req)
@@ -511,13 +494,13 @@ func (s *Service) Preview(ctx context.Context, id string, req Request) (Preview,
 	}
 	return p, nil
 }
-func emptySnapshot() Snapshot {
-	return Snapshot{Agents: map[string][]Source{}, Owned: map[string][]string{}}
+func emptySnapshot() mcpprojection.Snapshot {
+	return mcpprojection.Snapshot{Agents: map[string][]mcpprojection.Source{}, Owned: map[string][]string{}}
 }
-func publicSnapshot(v Snapshot) Snapshot {
+func publicSnapshot(v mcpprojection.Snapshot) mcpprojection.Snapshot {
 	out := emptySnapshot()
 	for agent, entries := range v.Agents {
-		out.Agents[agent] = make([]Source, 0, len(entries))
+		out.Agents[agent] = make([]mcpprojection.Source, 0, len(entries))
 		for _, entry := range entries {
 			out.Agents[agent] = append(out.Agents[agent], masked(entry))
 		}
@@ -593,12 +576,12 @@ func (s *Service) Apply(ctx context.Context, id string, req Request) (Operation,
 		}
 	}
 	// Reuse only explicit private selections resolved for the first agent under s.mu.
-	var firstSelections []Source
+	var firstSelections []mcpprojection.Source
 	for agentIndex, agent := range req.Agents {
 		if req.UpsertSourceID != "" {
 			source := p.Sources[0]
 			entries := snapshot.Agents[agent]
-			if index := slices.IndexFunc(entries, func(entry Source) bool { return entry.ID == source.ID }); index >= 0 {
+			if index := slices.IndexFunc(entries, func(entry mcpprojection.Source) bool { return entry.ID == source.ID }); index >= 0 {
 				entries[index] = source
 			} else {
 				snapshot.Agents[agent] = append(entries, source)
@@ -609,7 +592,7 @@ func (s *Service) Apply(ctx context.Context, id string, req Request) (Operation,
 			continue
 		}
 		retained := req.RetainSourceIDs[agent]
-		entries := make([]Source, 0, len(retained)+len(req.SourceIDs))
+		entries := make([]mcpprojection.Source, 0, len(retained)+len(req.SourceIDs))
 		for _, sourceID := range retained {
 			v, err := s.selected(ctx, sourceID, Binding{}, snapshot.Agents[agent], true)
 			if err != nil {
@@ -618,7 +601,7 @@ func (s *Service) Apply(ctx context.Context, id string, req Request) (Operation,
 			entries = append(entries, v)
 		}
 		for i, sourceID := range req.SourceIDs {
-			var v Source
+			var v mcpprojection.Source
 			var err error
 			switch {
 			case strings.HasPrefix(sourceID, "public-"):
@@ -647,7 +630,7 @@ func (s *Service) Apply(ctx context.Context, id string, req Request) (Operation,
 	if err != nil {
 		return Operation{}, fmt.Errorf("encode accepted MCP: %w", err)
 	}
-	if len(b) > MaxBytes {
+	if len(b) > mcpprojection.MaxBytes {
 		return Operation{}, apperr.ErrInvalid
 	}
 	opID, err := newID()

@@ -11,6 +11,7 @@ import (
 	"github.com/lorelum/agent-platform/internal/assembly/mcp"
 	"github.com/lorelum/agent-platform/internal/controlplane"
 	"github.com/lorelum/agent-platform/internal/environment"
+	"github.com/lorelum/agent-platform/internal/mcpprojection"
 	"github.com/lorelum/agent-platform/internal/native/codex"
 	"strings"
 	"testing"
@@ -136,11 +137,11 @@ func TestMCPRetainedSnapshotSurvivesSourceDeletionWithoutAuthorizingNewContent(t
 	if err != nil {
 		t.Fatal(err)
 	}
-	old, err := s.SaveMCPSource(ctx, mcp.Source{ID: "old", Name: "old", Enabled: true, Transport: "stdio", Command: "old-tool"})
+	old, err := s.SaveMCPSource(ctx, mcpprojection.Source{ID: "old", Name: "old", Enabled: true, Transport: "stdio", Command: "old-tool"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	state := mcp.State{Snapshot: mcp.Snapshot{Agents: map[string][]mcp.Source{"omp": {old}}}}
+	state := mcp.State{Snapshot: mcpprojection.Snapshot{Agents: map[string][]mcpprojection.Source{"omp": {old}}}}
 	if err := s.AcceptMCP(ctx, worker.ID, state, worker.DesiredRevision); err != nil {
 		t.Fatal(err)
 	}
@@ -151,11 +152,11 @@ func TestMCPRetainedSnapshotSurvivesSourceDeletionWithoutAuthorizingNewContent(t
 	if err != nil {
 		t.Fatal(err)
 	}
-	next, err := s.SaveMCPSource(ctx, mcp.Source{ID: "next", Name: "next", Enabled: true, Transport: "stdio", Command: "next-tool"})
+	next, err := s.SaveMCPSource(ctx, mcpprojection.Source{ID: "next", Name: "next", Enabled: true, Transport: "stdio", Command: "next-tool"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	state.Snapshot.Agents["codex"] = []mcp.Source{next}
+	state.Snapshot.Agents["codex"] = []mcpprojection.Source{next}
 	if err := s.AcceptMCP(ctx, worker.ID, state, worker.DesiredRevision); err != nil {
 		t.Fatal("unchanged accepted source was reread after deletion", err)
 	}
