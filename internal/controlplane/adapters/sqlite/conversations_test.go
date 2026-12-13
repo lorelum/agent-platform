@@ -567,3 +567,168 @@ func TestAgentRunCancelReceiptFencesStaleMissingClaim(t *testing.T) {
 		})
 	}
 }
+
+func TestConversationTextDeltaNegotiationAndLegacyMaterialization(t *testing.T) {
+	store := openTestStore(t)
+	ctx := t.Context()
+	const owner = "delta-owner"
+	scope := agentrun.Scope{Owner: owner, WorkerID: "ctr-000000000010", PodUID: "pod-delta"}
+	if _, err := store.db.Exec(`INSERT INTO accounts(id,username,password_hash,admin,enabled,credential_revision) VALUES (?,?,'',0,1,1)`, owner, owner); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.db.Exec(`INSERT INTO containers(id,name,framework,status,owner_user_id,custom_enabled) VALUES (?,?,'omp','running',?,1)`, scope.WorkerID, scope.WorkerID, owner); err != nil {
+		t.Fatal(err)
+	}
+	svc := agentrun.New(store, &lostRunStart{}, slog.New(slog.DiscardHandler))
+	if _, err := svc.Publish(ctx, owner, "summary", agentrun.Definition{
+		Model: "offline/summary", SystemInstructions: "summarize", Tools: []string{},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	assignTestProfile(t, store, owner, scope.WorkerID, "summary")
+	receipt, err := svc.StartConversation(ctx, scope, "", agentrun.ConversationInput{
+		DefinitionID: "summary", WorkspaceID: "ws-1", MessageID: "msg-1", Input: "write 64kb",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	jobs, err := store.PendingAgentRuns(ctx)
+	if err != nil || len(jobs) != 1 {
+		t.Fatalf("pending = %+v, %v", jobs, err)
+	}
+	job := jobs[0]
+	v, bound, err := store.BindAgentRun(ctx, job, scope.PodUID)
+	if err != nil || !bound {
+		t.Fatalf("bind: %v, %v", bound, err)
+	}
+	job.Status, job.Revision = agentrun.Dispatching, v.Revision
+
+	// Emit a 64 KiB reply across 240 chunks (1 initial text + 239 textDelta) + 1 usage-only empty textDelta.
+	const totalBytes = 64 << 10
+	const updates = 240
+	chunkSize := totalBytes / updates
+	rem := totalBytes % updates
+	firstText := strings.Repeat("A", chunkSize+rem)
+	deltaText := strings.Repeat("B", chunkSize)
+	emptyDelta := ""
+	outTokens := int64(16384)
+	itemID := job.RunID + ":assistant:1"
+
+	var expectedTexts []string
+	var running strings.Builder
+	events := make([]wire.Event, 0, updates+1)
+	running.WriteString(firstText)
+	expectedTexts = append(expectedTexts, running.String())
+	events = append(events, wire.Event{Seq: 1, RunID: job.RunID, Type: "assistant", ID: itemID, Text: &firstText})
+	for i := 1; i < updates; i++ {
+		d := deltaText
+		running.WriteString(d)
+		expectedTexts = append(expectedTexts, running.String())
+		events = append(events, wire.Event{Seq: int64(i + 1), RunID: job.RunID, Type: "assistant", ID: itemID, TextDelta: &d})
+	}
+	expectedTexts = append(expectedTexts, running.String())
+	events = append(events, wire.Event{
+		Seq: updates + 1, RunID: job.RunID, Type: "assistant", ID: itemID, TextDelta: &emptyDelta,
+		Usage: &wire.Usage{OutputTokens: &outTokens, ThinkingLevel: "medium"},
+	})
+
+	if committed, err := store.RecordRunObservation(ctx, job, agentrun.Running, "", "", events); err != nil || !committed {
+		t.Fatalf("RecordRunObservation: committed=%v err=%v", committed, err)
+	}
+
+	// 1. Delta-capable reader (scope.EventDelta = true) receives compact textDelta events (< 2x amplification).
+	deltaScope := scope
+	deltaScope.EventDelta = true
+	snapDelta, err := svc.Snapshot(ctx, deltaScope, receipt.ConversationID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var allDelta []json.RawMessage
+	allDelta = append(allDelta, snapDelta.Events...)
+	for cursor := snapDelta.Cursor; cursor < snapDelta.SnapshotCursor; {
+		page, err := svc.Events(ctx, deltaScope, receipt.ConversationID, cursor, &snapDelta.SnapshotCursor)
+		if err != nil {
+			t.Fatal(err)
+		}
+		allDelta = append(allDelta, page.Events...)
+		cursor = page.Cursor
+	}
+	var deltaBytes int
+	var deltaAssistants int
+	var lastDeltaEv wire.Event
+	for _, raw := range allDelta {
+		var ev wire.Event
+		if err := json.Unmarshal(raw, &ev); err != nil {
+			t.Fatal(err)
+		}
+		if ev.Type == "assistant" {
+			deltaBytes += len(raw)
+			deltaAssistants++
+			lastDeltaEv = ev
+		}
+	}
+	if deltaAssistants != updates+1 {
+		t.Fatalf("delta assistant count = %d, want %d", deltaAssistants, updates+1)
+	}
+	if deltaBytes >= 2*totalBytes {
+		t.Fatalf("delta encoded assistant bytes = %d (>= 2x of %d)", deltaBytes, totalBytes)
+	}
+	if lastDeltaEv.Text != nil || lastDeltaEv.TextDelta == nil || *lastDeltaEv.TextDelta != "" ||
+		lastDeltaEv.Usage == nil || lastDeltaEv.Usage.OutputTokens == nil || *lastDeltaEv.Usage.OutputTokens != outTokens {
+		t.Fatalf("final delta event = %+v", lastDeltaEv)
+	}
+
+	// 2. Legacy reader (scope.EventDelta = false) receives transparently materialized full text across snapshot + paginated after > 0 reads.
+	snapLegacy, err := svc.Snapshot(ctx, scope, receipt.ConversationID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var allLegacy []json.RawMessage
+	allLegacy = append(allLegacy, snapLegacy.Events...)
+	pages := 1
+	for cursor := snapLegacy.Cursor; cursor < snapLegacy.SnapshotCursor; {
+		page, err := svc.Events(ctx, scope, receipt.ConversationID, cursor, &snapLegacy.SnapshotCursor)
+		if err != nil {
+			t.Fatal(err)
+		}
+		pages++
+		allLegacy = append(allLegacy, page.Events...)
+		cursor = page.Cursor
+	}
+	if pages < 2 {
+		t.Fatalf("expected multi-page legacy backfill to exercise after>0 reconstruction, got %d page(s)", pages)
+	}
+	idx := 0
+	var lastLegacyEv wire.Event
+	for _, raw := range allLegacy {
+		var ev wire.Event
+		if err := json.Unmarshal(raw, &ev); err != nil {
+			t.Fatal(err)
+		}
+		if ev.Type != "assistant" {
+			continue
+		}
+		if ev.TextDelta != nil {
+			t.Fatalf("legacy event %d leaked textDelta: %s", ev.Seq, raw)
+		}
+		if ev.Text == nil || *ev.Text != expectedTexts[idx] {
+			t.Fatalf("legacy assistant event[%d] seq=%d len=%d, want len=%d", idx, ev.Seq, len(*ev.Text), len(expectedTexts[idx]))
+		}
+		lastLegacyEv = ev
+		idx++
+	}
+	if idx != len(expectedTexts) {
+		t.Fatalf("legacy assistant count = %d, want %d", idx, len(expectedTexts))
+	}
+	if lastLegacyEv.Usage == nil || lastLegacyEv.Usage.OutputTokens == nil || *lastLegacyEv.Usage.OutputTokens != outTokens || lastLegacyEv.Usage.ThinkingLevel != "medium" {
+		t.Fatalf("legacy final usage lost: %+v", lastLegacyEv.Usage)
+	}
+
+	// 3. Invalid cursor still yields 409 conflict in both modes.
+	if _, err := svc.Events(ctx, deltaScope, receipt.ConversationID, snapDelta.SnapshotCursor+1, nil); !errors.Is(err, apperr.ErrConflict) {
+		t.Fatalf("delta invalid cursor = %v, want ErrConflict", err)
+	}
+	if _, err := svc.Events(ctx, scope, receipt.ConversationID, snapLegacy.SnapshotCursor+1, nil); !errors.Is(err, apperr.ErrConflict) {
+		t.Fatalf("legacy invalid cursor = %v, want ErrConflict", err)
+	}
+}

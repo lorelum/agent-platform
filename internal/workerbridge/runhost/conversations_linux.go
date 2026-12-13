@@ -28,19 +28,28 @@ type pendingControl struct {
 
 type activeRun struct {
 	record
-	commands chan wire.Control
-	pending  *pendingControl
-	cancel    context.CancelFunc
-	done      chan struct{}
-	policy, mode string
-	mcp *mcpApproval
-	mcpDispatched bool
-	cancelModelMCP context.CancelFunc
-	calls     map[string]*toolCall
-	decisions chan wire.Control
-	reserved  int
+	commands          chan wire.Control
+	pending           *pendingControl
+	cancel            context.CancelFunc
+	done              chan struct{}
+	notify            chan struct{} // closed and replaced on event/status updates; guarded by Host.mu
+	assistantBytes    map[string]int
+	policy, mode      string
+	mcp               *mcpApproval
+	mcpDispatched     bool
+	cancelModelMCP    context.CancelFunc
+	calls             map[string]*toolCall
+	decisions         chan wire.Control
+	reserved          int
 	stopping, releasing bool
 	promptAttempted, prePromptCancel bool // guarded by Host.mu
+}
+
+func (r *activeRun) signalChangeLocked() {
+	if r.notify != nil {
+		close(r.notify)
+		r.notify = make(chan struct{})
+	}
 }
 
 func (r *activeRun) finishControl(status int) {
@@ -125,17 +134,27 @@ var errInvalidRunnerFrame = errors.New("invalid runner frame")
 
 func (h *Host) appendEvent(dir string, run *activeRun, event wire.Event) error {
 	switch event.Type {
-	case "assistant", "user":
-		if event.Text == nil {
-			return fmt.Errorf("%w: missing text event", errInvalidRunnerFrame)
+	case "user":
+		if event.Text == nil || event.TextDelta != nil {
+			return fmt.Errorf("%w: invalid user text event", errInvalidRunnerFrame)
+		}
+	case "assistant":
+		if (event.Text == nil) == (event.TextDelta == nil) {
+			return fmt.Errorf("%w: assistant event must carry text or textDelta", errInvalidRunnerFrame)
 		}
 	case "tool":
+		if event.TextDelta != nil {
+			return fmt.Errorf("%w: tool event cannot carry textDelta", errInvalidRunnerFrame)
+		}
 		switch event.Status {
 		case "running", "completed", "failed":
 		default:
 			return fmt.Errorf("%w: unknown tool event status", errInvalidRunnerFrame)
 		}
 	case "permission":
+		if event.TextDelta != nil {
+			return fmt.Errorf("%w: permission event cannot carry textDelta", errInvalidRunnerFrame)
+		}
 	default:
 		return fmt.Errorf("%w: unknown event type", errInvalidRunnerFrame)
 	}
@@ -148,6 +167,22 @@ func (h *Host) appendEvent(dir string, run *activeRun, event wire.Event) error {
 }
 
 func (h *Host) appendEventLocked(dir string, run *activeRun, event wire.Event) error {
+	var nextAssistantBytes int
+	trackAssistant := event.Type == "assistant"
+	if trackAssistant {
+		if event.TextDelta != nil {
+			prev, ok := run.assistantBytes[event.ID]
+			if !ok {
+				return fmt.Errorf("%w: assistant textDelta without prior item", errInvalidRunnerFrame)
+			}
+			if prev+len(*event.TextDelta) > wire.MaxReport {
+				return fmt.Errorf("%w: assistant text exceeds report limit", errInvalidRunnerFrame)
+			}
+			nextAssistantBytes = prev + len(*event.TextDelta)
+		} else if event.Text != nil {
+			nextAssistantBytes = len(*event.Text)
+		}
+	}
 	event.RunID = run.RunID
 	event.Seq = run.EventCursor + 1
 	data, err := json.Marshal(event)
@@ -160,8 +195,18 @@ func (h *Host) appendEventLocked(dir string, run *activeRun, event wire.Event) e
 	if err := writeAtomic(eventPath(dir, event.Seq), data); err != nil {
 		return err
 	}
+	if trackAssistant {
+		if run.assistantBytes == nil {
+			run.assistantBytes = make(map[string]int)
+		}
+		run.assistantBytes[event.ID] = nextAssistantBytes
+	}
 	run.EventCursor = event.Seq
-	return save(dir, run.record)
+	err = save(dir, run.record)
+	if err == nil {
+		run.signalChangeLocked()
+	}
+	return err
 }
 
 func (h *Host) readEvents(id string, obs *wire.Observation, after int64) error {

@@ -1,6 +1,7 @@
 package sqlite
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
 	"encoding/json"
@@ -8,6 +9,7 @@ import (
 	"fmt"
 	"slices"
 	"sort"
+	"strings"
 
 	"github.com/google/uuid"
 	wire "github.com/lorelum/agent-platform/contracts/agent-run/v1"
@@ -499,7 +501,7 @@ func (s *Store) ConversationSnapshot(ctx context.Context, scope agentrun.Scope, 
 	if err != nil {
 		return snap, err
 	}
-	snap.EventPage, err = conversationPage(ctx, tx, cid, 0, snap.SnapshotCursor)
+	snap.EventPage, err = conversationPage(ctx, tx, cid, 0, snap.SnapshotCursor, scope.EventDelta)
 	return snap, err
 }
 
@@ -523,41 +525,148 @@ func (s *Store) ConversationEvents(ctx context.Context, scope agentrun.Scope, ci
 	if after < 0 || end < after || end > high {
 		return agentrun.EventPage{}, apperr.ErrConflict
 	}
-	return conversationPage(ctx, tx, cid, after, end)
+	return conversationPage(ctx, tx, cid, after, end, scope.EventDelta)
 }
 
-func conversationPage(ctx context.Context, tx *sql.Tx, cid string, after, through int64) (agentrun.EventPage, error) {
+func conversationPage(ctx context.Context, tx *sql.Tx, cid string, after, through int64, eventDelta bool) (agentrun.EventPage, error) {
 	p := agentrun.EventPage{Cursor: after, Events: []json.RawMessage{}}
 	rows, err := tx.QueryContext(ctx, `SELECT seq,event FROM agent_conversation_events
 	WHERE conversation_id=? AND seq>? AND seq<=? ORDER BY seq LIMIT ?`, cid, after, through, wire.EventPageCount)
 	if err != nil {
 		return p, fmt.Errorf("query conversation page: %w", err)
 	}
-	defer rows.Close()
-	var size int
+	if eventDelta {
+		defer rows.Close()
+		var size int
+		for rows.Next() {
+			var seq int64
+			var content []byte
+			if err := rows.Scan(&seq, &content); err != nil {
+				return p, fmt.Errorf("read conversation page: %w", err)
+			}
+			if seq != p.Cursor+1 {
+				return p, apperr.ErrConflict
+			}
+			if len(p.Events) > 0 && size+len(content)+1 > wire.EventPageBytes {
+				return p, nil
+			}
+			size += len(content) + 1
+			p.Cursor = seq
+			p.Events = append(p.Events, content)
+		}
+		if err := rows.Err(); err != nil {
+			return p, err
+		}
+		if len(p.Events) < wire.EventPageCount && p.Cursor < through {
+			return p, apperr.ErrConflict
+		}
+		return p, nil
+	}
+	type rawRow struct {
+		seq     int64
+		content []byte
+	}
+	rawRows := make([]rawRow, 0, wire.EventPageCount)
+	var rawSize int
+	truncatedByRawBytes := false
 	for rows.Next() {
 		var seq int64
 		var content []byte
 		if err := rows.Scan(&seq, &content); err != nil {
+			rows.Close()
 			return p, fmt.Errorf("read conversation page: %w", err)
 		}
-		if seq != p.Cursor+1 {
-			return p, apperr.ErrConflict
+		rawRows = append(rawRows, rawRow{seq: seq, content: content})
+		rawSize += len(content) + 1
+		if len(rawRows) > 1 && rawSize > wire.EventPageBytes+wire.EventPageCount*16 {
+			truncatedByRawBytes = true
+			break
 		}
-		if len(p.Events) > 0 && size+len(content)+1 > wire.EventPageBytes {
-			return p, nil
-		}
-		size += len(content) + 1
-		p.Cursor = seq
-		p.Events = append(p.Events, content)
 	}
 	if err := rows.Err(); err != nil {
+		rows.Close()
 		return p, err
 	}
-	if len(p.Events) < wire.EventPageCount && p.Cursor < through {
+	if err := rows.Close(); err != nil {
+		return p, fmt.Errorf("close conversation page: %w", err)
+	}
+	assistantText := make(map[[2]string]string)
+	var size int
+	for _, r := range rawRows {
+		if r.seq != p.Cursor+1 {
+			return p, apperr.ErrConflict
+		}
+		out := r.content
+		if bytes.Contains(r.content, []byte(`"assistant"`)) {
+			var ev wire.Event
+			if err := json.Unmarshal(r.content, &ev); err != nil {
+				return p, fmt.Errorf("decode conversation event: %w", err)
+			}
+			if ev.Type == "assistant" {
+				key := [2]string{ev.RunID, ev.ID}
+				if ev.Text != nil {
+					assistantText[key] = *ev.Text
+				} else if ev.TextDelta != nil {
+					base, ok := assistantText[key]
+					if !ok && after > 0 {
+						base, err = reconstructAssistantText(ctx, tx, cid, after, ev.RunID, ev.ID)
+						if err != nil {
+							return p, err
+						}
+					}
+					full := base + *ev.TextDelta
+					assistantText[key] = full
+					ev.Text = &full
+					ev.TextDelta = nil
+					out, err = json.Marshal(ev)
+					if err != nil {
+						return p, fmt.Errorf("materialize assistant event: %w", err)
+					}
+				}
+			}
+		}
+		if len(p.Events) > 0 && size+len(out)+1 > wire.EventPageBytes {
+			return p, nil
+		}
+		size += len(out) + 1
+		p.Cursor = r.seq
+		p.Events = append(p.Events, out)
+	}
+	if !truncatedByRawBytes && len(p.Events) < wire.EventPageCount && p.Cursor < through {
 		return p, apperr.ErrConflict
 	}
 	return p, nil
+}
+
+func reconstructAssistantText(ctx context.Context, tx *sql.Tx, cid string, uptoSeq int64, runID, itemID string) (string, error) {
+	rows, err := tx.QueryContext(ctx, `SELECT event FROM agent_conversation_events
+	WHERE conversation_id=? AND seq<=?
+	AND json_extract(event,'$.type')='assistant'
+	AND json_extract(event,'$.runId')=?
+	AND json_extract(event,'$.id')=?
+	ORDER BY seq`, cid, uptoSeq, runID, itemID)
+	if err != nil {
+		return "", fmt.Errorf("reconstruct assistant text: %w", err)
+	}
+	defer rows.Close()
+	var b strings.Builder
+	for rows.Next() {
+		var raw []byte
+		if err := rows.Scan(&raw); err != nil {
+			return "", fmt.Errorf("scan assistant text: %w", err)
+		}
+		var ev wire.Event
+		if err := json.Unmarshal(raw, &ev); err != nil {
+			return "", fmt.Errorf("decode assistant event: %w", err)
+		}
+		if ev.Text != nil {
+			b.Reset()
+			b.WriteString(*ev.Text)
+		} else if ev.TextDelta != nil {
+			b.WriteString(*ev.TextDelta)
+		}
+	}
+	return b.String(), rows.Err()
 }
 
 func (s *Store) ConversationControl(ctx context.Context, scope agentrun.Scope, rid string, c wire.Control) (agentrun.Job, bool, error) {

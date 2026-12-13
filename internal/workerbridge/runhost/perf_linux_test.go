@@ -1,0 +1,197 @@
+//go:build linux
+
+package runhost
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	wire "github.com/lorelum/agent-platform/contracts/agent-run/v1"
+)
+
+func strPtr(s string) *string { return &s }
+
+func TestAppendEventTextDeltaValidationAndBounds(t *testing.T) {
+	root := t.TempDir()
+	runID := "11111111-1111-4111-8111-111111111111"
+	dir := filepath.Join(root, runID)
+	if err := os.Mkdir(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	h := &Host{ctx: t.Context(), uid: "pod-1", root: root, active: make(map[string]*activeRun)}
+	run := &activeRun{
+		record: record{Observation: wire.Observation{RunID: runID, PodUID: "pod-1", Status: wire.Running}},
+		notify: make(chan struct{}),
+	}
+
+	// Reject orphan textDelta without prior assistant item.
+	if err := h.appendEvent(dir, run, wire.Event{Type: "assistant", ID: "a1", TextDelta: strPtr("orphan")}); !errors.Is(err, errInvalidRunnerFrame) {
+		t.Fatalf("orphan textDelta = %v, want errInvalidRunnerFrame", err)
+	}
+	// Reject both text and textDelta together.
+	if err := h.appendEvent(dir, run, wire.Event{Type: "assistant", ID: "a1", Text: strPtr("a"), TextDelta: strPtr("b")}); !errors.Is(err, errInvalidRunnerFrame) {
+		t.Fatalf("text+textDelta = %v, want errInvalidRunnerFrame", err)
+	}
+	// Reject assistant with neither text nor textDelta.
+	if err := h.appendEvent(dir, run, wire.Event{Type: "assistant", ID: "a1"}); !errors.Is(err, errInvalidRunnerFrame) {
+		t.Fatalf("empty assistant = %v, want errInvalidRunnerFrame", err)
+	}
+	// Reject textDelta on user/tool/permission.
+	for _, ev := range []wire.Event{
+		{Type: "user", ID: "u1", Text: strPtr("hi"), TextDelta: strPtr("!")},
+		{Type: "user", ID: "u1", TextDelta: strPtr("hi")},
+		{Type: "tool", ID: "t1", Status: "running", TextDelta: strPtr("x")},
+		{Type: "permission", ID: "p1", Status: "pending", TextDelta: strPtr("x")},
+	} {
+		if err := h.appendEvent(dir, run, ev); !errors.Is(err, errInvalidRunnerFrame) {
+			t.Fatalf("non-assistant textDelta %+v = %v, want errInvalidRunnerFrame", ev, err)
+		}
+	}
+
+	// Valid sequence: 64 KiB reply across 240 chunks + 1 usage-only empty textDelta.
+	const totalBytes = 64 << 10
+	const updates = 240
+	chunkSize := totalBytes / updates
+	rem := totalBytes % updates
+	firstChunk := strings.Repeat("a", chunkSize+rem)
+	if err := h.appendEvent(dir, run, wire.Event{Type: "assistant", ID: "a1", Text: strPtr(firstChunk)}); err != nil {
+		t.Fatalf("initial text: %v", err)
+	}
+	chunk := strings.Repeat("b", chunkSize)
+	for i := 1; i < updates; i++ {
+		if err := h.appendEvent(dir, run, wire.Event{Type: "assistant", ID: "a1", TextDelta: strPtr(chunk)}); err != nil {
+			t.Fatalf("delta %d: %v", i, err)
+		}
+	}
+	outTokens := int64(16000)
+	if err := h.appendEvent(dir, run, wire.Event{
+		Type: "assistant", ID: "a1", TextDelta: strPtr(""),
+		Usage: &wire.Usage{OutputTokens: &outTokens, ThinkingLevel: "low"},
+	}); err != nil {
+		t.Fatalf("usage-only empty delta: %v", err)
+	}
+	if run.EventCursor != updates+1 {
+		t.Fatalf("cursor = %d, want %d", run.EventCursor, updates+1)
+	}
+
+	// Measure total encoded bytes on disk vs 64 KiB payload: must be < 2x amplification.
+	var storedBytes int64
+	for seq := int64(1); seq <= run.EventCursor; seq++ {
+		info, err := os.Stat(eventPath(dir, seq))
+		if err != nil {
+			t.Fatal(err)
+		}
+		storedBytes += info.Size()
+	}
+	if storedBytes >= 2*totalBytes {
+		t.Fatalf("stored event bytes = %d (>= 2x of %d)", storedBytes, totalBytes)
+	}
+
+	// Cumulative bound enforcement: reaching exact MaxReport succeeds, +1 byte fails.
+	fill := strings.Repeat("c", wire.MaxReport-totalBytes)
+	if err := h.appendEvent(dir, run, wire.Event{Type: "assistant", ID: "a1", TextDelta: strPtr(fill)}); err != nil {
+		t.Fatalf("exact MaxReport delta: %v", err)
+	}
+	if err := h.appendEvent(dir, run, wire.Event{Type: "assistant", ID: "a1", TextDelta: strPtr("")}); err != nil {
+		t.Fatalf("empty delta at MaxReport: %v", err)
+	}
+	if err := h.appendEvent(dir, run, wire.Event{Type: "assistant", ID: "a1", TextDelta: strPtr("x")}); !errors.Is(err, errInvalidRunnerFrame) {
+		t.Fatalf("delta exceeding MaxReport = %v, want errInvalidRunnerFrame", err)
+	}
+}
+
+func TestObserveWaitLongPollBehavior(t *testing.T) {
+	root := t.TempDir()
+	runID := "22222222-2222-4222-8222-222222222222"
+	dir := filepath.Join(root, runID)
+	if err := os.Mkdir(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	h := &Host{ctx: t.Context(), uid: "pod-1", root: root, active: make(map[string]*activeRun)}
+	run := &activeRun{
+		record: record{Observation: wire.Observation{RunID: runID, PodUID: "pod-1", Status: wire.Running}},
+		notify: make(chan struct{}),
+	}
+	if err := save(dir, run.record); err != nil {
+		t.Fatal(err)
+	}
+	h.active[runID] = run
+
+	doGet := func(ctx context.Context, query string) (*httptest.ResponseRecorder, time.Duration) {
+		req := httptest.NewRequest(http.MethodGet, wire.Path+runID+query, nil).WithContext(ctx)
+		req.Header.Set(wire.PodHeader, "pod-1")
+		w := httptest.NewRecorder()
+		start := time.Now()
+		h.ServeHTTP(w, req)
+		return w, time.Since(start)
+	}
+
+	// 1. Long-poll wakes quickly when an event arrives.
+	go func() {
+		time.Sleep(35 * time.Millisecond)
+		_ = h.appendEvent(dir, run, wire.Event{Type: "assistant", ID: "a1", Text: strPtr("hello")})
+	}()
+	w, elapsed := doGet(t.Context(), "?after=0&waitMs=2000")
+	if w.Code != http.StatusOK {
+		t.Fatalf("GET status = %d, want 200", w.Code)
+	}
+	if elapsed >= 250*time.Millisecond {
+		t.Fatalf("long-poll took %v, expected < 250ms wakeup", elapsed)
+	}
+	var obs wire.Observation
+	if err := json.Unmarshal(w.Body.Bytes(), &obs); err != nil || obs.EventCursor != 1 || len(obs.Events) != 1 {
+		t.Fatalf("unexpected observation %+v, err=%v", obs, err)
+	}
+
+	// 2. Unread events return immediately without waiting.
+	w, elapsed = doGet(t.Context(), "?after=0&waitMs=2000")
+	if w.Code != http.StatusOK || elapsed >= 150*time.Millisecond {
+		t.Fatalf("unread events GET: code=%d elapsed=%v", w.Code, elapsed)
+	}
+
+	// 3. Invalid cursor returns 409 immediately without waiting.
+	w, elapsed = doGet(t.Context(), "?after=5&waitMs=2000")
+	if w.Code != http.StatusConflict || elapsed >= 150*time.Millisecond {
+		t.Fatalf("invalid cursor GET: code=%d elapsed=%v", w.Code, elapsed)
+	}
+
+	// 4. Negative/invalid waitMs returns immediately.
+	w, elapsed = doGet(t.Context(), "?after=1&waitMs=-100")
+	if w.Code != http.StatusOK || elapsed >= 150*time.Millisecond {
+		t.Fatalf("negative waitMs GET: code=%d elapsed=%v", w.Code, elapsed)
+	}
+
+	// 5. Terminal transition wakes a waiting long-poll immediately.
+	go func() {
+		time.Sleep(35 * time.Millisecond)
+		h.mu.Lock()
+		run.Status = wire.Succeeded
+		run.Report = "hello"
+		_ = save(dir, run.record)
+		run.signalChangeLocked()
+		delete(h.active, runID)
+		h.mu.Unlock()
+	}()
+	w, elapsed = doGet(t.Context(), "?after=1&waitMs=2000")
+	if w.Code != http.StatusOK || elapsed >= 250*time.Millisecond {
+		t.Fatalf("terminal wakeup GET: code=%d elapsed=%v", w.Code, elapsed)
+	}
+	obs = wire.Observation{}
+	if err := json.Unmarshal(w.Body.Bytes(), &obs); err != nil || obs.Status != wire.Succeeded {
+		t.Fatalf("terminal observation = %+v, err=%v", obs, err)
+	}
+
+	// 6. Already-terminal Run returns immediately even with waitMs=2000.
+	w, elapsed = doGet(t.Context(), "?after=1&waitMs=2000")
+	if w.Code != http.StatusOK || elapsed >= 150*time.Millisecond {
+		t.Fatalf("already-terminal GET: code=%d elapsed=%v", w.Code, elapsed)
+	}
+}

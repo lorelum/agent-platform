@@ -37,19 +37,25 @@ const (
 )
 
 type Host struct {
-	ctx       context.Context
-	uid, root string
-	command   func(context.Context, string, string) *exec.Cmd
-	nativeCommand func(context.Context, string, string) *exec.Cmd
-	mu        sync.Mutex // serializes durable claims and the process registry
-	active    map[string]*activeRun
-	work      sync.WaitGroup
-	reportTool  bool
-	runCommands bool
-	runCommandsV2 bool
-	thinkingLevel bool
-	customBundle *customBundle
-	draining    bool
+	ctx                 context.Context
+	uid, root           string
+	command             func(context.Context, string, string) *exec.Cmd
+	nativeCommand       func(context.Context, string, string) *exec.Cmd
+	nativeWorkerCommand func(context.Context, string, bool, bool) *exec.Cmd
+	mu                  sync.Mutex // serializes durable claims and the process registry
+	active              map[string]*activeRun
+	work                sync.WaitGroup
+	reportTool          bool
+	runCommands         bool
+	runCommandsV2       bool
+	thinkingLevel       bool
+	customBundle        *customBundle
+	draining            bool
+}
+
+// SetNativeWorkerCommand configures the per-Run pooled native tool sandbox launcher.
+func (h *Host) SetNativeWorkerCommand(fn func(context.Context, string, bool, bool) *exec.Cmd) {
+	h.nativeWorkerCommand = fn
 }
 
 type record struct {
@@ -195,15 +201,28 @@ func (h *Host) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	case http.MethodGet:
 		var after int64
-		if r.URL.Query().Has("after") {
+		query := r.URL.Query()
+		if query.Has("after") {
 			var err error
-			after, err = strconv.ParseInt(r.URL.Query().Get("after"), 10, 64)
+			after, err = strconv.ParseInt(query.Get("after"), 10, 64)
 			if err != nil || after < 0 {
 				http.Error(w, "invalid Run cursor", http.StatusBadRequest)
 				return
 			}
 		}
-		rec, status = h.observe(id, after)
+		var wait time.Duration
+		if raw := query.Get("waitMs"); raw != "" {
+			if ms, err := strconv.ParseInt(raw, 10, 64); err == nil && ms > 0 {
+				if ms > 5000 {
+					ms = 5000
+				}
+				wait = time.Duration(ms) * time.Millisecond
+			}
+		}
+		if wait > 0 {
+			_ = http.NewResponseController(w).SetWriteDeadline(time.Now().Add(wait + 5*time.Second))
+		}
+		rec, status = h.observeWait(r.Context(), id, after, wait)
 	case http.MethodPost:
 		r.Body = http.MaxBytesReader(w, r.Body, wire.MaxManifest)
 		var m wire.Manifest
@@ -269,6 +288,29 @@ func readRecord(dir string) (record, error) {
 		return record{}, err
 	}
 	return rec, nil
+}
+
+func (h *Host) observeWait(ctx context.Context, id string, after int64, wait time.Duration) (record, int) {
+	if wait > 0 {
+		h.mu.Lock()
+		run := h.active[id]
+		var ch <-chan struct{}
+		if run != nil && (run.Status == wire.Starting || run.Status == wire.Running) && run.EventCursor == after {
+			ch = run.notify
+		}
+		h.mu.Unlock()
+		if ch != nil {
+			timer := time.NewTimer(wait)
+			select {
+			case <-ch:
+				timer.Stop()
+			case <-timer.C:
+			case <-ctx.Done():
+				timer.Stop()
+			}
+		}
+	}
+	return h.observe(id, after)
 }
 
 func (h *Host) observe(id string, after int64) (record, int) {
@@ -354,7 +396,7 @@ func (h *Host) start(m wire.Manifest) (record, int) {
 		return record{}, http.StatusInternalServerError
 	}
 	ctx, cancel := context.WithTimeout(h.ctx, wire.RunTimeout)
-	run := &activeRun{record: rec, cancel: cancel, done: make(chan struct{}), policy: m.ToolPolicies[wire.ReportTool], mode: m.Mode}
+	run := &activeRun{record: rec, cancel: cancel, done: make(chan struct{}), notify: make(chan struct{}), policy: m.ToolPolicies[wire.ReportTool], mode: m.Mode}
 	if command, _ := wire.ParseRunCommand(m.Input); command.Kind == "mcp" ||
 		m.RuntimeVersion == customruntime.Version && blockedCustomTool(run.policy, m.Mode) != "" {
 		run.policy = ""
@@ -392,6 +434,7 @@ func (h *Host) run(ctx context.Context, dir string, m wire.Manifest, run *active
 	defer delete(h.active, m.RunID)
 	if run.prePromptCancel {
 		receipt := savePrePromptCancel(dir, &run.record, run.pending.fingerprint)
+		run.signalChangeLocked()
 		run.finishControl(receipt)
 		log.Printf("agent-run runId=%s status=%s failure=%s control_status=%d", m.RunID, run.Status, run.Failure, receipt)
 		return
@@ -403,6 +446,7 @@ func (h *Host) run(ctx context.Context, dir string, m wire.Manifest, run *active
 	if err := save(dir, run.record); err != nil {
 		log.Printf("agent-run runId=%s terminal_observation_not_saved", m.RunID)
 	}
+	run.signalChangeLocked()
 	log.Printf("agent-run runId=%s status=%s failure=%s", m.RunID, status, failure)
 }
 
@@ -513,6 +557,11 @@ func (h *Host) execute(ctx context.Context, dir string, m wire.Manifest, run *ac
 		modelDone = make(chan struct{})
 		go func() {
 			defer close(modelDone)
+			var pool *nativeToolPool
+			if h.nativeWorkerCommand != nil {
+				pool = newNativeToolPool(mcpCtx, filepath.Join(state, "work"), slices.Contains(m.NativeTools, "lsp"), h.nativeWorkerCommand)
+				defer pool.Close()
+			}
 			for {
 				select {
 				case <-mcpCtx.Done():
@@ -524,7 +573,7 @@ func (h *Host) execute(ctx context.Context, dir string, m wire.Manifest, run *ac
 					var reply runnerToolReply
 					var unknown bool
 					if frame.Type == "native_call" {
-						reply = h.executeNativeTool(mcpCtx, state, m, frame)
+						reply = h.executeNativeToolWithPool(mcpCtx, state, m, frame, pool)
 					} else {
 						reply, unknown = h.executeRunnerTool(mcpCtx, dir, run, m, frame, customMCPFile, managedDigests[[2]string{frame.SourceID, frame.ToolName}])
 					}
@@ -573,10 +622,11 @@ func (h *Host) execute(ctx context.Context, dir string, m wire.Manifest, run *ac
 	encoder := json.NewEncoder(stdin)
 	bootstrap := struct {
 		wire.Manifest
-		LegacyHistory bool `json:"legacyHistory,omitempty"`
-		NativeTools *[]string `json:"nativeTools,omitempty"`
+		LegacyHistory   bool            `json:"legacyHistory,omitempty"`
+		EventDelta      bool            `json:"eventDelta,omitempty"`
+		NativeTools     *[]string       `json:"nativeTools,omitempty"`
 		ManagedMCPTools []runnerMCPTool `json:"managedMCPTools,omitempty"`
-	}{Manifest: m, LegacyHistory: legacy, ManagedMCPTools: managedTools}
+	}{Manifest: m, LegacyHistory: legacy, EventDelta: true, ManagedMCPTools: managedTools}
 	if m.RuntimeVersion == customruntime.Version {
 		bootstrap.Tools, bootstrap.ToolPolicies = runnerCustomTools(m)
 		native := m.NativeTools
@@ -627,6 +677,9 @@ func (h *Host) execute(ctx context.Context, dir string, m wire.Manifest, run *ac
 	run.promptAttempted = true
 	run.Status = wire.Running
 	err = save(dir, run.record)
+	if err == nil {
+		run.signalChangeLocked()
+	}
 	h.mu.Unlock()
 	if err != nil {
 		return wire.Failed, "", "ready_observation_not_saved"

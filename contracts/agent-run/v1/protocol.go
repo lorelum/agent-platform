@@ -316,17 +316,18 @@ type Observation struct {
 }
 
 type Event struct {
-	Seq      int64           `json:"seq"`
-	RunID    string          `json:"runId"`
-	Type     string          `json:"type"`
-	ID       string          `json:"id"`
-	Text     *string         `json:"text,omitempty"`
-	Status   string          `json:"status,omitempty"`
-	Revision int64           `json:"revision,omitempty"`
-	ToolName string          `json:"toolName,omitempty"`
-	Input    json.RawMessage `json:"input,omitempty"`
-	Output   json.RawMessage `json:"output,omitempty"`
-	Usage    *Usage          `json:"usage,omitempty"`
+	Seq       int64           `json:"seq"`
+	RunID     string          `json:"runId"`
+	Type      string          `json:"type"`
+	ID        string          `json:"id"`
+	Text      *string         `json:"text,omitempty"`
+	TextDelta *string         `json:"textDelta,omitempty"`
+	Status    string          `json:"status,omitempty"`
+	Revision  int64           `json:"revision,omitempty"`
+	ToolName  string          `json:"toolName,omitempty"`
+	Input     json.RawMessage `json:"input,omitempty"`
+	Output    json.RawMessage `json:"output,omitempty"`
+	Usage     *Usage          `json:"usage,omitempty"`
 }
 
 // Usage is SDK-reported metadata on an assistant item. An absent count is unknown.

@@ -162,10 +162,26 @@ func isolatedNativeToolCommand(ctx context.Context, work, toolName string) *exec
 }
 
 func isolatedNativeToolCommandFor(ctx context.Context, bwrap, ompDir, hostRunnerDir, work, toolName string) *exec.Cmd {
-	const entry = ompLegacyRunnerDir + "/native-tools.ts"
-	workspaceBind := "--bind"
+	readOnly := false
 	switch toolName {
 	case "lsp", "glob", "grep", "ast_grep":
+		readOnly = true
+	}
+	return nativeToolSandboxCommandFor(ctx, bwrap, ompDir, hostRunnerDir, work, readOnly, toolName == "lsp", false)
+}
+
+func isolatedNativeToolWorkerCommand(ctx context.Context, work string, readOnly, withNode bool) *exec.Cmd {
+	return isolatedNativeToolWorkerCommandFor(ctx, bridgeBwrap, ompProgramDir, resolveHostRunnerDir(), work, readOnly, withNode)
+}
+
+func isolatedNativeToolWorkerCommandFor(ctx context.Context, bwrap, ompDir, hostRunnerDir, work string, readOnly, withNode bool) *exec.Cmd {
+	return nativeToolSandboxCommandFor(ctx, bwrap, ompDir, hostRunnerDir, work, readOnly, withNode, true)
+}
+
+func nativeToolSandboxCommandFor(ctx context.Context, bwrap, ompDir, hostRunnerDir, work string, readOnly, withNode, worker bool) *exec.Cmd {
+	const entry = ompLegacyRunnerDir + "/native-tools.ts"
+	workspaceBind := "--bind"
+	if readOnly {
 		workspaceBind = "--ro-bind"
 	}
 	args := append(namespaceArgs(),
@@ -179,13 +195,16 @@ func isolatedNativeToolCommandFor(ctx context.Context, bwrap, ompDir, hostRunner
 		"--ro-bind", hostRunnerDir, ompLegacyRunnerDir,
 		workspaceBind, work, "/run/agent/work",
 	)
-	if toolName == "lsp" {
+	if readOnly && withNode {
 		args = append(args, "--ro-bind", "/usr/local/bin/node", "/usr/local/bin/node")
 	}
 	args = append(args,
 		"--chdir", "/run/agent/work", "--",
 		ompProgramDir+"/bin/bun", "run", "--no-env-file", entry,
 	)
+	if worker {
+		args = append(args, "--worker")
+	}
 	cmd := exec.CommandContext(ctx, bwrap, args...)
 	cmd.Env = []string{
 		"HOME=/tmp", "TMPDIR=/tmp", "LANG=C.UTF-8", "PATH=/usr/bin:/bin",

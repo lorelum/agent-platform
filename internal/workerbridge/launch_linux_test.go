@@ -140,3 +140,78 @@ func TestSplitOMPMountProjectionWithRealBwrap(t *testing.T) {
 		}
 	}
 }
+
+func TestIsolatedNativeToolWorkerCommandArgs(t *testing.T) {
+	ctx := t.Context()
+
+	t.Run("RO worker with node", func(t *testing.T) {
+		cmd := isolatedNativeToolWorkerCommandFor(ctx, bridgeBwrap, ompProgramDir, "/opt/agents/omp-custom/runner", "/run/work", true, true)
+		for _, want := range [][]string{
+			{"--unshare-user", "--unshare-pid", "--die-with-parent", "--unshare-net", "--unshare-ipc", "--disable-userns"},
+			{"--ro-bind", "/opt/agents/omp-custom/runner", "/opt/agents/omp/runner"},
+			{"--ro-bind", "/run/work", "/run/agent/work"},
+			{"--ro-bind", "/usr/local/bin/node", "/usr/local/bin/node"},
+			{"/opt/agents/omp/bin/bun", "run", "--no-env-file", "/opt/agents/omp/runner/native-tools.ts", "--worker"},
+		} {
+			if !hasArgSeq(cmd.Args, want...) {
+				t.Fatalf("missing expected bwrap args %q in %q", want, cmd.Args)
+			}
+		}
+	})
+
+	t.Run("RO worker without node", func(t *testing.T) {
+		cmd := isolatedNativeToolWorkerCommandFor(ctx, bridgeBwrap, ompProgramDir, ompLegacyRunnerDir, "/run/work", true, false)
+		if !hasArgSeq(cmd.Args, "--ro-bind", "/run/work", "/run/agent/work") {
+			t.Fatalf("missing ro work bind in %q", cmd.Args)
+		}
+		if hasArgSeq(cmd.Args, "--ro-bind", "/usr/local/bin/node", "/usr/local/bin/node") {
+			t.Fatalf("unexpected node bind when withNode=false: %q", cmd.Args)
+		}
+	})
+
+	t.Run("RW worker never gets node even if withNode passed", func(t *testing.T) {
+		cmd := isolatedNativeToolWorkerCommandFor(ctx, bridgeBwrap, ompProgramDir, "/opt/agents/omp-custom/runner", "/run/work", false, true)
+		if !hasArgSeq(cmd.Args, "--bind", "/run/work", "/run/agent/work") {
+			t.Fatalf("missing rw work bind in %q", cmd.Args)
+		}
+		if hasArgSeq(cmd.Args, "--ro-bind", "/usr/local/bin/node", "/usr/local/bin/node") {
+			t.Fatalf("RW worker must never bind /usr/local/bin/node: %q", cmd.Args)
+		}
+	})
+}
+
+func TestNativeToolWorkerSandboxIsolationWithRealBwrap(t *testing.T) {
+	bwrap, err := exec.LookPath("bwrap")
+	if err != nil {
+		t.Skipf("bwrap not installed: %v", err)
+	}
+	work := t.TempDir()
+	baseArgs := func(readOnly bool) []string {
+		workBind := "--bind"
+		if readOnly {
+			workBind = "--ro-bind"
+		}
+		return append(namespaceArgs(),
+			"--unshare-net", "--unshare-ipc", "--disable-userns",
+			"--dev", "/dev", "--proc", "/proc", "--tmpfs", "/tmp",
+			"--ro-bind", "/usr/bin", "/usr/bin", "--ro-bind", "/usr/lib", "/usr/lib",
+			"--symlink", "usr/lib", "/lib", "--symlink", "usr/lib64", "/lib64", "--symlink", "usr/bin", "/bin",
+			"--ro-bind", "/usr/lib64", "/usr/lib64",
+			workBind, work, "/run/agent/work",
+			"--chdir", "/run/agent/work", "--",
+		)
+	}
+
+	roArgs := append(baseArgs(true), "/bin/sh", "-c", "! touch /run/agent/work/should-fail 2>/dev/null")
+	if out, err := exec.CommandContext(t.Context(), bwrap, roArgs...).CombinedOutput(); err != nil {
+		if strings.Contains(string(out), "setting up uid map") || strings.Contains(string(out), "Operation not permitted") {
+			t.Skipf("bwrap userns unavailable: %v (%s)", err, string(out))
+		}
+		t.Fatalf("RO worker could write /run/agent/work or failed: %v\n%s", err, string(out))
+	}
+
+	rwArgs := append(baseArgs(false), "/bin/sh", "-c", "touch /run/agent/work/rw-ok && [ ! -e /usr/local/bin/node ]")
+	if out, err := exec.CommandContext(t.Context(), bwrap, rwArgs...).CombinedOutput(); err != nil {
+		t.Fatalf("RW worker sandbox check failed: %v\n%s", err, string(out))
+	}
+}

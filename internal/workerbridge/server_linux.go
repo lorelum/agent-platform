@@ -114,6 +114,7 @@ func Run(ctx context.Context) error {
 			return err
 		}
 		if runHost != nil {
+			runHost.SetNativeWorkerCommand(isolatedNativeToolWorkerCommand)
 			defer func() {
 				cancel()
 				runHost.Wait()

@@ -343,7 +343,11 @@ func (h *Host) reportCommitted(run *activeRun, a *wire.ArtifactManifest) error {
 	}
 	// Copy on write: an observer can encode its earlier snapshot after releasing the lock.
 	run.Artifacts = append(append([]wire.Artifact(nil), run.Artifacts...), a.Artifact)
-	return save(filepath.Join(h.root, run.RunID), run.record)
+	err = save(filepath.Join(h.root, run.RunID), run.record)
+	if err == nil {
+		run.signalChangeLocked()
+	}
+	return err
 }
 
 func (h *Host) serveArtifacts(w http.ResponseWriter, r *http.Request, rid, suffix string) {

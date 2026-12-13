@@ -176,6 +176,7 @@ export async function run(factories = registeredTools) {
         !process.env.HOME || !process.argv[2]) {
       throw new Error('invalid runner bootstrap');
     }
+    const eventDelta = manifest.eventDelta === true;
     const thinking = typeof manifest.thinkingLevel === 'string' ? parseCliThinkingLevel(manifest.thinkingLevel) : undefined;
     if (manifest.thinkingLevel !== undefined && (!thinking || thinking !== manifest.thinkingLevel)) {
       failure = 'thinking_level_unsupported';
@@ -326,6 +327,7 @@ export async function run(factories = registeredTools) {
         };
         let currentItem = 0;
         let published = '';
+        let publishedForItem = false;
         let nextUpdate = 0;
         let interrupted = false;
         let compaction: AbortController | undefined;
@@ -335,8 +337,12 @@ export async function run(factories = registeredTools) {
         let inputTokens = 0, outputTokens = 0, cacheReadTokens = 0, cacheWriteTokens = 0;
         const publish = (text: string, withUsage = false) => {
           const context = withUsage ? session.getContextUsage() : undefined;
+          const useDelta = eventDelta && publishedForItem && text.startsWith(published);
+          const payload = useDelta ? { textDelta: text.slice(published.length) } : { text };
+          published = text;
+          publishedForItem = true;
           const event = {
-            type: 'assistant', id: `${manifest.runId}:assistant:${currentItem || 1}`, text,
+            type: 'assistant', id: `${manifest.runId}:assistant:${currentItem || 1}`, ...payload,
             ...(withUsage ? { usage: {
               ...(lastAssistant ? { inputTokens, outputTokens, cacheReadTokens, cacheWriteTokens } : {}),
               contextWindowUsedTokens: context?.tokens,
@@ -365,6 +371,7 @@ export async function run(factories = registeredTools) {
           if (event.type === 'message_start') {
             currentItem++;
             published = '';
+            publishedForItem = false;
             nextUpdate = 0;
           }
           if (event.type === 'message_end') {
@@ -379,7 +386,6 @@ export async function run(factories = registeredTools) {
           if (event.type !== 'message_end' && now < nextUpdate) return;
           const text = textOf(event.message);
           if (text === published || Buffer.byteLength(text) > maxReportBytes) return;
-          published = text;
           nextUpdate = now + 250;
           publish(text);
         });
@@ -484,8 +490,8 @@ export async function run(factories = registeredTools) {
           session.agent.clearAllQueues();
           unsubscribe();
         }
-        if (manualCompact && !interrupted) published = compacted ? 'Context compacted.' : 'Nothing to compact.';
-        if (currentItem !== 0 || published) publish(published, true);
+        const finalText = manualCompact && !interrupted ? (compacted ? 'Context compacted.' : 'Nothing to compact.') : published;
+        if (currentItem !== 0 || finalText) publish(finalText, true);
         failure = 'history_write_failed';
         await saveHistory(manager, history, manifest.runId, manifest.model);
         failure = 'model_request_failed';
