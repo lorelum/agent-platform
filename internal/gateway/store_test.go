@@ -11,6 +11,7 @@ import (
 	"sync"
 	"testing"
 	"time"
+	"unicode/utf8"
 )
 
 func testFields() map[string]string {
@@ -593,3 +594,25 @@ func TestRunWatchBackoffGrowsOnFastFail(t *testing.T) {
 }
 
 func ptr[T any](v T) *T { return &v }
+
+func TestTruncateStringUTF8Safe(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		input string
+		want  string
+	}{
+		{"short unchanged", strings.Repeat("中", 66), strings.Repeat("中", 66)},
+		{"long ascii", strings.Repeat("a", 250), strings.Repeat("a", 200) + "…"},
+		{"exact rune boundary", strings.Repeat("a", 197) + "汉tail", strings.Repeat("a", 197) + "汉…"},
+		{"chinese straddling boundary", "x" + strings.Repeat("汉", 80), "x" + strings.Repeat("汉", 66) + "…"},
+		{"emoji straddling boundary", strings.Repeat("a", 198) + "🔥tail", strings.Repeat("a", 198) + "…"},
+		{"emoji fitting boundary", strings.Repeat("a", 196) + "🔥tail", strings.Repeat("a", 196) + "🔥…"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got := truncateErr(errors.New(tc.input))
+			if !utf8.ValidString(got) || got != tc.want {
+				t.Fatalf("got=%q (valid=%v), want=%q", got, utf8.ValidString(got), tc.want)
+			}
+		})
+	}
+}

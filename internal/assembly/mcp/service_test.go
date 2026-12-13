@@ -429,3 +429,263 @@ func TestPublicMCPPreservesEachTargetBinding(t *testing.T) {
 	}
 	apply(mcp.Request{Agents: []string{"codex"}, SourceIDs: []string{version.ID}})
 }
+
+type workerLockEnvironment struct {
+	mu    sync.Mutex
+	locks map[string]*sync.Mutex
+	done  chan string
+}
+
+func (e *workerLockEnvironment) WaitLock(_ context.Context, id string) (func(), error) {
+	e.mu.Lock()
+	if e.locks == nil {
+		e.locks = map[string]*sync.Mutex{}
+	}
+	lock, ok := e.locks[id]
+	if !ok {
+		lock = &sync.Mutex{}
+		e.locks[id] = lock
+	}
+	e.mu.Unlock()
+	lock.Lock()
+	return func() { lock.Unlock(); e.done <- id }, nil
+}
+func (e *workerLockEnvironment) MCPFacts(context.Context, string) (mcp.Facts, error) {
+	return mcp.Facts{Running: true, Agents: map[string]bool{"codex": true, "omp": true}}, nil
+}
+func (e *workerLockEnvironment) ProjectMCP(context.Context, string) error {
+	return errors.New("fixture projection unavailable")
+}
+
+type gatedInspectRuntime struct {
+	mu          sync.Mutex
+	gateID      string
+	unavailable bool
+	calls       map[string]int
+	entered     chan struct{}
+	release     chan struct{}
+}
+
+func (r *gatedInspectRuntime) Call(ctx context.Context, id, method string, _ any) (json.RawMessage, error) {
+	if method != "mcp/inspect" {
+		return nil, errors.New("unexpected runtime call")
+	}
+	r.mu.Lock()
+	if r.calls == nil {
+		r.calls = map[string]int{}
+	}
+	r.calls[id]++
+	gated := id == r.gateID && r.gateID != ""
+	unavailable := r.unavailable
+	if gated {
+		r.gateID = ""
+	}
+	r.mu.Unlock()
+	if unavailable {
+		return nil, errors.New("runtime unavailable")
+	}
+	if gated {
+		close(r.entered)
+		select {
+		case <-r.release:
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+	}
+	return json.RawMessage(`{"ready":true,"busy":false}`), nil
+}
+
+func (r *gatedInspectRuntime) inspectCalls(id string) int {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.calls[id]
+}
+
+type countingMCPSecrets struct {
+	mcp.Secrets
+	mu           sync.Mutex
+	workerWrites map[string]int
+}
+
+func (c *countingMCPSecrets) WriteMCPSecret(ctx context.Context, id string, worker bool, data, before []byte) error {
+	if worker {
+		c.mu.Lock()
+		if c.workerWrites == nil {
+			c.workerWrites = map[string]int{}
+		}
+		c.workerWrites[id]++
+		c.mu.Unlock()
+	}
+	return c.Secrets.WriteMCPSecret(ctx, id, worker, data, before)
+}
+
+func TestMCPApplyInspectDoesNotBlockGlobalOperations(t *testing.T) {
+	ctx := context.Background()
+	store, err := sqlite.Open(ctx, filepath.Join(t.TempDir(), "mcp-lock.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { store.Close() })
+	secrets := &countingMCPSecrets{Secrets: k8stest.NewMCPSecrets(t)}
+	env := &workerLockEnvironment{done: make(chan string, 4)}
+	runtime := &gatedInspectRuntime{entered: make(chan struct{}), release: make(chan struct{})}
+	service := mcp.New(store, secrets, runtime, env)
+
+	refs := `{"combination":{"mcpVersion":"1"}}`
+	for _, worker := range []string{"ctr-worker-a", "ctr-worker-b"} {
+		if err := store.RegisterEnvironment(ctx, &environment.Container{ID: worker, Name: worker, Framework: "codex", Status: "running", K8sRefsJSON: refs, ConfigJSON: "{}"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	srcA, err := service.Save(ctx, mcp.Source{Name: "src-a", Enabled: true, Transport: "http", URL: "https://example.invalid/a"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	srcB, err := service.Save(ctx, mcp.Source{Name: "src-b", Enabled: true, Transport: "http", URL: "https://example.invalid/b"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	srcDel, err := service.Save(ctx, mcp.Source{Name: "src-del", Enabled: true, Transport: "http", URL: "https://example.invalid/del"})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Pure request shape errors must return ErrInvalid before calling mcp/inspect, even when runtime is unavailable.
+	runtime.mu.Lock()
+	runtime.unavailable = true
+	runtime.mu.Unlock()
+	for _, invalid := range []mcp.Request{
+		{Agents: []string{"codex"}, SourceIDs: []string{srcA.ID, srcA.ID}},
+		{Agents: []string{"codex"}, SourceIDs: []string{srcA.ID}, UpsertSourceID: srcA.ID},
+		{Agents: []string{"codex"}, SourceIDs: []string{}, UpsertSourceID: srcA.ID, Bindings: map[string]mcp.Binding{srcA.ID: {}}},
+		{Agents: []string{"codex"}, SourceIDs: []string{}, UpsertSourceID: "public-000000000000000000000001"},
+	} {
+		if _, err := service.Apply(ctx, "ctr-worker-a", invalid); !errors.Is(err, apperr.ErrInvalid) {
+			t.Fatalf("invalid Apply %+v = %v, want ErrInvalid", invalid, err)
+		}
+		if got := <-env.done; got != "ctr-worker-a" {
+			t.Fatalf("expected invalid Apply unlock for ctr-worker-a, got %s", got)
+		}
+	}
+	if got := runtime.inspectCalls("ctr-worker-a"); got != 0 {
+		t.Fatalf("invalid Apply requests called mcp/inspect %d times, want 0", got)
+	}
+	runtime.mu.Lock()
+	runtime.unavailable = false
+	runtime.mu.Unlock()
+
+	reqA := mcp.Request{Agents: []string{"codex"}, SourceIDs: []string{srcA.ID}}
+	prevA, err := service.Preview(ctx, "ctr-worker-a", reqA)
+	if err != nil {
+		t.Fatal(err)
+	}
+	reqA.Confirmation = prevA.Confirmation
+
+	reqB := mcp.Request{Agents: []string{"codex"}, SourceIDs: []string{srcB.ID}}
+	prevB, err := service.Preview(ctx, "ctr-worker-b", reqB)
+	if err != nil {
+		t.Fatal(err)
+	}
+	reqB.Confirmation = prevB.Confirmation
+
+	runtime.mu.Lock()
+	runtime.gateID = "ctr-worker-a"
+	runtime.mu.Unlock()
+
+	applyAErr := make(chan error, 1)
+	go func() {
+		_, err := service.Apply(ctx, "ctr-worker-a", reqA)
+		applyAErr <- err
+	}()
+	select {
+	case <-runtime.entered:
+	case <-time.After(3 * time.Second):
+		t.Fatal("worker A did not reach mcp/inspect")
+	}
+
+	// A concurrent Apply targeting the same worker A must serialize behind A1's per-worker lock before mcp/inspect.
+	applyA2Err := make(chan error, 1)
+	go func() {
+		_, err := service.Apply(ctx, "ctr-worker-a", reqA)
+		applyA2Err <- err
+	}()
+
+	// While worker A is blocked inside mcp/inspect, unrelated Save, Delete, and worker B Apply must not block.
+	concurrentDone := make(chan error, 1)
+	go func() {
+		if _, err := service.Save(ctx, mcp.Source{Name: "unrelated", Enabled: true, Transport: "http", URL: "https://example.invalid/unrelated"}); err != nil {
+			concurrentDone <- err
+			return
+		}
+		if err := service.Delete(ctx, srcDel.ID, srcDel.Revision); err != nil {
+			concurrentDone <- err
+			return
+		}
+		if _, err := service.Apply(ctx, "ctr-worker-b", reqB); err != nil {
+			concurrentDone <- err
+			return
+		}
+		srcA.URL = "https://example.invalid/a-v2"
+		if _, err := service.Save(ctx, srcA); err != nil {
+			concurrentDone <- err
+			return
+		}
+		concurrentDone <- nil
+	}()
+	select {
+	case err := <-concurrentDone:
+		if err != nil {
+			t.Fatalf("concurrent operations while worker A blocked in mcp/inspect failed: %v", err)
+		}
+	case <-time.After(3 * time.Second):
+		close(runtime.release)
+		t.Fatal("worker A mcp/inspect blocked concurrent Save, Delete, or worker B Apply")
+	}
+	select {
+	case got := <-env.done:
+		if got != "ctr-worker-b" {
+			t.Fatalf("expected worker B dispatch completion, got %s", got)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("worker B dispatch did not finish")
+	}
+	select {
+	case err := <-applyA2Err:
+		t.Fatalf("same-worker A2 returned early while A1 held worker lock: %v", err)
+	default:
+	}
+	if got := runtime.inspectCalls("ctr-worker-a"); got != 2 {
+		// 1 from initial Preview(reqA) + 1 from A1; A2 must still be blocked on WaitLock before mcp/inspect.
+		t.Fatalf("worker A inspect count while A1 blocked = %d, want 2", got)
+	}
+
+	close(runtime.release)
+	for i, ch := range []chan error{applyAErr, applyA2Err} {
+		select {
+		case err := <-ch:
+			if !errors.Is(err, apperr.ErrConfirmationExpired) {
+				t.Fatalf("worker A Apply #%d after source modification = %v, want ErrConfirmationExpired", i+1, err)
+			}
+		case <-time.After(3 * time.Second):
+			t.Fatalf("worker A Apply #%d did not return after mcp/inspect unblocked", i+1)
+		}
+	}
+	if got := runtime.inspectCalls("ctr-worker-a"); got != 3 {
+		t.Fatalf("worker A inspect count after A2 ran = %d, want 3", got)
+	}
+
+	secrets.mu.Lock()
+	writesA := secrets.workerWrites["ctr-worker-a"]
+	secrets.mu.Unlock()
+	if writesA != 0 {
+		t.Fatalf("expired worker A Apply wrote worker Secret %d times, want 0", writesA)
+	}
+	stateA, err := store.GetMCPState(ctx, "ctr-worker-a")
+	if err != nil || stateA.Revision != 0 || stateA.Digest != "" {
+		t.Fatalf("expired worker A Apply mutated DB state: %+v err=%v", stateA, err)
+	}
+	stateB, err := store.GetMCPState(ctx, "ctr-worker-b")
+	if err != nil || stateB.Revision != 1 {
+		t.Fatalf("worker B Apply did not persist state: %+v err=%v", stateB, err)
+	}
+}
