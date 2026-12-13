@@ -11,6 +11,7 @@ import (
 	"sync"
 	"testing"
 	"time"
+	"unicode/utf8"
 )
 
 func testFields() map[string]string {
@@ -593,3 +594,75 @@ func TestRunWatchBackoffGrowsOnFastFail(t *testing.T) {
 }
 
 func ptr[T any](v T) *T { return &v }
+
+func TestTruncateStringUTF8Safe(t *testing.T) {
+	// Short strings (<=200 bytes) remain unchanged.
+	shortASCII := strings.Repeat("a", 200)
+	if got := truncateString(shortASCII, 200); got != shortASCII {
+		t.Fatalf("200-byte ASCII should stay unchanged, got len=%d", len(got))
+	}
+	shortCN := strings.Repeat("中", 66) // 198 bytes
+	if got := truncateString(shortCN, 200); got != shortCN {
+		t.Fatalf("198-byte Chinese should stay unchanged, got %q", got)
+	}
+
+	// Pure ASCII >200 bytes truncates at exact 200-byte prefix.
+	longASCII := strings.Repeat("a", 250)
+	if got := truncateString(longASCII, 200); got != strings.Repeat("a", 200)+"…" {
+		t.Fatalf("long ASCII mismatch: len=%d", len(got))
+	}
+
+	// Chinese 3-byte runes across all 3 boundary alignments (+0, +1, +2 ASCII prefix bytes).
+	for pad := 0; pad < 3; pad++ {
+		input := strings.Repeat("x", pad) + strings.Repeat("汉", 80) // >240 bytes
+		got := truncateErr(errors.New(input))
+		if !utf8.ValidString(got) {
+			t.Fatalf("pad=%d produced invalid UTF-8: %x", pad, got)
+		}
+		if !strings.HasSuffix(got, "…") {
+			t.Fatalf("pad=%d missing ellipsis suffix: %q", pad, got)
+		}
+		prefix := strings.TrimSuffix(got, "…")
+		if len(prefix) > 200 {
+			t.Fatalf("pad=%d prefix exceeded 200 bytes: %d", pad, len(prefix))
+		}
+		if !strings.HasPrefix(input, prefix) {
+			t.Fatalf("pad=%d truncated prefix does not match input prefix", pad)
+		}
+		// Remaining bytes before 200 must be strictly less than one 3-byte rune.
+		if 200-len(prefix) >= 3 {
+			t.Fatalf("pad=%d over-truncated: prefix len=%d", pad, len(prefix))
+		}
+	}
+
+	// 4-byte emoji straddling the 200-byte boundary across all offsets.
+	for prefixBytes := 196; prefixBytes <= 200; prefixBytes++ {
+		input := strings.Repeat("a", prefixBytes) + "🔥tail"
+		got := truncateString(input, 200)
+		if !utf8.ValidString(got) {
+			t.Fatalf("emoji prefixBytes=%d produced invalid UTF-8: %x", prefixBytes, got)
+		}
+		if !strings.HasSuffix(got, "…") {
+			t.Fatalf("emoji prefixBytes=%d missing ellipsis suffix", prefixBytes)
+		}
+		prefix := strings.TrimSuffix(got, "…")
+		if len(prefix) > 200 {
+			t.Fatalf("emoji prefixBytes=%d exceeded 200 bytes: %d", prefixBytes, len(prefix))
+		}
+		wantEmoji := prefixBytes == 196
+		if gotEmoji := strings.Contains(prefix, "🔥"); gotEmoji != wantEmoji {
+			t.Fatalf("emoji prefixBytes=%d contains emoji=%v, want %v", prefixBytes, gotEmoji, wantEmoji)
+		}
+	}
+
+	// Edge cases: n <= 0 and n smaller than first multi-byte rune.
+	if got := truncateString("中文", 0); got != "…" {
+		t.Fatalf("n=0 got %q, want …", got)
+	}
+	if got := truncateString("中文", -1); got != "…" {
+		t.Fatalf("n=-1 got %q, want …", got)
+	}
+	if got := truncateString("中文", 1); got != "…" || !utf8.ValidString(got) {
+		t.Fatalf("n=1 on 3-byte rune got %q", got)
+	}
+}

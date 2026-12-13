@@ -378,30 +378,49 @@ func (s *Service) selected(ctx context.Context, id string, binding Binding, acce
 	}
 	return BindPublic(v, binding)
 }
-func (s *Service) Preview(ctx context.Context, id string, req Request) (Preview, error) {
-	p := Preview{Request: req, Sources: []Source{}}
-	p.Confirmation = ""
-	p.Bindings = nil
+func (s *Service) validateTarget(ctx context.Context, id string, req Request) (Facts, error) {
 	if s.runtime == nil || s.secrets == nil {
-		return p, apperr.ErrConflict
+		return Facts{}, apperr.ErrConflict
 	}
 	facts, err := s.environment.MCPFacts(ctx, id)
 	if err != nil {
-		return p, err
+		return Facts{}, err
 	}
 	if !facts.Running {
-		return p, fmt.Errorf("MCP application requires a running worker: %w", apperr.ErrConflict)
+		return Facts{}, fmt.Errorf("MCP application requires a running worker: %w", apperr.ErrConflict)
 	}
 	if len(req.Agents) == 0 || len(req.Agents) > 2 || req.SourceIDs == nil || len(req.SourceIDs) > 64 {
-		return p, apperr.ErrInvalid
+		return Facts{}, apperr.ErrInvalid
 	}
 	seen := map[string]bool{}
 	for _, agent := range req.Agents {
 		if !validAgent(agent) || !facts.Agents[agent] || seen[agent] {
-			return p, apperr.ErrInvalid
+			return Facts{}, apperr.ErrInvalid
 		}
 		seen[agent] = true
 	}
+	return facts, nil
+}
+func (s *Service) inspectRuntime(ctx context.Context, id string, agents []string) error {
+	inspectCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	raw, err := s.runtime.Call(inspectCtx, id, "mcp/inspect", map[string]any{"agents": agents})
+	var inspection struct {
+		Ready bool `json:"ready"`
+		Busy  bool `json:"busy"`
+	}
+	if err != nil || json.Unmarshal(raw, &inspection) != nil || !inspection.Ready {
+		return fmt.Errorf("MCP native layout unavailable; explicitly update runtime: %w", apperr.ErrConflict)
+	}
+	if inspection.Busy {
+		return apperr.ErrOperationBusy
+	}
+	return nil
+}
+func (s *Service) buildPreview(ctx context.Context, id string, req Request, facts Facts) (Preview, error) {
+	p := Preview{Request: req, Sources: []Source{}}
+	p.Confirmation = ""
+	p.Bindings = nil
 	state, err := s.store.GetMCPState(ctx, id)
 	if err != nil {
 		return p, err
@@ -440,7 +459,7 @@ func (s *Service) Preview(ctx context.Context, id string, req Request) (Preview,
 			return p, apperr.ErrConflict
 		}
 	}
-	seen = map[string]bool{}
+	seen := map[string]bool{}
 	for _, sourceID := range req.SourceIDs {
 		if seen[sourceID] {
 			return p, apperr.ErrInvalid
@@ -464,19 +483,6 @@ func (s *Service) Preview(ctx context.Context, id string, req Request) (Preview,
 		}
 		p.Sources = append(p.Sources, v)
 	}
-	inspectCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
-	defer cancel()
-	raw, err := s.runtime.Call(inspectCtx, id, "mcp/inspect", map[string]any{"agents": req.Agents})
-	var inspection struct {
-		Ready bool `json:"ready"`
-		Busy  bool `json:"busy"`
-	}
-	if err != nil || json.Unmarshal(raw, &inspection) != nil || !inspection.Ready {
-		return p, fmt.Errorf("MCP native layout unavailable; explicitly update runtime: %w", apperr.ErrConflict)
-	}
-	if inspection.Busy {
-		return p, apperr.ErrOperationBusy
-	}
 	p.Revision, p.RuntimeRevision = state.Revision, facts.Revision
 	b, err := json.Marshal(struct {
 		ID              string
@@ -488,6 +494,24 @@ func (s *Service) Preview(ctx context.Context, id string, req Request) (Preview,
 		return p, fmt.Errorf("encode MCP preview: %w", err)
 	}
 	p.Confirmation = Digest(b)
+	return p, nil
+}
+func (s *Service) Preview(ctx context.Context, id string, req Request) (Preview, error) {
+	p := Preview{Request: req, Sources: []Source{}}
+	p.Confirmation = ""
+	p.Bindings = nil
+	facts, err := s.validateTarget(ctx, id, req)
+	if err != nil {
+		return p, err
+	}
+	p, err = s.buildPreview(ctx, id, req, facts)
+	if err != nil {
+		return p, err
+	}
+	if err := s.inspectRuntime(ctx, id, req.Agents); err != nil {
+		p.Confirmation = ""
+		return p, err
+	}
 	return p, nil
 }
 func emptySnapshot() Snapshot {
@@ -534,9 +558,19 @@ func (s *Service) Apply(ctx context.Context, id string, req Request) (Operation,
 			unlock()
 		}
 	}()
+	if _, err := s.validateTarget(ctx, id, req); err != nil {
+		return Operation{}, err
+	}
+	if err := s.inspectRuntime(ctx, id, req.Agents); err != nil {
+		return Operation{}, err
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	p, err := s.Preview(ctx, id, req)
+	facts, err := s.validateTarget(ctx, id, req)
+	if err != nil {
+		return Operation{}, err
+	}
+	p, err := s.buildPreview(ctx, id, req, facts)
 	if err != nil {
 		return Operation{}, err
 	}

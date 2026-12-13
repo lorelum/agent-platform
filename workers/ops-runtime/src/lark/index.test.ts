@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { spawn } from 'node:child_process';
+import { spawn, type ChildProcess } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { setImmediate } from 'node:timers/promises';
 import { IpcServer } from '../ipc/index.js';
@@ -82,4 +82,134 @@ test('Lark preserves partial authorization despite nonzero native exit', { timeo
   let out: unknown;
   do { await setImmediate(); out = await authorization(params, 2); assert.ok(record(out)); } while (out.state === 'starting' || !out.native);
   assert.equal(out.state, 'partial'); assert.deepEqual(out.missing, ['offline_access']); assert.deepEqual(out.granted, ['im:chat:readonly']); assert.equal(out.refreshTokenIssued, false);
+});
+
+test('Lark distinguishes spawn failure from post-spawn error, expiry and succeeded completion', { timeout: 10_000 }, async (t) => {
+  async function waitSettled(server: IpcServer, params: Record<string, unknown>) {
+    const authorization = server.handlers.get('lark/authorization');
+    assert.ok(authorization);
+    let out: unknown;
+    do {
+      await setImmediate();
+      out = await authorization(params, 2);
+      assert.ok(record(out));
+    } while (!out.native);
+    return out;
+  }
+
+  // 1. Spawn failure (nonexistent executable, never started) keeps native-login-start-failed.
+  {
+    const server = new IpcServer('lark-spawn-fail');
+    const params = { configId: 'lark-000000000001', appId: 'cli_A', revision: hash('revision-A'), attemptId: '33333333-3333-3333-3333-333333333333', scopes: ['im:chat:readonly'] };
+    const stop = registerLarkOperations(server, {
+      read: async () => JSON.stringify({ ...params, brand: 'feishu' }),
+      run: async () => ({ ok: true, value: { appId: params.appId, defaultAs: 'bot', identities: { user: { status: 'missing' } } } }),
+      login: () => spawn('/nonexistent-lark-cli-for-test', ['auth', 'login'], { stdio: ['ignore', 'pipe', 'ignore'] }),
+    });
+    t.after(stop);
+    const login = server.handlers.get('lark/login'); assert.ok(login);
+    await login(params, 1);
+    const out = await waitSettled(server, params);
+    assert.equal(out.state, 'unconfirmed');
+    assert.equal(out.reason, 'native-login-start-failed');
+  }
+
+  // 2. Started process hitting expiry timeout records expired + interrupted-write-unconfirmed.
+  {
+    const server = new IpcServer('lark-expire');
+    const params = { configId: 'lark-000000000001', appId: 'cli_A', revision: hash('revision-A'), attemptId: '44444444-4444-4444-4444-444444444444', scopes: ['im:chat:readonly'] };
+    const stop = registerLarkOperations(server, {
+      read: async () => JSON.stringify({ ...params, brand: 'feishu' }),
+      run: async () => ({ ok: true, value: { appId: params.appId, defaultAs: 'bot', identities: { user: { status: 'missing' } } } }),
+      login: () => spawn(process.execPath, ['-e', `console.log(JSON.stringify({event:'device_authorization',user_code:'ABCD',verification_uri:'https://accounts.feishu.cn/verify'}));process.stdin.resume();`], { stdio: ['pipe', 'pipe', 'ignore'] }),
+      loginTimeoutMs: 50,
+    });
+    t.after(stop);
+    const login = server.handlers.get('lark/login'); assert.ok(login);
+    await login(params, 1);
+    const out = await waitSettled(server, params);
+    assert.equal(out.state, 'expired');
+    assert.equal(out.reason, 'interrupted-write-unconfirmed');
+  }
+
+  // 3a. Started process emitting 'error' during cancel keeps cancelled + interrupted-write-unconfirmed.
+  {
+    const server = new IpcServer('lark-post-spawn-cancel-error');
+    const params = { configId: 'lark-000000000001', appId: 'cli_A', revision: hash('revision-A'), attemptId: '55555555-5555-5555-5555-555555555555', scopes: ['im:chat:readonly'] };
+    let spawned: ChildProcess | undefined;
+    const stop = registerLarkOperations(server, {
+      read: async () => JSON.stringify({ ...params, brand: 'feishu' }),
+      run: async () => ({ ok: true, value: { appId: params.appId, defaultAs: 'bot', identities: { user: { status: 'missing' } } } }),
+      login: () => {
+        spawned = spawn(process.execPath, ['-e', `console.log(JSON.stringify({event:'device_authorization',user_code:'ABCD',verification_uri:'https://accounts.feishu.cn/verify'}));process.stdin.resume();`], { stdio: ['pipe', 'pipe', 'ignore'] });
+        return spawned;
+      },
+    });
+    t.after(stop);
+    const login = server.handlers.get('lark/login'), authorization = server.handlers.get('lark/authorization'), cancel = server.handlers.get('lark/cancel');
+    assert.ok(login); assert.ok(authorization); assert.ok(cancel);
+    await login(params, 1);
+    let current: unknown;
+    do { await setImmediate(); current = await authorization(params, 2); assert.ok(record(current)); } while (current.state === 'starting');
+    assert.ok(spawned);
+    spawned.emit('error', new Error('post-spawn-kill-error'));
+    const cancelled: unknown = await cancel(params, 3);
+    assert.ok(record(cancelled));
+    assert.equal(cancelled.state, 'cancelled');
+    assert.equal(cancelled.reason, 'interrupted-write-unconfirmed');
+  }
+
+  // 3b. Started process emitting 'error' without cancel keeps unconfirmed + native-login-unconfirmed.
+  {
+    const server = new IpcServer('lark-post-spawn-error');
+    const params = { configId: 'lark-000000000001', appId: 'cli_A', revision: hash('revision-A'), attemptId: '66666666-6666-6666-6666-666666666666', scopes: ['im:chat:readonly'] };
+    let spawned: ChildProcess | undefined;
+    const stop = registerLarkOperations(server, {
+      read: async () => JSON.stringify({ ...params, brand: 'feishu' }),
+      run: async () => ({ ok: true, value: { appId: params.appId, defaultAs: 'bot', identities: { user: { status: 'missing' } } } }),
+      login: () => {
+        spawned = spawn(process.execPath, ['-e', `console.log(JSON.stringify({event:'device_authorization',user_code:'ABCD',verification_uri:'https://accounts.feishu.cn/verify'}));process.stdin.resume();`], { stdio: ['pipe', 'pipe', 'ignore'] });
+        return spawned;
+      },
+    });
+    t.after(stop);
+    const login = server.handlers.get('lark/login'), authorization = server.handlers.get('lark/authorization');
+    assert.ok(login); assert.ok(authorization);
+    await login(params, 1);
+    let current: unknown;
+    do { await setImmediate(); current = await authorization(params, 2); assert.ok(record(current)); } while (current.state === 'starting');
+    assert.ok(spawned);
+    spawned.emit('error', new Error('post-spawn-runtime-error'));
+    spawned.stdin?.end();
+    const out = await waitSettled(server, params);
+    assert.equal(out.state, 'unconfirmed');
+    assert.equal(out.reason, 'native-login-unconfirmed');
+  }
+
+  // 4. Started process emitting authorization_complete preserves succeeded even if post-spawn 'error' fires before close.
+  {
+    const server = new IpcServer('lark-succeeded-post-error');
+    const params = { configId: 'lark-000000000001', appId: 'cli_A', revision: hash('revision-A'), attemptId: '77777777-7777-7777-7777-777777777777', scopes: ['im:chat:readonly'] };
+    let spawned: ChildProcess | undefined;
+    const stop = registerLarkOperations(server, {
+      read: async () => JSON.stringify({ ...params, brand: 'feishu' }),
+      run: async () => ({ ok: true, value: { appId: params.appId, defaultAs: 'bot', identities: { user: { status: 'ready' } } } }),
+      login: () => {
+        spawned = spawn(process.execPath, ['-e', `console.log(JSON.stringify({event:'authorization_complete',granted:['im:chat:readonly'],missing:[],refresh_token_issued:true}));process.stdin.resume();`], { stdio: ['pipe', 'pipe', 'ignore'] });
+        return spawned;
+      },
+    });
+    t.after(stop);
+    const login = server.handlers.get('lark/login'), authorization = server.handlers.get('lark/authorization');
+    assert.ok(login); assert.ok(authorization);
+    await login(params, 1);
+    let current: unknown;
+    do { await setImmediate(); current = await authorization(params, 2); assert.ok(record(current)); } while (current.state !== 'succeeded');
+    assert.ok(spawned);
+    spawned.emit('error', new Error('post-complete-error'));
+    spawned.stdin?.end();
+    const out = await waitSettled(server, params);
+    assert.equal(out.state, 'succeeded');
+    assert.equal(out.reason, undefined);
+  }
 });

@@ -22,6 +22,7 @@ export type LarkDeps = {
   read: (path: string) => Promise<string>;
   run: (args: string[], revision?: string) => Promise<CommandResult>;
   login: (args: string[], revision?: string) => ChildProcess;
+  loginTimeoutMs?: number;
 };
 function environment(revision?: string): NodeJS.ProcessEnv {
   return { PATH: process.env.PATH, HOME: '/root', LANG: 'C.UTF-8', PLATFORM_LARK_EXPECTED_REVISION: revision };
@@ -102,10 +103,15 @@ export function registerLarkOperations(server: IpcServer, deps: LarkDeps = defau
       const { promise: done, resolve: resolveDone } = Promise.withResolvers<void>();
       const operation = { attempt, child, done, cancel: false };
       pending = operation;
-      const timer = setTimeout(() => { attempt.reason = 'native-login-expired'; operation.cancel = true; killLogin(child); }, 15 * 60_000);
+      let started = Boolean(child.pid);
+      let startFailed = false;
+      let expired = false;
+      child.once('spawn', () => { started = true; });
+      const timer = setTimeout(() => { expired = true; operation.cancel = true; killLogin(child); }, deps.loginTimeoutMs ?? 15 * 60_000);
       if (child.stdout) {
         const lines = createInterface({ input: child.stdout });
         lines.on('line', (line) => {
+          started = true;
           if (line.length > 64 * 1024) { killLogin(child); return; }
           let value: unknown; try { value = JSON.parse(line); } catch { return; }
           if (!record(value)) return;
@@ -121,12 +127,22 @@ export function registerLarkOperations(server: IpcServer, deps: LarkDeps = defau
           }
         });
       }
-      child.on('error', () => { attempt.reason = 'native-login-start-failed'; });
+      child.on('error', () => {
+        if (!started) startFailed = true;
+      });
       child.once('close', () => {
         clearTimeout(timer);
         if (attempt.state !== 'succeeded' && attempt.state !== 'partial') {
-          attempt.state = operation.cancel ? attempt.reason === 'native-login-expired' ? 'expired' : 'cancelled' : 'unconfirmed';
-          attempt.reason = operation.cancel ? 'interrupted-write-unconfirmed' : 'native-login-unconfirmed';
+          if (startFailed && !started) {
+            attempt.state = 'unconfirmed';
+            attempt.reason = 'native-login-start-failed';
+          } else if (operation.cancel) {
+            attempt.state = expired ? 'expired' : 'cancelled';
+            attempt.reason = 'interrupted-write-unconfirmed';
+          } else {
+            attempt.state = 'unconfirmed';
+            attempt.reason = 'native-login-unconfirmed';
+          }
         }
         // Cancellation does not logout or claim that an interrupted write did not commit.
         pending = undefined; resolveDone();
