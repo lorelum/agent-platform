@@ -12,7 +12,7 @@ def run(*args, **kwargs):
 assert run("node", "-p", "process.versions.node.split('.')[0]").strip() == "24"
 assert 'VERSION_ID="13"' in Path("/etc/os-release").read_text()
 run("codex", "--version")
-assert run("omp", "--version").strip() == "omp/19.1.1"
+assert run("omp", "--version").strip() == "omp/19.6.0"
 assert not os.path.lexists("/opt/agents/omp/runner"), "ordinary OMP program volume contains custom runner assets"
 for config in ("config.yml", "models.yml"):
     assert Path("/etc/omp-config", config).is_symlink()

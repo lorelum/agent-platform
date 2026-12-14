@@ -30,14 +30,22 @@ adapt('modes/rpc/rpc-mode.ts', [
 adapt('session/agent-session.ts', [
   ['const typedText = text;', `const documentText = options && 'apLiteralText' in options && typeof options.apLiteralText === 'string' ? options.apLiteralText : undefined;
     const typedText = documentText ?? text;`],
-  ['this.#queueUserMessage(expandedText, options?.images, streamingBehavior, {', 'this.#queueUserMessage(documentText ?? expandedText, options?.images, streamingBehavior, { ...options,', 2],
-  ['const userContent: (TextContent | ImageContent)[] = [{ type: "text", text: expandedText }];', 'const userContent: (TextContent | ImageContent)[] = [{ type: "text", text: documentText ?? expandedText }];'],
-  ['await this.#queueUserMessage(queued.text, images, "steer", {', `const literal = options && 'apLiteralText' in options && typeof options.apLiteralText === 'string' ? options.apLiteralText : undefined;
-    await this.#queueUserMessage(literal ?? queued.text, images, "steer", { ...options,`],
-  ['const rawText = options?.rawText ?? text;', `const literal = options && 'apLiteralText' in options && typeof options.apLiteralText === 'string';
-    const rawText = literal ? text : options?.rawText ?? text;`],
-  ['const content: (TextContent | ImageContent)[] = [{ type: "text", text }];\n\t\tif (normalizedImages', `const content: (TextContent | ImageContent)[] = [{ type: 'text', text, ...(literal ? { apDocument: true } : {}) }];
-    if (normalizedImages`],
+  ['this.#queueUserMessage(expandedText, options?.images, streamingBehavior, {', 'this.#queueUserMessage(documentText ?? expandedText, options?.images, streamingBehavior, { ...options,'],
+  ['this.#queueUserMessage(expandedText, imagesWithKeptVideos, streamingBehavior, {', 'this.#queueUserMessage(documentText ?? expandedText, imagesWithKeptVideos, streamingBehavior, { ...options,'],
+  ['{ type: "text", text: options?.synthetic ? expandedText : input.display },', '{ type: "text", text: documentText ?? (options?.synthetic ? expandedText : input.display) },'],
+  ['const preparing = this.#queueUserMessage(expanded, images, "steer", {', `const literal = options && 'apLiteralText' in options && typeof options.apLiteralText === 'string' ? options.apLiteralText : undefined;
+    const preparing = this.#queueUserMessage(literal ?? expanded, images, "steer", { ...options,`],
+  ['const raw = options?.rawText ?? text;\n\t\tconst rawText = this.#providerBoundary.obfuscateText(raw) ?? raw;', `const literal = options && 'apLiteralText' in options && typeof options.apLiteralText === 'string';
+    const raw = options?.rawText ?? text;
+    const rawText = literal ? text : this.#providerBoundary.obfuscateText(raw) ?? raw;`],
+  ['const input =\n\t\t\toptions?.preparedInput ??\n\t\t\t(await this.#prepareUserInput(text, options?.richText, attribution === "user", {\n\t\t\t\timages,\n\t\t\t\taudios: options?.audios,\n\t\t\t}));', `const input = literal
+      ? { richText: undefined, display: text, imageRefs: undefined, audioRefs: undefined, model: text }
+      : options?.preparedInput ??
+        (await this.#prepareUserInput(text, options?.richText, attribution === "user", {
+          images,
+          audios: options?.audios,
+        }));`],
+  ['const content: UserContentBlock[] = [{ type: "text", text: input.display }];', `const content: UserContentBlock[] = [{ type: "text", text: input.display, ...(literal ? { apDocument: true } : {}) }];`],
 ]);
 adapt('session/messages.ts', [
   // The template renderer normalizes trailing whitespace. Render the notice

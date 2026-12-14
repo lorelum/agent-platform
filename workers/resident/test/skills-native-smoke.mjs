@@ -42,6 +42,7 @@ function textResponse(res, request, text) {
  event('response.completed', { response: { ...response, status: 'completed', output: [item], usage: { input_tokens: 10, output_tokens: 5, total_tokens: 15 } } }); res.end();
 }
 const modelServer = createServer(async (req, res) => {
+ if (req.method !== 'POST') { res.writeHead(404); res.end(); return; }
  let raw = ''; for await (const chunk of req) raw += chunk;
  const body = JSON.parse(raw); requests.push(body);
  const codex = req.url.includes('/responses');

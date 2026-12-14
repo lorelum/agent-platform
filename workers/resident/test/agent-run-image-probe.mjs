@@ -347,6 +347,7 @@ async function profileReply(res, body, run) {
 }
 
 const model = createServer(async (req, res) => {
+  if (req.method !== 'POST') { res.writeHead(404); res.end(); return; }
   let text = '';
   for await (const chunk of req) text += chunk;
   const body = JSON.parse(text);

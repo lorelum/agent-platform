@@ -12,7 +12,7 @@ import { createAgentSession, discoverAuthStorage } from '@oh-my-pi/pi-coding-age
 import { resolveModelCompactionSettings } from '@oh-my-pi/pi-coding-agent/session/model-compaction-threshold';
 import { SessionManager } from '@oh-my-pi/pi-coding-agent/session/session-manager';
 import { cfgRetryFallbackChains } from '@oh-my-pi/pi-coding-agent/session/settings';
-import { parseCliThinkingLevel, resolveConfiguredThinkingLevel } from '@oh-my-pi/pi-tui/thinking';
+import { parseCliThinkingLevel, resolveConfiguredThinkingLevel } from '@oh-my-pi/pi-coding-agent/thinking/levels';
 import { nativeTools as selectedNativeTools, UnsupportedNativeTool } from './native-tools';
 import { reportTool, type ReportTool } from './tools/save-report';
 

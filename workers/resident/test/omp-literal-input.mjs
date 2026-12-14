@@ -17,6 +17,7 @@ const steerText = 'File: source.go\nSteering attachment: @other.md\n  next line 
 let acceptSteer;
 const steered = new Promise(resolve => { acceptSteer = resolve; });
 const server = createServer(async (req, res) => {
+  if (req.method !== 'POST') { res.writeHead(404); res.end(); return; }
   let data = ''; for await (const chunk of req) data += chunk;
   requestBodies.push(JSON.parse(data));
   if (requestBodies.length === 1) {

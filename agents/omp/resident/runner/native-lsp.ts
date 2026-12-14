@@ -21,8 +21,8 @@ export function createReadonlyLsp(session: Session) {
         throw new Error('Use a file or a glob for read-only LSP diagnostics');
       }
       // The SDK normally loads workspace and user lsp.* files and discovers executables locally.
-      // Supply the complete server map before it can do either.
-      configCache.set(session.cwd, {
+      // Supply the complete server map for every source policy before it can do either.
+      const config = {
         servers: {
           'typescript-language-server': {
             command: '/usr/local/bin/node',
@@ -35,7 +35,8 @@ export function createReadonlyLsp(session: Session) {
             },
           },
         },
-      });
+      };
+      configCache.set(session.cwd, new Map(['00', '01', '10', '11'].map(key => [key, config])));
       return tool.execute(id, params, signal);
     },
   };

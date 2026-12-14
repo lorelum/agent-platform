@@ -13,6 +13,7 @@ import { loadOrCreateDaemonKeyPair } from '/opt/worker-deps/node_modules/@getpas
 const observations = new Map();
 let sequence = 0;
 const modelServer = createServer(async (req, res) => {
+ if (req.method !== 'POST') { res.writeHead(404); res.end(); return; }
  let raw = ''; for await (const chunk of req) raw += chunk;
  const body = JSON.parse(raw);
  const codex = req.url.includes('/responses');
