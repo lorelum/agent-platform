@@ -138,6 +138,21 @@ func (c *Service) PaseoStateChanges() (lifecycle, pods <-chan struct{}) {
 	return lifecycle, pods
 }
 
+func (c *Service) SetWorkerReleaseNotifier(fn func(workerID string)) {
+	c.paseoStateMu.Lock()
+	c.onWorkerReleased = fn
+	c.paseoStateMu.Unlock()
+}
+
+func (c *Service) notifyWorkerReleased(workerID string) {
+	c.paseoStateMu.Lock()
+	fn := c.onWorkerReleased
+	c.paseoStateMu.Unlock()
+	if fn != nil {
+		fn(workerID)
+	}
+}
+
 func (c *Service) notifyPaseoStateChange() {
 	c.paseoStateMu.Lock()
 	defer c.paseoStateMu.Unlock()

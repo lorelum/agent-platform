@@ -10,7 +10,12 @@ import (
 )
 
 // SetAgentConversations wires the Run service before the admission listener starts.
-func (s *PaseoAdmission) SetAgentConversations(runs *agentrun.Service) { s.conversations = runs }
+func (s *PaseoAdmission) SetAgentConversations(runs *agentrun.Service) {
+	s.conversations = runs
+	if runs != nil && s.environment != nil {
+		s.environment.SetWorkerReleaseNotifier(runs.NotifyWorkerEvents)
+	}
+}
 
 func (s *PaseoAdmission) ConversationChanges() <-chan struct{} {
 	if s.conversations == nil {
@@ -52,10 +57,12 @@ func (s *PaseoAdmission) AgentConversations(ctx context.Context, id, podUID stri
 		return nil, scope, err
 	}
 	scope = agentrun.Scope{Owner: owner, WorkerID: id, PodUID: podUID}
+	var credentialUID string
 	if readHistory {
 		// History is served from SQLite. Revalidate the current credential and
 		// published Pod, without probing the execution endpoint on every page.
-		_, credentialUID, credentialErr := s.credentials.ReadPaseoPasswordGeneration(ctx, id)
+		var credentialErr error
+		_, credentialUID, credentialErr = s.credentials.ReadPaseoPasswordGeneration(ctx, id)
 		if errors.Is(credentialErr, environment.ErrObjectNotFound) || errors.Is(credentialErr, environment.ErrSpecDrift) ||
 			errors.Is(credentialErr, environment.ErrConflict) || credentialErr == nil && credentialUID == "" {
 			return nil, scope, paseoFailure(PaseoRevoked)
@@ -86,6 +93,14 @@ func (s *PaseoAdmission) AgentConversations(ctx context.Context, id, podUID stri
 	if after.Status != before.Status || after.PaseoRevision != before.PaseoRevision || after.DesiredRevision != before.DesiredRevision ||
 		after.K8sRefsJSON != before.K8sRefsJSON || after.OwnerUserID != owner {
 		return nil, scope, paseoFailure(PaseoTargetChanged)
+	}
+	if readHistory {
+		scope.AuthGuard = &agentrun.ConversationAuthGuard{
+			PaseoRevision:   after.PaseoRevision,
+			DesiredRevision: after.DesiredRevision,
+			K8sRefsJSON:     after.K8sRefsJSON,
+			PasswordUID:     credentialUID,
+		}
 	}
 	return s.conversations, scope, ctx.Err()
 }

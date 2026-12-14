@@ -73,7 +73,7 @@ var httpFixtureDatabase = sync.OnceValues(func() ([]byte, error) {
 		return nil, err
 	}
 	defer store.Close()
-	service, err := accounts.New(store)
+	service, err := accounts.NewWithMinCostForTest(store)
 	if err != nil {
 		return nil, err
 	}
@@ -750,6 +750,7 @@ type httpFakeOperator struct {
 	purgeCalls     int
 	scaleCalls     int
 	lastScaleTo    int32
+	scaleErr       error
 	restartCalls   int
 }
 
@@ -782,8 +783,9 @@ func (f *httpFakeOperator) Scale(_ context.Context, _ environment.ObjectRefs, to
 	f.mu.Lock()
 	f.scaleCalls++
 	f.lastScaleTo = to
+	err := f.scaleErr
 	f.mu.Unlock()
-	return nil
+	return err
 }
 func (f *httpFakeOperator) Restart(context.Context, environment.ObjectRefs) error {
 	f.mu.Lock()
@@ -1234,7 +1236,7 @@ func TestNewServerWiresFullDepsAndInternalDefaults(t *testing.T) {
 	}
 	defer store.Close()
 
-	accountService, err := accounts.New(store)
+	accountService, err := accounts.NewWithMinCostForTest(store)
 	if err != nil {
 		t.Fatal(err)
 	}

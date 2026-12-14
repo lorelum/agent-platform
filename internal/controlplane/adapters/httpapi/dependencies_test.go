@@ -127,7 +127,7 @@ var fixturePassword = func() string {
 }()
 
 func newServer(cfg *config.Config, store *sqlite.Store, logger *slog.Logger, gateway gatewayclient.Client, creator *httpTestCreator) *Server {
-	accountService, err := accounts.New(store)
+	accountService, err := accounts.NewWithMinCostForTest(store)
 	if err != nil {
 		panic(err)
 	}

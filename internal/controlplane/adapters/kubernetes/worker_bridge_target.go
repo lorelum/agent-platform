@@ -774,7 +774,8 @@ func (c *Client) VerifyPaseoHistoryTarget(ctx context.Context, id string, stored
 	}
 	refs := environment.ObjectRefs{Namespace: c.namespace, ContainerID: id, Deployment: stored.Deployment, Service: stored.Service}
 	dns := refs.Service + "." + c.namespace + ".svc.cluster.local"
-	published, err := c.bridgeTargetPublished(ctx, id, targetForPod(uid, dns))
+	reader := c.bridgeReader()
+	published, err := reader.bridgeTargetPublished(ctx, id, targetForPod(uid, dns))
 	if err != nil {
 		return workerCheckFailure("published_target", err)
 	}
@@ -782,7 +783,7 @@ func (c *Client) VerifyPaseoHistoryTarget(ctx context.Context, id string, stored
 		return environment.ErrBridgeTargetChanged
 	}
 	// Kubernetes assigns Pod UIDs and never reuses them across replacements.
-	pods, err := c.clientset.CoreV1().Pods(c.namespace).List(ctx, metav1.ListOptions{LabelSelector: LabelWorker + "=" + refs.Deployment})
+	pods, err := reader.clientset.CoreV1().Pods(c.namespace).List(ctx, metav1.ListOptions{LabelSelector: LabelWorker + "=" + refs.Deployment})
 	if err != nil {
 		return workerCheckFailure("history_pod", err)
 	}

@@ -45,7 +45,7 @@ func registerHTTPFixtureContainer(store *sqlite.Store, ctx context.Context, c *e
 		if c.OwnerUserID == "" {
 			admin, err := store.Administrator(ctx)
 			if errors.Is(err, apperr.ErrNotFound) {
-				users, e := accounts.New(store)
+				users, e := accounts.NewWithMinCostForTest(store)
 				if e != nil {
 					return e
 				}

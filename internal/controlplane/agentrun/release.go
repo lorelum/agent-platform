@@ -75,7 +75,7 @@ func (s *Service) DrainRelease(ctx context.Context, worker environment.Container
 		return true, true, fmt.Errorf("original Worker Pods have not exited: %w", apperr.ErrOperationBusy)
 	}
 	for _, job := range jobs {
-		if err := s.store.RecordAgentRun(ctx, job, Unknown, "", "release"); err != nil {
+		if err := s.recordAgentRun(ctx, job, Unknown, "", "release"); err != nil {
 			return true, true, err
 		}
 	}
@@ -105,7 +105,7 @@ func (s *Service) drainPod(ctx context.Context, worker environment.Container, ui
 		for {
 			obs, err := drain.ObserveEvents(ctx, job.RunID, job.WorkerCursor)
 			if errors.Is(err, ErrUnclaimed) {
-				if err := s.store.RecordAgentRun(ctx, job, Cancelled, "", FailureReleaseUnclaimed); err != nil {
+				if err := s.recordAgentRun(ctx, job, Cancelled, "", FailureReleaseUnclaimed); err != nil {
 					return err
 				}
 				break

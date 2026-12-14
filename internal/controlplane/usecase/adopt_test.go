@@ -34,7 +34,7 @@ func TestAdoptExistingRegistersRunning(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer store.Close()
-	identity, err := accounts.New(store)
+	identity, err := accounts.NewWithMinCostForTest(store)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -59,6 +59,7 @@ type Service struct {
 	secrets      WebhookSecrets
 	releases     releaseWorkers
 	changes      conversationChanges
+	eventHub     conversationEventHub
 }
 
 func New(store Store, workers Workers, logger *slog.Logger) *Service {
@@ -102,6 +103,7 @@ func (s *Service) Submit(ctx context.Context, owner string, input Submission) (R
 	if err == nil {
 		if fresh {
 			s.notifyConversation()
+			s.notifyConversationEvents(receipt.ConversationID)
 		}
 		s.wakeDispatcher()
 	}
@@ -257,11 +259,11 @@ func (s *Service) stepWithObserve(parent, obsParent context.Context, activeObser
 	if err != nil {
 		switch {
 		case job.Status == Accepted && (errors.Is(err, apperr.ErrNotFound) || errors.Is(err, apperr.ErrConflict) || errors.Is(err, ErrPodReplaced) || time.Since(job.AcceptedAt) > time.Minute):
-			return true, errors.Join(s.store.RecordAgentRun(parent, job, Failed, "", "worker_unavailable_before_start"), fmt.Errorf("resolve Worker before Start: %w", err))
+			return true, errors.Join(s.recordAgentRun(parent, job, Failed, "", "worker_unavailable_before_start"), fmt.Errorf("resolve Worker before Start: %w", err))
 		case job.Status != Accepted && errors.Is(err, ErrPodReplaced):
-			return true, s.store.RecordAgentRun(parent, job, Unknown, "", "worker_pod_replaced")
+			return true, s.recordAgentRun(parent, job, Unknown, "", "worker_pod_replaced")
 		case job.Status != Accepted && time.Since(job.DispatchAt) > wire.RunTimeout+time.Minute:
-			return true, errors.Join(s.store.RecordAgentRun(parent, job, Unknown, "", FailureObservationUnavailable), fmt.Errorf("resolve bound Worker: %w", err))
+			return true, errors.Join(s.recordAgentRun(parent, job, Unknown, "", FailureObservationUnavailable), fmt.Errorf("resolve bound Worker: %w", err))
 		}
 		s.logger.Debug("Agent Run Worker target unavailable", "runId", job.RunID, "status", job.Status, "elapsed", targetElapsed, "err", err)
 		return false, nil
@@ -282,17 +284,18 @@ func (s *Service) stepWithObserve(parent, obsParent context.Context, activeObser
 		cancel()
 		bindElapsed := time.Since(bindAt)
 		if errors.Is(bindErr, ErrCustomAdmissionRevoked) {
-			return true, s.store.RecordAgentRun(parent, job, Failed, "", "custom_admission_revoked_before_start")
+			return true, s.recordAgentRun(parent, job, Failed, "", "custom_admission_revoked_before_start")
 		}
 		if bindErr != nil {
 			return false, bindErr
 		}
 		if !bound {
 			if time.Since(job.AcceptedAt) > time.Minute {
-				return true, s.store.RecordAgentRun(parent, job, Failed, "", "worker_unavailable_before_start")
+				return true, s.recordAgentRun(parent, job, Failed, "", "worker_unavailable_before_start")
 			}
 			return false, nil
 		}
+		s.notifyConversationEvents(job.ConversationID)
 		job.Status, job.PodUID, job.Revision, job.ContentID = Dispatching, target.PodUID(), version.Revision, version.ContentID
 		job.DispatchAt = time.Now()
 		job.RequiredRuntimeVersion = version.RuntimeVersion
@@ -300,25 +303,25 @@ func (s *Service) stepWithObserve(parent, obsParent context.Context, activeObser
 		if commandErr == nil && cmd.Kind == "tool" && cmd.Name == wire.ReportTool &&
 			version.RuntimeVersion == customruntime.Version && job.Mode == wire.Unattended &&
 			version.ToolPolicies[wire.ReportTool] == "ask" {
-			return true, s.store.RecordAgentRun(parent, job, Failed, "", wire.ReportApprovalRequiredBeforePrompt)
+			return true, s.recordAgentRun(parent, job, Failed, "", wire.ReportApprovalRequiredBeforePrompt)
 		}
 		if version.RuntimeVersion != "" && !customruntime.Compatible(version.RuntimeVersion, job.ObservedRuntimeVersion) {
-			return true, s.store.RecordAgentRun(parent, job, Failed, "", FailureCustomRuntimeUnavailable)
+			return true, s.recordAgentRun(parent, job, Failed, "", FailureCustomRuntimeUnavailable)
 		}
 		if version.RuntimeVersion == customruntime.Version && customruntime.RequiresPolicyOverrides(version.ToolPolicies, version.MCPTools) {
 			capable, ok := target.(interface{ SupportsPolicyOverrides() bool })
 			if !ok || !capable.SupportsPolicyOverrides() {
-				return true, s.store.RecordAgentRun(parent, job, Failed, "", FailurePolicyOverridesUnavailable)
+				return true, s.recordAgentRun(parent, job, Failed, "", FailurePolicyOverridesUnavailable)
 			}
 		}
 		if version.ThinkingLevel != "" {
 			capable, ok := target.(interface{ SupportsThinkingLevel() bool })
 			if !ok || !capable.SupportsThinkingLevel() {
-				return true, s.store.RecordAgentRun(parent, job, Failed, "", FailureThinkingLevelUnavailable)
+				return true, s.recordAgentRun(parent, job, Failed, "", FailureThinkingLevelUnavailable)
 			}
 		}
 		if job.RequiresReport && (!version.NeedsReportVolume(job.Mode) || version.RuntimeVersion != customruntime.LegacyVersion && version.ToolPolicies[wire.ReportTool] != "allow") {
-			return true, s.store.RecordAgentRun(parent, job, Failed, "", FailureSaveReportUnavailable)
+			return true, s.recordAgentRun(parent, job, Failed, "", FailureSaveReportUnavailable)
 		}
 		if commandErr == nil {
 			selected := true
@@ -337,7 +340,7 @@ func (s *Service) stepWithObserve(parent, obsParent context.Context, activeObser
 				}
 			}
 			if !selected {
-				return true, s.store.RecordAgentRun(parent, job, Failed, "", wire.RunCommandNotSelected)
+				return true, s.recordAgentRun(parent, job, Failed, "", wire.RunCommandNotSelected)
 			}
 		}
 		manifest := wire.Manifest{ConversationID: job.ConversationID, RunID: job.RunID,
@@ -348,18 +351,18 @@ func (s *Service) stepWithObserve(parent, obsParent context.Context, activeObser
 			manifest.Mode = job.Mode
 		}
 		if manifest.RequiresRunCommandsV2() && !supportsRunCommandsV2(target) {
-			return true, s.store.RecordAgentRun(parent, job, Failed, "", FailureRunCommandsUnavailable)
+			return true, s.recordAgentRun(parent, job, Failed, "", FailureRunCommandsUnavailable)
 		}
 		if version.NeedsReportVolume(job.Mode) {
 			if job.VolumeUID == "" {
-				return true, s.store.RecordAgentRun(parent, job, Failed, "", FailureSaveReportUnavailable)
+				return true, s.recordAgentRun(parent, job, Failed, "", FailureSaveReportUnavailable)
 			}
 			manifest.VolumeUID = job.VolumeUID
 		}
 		if manifest.RequiresRunCommands() {
 			capable, ok := target.(interface{ SupportsRunCommands() bool })
 			if !supportsRunCommandsV2(target) && (!ok || !capable.SupportsRunCommands()) {
-				return true, s.store.RecordAgentRun(parent, job, Failed, "", FailureRunCommandsUnavailable)
+				return true, s.recordAgentRun(parent, job, Failed, "", FailureRunCommandsUnavailable)
 			}
 		}
 		// Only the Start RPC owns this budget. Target discovery and the binding
@@ -373,10 +376,10 @@ func (s *Service) stepWithObserve(parent, obsParent context.Context, activeObser
 			s.logger.Debug("Agent Run Start completed", "runId", job.RunID, "targetElapsed", targetElapsed, "bindElapsed", bindElapsed, "startElapsed", startElapsed, "err", err)
 		}
 		if errors.Is(err, ErrStartUnclaimed) {
-			return true, s.store.RecordAgentRun(parent, job, Failed, "", FailureStartUnclaimed)
+			return true, s.recordAgentRun(parent, job, Failed, "", FailureStartUnclaimed)
 		}
 		if errors.Is(err, ErrStartRejected) {
-			return true, s.store.RecordAgentRun(parent, job, Failed, "", "worker_rejected_start")
+			return true, s.recordAgentRun(parent, job, Failed, "", "worker_rejected_start")
 		}
 		if err != nil {
 			// Next pass queries this exact Run and Pod. Never replay an uncertain Start.
@@ -441,7 +444,7 @@ func (s *Service) observeBoundTarget(parent, obsParent context.Context, observeW
 					// An unfenced GET does not exclude a delayed or interrupted Start.
 					failure = FailureClaimUnconfirmed
 				}
-				return true, errors.Join(s.store.RecordAgentRun(parent, job, Unknown, "", failure), fmt.Errorf("observe bound Worker: %w", err))
+				return true, errors.Join(s.recordAgentRun(parent, job, Unknown, "", failure), fmt.Errorf("observe bound Worker: %w", err))
 			}
 			if !errors.Is(err, ErrUnclaimed) {
 				s.logger.Debug("Agent Run Worker observation unavailable", "runId", job.RunID, "err", err)
@@ -529,10 +532,18 @@ func supportsRunCommandsV2(target Target) bool {
 	return ok && capable.SupportsRunCommandsV2()
 }
 
+func (s *Service) recordAgentRun(ctx context.Context, job Job, status, report, failure string) error {
+	err := s.store.RecordAgentRun(ctx, job, status, report, failure)
+	if err == nil {
+		s.notifyConversationEvents(job.ConversationID)
+	}
+	return err
+}
+
 func (s *Service) recordObservation(parent context.Context, job Job, obs wire.Observation) (bool, error) {
 	if obs.RunID != job.RunID || obs.PodUID != job.PodUID || obs.Revision != job.Revision || obs.ContentID != job.ContentID || obs.RuntimeVersion != job.RequiredRuntimeVersion {
 		if time.Since(job.DispatchAt) > wire.RunTimeout+time.Minute {
-			return false, s.store.RecordAgentRun(parent, job, Unknown, "", "worker_observation_identity_mismatch")
+			return false, s.recordAgentRun(parent, job, Unknown, "", "worker_observation_identity_mismatch")
 		}
 		return false, fmt.Errorf("worker observation differs from bound Run identity")
 	}
@@ -551,31 +562,40 @@ func (s *Service) recordObservation(parent context.Context, job Job, obs wire.Ob
 	if (obs.EventCursor != 0 || len(obs.Events) > 0) && obs.EventCursor != cursor || obs.MoreEvents && cursor == job.WorkerCursor {
 		return false, fmt.Errorf("invalid Worker transcript cursor")
 	}
+	var (
+		committed bool
+		err       error
+	)
 	if obs.MoreEvents {
-		return s.store.RecordRunObservation(parent, job, job.Status, "", "", obs.Events, obs.Artifacts...)
+		committed, err = s.store.RecordRunObservation(parent, job, job.Status, "", "", obs.Events, obs.Artifacts...)
+	} else {
+		switch obs.Status {
+		case wire.Starting, wire.Running:
+			if time.Since(job.DispatchAt) > wire.RunTimeout+time.Minute {
+				return false, s.recordAgentRun(parent, job, Unknown, "", "worker_completion_unconfirmed")
+			}
+			status := job.Status
+			if obs.Status == wire.Running {
+				status = Running
+			}
+			committed, err = s.store.RecordRunObservation(parent, job, status, "", "", obs.Events, obs.Artifacts...)
+		case wire.Succeeded:
+			committed, err = s.store.RecordRunObservation(parent, job, Succeeded, obs.Report, "", obs.Events, obs.Artifacts...)
+		case wire.Failed, wire.Unknown, wire.Cancelled:
+			switch obs.Failure {
+			case FailureThinkingLevelUnavailable, FailureCustomRuntimeUnavailable, FailureStartUnclaimed, FailureSaveReportUnavailable, FailureRunCommandsUnavailable, FailureReleaseUnclaimed, FailureClaimUnconfirmed, FailureObservationUnavailable:
+				obs.Failure = "runner_failed"
+			}
+			committed, err = s.store.RecordRunObservation(parent, job, obs.Status, "", obs.Failure, obs.Events, obs.Artifacts...)
+		default:
+			if time.Since(job.DispatchAt) > wire.RunTimeout+time.Minute {
+				return false, s.recordAgentRun(parent, job, Unknown, "", "worker_observation_invalid")
+			}
+			return false, fmt.Errorf("invalid Worker observation state")
+		}
 	}
-	switch obs.Status {
-	case wire.Starting, wire.Running:
-		if time.Since(job.DispatchAt) > wire.RunTimeout+time.Minute {
-			return false, s.store.RecordAgentRun(parent, job, Unknown, "", "worker_completion_unconfirmed")
-		}
-		status := job.Status
-		if obs.Status == wire.Running {
-			status = Running
-		}
-		return s.store.RecordRunObservation(parent, job, status, "", "", obs.Events, obs.Artifacts...)
-	case wire.Succeeded:
-		return s.store.RecordRunObservation(parent, job, Succeeded, obs.Report, "", obs.Events, obs.Artifacts...)
-	case wire.Failed, wire.Unknown, wire.Cancelled:
-		switch obs.Failure {
-		case FailureThinkingLevelUnavailable, FailureCustomRuntimeUnavailable, FailureStartUnclaimed, FailureSaveReportUnavailable, FailureRunCommandsUnavailable, FailureReleaseUnclaimed, FailureClaimUnconfirmed, FailureObservationUnavailable:
-			obs.Failure = "runner_failed"
-		}
-		return s.store.RecordRunObservation(parent, job, obs.Status, "", obs.Failure, obs.Events, obs.Artifacts...)
-	default:
-		if time.Since(job.DispatchAt) > wire.RunTimeout+time.Minute {
-			return false, s.store.RecordAgentRun(parent, job, Unknown, "", "worker_observation_invalid")
-		}
-		return false, fmt.Errorf("invalid Worker observation state")
+	if err == nil && committed {
+		s.notifyConversationEvents(job.ConversationID)
 	}
+	return committed, err
 }

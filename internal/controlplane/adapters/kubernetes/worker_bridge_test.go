@@ -15,6 +15,7 @@ import (
 	"encoding/pem"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"net"
 	"net/http"
@@ -46,6 +47,7 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/watch"
 	"k8s.io/client-go/kubernetes"
+	kubescheme "k8s.io/client-go/kubernetes/scheme"
 	kubeapps "k8s.io/client-go/kubernetes/typed/apps/v1"
 	"k8s.io/client-go/rest"
 	k8stesting "k8s.io/client-go/testing"
@@ -390,6 +392,7 @@ func TestBridgeWorkerReleaseWakeAndTargetIsolation(t *testing.T) {
 			older.WorkerSkillsVersion, leaseB.WorkerSkillsVersion, supported.WorkerSkillsVersion)
 	}
 	t.Run("lifecycle client pressure does not block new admissions or withdraw a healthy target", func(t *testing.T) {
+		var configMapUpdates atomic.Int32
 		api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			_, path, _ := strings.Cut(r.URL.Path, "/namespaces/agents/")
 			resource, name, _ := strings.Cut(path, "/")
@@ -408,7 +411,22 @@ func TestBridgeWorkerReleaseWakeAndTargetIsolation(t *testing.T) {
 			case "secrets":
 				object, err = secrets.Get(r.Context(), name, metav1.GetOptions{})
 			case "configmaps":
-				object, err = maps.Get(r.Context(), name, metav1.GetOptions{})
+				if r.Method == http.MethodPut {
+					body, readErr := io.ReadAll(r.Body)
+					var cm corev1.ConfigMap
+					if readErr != nil {
+						err = readErr
+					} else if _, _, decodeErr := kubescheme.Codecs.UniversalDeserializer().Decode(body, nil, &cm); decodeErr != nil {
+						err = decodeErr
+					} else {
+						object, err = maps.Update(r.Context(), &cm, metav1.UpdateOptions{})
+						if err == nil {
+							configMapUpdates.Add(1)
+						}
+					}
+				} else {
+					object, err = maps.Get(r.Context(), name, metav1.GetOptions{})
+				}
 			default:
 				err = fmt.Errorf("unexpected request %s %s", r.Method, r.URL.Path)
 			}
@@ -464,6 +482,97 @@ func TestBridgeWorkerReleaseWakeAndTargetIsolation(t *testing.T) {
 		if got, err := fresh.Admit(ctx, hostB, passwordB, false); err != nil || got.Target != leaseB.Target {
 			t.Errorf("admission after publisher recheck: target=%+v, err=%+v", got.Target, err)
 		}
+		t.Run("history target verification uses bridgeReads under congested default client and concurrent contention", func(t *testing.T) {
+			storedA := environment.K8sRefs{
+				Complete:   true,
+				Deployment: fixtureRefs[workerA].Deployment,
+				Service:    fixtureRefs[workerA].Service,
+			}
+			storedB := environment.K8sRefs{
+				Complete:   true,
+				Deployment: fixtureRefs[workerB].Deployment,
+				Service:    fixtureRefs[workerB].Service,
+			}
+			realHistory := bridgeMust(NewClient(api.URL, ClientAuth{BearerToken: "fixture"}, "", "agents"))
+			realHistory.bridge, realHistory.bridgeDial = operator.bridge, operator.bridgeDial
+			congestedAll := bridgeMust(kubernetes.NewForConfig(&rest.Config{Host: api.URL, QPS: 0.25, Burst: 1}))
+			if !congestedAll.CoreV1().RESTClient().GetRateLimiter().TryAccept() {
+				t.Fatal("fixture could not consume congested default client burst")
+			}
+			realHistory.clientset = congestedAll
+			verifyCtx, verifyCancel := context.WithTimeout(ctx, 600*time.Millisecond)
+			err := realHistory.VerifyPaseoHistoryTarget(verifyCtx, workerA, storedA, "pod-a")
+			verifyCancel()
+			if err != nil {
+				t.Fatalf("VerifyPaseoHistoryTarget blocked on congested default client: %v", err)
+			}
+			badCtx, badCancel := context.WithTimeout(ctx, 600*time.Millisecond)
+			err = realHistory.VerifyPaseoHistoryTarget(badCtx, workerA, storedA, "pod-stale")
+			badCancel()
+			if !errors.Is(err, environment.ErrBridgeTargetChanged) {
+				t.Fatalf("stale UID VerifyPaseoHistoryTarget = %v, want ErrBridgeTargetChanged", err)
+			}
+
+			// Concurrent contention: history target checks, cold admission, and a real
+			// ConfigMap publication Update share bridgeReads (10 QPS / 30 Burst).
+			cm, err := maps.Get(ctx, bridgeTargetConfigMap, metav1.GetOptions{})
+			if err != nil {
+				t.Fatalf("read bridge target configmap: %v", err)
+			}
+			cm = cm.DeepCopy()
+			delete(cm.Data, workerB+".json")
+			if _, err := maps.Update(ctx, cm, metav1.UpdateOptions{}); err != nil {
+				t.Fatalf("clear workerB publication entry: %v", err)
+			}
+			updatesBefore := configMapUpdates.Load()
+
+			realContend := bridgeMust(NewClient(api.URL, ClientAuth{BearerToken: "fixture"}, "", "agents"))
+			realContend.bridge, realContend.bridgeDial = operator.bridge, operator.bridgeDial
+			contendSvc := environment.NewService(store, realContend, realContend, registrar, "agents", logger)
+			if err := contendSvc.SetWorkerBridge(workerBridge); err != nil {
+				t.Fatal(err)
+			}
+			contendAdmission := bridgeMust(usecase.NewPaseoAdmission(ctx, contendSvc, store, realContend, "example.test", "agents"))
+			contendCtx, contendCancel := context.WithTimeout(ctx, 2*time.Second)
+			defer contendCancel()
+			var wg sync.WaitGroup
+			errCh := make(chan error, 12)
+			for i := 0; i < 3; i++ {
+				wg.Go(func() {
+					if err := realContend.VerifyPaseoHistoryTarget(contendCtx, workerA, storedA, "pod-a"); err != nil {
+						errCh <- fmt.Errorf("history A: %w", err)
+					}
+					if err := realContend.VerifyPaseoHistoryTarget(contendCtx, workerA, storedA, "pod-a"); err != nil {
+						errCh <- fmt.Errorf("history A repeat: %w", err)
+					}
+				})
+			}
+			wg.Go(func() {
+				if got, err := contendAdmission.Admit(contendCtx, hostA, passwordA, false); err != nil || got.Target != leaseA.Target {
+					errCh <- fmt.Errorf("admit A: target=%+v err=%w", got.Target, err)
+				}
+			})
+			wg.Go(func() {
+				if err := realContend.SyncBridgeTarget(contendCtx, spec, fixtureRefs[workerB], func() string { return "pod-b-old" }); err != nil {
+					errCh <- fmt.Errorf("sync B: %w", err)
+				}
+			})
+			wg.Wait()
+			close(errCh)
+			for e := range errCh {
+				t.Error(e)
+			}
+			if configMapUpdates.Load() <= updatesBefore {
+				t.Fatalf("expected SyncBridgeTarget to perform a ConfigMap Update under contention, got %d updates", configMapUpdates.Load()-updatesBefore)
+			}
+			wantWorkerB := bridgeTargetJSON(targetForPod("pod-b-old", workerB+".agents.svc.cluster.local"))
+			if got := getTargets()[workerB+".json"]; got != wantWorkerB {
+				t.Fatalf("published workerB target = %s, want %s", got, wantWorkerB)
+			}
+			if err := realContend.VerifyPaseoHistoryTarget(contendCtx, workerB, storedB, "pod-b-old"); err != nil {
+				t.Fatalf("VerifyPaseoHistoryTarget B after republish: %v", err)
+			}
+		})
 	})
 	_, err = admission.Admit(ctx, hostB, passwordA, false)
 	requireRejected(err, usecase.PaseoInvalidCredentials)

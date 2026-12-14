@@ -6,11 +6,17 @@ import (
 	"net/http"
 	"net/url"
 	"strconv"
+	"time"
 
 	wire "github.com/lorelum/agent-platform/contracts/agent-run/v1"
 	"github.com/lorelum/agent-platform/internal/controlplane/agentrun"
 	"github.com/lorelum/agent-platform/internal/controlplane/support/apperr"
 	"github.com/lorelum/agent-platform/internal/controlplane/usecase"
+)
+
+const (
+	maxConversationWait      = 4000 * time.Millisecond
+	conversationWaitHeadroom = 2500 * time.Millisecond
 )
 
 func paseoConversationRoutes(mux *http.ServeMux, admission *usecase.PaseoAdmission) {
@@ -72,8 +78,15 @@ func paseoConversationRoutes(mux *http.ServeMux, admission *usecase.PaseoAdmissi
 		return s.Snapshot(r.Context(), scope, r.PathValue("conversationId"))
 	})
 	add("GET "+prefix+"/{conversationId}/events", func(r *http.Request, _ http.ResponseWriter, s *agentrun.Service, scope agentrun.Scope) (any, error) {
-		query := r.URL.Query()
+		query, err := url.ParseQuery(r.URL.RawQuery)
+		if err != nil {
+			return nil, apperr.ErrInvalid
+		}
 		delta, err := parseEventDelta(query)
+		if err != nil {
+			return nil, err
+		}
+		wait, err := parseConversationWait(query)
 		if err != nil {
 			return nil, err
 		}
@@ -90,7 +103,39 @@ func paseoConversationRoutes(mux *http.ServeMux, admission *usecase.PaseoAdmissi
 			}
 			through = &value
 		}
-		return s.Events(r.Context(), scope, r.PathValue("conversationId"), after, through)
+		cid := r.PathValue("conversationId")
+		if r.Method == http.MethodHead || through != nil || wait == 0 {
+			return s.Events(r.Context(), scope, cid, after, through)
+		}
+		page, waited, err := s.WaitForEvents(r.Context(), scope, cid, after, wait, conversationWaitHeadroom)
+		if err != nil || !waited {
+			return page, err
+		}
+		if err := r.Context().Err(); err != nil {
+			return nil, err
+		}
+		// Read the final page first while enforcing the active account and Worker
+		// generation atomically inside the same SQLite read-only transaction, then
+		// re-verify the external Secret and live Pod before sending the response.
+		page, err = s.Events(r.Context(), scope, cid, after, nil)
+		if err != nil {
+			return nil, err
+		}
+		_, recheckScope, err := admission.AgentConversations(r.Context(), r.PathValue("workerId"), r.Header.Get(wire.PodHeader), true)
+		if err != nil {
+			return nil, err
+		}
+		if scope.AuthGuard == nil || recheckScope.AuthGuard == nil {
+			return nil, &usecase.PaseoAdmissionError{Code: usecase.PaseoTargetChanged}
+		}
+		if recheckScope.AuthGuard.PasswordUID != scope.AuthGuard.PasswordUID {
+			return nil, &usecase.PaseoAdmissionError{Code: usecase.PaseoRevoked}
+		}
+		if recheckScope.Owner != scope.Owner || recheckScope.WorkerID != scope.WorkerID || recheckScope.PodUID != scope.PodUID ||
+			*recheckScope.AuthGuard != *scope.AuthGuard {
+			return nil, &usecase.PaseoAdmissionError{Code: usecase.PaseoTargetChanged}
+		}
+		return page, nil
 	})
 	for _, route := range []struct {
 		path    string
@@ -160,10 +205,40 @@ func parseEventDelta(query url.Values) (bool, error) {
 	}
 }
 
+func parseConversationWait(query url.Values) (time.Duration, error) {
+	if !query.Has("waitMs") {
+		return 0, nil
+	}
+	raw := query.Get("waitMs")
+	if len(query["waitMs"]) != 1 || raw == "" {
+		return 0, apperr.ErrInvalid
+	}
+	ms, err := strconv.ParseUint(raw, 10, 64)
+	if err != nil {
+		return 0, apperr.ErrInvalid
+	}
+	if ms == 0 {
+		return 0, nil
+	}
+	maxMs := uint64(maxConversationWait / time.Millisecond)
+	if ms > maxMs {
+		ms = maxMs
+	}
+	return time.Duration(ms) * time.Millisecond, nil
+}
+
 func writeConversationError(w http.ResponseWriter, err error) {
 	var admission *usecase.PaseoAdmissionError
 	if errors.As(err, &admission) {
 		writePaseoAdmissionError(w, err)
+		return
+	}
+	if errors.Is(err, agentrun.ErrHistoryAccountRevoked) {
+		writePaseoAdmissionError(w, &usecase.PaseoAdmissionError{Code: usecase.PaseoRevoked})
+		return
+	}
+	if errors.Is(err, agentrun.ErrHistoryTargetChanged) {
+		writePaseoAdmissionError(w, &usecase.PaseoAdmissionError{Code: usecase.PaseoTargetChanged})
 		return
 	}
 	var status int

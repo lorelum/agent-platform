@@ -211,7 +211,7 @@ func TestActivatePreservesPod(t *testing.T) {
 	for _, outcome := range []string{"success", "config failure", "missing reloader", "worker failure"} {
 		t.Run(outcome, func(t *testing.T) {
 			store, path := openLifecycleStorePath(t)
-			users, err := accounts.New(store)
+			users, err := accounts.NewWithMinCostForTest(store)
 			if err != nil {
 				t.Fatal(err)
 			}

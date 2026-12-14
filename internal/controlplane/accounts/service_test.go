@@ -6,14 +6,19 @@ import (
 	"database/sql"
 	"encoding/hex"
 	"errors"
-	"github.com/lorelum/agent-platform/internal/controlplane/accounts"
-	"github.com/lorelum/agent-platform/internal/controlplane/adapters/sqlite"
-	"github.com/lorelum/agent-platform/internal/controlplane/adapters/sqlite/sqlitetest"
-	"github.com/lorelum/agent-platform/internal/controlplane/support/apperr"
+	"go/ast"
+	"go/parser"
+	"go/token"
+	"io/fs"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
 
+	"github.com/lorelum/agent-platform/internal/controlplane/accounts"
+	"github.com/lorelum/agent-platform/internal/controlplane/adapters/sqlite"
+	"github.com/lorelum/agent-platform/internal/controlplane/adapters/sqlite/sqlitetest"
+	"github.com/lorelum/agent-platform/internal/controlplane/support/apperr"
 	"golang.org/x/crypto/bcrypt"
 )
 
@@ -28,7 +33,7 @@ func password(t *testing.T) string {
 func TestRevocationRejectsLateCredentials(t *testing.T) {
 	ctx := context.Background()
 	store, _ := sqlitetest.New(t)
-	service, err := accounts.NewForTesting(t, store)
+	service, err := accounts.NewWithMinCostForTest(store)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -201,5 +206,58 @@ func TestPasswordVerificationRejectsOverlongCandidate(t *testing.T) {
 	}
 	if _, err := service.Session(ctx, credential); err != nil {
 		t.Fatalf("rejected candidate revoked session: %v", err)
+	}
+}
+
+func TestNewWithMinCostForTestNotUsedInProduction(t *testing.T) {
+	repoRoot := filepath.Join("..", "..", "..")
+	serviceFile := filepath.Clean(filepath.Join(repoRoot, "internal", "controlplane", "accounts", "service.go"))
+	fset := token.NewFileSet()
+	scanned := 0
+	foundDecl := false
+	for _, dir := range []string{"cmd", "internal", "contracts"} {
+		root := filepath.Join(repoRoot, dir)
+		err := filepath.WalkDir(root, func(path string, d fs.DirEntry, walkErr error) error {
+			if walkErr != nil {
+				return walkErr
+			}
+			if d.IsDir() {
+				return nil
+			}
+			if !strings.HasSuffix(d.Name(), ".go") || strings.HasSuffix(d.Name(), "_test.go") {
+				return nil
+			}
+			scanned++
+			file, err := parser.ParseFile(fset, path, nil, 0)
+			if err != nil {
+				return err
+			}
+			var allowedDeclName *ast.Ident
+			if filepath.Clean(path) == serviceFile {
+				for _, decl := range file.Decls {
+					if fn, ok := decl.(*ast.FuncDecl); ok && fn.Recv == nil && fn.Name != nil && fn.Name.Name == "NewWithMinCostForTest" {
+						allowedDeclName = fn.Name
+						foundDecl = true
+						break
+					}
+				}
+			}
+			ast.Inspect(file, func(n ast.Node) bool {
+				if ident, ok := n.(*ast.Ident); ok && ident.Name == "NewWithMinCostForTest" && ident != allowedDeclName {
+					t.Errorf("production file %s references NewWithMinCostForTest", path)
+				}
+				return true
+			})
+			return nil
+		})
+		if err != nil {
+			t.Fatalf("walk %s: %v", root, err)
+		}
+	}
+	if scanned == 0 {
+		t.Fatal("production source scan checked zero files")
+	}
+	if !foundDecl {
+		t.Fatal("expected NewWithMinCostForTest declaration in accounts/service.go")
 	}
 }

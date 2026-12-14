@@ -70,7 +70,7 @@ func serveTerminalPort(ctx context.Context, listener net.Listener, conf *tls.Con
 	server := &http.Server{
 		TLSConfig: conf.Clone(), Handler: broker,
 		ReadHeaderTimeout: 3 * time.Second, WriteTimeout: 10 * time.Second,
-		IdleTimeout: 3 * time.Second, MaxHeaderBytes: 8 * 1024,
+		IdleTimeout: 15 * time.Second, MaxHeaderBytes: 8 * 1024,
 	}
 	defer broker.stop()
 	defer context.AfterFunc(ctx, func() { _ = server.Close() })()

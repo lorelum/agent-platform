@@ -138,7 +138,7 @@ func Run(ctx context.Context) error {
 		TLSConfig:         bridgeTLS,
 		ReadHeaderTimeout: startLimit,
 		WriteTimeout:      startLimit,
-		IdleTimeout:       startLimit,
+		IdleTimeout:       15 * time.Second,
 		MaxHeaderBytes:    8 * 1024,
 		Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			active.Add(1)
