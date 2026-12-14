@@ -69,7 +69,7 @@ if (process.argv[3] === 'fixture-runner') {
       const history = join(cwd, 'history');
       await mkdir(history, { recursive: true });
       const proc = Bun.spawn([process.execPath, 'run', '--no-env-file', import.meta.path, history, 'fixture-runner'], {
-        cwd, env: { ...process.env, HOME: cwd }, stdin: 'pipe', stdout: 'pipe', stderr: 'inherit',
+        cwd, env: { ...process.env, HOME: cwd, OMP_DAEMON_IDLE_EXIT_GRACE_MS: '1' }, stdin: 'pipe', stdout: 'pipe', stderr: 'inherit',
       });
       const send = frame => { proc.stdin.write(JSON.stringify(frame) + '\n'); proc.stdin.flush(); };
       try {
@@ -124,6 +124,6 @@ if (process.argv[3] === 'fixture-runner') {
     console.log('Real SDK custom tool schemas, executions, forced command, denial and unknown selection passed.');
   } finally {
     remote.stop(true);
-    await rm(root, { recursive: true, force: true });
+    await rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
   }
 }

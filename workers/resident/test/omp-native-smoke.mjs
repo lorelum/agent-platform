@@ -137,7 +137,7 @@ try {
     await mkdir(`${remoteHome}/.omp/agent`, { recursive: true });
     await symlink('/etc/omp-config/config.yml', `${remoteHome}/.omp/agent/config.yml`);
     await symlink('/etc/omp-config/models.yml', `${remoteHome}/.omp/agent/models.yml`);
-    const remoteEnv = { ...process.env, HOME: remoteHome, PASEO_HOME: `${remoteHome}/.paseo`, PASEO_LISTEN: '127.0.0.1:6768' };
+    const remoteEnv = { ...process.env, HOME: remoteHome, PASEO_HOME: `${remoteHome}/.paseo`, PASEO_LISTEN: '127.0.0.1:6768', OMP_DAEMON_IDLE_EXIT_GRACE_MS: '1' };
     execFileSync('node', ['--input-type=module', '-e', "import {loadOrCreateDaemonKeyPair} from '/opt/worker-deps/node_modules/@getpaseo/server/dist/server/server/daemon-keypair.js'; await loadOrCreateDaemonKeyPair(process.argv[1]);", remoteEnv.PASEO_HOME], { env: remoteEnv, stdio: 'pipe' });
     await writeFile(`${remoteEnv.PASEO_HOME}/config.json`, JSON.stringify({ version: 1, agents: { providers: { omp: { enabled: true } } } }));
     remoteProcess = spawn('node', ['/opt/worker-deps/node_modules/@getpaseo/server/dist/scripts/supervisor-entrypoint.js', '--no-relay', '--no-inject-mcp', '--no-web-ui'], { env: remoteEnv, stdio: 'ignore' });
@@ -224,7 +224,7 @@ try {
   if (client) await client.close();
   if (remote) await remote.close();
   if (remoteProcess) { remoteProcess.kill('SIGTERM'); await once(remoteProcess, 'exit'); }
-  if (remoteHome) await rm(remoteHome, { recursive: true, force: true });
+  if (remoteHome) await rm(remoteHome, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
   server.closeAllConnections();
   const { promise, resolve } = Promise.withResolvers();
   server.close(resolve);
