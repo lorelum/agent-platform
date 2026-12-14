@@ -30,6 +30,7 @@ if (process.argv[3] === 'fixture-runner') {
     ['denied', { tools: ['double'], commands: ['double'], policy: 'deny' }],
   ]);
   const remote = Bun.serve({ port: 0, async fetch(req) {
+    if (req.method !== 'POST') return new Response(null, { status: 404 });
     const body = await req.json();
     const input = JSON.stringify(body.messages.findLast(message => message.role === 'user'));
     const scenario = [...scenarios].find(([name]) => input?.includes(`capability-fixture-${name}`))?.[1];

@@ -20,9 +20,9 @@ export class UnsupportedNativeTool extends Error {}
 
 function sdkTool(name: string): AgentTool {
   const session = {
-    cwd: work, hasUI: false, enableLsp: false,
+    cwd: work, hasUI: false, enableLsp: false, timedPromotion: false,
     getSessionFile: () => null, getSessionSpawns: () => null,
-    settings: Settings.isolated({ 'async.enabled': false, 'bash.autoBackground.enabled': false }),
+    settings: Settings.isolated(),
     isToolActive: () => false,
   };
   switch (name) {

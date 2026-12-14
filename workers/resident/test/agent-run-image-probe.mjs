@@ -305,11 +305,9 @@ async function profileReply(res, body, run) {
       return modelToolCall(res, body.model, 'read', { path: 'native-probe.txt' });
     }
     assert.match(result('read'), /workspace-canary/);
-    const snapshot = result('read').match(/\[native-probe\.txt#([0-9A-F]{4})\]/)?.[1];
-    assert.ok(snapshot);
     if (result('edit') === undefined) {
       return modelToolCall(res, body.model, 'edit', {
-        input: `*** Begin Patch\n[native-probe.txt#${snapshot}]\nPUT 1.=1:\n+native-edit\n*** End Patch`,
+        input: '@@:open native-probe.txt\n@@:find\nworkspace-canary\n@@:rep\nnative-edit',
       });
     }
     assert.equal(await readFile(`${work}/native-probe.txt`, 'utf8'), 'native-edit\n');
@@ -347,6 +345,7 @@ async function profileReply(res, body, run) {
 }
 
 const model = createServer(async (req, res) => {
+  if (req.method !== 'POST') { res.writeHead(404); res.end(); return; }
   let text = '';
   for await (const chunk of req) text += chunk;
   const body = JSON.parse(text);
