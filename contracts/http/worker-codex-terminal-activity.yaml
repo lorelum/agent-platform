@@ -83,7 +83,7 @@ paths:
               schema: {type: string}
         '403': {description: Not the current tunnel or Worker identity mismatch}
         '404': {description: Capability unavailable}
-        '409': {description: No active terminal tunnel}
+        '409': {description: No active terminal tunnel or Codex terminal activity reporting is disabled}
 components:
   parameters:
     Worker:

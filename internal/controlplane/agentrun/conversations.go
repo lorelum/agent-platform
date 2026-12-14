@@ -34,7 +34,21 @@ type Scope struct {
 	DefinitionFilter        string
 	OmitCommands            bool
 	EventDelta              bool
+	AuthGuard               *ConversationAuthGuard
 }
+
+// ConversationAuthGuard pins the authorized account and Worker generation inside
+// the same SQLite read-only transaction that materializes conversation events.
+type ConversationAuthGuard struct {
+	PaseoRevision   uint64
+	DesiredRevision int64
+	K8sRefsJSON     string
+}
+
+var (
+	ErrHistoryAccountRevoked = errors.New("conversation history account revoked")
+	ErrHistoryTargetChanged  = errors.New("conversation history target changed")
+)
 
 type RunCapabilities struct {
 	Report, Commands     bool
@@ -95,6 +109,94 @@ type Snapshot struct {
 	EventPage
 }
 
+const maxParkedEventWaiters = 128
+
+type eventWaiterKey struct {
+	workerID string
+	cid      string
+}
+
+type eventWaiter struct {
+	ch   chan struct{}
+	refs int
+}
+
+type conversationEventHub struct {
+	mu      sync.Mutex
+	waiters map[eventWaiterKey]*eventWaiter
+	parked  int
+}
+
+func (h *conversationEventHub) acquire(workerID, cid string) (*eventWaiter, <-chan struct{}) {
+	key := eventWaiterKey{workerID: workerID, cid: cid}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.waiters == nil {
+		h.waiters = make(map[eventWaiterKey]*eventWaiter)
+	}
+	w := h.waiters[key]
+	if w == nil {
+		w = &eventWaiter{ch: make(chan struct{})}
+		h.waiters[key] = w
+	}
+	w.refs++
+	return w, w.ch
+}
+
+func (h *conversationEventHub) release(workerID, cid string, w *eventWaiter) {
+	key := eventWaiterKey{workerID: workerID, cid: cid}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	w.refs--
+	if w.refs == 0 && h.waiters[key] == w {
+		delete(h.waiters, key)
+	}
+}
+
+func (h *conversationEventHub) tryPark() bool {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.parked >= maxParkedEventWaiters {
+		return false
+	}
+	h.parked++
+	return true
+}
+
+func (h *conversationEventHub) unpark() {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.parked--
+}
+
+func (h *conversationEventHub) notifyConversation(cid string) {
+	if cid == "" {
+		return
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	for key, w := range h.waiters {
+		if key.cid == cid {
+			close(w.ch)
+			delete(h.waiters, key)
+		}
+	}
+}
+
+func (h *conversationEventHub) notifyWorker(workerID string) {
+	if workerID == "" {
+		return
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	for key, w := range h.waiters {
+		if key.workerID == workerID {
+			close(w.ch)
+			delete(h.waiters, key)
+		}
+	}
+}
+
 type conversationChanges struct {
 	mu   sync.Mutex
 	next chan struct{}
@@ -111,6 +213,15 @@ func (s *Service) notifyConversation() {
 	defer s.changes.mu.Unlock()
 	close(s.changes.next)
 	s.changes.next = make(chan struct{})
+}
+
+func (s *Service) notifyConversationEvents(cid string) {
+	s.eventHub.notifyConversation(cid)
+}
+
+// NotifyWorkerEvents wakes only parked conversation event waiters belonging to workerID.
+func (s *Service) NotifyWorkerEvents(workerID string) {
+	s.eventHub.notifyWorker(workerID)
 }
 
 func (s *Service) wakeDispatcher() {
@@ -286,8 +397,11 @@ func (s *Service) startConversation(ctx context.Context, scope Scope, cid string
 	}
 	r, fresh, err := s.store.AcceptConversationRun(ctx, scope, cid, input, enabled)
 	if err == nil {
-		if fresh && cid == "" {
-			s.notifyConversation()
+		if fresh {
+			if cid == "" {
+				s.notifyConversation()
+			}
+			s.notifyConversationEvents(r.ConversationID)
 		}
 		s.wakeDispatcher()
 	}
@@ -306,6 +420,53 @@ func (s *Service) Events(ctx context.Context, scope Scope, cid string, after int
 		return EventPage{}, apperr.ErrNotFound
 	}
 	return s.store.ConversationEvents(ctx, scope, cid, after, through)
+}
+
+// WaitForEvents performs an initial read without holding any SQLite transaction
+// across the wait. Remaining context headroom is recomputed right before parking
+// so a slow initial read cannot eat into the post-wait recheck budget. When
+// waited is true, callers must materialize the final page with an AuthGuard and
+// re-verify external admission before writing the HTTP response.
+func (s *Service) WaitForEvents(ctx context.Context, scope Scope, cid string, after int64, wait, headroom time.Duration) (EventPage, bool, error) {
+	if !wire.ValidID(cid) {
+		return EventPage{}, false, apperr.ErrNotFound
+	}
+	if wait <= 0 {
+		page, err := s.store.ConversationEvents(ctx, scope, cid, after, nil)
+		return page, false, err
+	}
+	waiter, ch := s.eventHub.acquire(scope.WorkerID, cid)
+	defer s.eventHub.release(scope.WorkerID, cid, waiter)
+	page, err := s.store.ConversationEvents(ctx, scope, cid, after, nil)
+	if err != nil || len(page.Events) > 0 {
+		return page, false, err
+	}
+	effWait := wait
+	if deadline, ok := ctx.Deadline(); ok {
+		remaining := time.Until(deadline) - headroom
+		if remaining <= 0 {
+			return page, false, nil
+		}
+		if remaining < effWait {
+			effWait = remaining
+		}
+	}
+	if !s.eventHub.tryPark() {
+		return page, false, nil
+	}
+	defer s.eventHub.unpark()
+	timer := time.NewTimer(effWait)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		return EventPage{}, false, ctx.Err()
+	case <-ch:
+	case <-timer.C:
+	}
+	if err := ctx.Err(); err != nil {
+		return EventPage{}, false, err
+	}
+	return page, true, nil
 }
 
 func (s *Service) Control(ctx context.Context, scope Scope, rid string, c wire.Control) error {
@@ -354,6 +515,7 @@ func (s *Service) Control(ctx context.Context, scope Scope, rid string, c wire.C
 		}
 		return fmt.Errorf("could not confirm control receipt: %w", apperr.ErrConflict)
 	}
+	s.notifyConversationEvents(job.ConversationID)
 	s.wakeDispatcher()
 	return nil
 }

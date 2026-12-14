@@ -36,6 +36,10 @@ var dummyPasswordHash = sync.OnceValues(func() (string, error) {
 	return makeDummyPasswordHash(bcrypt.DefaultCost)
 })
 
+var testDummyPasswordHash = sync.OnceValues(func() (string, error) {
+	return makeDummyPasswordHash(bcrypt.MinCost)
+})
+
 func makeDummyPasswordHash(cost int) (string, error) {
 	var secret [32]byte
 	if _, err := rand.Read(secret[:]); err != nil {
@@ -50,6 +54,17 @@ func New(store Store) (*Service, error) {
 		return nil, err
 	}
 	return &Service{store: store, dummyHash: hash, passwordCost: bcrypt.DefaultCost}, nil
+}
+
+// NewWithMinCostForTest uses real bcrypt at bcrypt.MinCost for test fixtures.
+// Production code must use New; TestNewWithMinCostForTestNotUsedInProduction
+// enforces that no non-test file references this constructor.
+func NewWithMinCostForTest(store Store) (*Service, error) {
+	hash, err := testDummyPasswordHash()
+	if err != nil {
+		return nil, err
+	}
+	return &Service{store: store, dummyHash: hash, passwordCost: bcrypt.MinCost}, nil
 }
 func newID() (string, error) {
 	var b [16]byte

@@ -357,6 +357,7 @@ func assembleControlPlane(ctx context.Context, cfg *config.Config, store *sqlite
 		}
 	}
 	agentRuns := agentrun.New(store, runWorkers, logger)
+	lifecycle.SetWorkerReleaseNotifier(agentRuns.NotifyWorkerEvents)
 	if k8sClient != nil {
 		agentRuns.ConfigureWebhookSecrets(k8sClient)
 		agentRuns.ConfigureReleaseWorkers(workerClient)

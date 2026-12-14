@@ -96,7 +96,7 @@ func (o *replicaOperator) state() (replicas int32, reads, zeroed int) {
 func TestProductionBackgroundNeverAutomaticallyReleasesEnvironment(t *testing.T) {
 	ctx := context.Background()
 	store, _ := sqlitetest.New(t)
-	accountService, err := accounts.New(store)
+	accountService, err := accounts.NewWithMinCostForTest(store)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -186,7 +186,7 @@ func TestAssembleControlPlaneOptionalModes(t *testing.T) {
 
 	t.Run("local HTTP/DB mode without K8s, Admission, or Execution", func(t *testing.T) {
 		store, _ := sqlitetest.New(t)
-		accountService, err := accounts.New(store)
+		accountService, err := accounts.NewWithMinCostForTest(store)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -266,7 +266,7 @@ func TestAssembleControlPlaneOptionalModes(t *testing.T) {
 
 	t.Run("Admission enabled while Execution remains disabled", func(t *testing.T) {
 		store, _ := sqlitetest.New(t)
-		accountService, err := accounts.New(store)
+		accountService, err := accounts.NewWithMinCostForTest(store)
 		if err != nil {
 			t.Fatal(err)
 		}

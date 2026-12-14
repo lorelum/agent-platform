@@ -262,9 +262,14 @@ func (b *terminalBroker) serveTerminalActivityStream(w http.ResponseWriter, r *h
 		w.WriteHeader(http.StatusForbidden)
 		return
 	}
+	if b.activityEpoch == "" {
+		b.mu.Unlock()
+		w.WriteHeader(http.StatusConflict)
+		return
+	}
 	b.closeActivityStream()
 	stream := &terminalActivityStream{
-		stop: make(chan struct{}), reports: make(chan terminalActivityReport),
+		stop: make(chan struct{}), reports: make(chan terminalActivityReport, 32),
 	}
 	b.activityStream = stream
 	b.mu.Unlock()
@@ -290,6 +295,11 @@ func (b *terminalBroker) serveTerminalActivityStream(w http.ResponseWriter, r *h
 		case <-r.Context().Done():
 			return
 		case report := <-stream.reports:
+			select {
+			case <-stream.stop:
+				return
+			default:
+			}
 			if rc.SetWriteDeadline(time.Now().Add(time.Second)) != nil ||
 				encoder.Encode(report) != nil || rc.Flush() != nil || rc.SetWriteDeadline(time.Time{}) != nil {
 				return

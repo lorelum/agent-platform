@@ -15,7 +15,7 @@ import (
 func TestDisableNeverWaitsAndRestoreUsesActualReleaseAttribution(t *testing.T) {
 	store := openLifecycleStore(t)
 	ctx := context.Background()
-	users, err := accounts.New(store)
+	users, err := accounts.NewWithMinCostForTest(store)
 	if err != nil {
 		t.Fatal(err)
 	}

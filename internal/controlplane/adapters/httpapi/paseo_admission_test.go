@@ -5,6 +5,7 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"encoding/json"
+	"errors"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -12,6 +13,8 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -602,7 +605,423 @@ func TestPaseoConversationDeltaQueryParam(t *testing.T) {
 	}
 }
 
+func TestPaseoConversationEventsLongPollAndPostParkRevocation(t *testing.T) {
+	ctx := t.Context()
+	op := &httpFakeOperator{}
+	server, store := newCreatorTestServer(t, op, &httpFakeRegistrar{})
+	owner := createSessionFixtureUser(t, server, ctx, "longpoll-owner")
+	const workerID = "ctr-000000000088"
+	const refs = `{"complete":true,"service":"worker","combination":{"agents":{"omp":{"repository":"fixture"}}}}`
+	registerWorker := func(id string) {
+		t.Helper()
+		if err := store.RegisterEnvironment(ctx, &environment.Container{
+			ID: id, Name: id, Framework: "omp", CustomEnabled: true, Status: "running", OwnerUserID: owner.ID, K8sRefsJSON: refs,
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	registerWorker(workerID)
+	pods := &fixtureConversationPods{uids: map[string]string{workerID: "pod-88"}}
+	admission, err := usecase.NewPaseoAdmission(ctx, server.lifecycle, store, pods, "example.test", "agents")
+	if err != nil {
+		t.Fatal(err)
+	}
+	runs := agentrun.New(store, pods, slog.New(slog.DiscardHandler))
+	admission.SetAgentConversations(runs)
+	if _, err := runs.Publish(ctx, owner.ID, "summary", agentrun.Definition{
+		Model: "offline/smoke", SystemInstructions: "Summarize", Tools: []string{},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	assignHTTPTestProfile(t, store, owner.ID, workerID, "summary")
+	receipt, err := runs.StartConversation(ctx, agentrun.Scope{Owner: owner.ID, WorkerID: workerID, PodUID: "pod-88"}, "", agentrun.ConversationInput{
+		DefinitionID: "summary", WorkspaceID: "ws-1", MessageID: "m1", Input: "hello",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Mark first run terminal so follow-up runs can append events via StartConversation.
+	jobs, err := store.PendingAgentRuns(ctx)
+	if err != nil || len(jobs) != 1 {
+		t.Fatalf("pending = %+v, %v", jobs, err)
+	}
+	if err := store.RecordAgentRun(ctx, jobs[0], agentrun.Failed, "", "fixture_done"); err != nil {
+		t.Fatal(err)
+	}
+	snap, err := runs.Snapshot(ctx, agentrun.Scope{Owner: owner.ID, WorkerID: workerID, PodUID: "pod-88"}, receipt.ConversationID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	high := snap.SnapshotCursor
+
+	uri, err := url.Parse(paseoCentralIdentity)
+	if err != nil {
+		t.Fatal(err)
+	}
+	leaf := &x509.Certificate{URIs: []*url.URL{uri}}
+	handler := NewPaseoAdmissionHandler(admission)
+	doReq := func(reqCtx context.Context, method, wID, pod, cid, rawQuery string) *httptest.ResponseRecorder {
+		path := "/internal/paseo/v1/workers/" + wID + "/agent-conversations/" + cid + "/events"
+		if rawQuery != "" {
+			path += "?" + rawQuery
+		}
+		r := httptest.NewRequest(method, path, nil).WithContext(reqCtx)
+		r.Header.Set("X-AP-Pod-UID", pod)
+		r.TLS = &tls.ConnectionState{PeerCertificates: []*x509.Certificate{leaf}, VerifiedChains: [][]*x509.Certificate{{leaf}}}
+		w := httptest.NewRecorder()
+		handler.ServeHTTP(w, r)
+		return w
+	}
+
+	// 1. Validation: invalid/negative/empty/duplicate/raw-parse-error waitMs -> 400 invalid_request.
+	for _, q := range []string{
+		"after=0&waitMs=-1",
+		"after=0&waitMs=",
+		"after=0&waitMs=abc",
+		"after=0&waitMs=+10",
+		"after=0&waitMs=100&waitMs=200",
+		"after=0&waitMs=%ZZ",
+		"after=0;waitMs=100",
+	} {
+		w := doReq(ctx, http.MethodGet, workerID, "pod-88", receipt.ConversationID, q)
+		if w.Code != http.StatusBadRequest || strings.TrimSpace(w.Body.String()) != `{"code":"invalid_request"}` {
+			t.Fatalf("query %q: status=%d body=%s, want 400 invalid_request", q, w.Code, w.Body.String())
+		}
+	}
+
+	// 2. Invalid after with waitMs=4000 -> immediate 409; HEAD, through, unread events -> immediate 200.
+	start := time.Now()
+	if w := doReq(ctx, http.MethodGet, workerID, "pod-88", receipt.ConversationID, "after=999&waitMs=4000"); w.Code != http.StatusConflict || time.Since(start) >= 200*time.Millisecond {
+		t.Fatalf("invalid after with waitMs: status=%d elapsed=%v", w.Code, time.Since(start))
+	}
+	start = time.Now()
+	if w := doReq(ctx, http.MethodHead, workerID, "pod-88", receipt.ConversationID, "after="+strconv.FormatInt(high, 10)+"&waitMs=4000"); w.Code != http.StatusOK || time.Since(start) >= 200*time.Millisecond {
+		t.Fatalf("HEAD with waitMs: status=%d elapsed=%v", w.Code, time.Since(start))
+	}
+	start = time.Now()
+	if w := doReq(ctx, http.MethodGet, workerID, "pod-88", receipt.ConversationID, "after=0&through="+strconv.FormatInt(high, 10)+"&waitMs=4000"); w.Code != http.StatusOK || time.Since(start) >= 200*time.Millisecond {
+		t.Fatalf("through backfill with waitMs: status=%d elapsed=%v", w.Code, time.Since(start))
+	}
+	start = time.Now()
+	if w := doReq(ctx, http.MethodGet, workerID, "pod-88", receipt.ConversationID, "after=0&waitMs=4000"); w.Code != http.StatusOK || time.Since(start) >= 200*time.Millisecond {
+		t.Fatalf("unread events with waitMs: status=%d elapsed=%v", w.Code, time.Since(start))
+	}
+
+	// 3. Budget headroom: remaining deadline < 2500ms returns immediate empty 200 page, never 500;
+	// a small positive remaining budget (> 2500ms) parks briefly and still finishes inside the deadline.
+	tightCtx, tightCancel := context.WithTimeout(ctx, 1500*time.Millisecond)
+	start = time.Now()
+	wTight := doReq(tightCtx, http.MethodGet, workerID, "pod-88", receipt.ConversationID, "after="+strconv.FormatInt(high, 10)+"&waitMs=4000")
+	tightCancel()
+	if wTight.Code != http.StatusOK || time.Since(start) >= 200*time.Millisecond {
+		t.Fatalf("tight deadline budget: status=%d body=%s elapsed=%v", wTight.Code, wTight.Body.String(), time.Since(start))
+	}
+	shortCtx, shortCancel := context.WithTimeout(ctx, conversationWaitHeadroom+70*time.Millisecond)
+	start = time.Now()
+	wShort := doReq(shortCtx, http.MethodGet, workerID, "pod-88", receipt.ConversationID, "after="+strconv.FormatInt(high, 10)+"&waitMs=4000")
+	shortElapsed := time.Since(start)
+	shortCancel()
+	if wShort.Code != http.StatusOK || shortElapsed < 40*time.Millisecond || shortElapsed >= 400*time.Millisecond {
+		t.Fatalf("short positive budget: status=%d body=%s elapsed=%v", wShort.Code, wShort.Body.String(), shortElapsed)
+	}
+
+	// 4. Fast wakeup (< 50ms) when an event commits while parked, preserving delta=1.
+	resCh := make(chan struct {
+		w  *httptest.ResponseRecorder
+		at time.Time
+	}, 1)
+	go func() {
+		w := doReq(ctx, http.MethodGet, workerID, "pod-88", receipt.ConversationID, "after="+strconv.FormatInt(high, 10)+"&waitMs=4000&delta=1")
+		resCh <- struct {
+			w  *httptest.ResponseRecorder
+			at time.Time
+		}{w, time.Now()}
+	}()
+	time.Sleep(25 * time.Millisecond)
+	commitAt := time.Now()
+	followReceipt, err := runs.StartConversation(ctx, agentrun.Scope{Owner: owner.ID, WorkerID: workerID, PodUID: "pod-88"}, receipt.ConversationID, agentrun.ConversationInput{
+		MessageID: "m2", Input: "follow-up",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	woken := <-resCh
+	if woken.w.Code != http.StatusOK {
+		t.Fatalf("woken status=%d body=%s", woken.w.Code, woken.w.Body.String())
+	}
+	if latency := woken.at.Sub(commitAt); latency >= 50*time.Millisecond {
+		t.Fatalf("HTTP long-poll wakeup too slow: %v", latency)
+	}
+	var wokenPage agentrun.EventPage
+	if err := json.Unmarshal(woken.w.Body.Bytes(), &wokenPage); err != nil || len(wokenPage.Events) == 0 || wokenPage.Cursor <= high {
+		t.Fatalf("woken page = %+v, err=%v", wokenPage, err)
+	}
+	high = wokenPage.Cursor
+	// Complete m2 so subsequent tests can trigger commits cleanly.
+	if err := store.RecordAgentRun(ctx, agentrun.Job{Run: agentrun.Run{Receipt: followReceipt, Status: agentrun.Accepted}}, agentrun.Failed, "", "done"); err != nil {
+		t.Fatal(err)
+	}
+	snap, err = runs.Snapshot(ctx, agentrun.Scope{Owner: owner.ID, WorkerID: workerID, PodUID: "pod-88"}, receipt.ConversationID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	high = snap.SnapshotCursor
+
+	// 5. Client cancel while parked exits promptly without performing a post-wait admission re-check.
+	beforeChecks := pods.historyChecks.Load()
+	cancelCtx, cancelReq := context.WithCancel(ctx)
+	cancelDone := make(chan struct{})
+	go func() {
+		defer close(cancelDone)
+		_ = doReq(cancelCtx, http.MethodGet, workerID, "pod-88", receipt.ConversationID, "after="+strconv.FormatInt(high, 10)+"&waitMs=4000")
+	}()
+	time.Sleep(25 * time.Millisecond)
+	cancelReq()
+	select {
+	case <-cancelDone:
+	case <-time.After(200 * time.Millisecond):
+		t.Fatal("canceled long-poll did not exit promptly")
+	}
+	if checks := pods.historyChecks.Load() - beforeChecks; checks != 1 {
+		t.Fatalf("canceled long-poll ran %d history checks, want exactly 1 (initial admission only)", checks)
+	}
+
+	// 6. Post-park revocation: account disabled, secret revoked, pod replaced -> 403/409, NEVER 200.
+	t.Run("post-park account disable returns 403", func(t *testing.T) {
+		ch := make(chan *httptest.ResponseRecorder, 1)
+		go func() {
+			ch <- doReq(ctx, http.MethodGet, workerID, "pod-88", receipt.ConversationID, "after="+strconv.FormatInt(high, 10)+"&waitMs=120")
+		}()
+		time.Sleep(25 * time.Millisecond)
+		u, err := store.GetAccount(ctx, owner.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		origRev := u.Revision
+		u.Enabled = false
+		u.Revision++
+		if err := store.UpdateAccount(ctx, u, origRev); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() {
+			u2, _ := store.GetAccount(ctx, owner.ID)
+			rev := u2.Revision
+			u2.Enabled = true
+			u2.Revision++
+			_ = store.UpdateAccount(ctx, u2, rev)
+		})
+		w := <-ch
+		if w.Code != http.StatusForbidden {
+			t.Fatalf("after account disable: status=%d body=%s, want 403", w.Code, w.Body.String())
+		}
+	})
+
+	t.Run("post-park secret revoke returns 403", func(t *testing.T) {
+		ch := make(chan *httptest.ResponseRecorder, 1)
+		go func() {
+			ch <- doReq(ctx, http.MethodGet, workerID, "pod-88", receipt.ConversationID, "after="+strconv.FormatInt(high, 10)+"&waitMs=120")
+		}()
+		time.Sleep(25 * time.Millisecond)
+		pods.setPodUID(workerID, "")
+		t.Cleanup(func() { pods.setPodUID(workerID, "pod-88") })
+		w := <-ch
+		if w.Code != http.StatusForbidden {
+			t.Fatalf("after secret revoke: status=%d body=%s, want 403", w.Code, w.Body.String())
+		}
+	})
+
+	t.Run("post-park pod replacement returns 409", func(t *testing.T) {
+		ch := make(chan *httptest.ResponseRecorder, 1)
+		go func() {
+			ch <- doReq(ctx, http.MethodGet, workerID, "pod-88", receipt.ConversationID, "after="+strconv.FormatInt(high, 10)+"&waitMs=120")
+		}()
+		time.Sleep(25 * time.Millisecond)
+		pods.setPodUID(workerID, "pod-88-replaced")
+		t.Cleanup(func() { pods.setPodUID(workerID, "pod-88") })
+		w := <-ch
+		if w.Code != http.StatusConflict {
+			t.Fatalf("after pod replacement: status=%d body=%s, want 409", w.Code, w.Body.String())
+		}
+	})
+
+	t.Run("post-park worker release wakes immediately and returns 409", func(t *testing.T) {
+		ch := make(chan struct {
+			w  *httptest.ResponseRecorder
+			at time.Time
+		}, 1)
+		go func() {
+			w := doReq(ctx, http.MethodGet, workerID, "pod-88", receipt.ConversationID, "after="+strconv.FormatInt(high, 10)+"&waitMs=4000")
+			ch <- struct {
+				w  *httptest.ResponseRecorder
+				at time.Time
+			}{w, time.Now()}
+		}()
+		time.Sleep(25 * time.Millisecond)
+		relAt := time.Now()
+		if err := server.lifecycle.Release(ctx, workerID); err != nil {
+			t.Fatal(err)
+		}
+		res := <-ch
+		if res.w.Code != http.StatusConflict || res.at.Sub(relAt) >= 200*time.Millisecond {
+			t.Fatalf("after worker release: status=%d body=%s elapsed=%v, want immediate 409", res.w.Code, res.w.Body.String(), res.at.Sub(relAt))
+		}
+	})
+
+	t.Run("post-park accepted-only disable release wakes immediately and returns 409", func(t *testing.T) {
+		const workerDisable = "ctr-000000000089"
+		registerWorker(workerDisable)
+		pods.setPodUID(workerDisable, "pod-89")
+		assignHTTPTestProfile(t, store, owner.ID, workerDisable, "summary")
+		recDisable, err := runs.StartConversation(ctx, agentrun.Scope{Owner: owner.ID, WorkerID: workerDisable, PodUID: "pod-89"}, "", agentrun.ConversationInput{
+			DefinitionID: "summary", WorkspaceID: "ws-1", MessageID: "m-disable", Input: "hello",
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		snapD, err := runs.Snapshot(ctx, agentrun.Scope{Owner: owner.ID, WorkerID: workerDisable, PodUID: "pod-89"}, recDisable.ConversationID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		ch := make(chan struct {
+			w  *httptest.ResponseRecorder
+			at time.Time
+		}, 1)
+		go func() {
+			w := doReq(ctx, http.MethodGet, workerDisable, "pod-89", recDisable.ConversationID, "after="+strconv.FormatInt(snapD.SnapshotCursor, 10)+"&waitMs=4000")
+			ch <- struct {
+				w  *httptest.ResponseRecorder
+				at time.Time
+			}{w, time.Now()}
+		}()
+		time.Sleep(25 * time.Millisecond)
+		// Simulate accepted-only release where Scale 0 fails (no drain intent).
+		op.mu.Lock()
+		op.scaleErr = errors.New("scale unavailable")
+		op.mu.Unlock()
+		defer func() {
+			op.mu.Lock()
+			op.scaleErr = nil
+			op.mu.Unlock()
+		}()
+		relAt := time.Now()
+		resDisable, _ := server.lifecycle.ReleaseForDisable(ctx, workerDisable)
+		if !resDisable.Accepted {
+			t.Fatalf("expected disable release accepted, got %+v", resDisable)
+		}
+		res := <-ch
+		if res.w.Code != http.StatusConflict || res.at.Sub(relAt) >= 200*time.Millisecond {
+			t.Fatalf("after accepted-only disable release: status=%d body=%s elapsed=%v, want immediate 409", res.w.Code, res.w.Body.String(), res.at.Sub(relAt))
+		}
+	})
+
+	t.Run("release committing cancelled event before final read returns 409 and never leaks cancelled event", func(t *testing.T) {
+		const workerRace = "ctr-000000000090"
+		registerWorker(workerRace)
+		pods.setPodUID(workerRace, "pod-90")
+		assignHTTPTestProfile(t, store, owner.ID, workerRace, "summary")
+		recRace, err := runs.StartConversation(ctx, agentrun.Scope{Owner: owner.ID, WorkerID: workerRace, PodUID: "pod-90"}, "", agentrun.ConversationInput{
+			DefinitionID: "summary", WorkspaceID: "ws-1", MessageID: "m-race-release", Input: "hello",
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		snapRace, err := runs.Snapshot(ctx, agentrun.Scope{Owner: owner.ID, WorkerID: workerRace, PodUID: "pod-90"}, recRace.ConversationID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		// Capture a valid pre-release history scope (with AuthGuard), then commit a
+		// Worker release that atomically marks the Worker released AND appends an
+		// accepted -> cancelled event into agent_conversation_events.
+		_, preReleaseScope, err := admission.AgentConversations(ctx, workerRace, "pod-90", true)
+		if err != nil {
+			t.Fatal(err)
+		}
+		ch := make(chan *httptest.ResponseRecorder, 1)
+		go func() {
+			ch <- doReq(ctx, http.MethodGet, workerRace, "pod-90", recRace.ConversationID, "after="+strconv.FormatInt(snapRace.SnapshotCursor, 10)+"&waitMs=120")
+		}()
+		time.Sleep(25 * time.Millisecond)
+		if err := server.lifecycle.Release(ctx, workerRace); err != nil {
+			t.Fatal(err)
+		}
+		w := <-ch
+		if w.Code != http.StatusConflict {
+			t.Fatalf("post-release long-poll: status=%d body=%s, want 409", w.Code, w.Body.String())
+		}
+		// Even directly invoking the final Events read with the pre-release AuthGuard
+		// after the release transaction committed MUST reject with ErrHistoryTargetChanged
+		// rather than returning the newly appended cancelled event.
+		if page, err := runs.Events(ctx, preReleaseScope, recRace.ConversationID, snapRace.SnapshotCursor, nil); !errors.Is(err, agentrun.ErrHistoryTargetChanged) {
+			t.Fatalf("guarded Events after release = page:%+v err:%v, want ErrHistoryTargetChanged", page, err)
+		}
+		// Confirm the release transaction actually wrote a post-release event into SQLite.
+		unguardedScope := agentrun.Scope{Owner: owner.ID, WorkerID: workerRace, PodUID: "pod-90"}
+		if page, err := runs.Events(ctx, unguardedScope, recRace.ConversationID, snapRace.SnapshotCursor, nil); err != nil || len(page.Events) == 0 {
+			t.Fatalf("expected release to append cancelled event, got page=%+v err=%v", page, err)
+		}
+	})
+
+	t.Run("release during post-page external admission recheck discards materialized page and returns 409", func(t *testing.T) {
+		const workerBarrier = "ctr-000000000091"
+		registerWorker(workerBarrier)
+		pods.setPodUID(workerBarrier, "pod-91")
+		assignHTTPTestProfile(t, store, owner.ID, workerBarrier, "summary")
+		recB, err := runs.StartConversation(ctx, agentrun.Scope{Owner: owner.ID, WorkerID: workerBarrier, PodUID: "pod-91"}, "", agentrun.ConversationInput{
+			DefinitionID: "summary", WorkspaceID: "ws-1", MessageID: "m-barrier-1", Input: "hello",
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := store.RecordAgentRun(ctx, agentrun.Job{Run: agentrun.Run{Receipt: recB, Status: agentrun.Accepted}}, agentrun.Failed, "", "done"); err != nil {
+			t.Fatal(err)
+		}
+		snapB, err := runs.Snapshot(ctx, agentrun.Scope{Owner: owner.ID, WorkerID: workerBarrier, PodUID: "pod-91"}, recB.ConversationID)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		recheckEntered := make(chan struct{})
+		releaseRecheck := make(chan struct{})
+		var calls atomic.Int32
+		pods.setHistoryHook(func(id string) {
+			if id == workerBarrier && calls.Add(1) == 2 {
+				close(recheckEntered)
+				<-releaseRecheck
+			}
+		})
+		defer pods.setHistoryHook(nil)
+
+		ch := make(chan *httptest.ResponseRecorder, 1)
+		go func() {
+			ch <- doReq(ctx, http.MethodGet, workerBarrier, "pod-91", recB.ConversationID, "after="+strconv.FormatInt(snapB.SnapshotCursor, 10)+"&waitMs=4000")
+		}()
+		time.Sleep(25 * time.Millisecond)
+		// Commit a real event so WaitForEvents wakes and s.Events materializes a non-empty page,
+		// then pause inside the post-page admission recheck before releasing the Worker.
+		if _, err := runs.StartConversation(ctx, agentrun.Scope{Owner: owner.ID, WorkerID: workerBarrier, PodUID: "pod-91"}, recB.ConversationID, agentrun.ConversationInput{
+			MessageID: "m-barrier-2", Input: "followup",
+		}); err != nil {
+			t.Fatal(err)
+		}
+		select {
+		case <-recheckEntered:
+		case <-time.After(time.Second):
+			t.Fatal("post-page admission recheck did not run")
+		}
+		if err := server.lifecycle.Release(ctx, workerBarrier); err != nil {
+			t.Fatal(err)
+		}
+		close(releaseRecheck)
+
+		w := <-ch
+		if w.Code != http.StatusConflict {
+			t.Fatalf("release during post-page recheck: status=%d body=%s, want 409", w.Code, w.Body.String())
+		}
+	})
+}
+
 type fixtureConversationPods struct {
+	mu              sync.Mutex
 	uids            map[string]string
 	commandsV2      bool
 	runtimeVersion  string
@@ -612,6 +1031,24 @@ type fixtureConversationPods struct {
 	configuredMCP   []wire.MCPToolRef
 	publishedMCP    []wire.MCPToolRef
 	discoveries     [][]wire.MCPToolRef
+	historyChecks   atomic.Int32
+	historyHook     func(workerID string)
+}
+
+func (p *fixtureConversationPods) setHistoryHook(fn func(workerID string)) {
+	p.mu.Lock()
+	p.historyHook = fn
+	p.mu.Unlock()
+}
+
+func (p *fixtureConversationPods) setPodUID(workerID, uid string) {
+	p.mu.Lock()
+	if uid == "" {
+		delete(p.uids, workerID)
+	} else {
+		p.uids[workerID] = uid
+	}
+	p.mu.Unlock()
 }
 
 func (p *fixtureConversationPods) Target(context.Context, agentrun.Job) (agentrun.Target, error) {
@@ -619,16 +1056,22 @@ func (p *fixtureConversationPods) Target(context.Context, agentrun.Job) (agentru
 }
 
 func (p *fixtureConversationPods) ConversationCapabilities(_ context.Context, scope agentrun.Scope) (agentrun.RunCapabilities, error) {
-	if p.uids[scope.WorkerID] != scope.PodUID {
+	p.mu.Lock()
+	uid := p.uids[scope.WorkerID]
+	caps := agentrun.RunCapabilities{Report: true, CommandsV2: p.commandsV2, CustomRuntimeVersion: p.runtimeVersion, CustomMCPConfigured: p.customMCP, ThinkingLevel: p.thinkingLevel, PolicyOverrides: p.policyOverrides}
+	p.mu.Unlock()
+	if uid != scope.PodUID {
 		return agentrun.RunCapabilities{}, agentrun.ErrPodReplaced
 	}
-	return agentrun.RunCapabilities{Report: true, CommandsV2: p.commandsV2, CustomRuntimeVersion: p.runtimeVersion, CustomMCPConfigured: p.customMCP, ThinkingLevel: p.thinkingLevel, PolicyOverrides: p.policyOverrides}, nil
+	return caps, nil
 }
 
 func (p *fixtureConversationPods) AvailableManagedMCP(ctx context.Context, scope agentrun.Scope) ([]wire.MCPToolRef, error) {
 	if _, err := p.ConversationCapabilities(ctx, scope); err != nil {
 		return nil, err
 	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
 	return p.configuredMCP, nil
 }
 
@@ -636,12 +1079,17 @@ func (p *fixtureConversationPods) DiscoverManagedMCP(ctx context.Context, scope 
 	if _, err := p.ConversationCapabilities(ctx, scope); err != nil {
 		return nil, err
 	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
 	p.discoveries = append(p.discoveries, slices.Clone(refs))
 	return p.publishedMCP, nil
 }
 
 func (p *fixtureConversationPods) ReadPaseoPasswordGeneration(_ context.Context, id string) (string, string, error) {
-	if p.uids[id] == "" {
+	p.mu.Lock()
+	uid := p.uids[id]
+	p.mu.Unlock()
+	if uid == "" {
 		return "", "", environment.ErrObjectNotFound
 	}
 	return "", "fixture-password-generation", nil
@@ -652,6 +1100,13 @@ func (p *fixtureConversationPods) ReadPaseoServerID(context.Context, string) (st
 }
 
 func (p *fixtureConversationPods) VerifyPaseoHistoryTarget(ctx context.Context, id string, _ environment.K8sRefs, pod string) error {
+	p.historyChecks.Add(1)
+	p.mu.Lock()
+	hook := p.historyHook
+	p.mu.Unlock()
+	if hook != nil {
+		hook(id)
+	}
 	_, err := p.ConversationCapabilities(ctx, agentrun.Scope{WorkerID: id, PodUID: pod})
 	return err
 }

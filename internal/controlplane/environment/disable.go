@@ -53,6 +53,7 @@ func (c *Service) ReleaseForDisable(ctx context.Context, id string) (DisableRele
 		return result, apperr.ErrConflict
 	}
 	c.notifyPaseoStateChange()
+	c.notifyWorkerReleased(id)
 	result.Accepted = true
 	scaled, err := c.stopReleased(context.WithoutCancel(ctx), worker)
 	if err != nil && !scaled {

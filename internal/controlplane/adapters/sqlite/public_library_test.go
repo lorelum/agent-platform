@@ -22,7 +22,7 @@ import (
 
 func publicOwners(t *testing.T, s *Store) (context.Context, context.Context) {
 	t.Helper()
-	service, err := accounts.New(s)
+	service, err := accounts.NewWithMinCostForTest(s)
 	if err != nil {
 		t.Fatal(err)
 	}

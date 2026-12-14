@@ -80,6 +80,7 @@ type Service struct {
 	failureAuditSeen map[string]string
 	paseoStateMu     sync.Mutex
 	paseoStateChange chan struct{}
+	onWorkerReleased func(string)
 }
 
 func NewService(store Store, operator WorkerOperator, waiter ReadyWaiter, runtime RuntimeRegistrar, namespace string, logger *slog.Logger) *Service {
@@ -434,6 +435,7 @@ func (c *Service) Release(ctx context.Context, id string) error {
 		return fmt.Errorf("%w: %w: 容器状态 %q 不可释放（仅 running/failed）", apperr.ErrConflict, ErrInvalidState, container.Status)
 	}
 	c.notifyPaseoStateChange()
+	c.notifyWorkerReleased(id)
 	c.AuditFor(ctx, "container.transition", "container:"+id, map[string]any{"from": container.Status, "to": "released"})
 	_, err = c.stopReleased(context.WithoutCancel(ctx), container)
 	if err != nil {

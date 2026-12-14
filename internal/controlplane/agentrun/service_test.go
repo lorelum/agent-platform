@@ -2,6 +2,7 @@ package agentrun
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -698,4 +699,371 @@ func (t *fullSlotTarget) ObserveEventsWait(ctx context.Context, id string, after
 	case <-timer.C:
 		return wire.Observation{RunID: id, PodUID: "pod-active", Revision: 1, ContentID: "cid", Status: wire.Running, EventCursor: after}, nil
 	}
+}
+
+type eventHubTestStore struct {
+	Store
+	mu              sync.Mutex
+	events          map[string][]json.RawMessage
+	onRead          func(scope Scope, cid string) error
+	controlCalls    int
+	acceptFresh     bool
+	acceptConvID    string
+	recordAgentErr  error
+	recordObsCommit bool
+}
+
+func (s *eventHubTestStore) ConversationEvents(_ context.Context, scope Scope, cid string, after int64, _ *int64) (EventPage, error) {
+	if s.onRead != nil {
+		if err := s.onRead(scope, cid); err != nil {
+			return EventPage{}, err
+		}
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	evs := s.events[cid]
+	if after < 0 || int(after) > len(evs) {
+		return EventPage{}, apperr.ErrConflict
+	}
+	page := EventPage{Cursor: after, Events: []json.RawMessage{}}
+	if int(after) < len(evs) {
+		page.Events = append(page.Events, evs[after:]...)
+		page.Cursor = int64(len(evs))
+	}
+	return page, nil
+}
+
+func (s *eventHubTestStore) RecordRunObservation(_ context.Context, job Job, _ string, _, _ string, events []wire.Event, _ ...wire.Artifact) (bool, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if !s.recordObsCommit {
+		return false, nil
+	}
+	if s.events == nil {
+		s.events = make(map[string][]json.RawMessage)
+	}
+	for _, ev := range events {
+		raw, _ := json.Marshal(ev)
+		s.events[job.ConversationID] = append(s.events[job.ConversationID], raw)
+	}
+	return true, nil
+}
+
+func (s *eventHubTestStore) RecordAgentRun(_ context.Context, _ Job, _, _, _ string) error {
+	return s.recordAgentErr
+}
+
+func (s *eventHubTestStore) AcceptConversationRun(_ context.Context, _ Scope, cid string, _ ConversationInput, _ bool) (Receipt, bool, error) {
+	if cid == "" {
+		cid = s.acceptConvID
+	}
+	return Receipt{ConversationID: cid, RunID: "run-000000000000000000000001"}, s.acceptFresh, nil
+}
+
+func (s *eventHubTestStore) AcceptAgentRun(_ context.Context, _ string, _ Submission, _ bool) (Receipt, bool, error) {
+	return Receipt{ConversationID: s.acceptConvID, RunID: "run-000000000000000000000001"}, s.acceptFresh, nil
+}
+
+func (s *eventHubTestStore) ConversationControl(_ context.Context, _ Scope, rid string, c wire.Control) (Job, bool, error) {
+	return Job{Run: Run{Receipt: Receipt{ConversationID: c.ConversationID, RunID: rid}, Status: Running, Revision: 1}, PodUID: "pod-1"}, false, nil
+}
+
+func (s *eventHubTestStore) RecordConversationControl(_ context.Context, _ Job, _ wire.Control) error {
+	s.mu.Lock()
+	s.controlCalls++
+	s.mu.Unlock()
+	return nil
+}
+
+func (s *eventHubTestStore) BindAgentRun(_ context.Context, _ Job, _ string) (Version, bool, error) {
+	return Version{Revision: 1, ContentID: "cid-1"}, true, nil
+}
+
+func TestConversationEventHubWakeupLostRaceCleanupCapAndWorkerIsolation(t *testing.T) {
+	const cidA = "00000000-0000-0000-0000-000000000001"
+	const cidB = "00000000-0000-0000-0000-000000000002"
+	scopeA := Scope{Owner: "u1", WorkerID: "ctr-000000000001", PodUID: "pod-a"}
+	scopeB := Scope{Owner: "u1", WorkerID: "ctr-000000000002", PodUID: "pod-b"}
+
+	t.Run("fast wakeup under 50ms on commit and cleanup to zero", func(t *testing.T) {
+		store := &eventHubTestStore{recordObsCommit: true}
+		svc := New(store, nil, slog.New(slog.DiscardHandler))
+		ctx := t.Context()
+
+		done := make(chan struct {
+			waited bool
+			err    error
+			at     time.Time
+		}, 1)
+		go func() {
+			_, waited, err := svc.WaitForEvents(ctx, scopeA, cidA, 0, 2*time.Second, 0)
+			done <- struct {
+				waited bool
+				err    error
+				at     time.Time
+			}{waited, err, time.Now()}
+		}()
+		// Wait until waiter is registered and parked.
+		deadline := time.After(time.Second)
+		for {
+			svc.eventHub.mu.Lock()
+			parked := svc.eventHub.parked
+			svc.eventHub.mu.Unlock()
+			if parked == 1 {
+				break
+			}
+			select {
+			case <-deadline:
+				t.Fatal("waiter did not park")
+			case <-time.After(time.Millisecond):
+			}
+		}
+
+		text := "hello"
+		commitAt := time.Now()
+		committed, err := svc.recordObservation(ctx, Job{
+			Run:        Run{Receipt: Receipt{ConversationID: cidA, RunID: "run-1"}, Status: Running, Revision: 1, ContentID: "c1"},
+			PodUID:     "pod-a",
+			DispatchAt: time.Now(),
+		}, wire.Observation{
+			RunID: "run-1", PodUID: "pod-a", Revision: 1, ContentID: "c1", Status: wire.Running, EventCursor: 1,
+			Events: []wire.Event{{Seq: 1, RunID: "run-1", Type: "assistant", ID: "a1", Text: &text}},
+		})
+		if err != nil || !committed {
+			t.Fatalf("recordObservation: committed=%v err=%v", committed, err)
+		}
+		res := <-done
+		latency := res.at.Sub(commitAt)
+		t.Logf("commit-to-wakeup latency: %v", latency)
+		if res.err != nil || !res.waited || latency >= 50*time.Millisecond {
+			t.Fatalf("wakeup waited=%v err=%v latency=%v", res.waited, res.err, latency)
+		}
+		svc.eventHub.mu.Lock()
+		waiterCount, parkedCount := len(svc.eventHub.waiters), svc.eventHub.parked
+		svc.eventHub.mu.Unlock()
+		if waiterCount != 0 || parkedCount != 0 {
+			t.Fatalf("waiter hub leaked entries: waiters=%d parked=%d", waiterCount, parkedCount)
+		}
+	})
+
+	t.Run("lost-wakeup race between initial read and select wakes immediately", func(t *testing.T) {
+		var svc *Service
+		fired := false
+		store := &eventHubTestStore{
+			onRead: func(_ Scope, cid string) error {
+				if !fired {
+					fired = true
+					// Simulate commit happening after waiter acquire and before WaitForEvents enters select.
+					svc.notifyConversationEvents(cid)
+				}
+				return nil
+			},
+		}
+		svc = New(store, nil, slog.New(slog.DiscardHandler))
+		start := time.Now()
+		_, waited, err := svc.WaitForEvents(t.Context(), scopeA, cidA, 0, 2*time.Second, 0)
+		elapsed := time.Since(start)
+		if err != nil || !waited || elapsed >= 200*time.Millisecond {
+			t.Fatalf("lost-wakeup race: waited=%v err=%v elapsed=%v", waited, err, elapsed)
+		}
+		svc.eventHub.mu.Lock()
+		waiterCount, parkedCount := len(svc.eventHub.waiters), svc.eventHub.parked
+		svc.eventHub.mu.Unlock()
+		if waiterCount != 0 || parkedCount != 0 {
+			t.Fatalf("waiter hub leaked entries after race: waiters=%d parked=%d", waiterCount, parkedCount)
+		}
+	})
+
+	t.Run("parked cap degrades to immediate empty page without blocking normal reads or writes", func(t *testing.T) {
+		store := &eventHubTestStore{recordObsCommit: true}
+		svc := New(store, nil, slog.New(slog.DiscardHandler))
+		parkCtx, cancelAll := context.WithCancel(t.Context())
+		defer cancelAll()
+
+		var wg sync.WaitGroup
+		for i := 0; i < maxParkedEventWaiters; i++ {
+			cid := fmt.Sprintf("00000000-0000-0000-0000-%012d", i+1)
+			wg.Go(func() {
+				_, _, _ = svc.WaitForEvents(parkCtx, scopeA, cid, 0, 10*time.Second, 0)
+			})
+		}
+		deadline := time.After(2 * time.Second)
+		for {
+			svc.eventHub.mu.Lock()
+			parked := svc.eventHub.parked
+			svc.eventHub.mu.Unlock()
+			if parked == maxParkedEventWaiters {
+				break
+			}
+			select {
+			case <-deadline:
+				t.Fatalf("only %d/%d waiters parked", parked, maxParkedEventWaiters)
+			case <-time.After(2 * time.Millisecond):
+			}
+		}
+
+		// Overflow waiter degrades cleanly without waiting.
+		start := time.Now()
+		page, waited, err := svc.WaitForEvents(t.Context(), scopeB, cidB, 0, 4*time.Second, 0)
+		if err != nil || waited || len(page.Events) != 0 || time.Since(start) >= 200*time.Millisecond {
+			t.Fatalf("overflow waiter did not degrade immediately: waited=%v err=%v page=%+v elapsed=%v", waited, err, page, time.Since(start))
+		}
+		// Normal Events read and recordAgentRun write remain unblocked.
+		if _, err := svc.Events(t.Context(), scopeB, cidB, 0, nil); err != nil {
+			t.Fatalf("normal Events blocked under cap: %v", err)
+		}
+		if err := svc.recordAgentRun(t.Context(), Job{Run: Run{Receipt: Receipt{ConversationID: cidB, RunID: "run-x"}}}, Failed, "", "test"); err != nil {
+			t.Fatalf("recordAgentRun blocked under cap: %v", err)
+		}
+
+		cancelAll()
+		wg.Wait()
+		svc.eventHub.mu.Lock()
+		waiterCount, parkedCount := len(svc.eventHub.waiters), svc.eventHub.parked
+		svc.eventHub.mu.Unlock()
+		if waiterCount != 0 || parkedCount != 0 {
+			t.Fatalf("after cancelling %d waiters: waiters=%d parked=%d", maxParkedEventWaiters, waiterCount, parkedCount)
+		}
+	})
+
+	t.Run("NotifyWorkerEvents wakes only target worker conversations", func(t *testing.T) {
+		store := &eventHubTestStore{}
+		svc := New(store, nil, slog.New(slog.DiscardHandler))
+		ctxB, cancelB := context.WithCancel(t.Context())
+		defer cancelB()
+
+		doneA := make(chan bool, 1)
+		doneB := make(chan bool, 1)
+		go func() {
+			_, waited, err := svc.WaitForEvents(t.Context(), scopeA, cidA, 0, 4*time.Second, 0)
+			doneA <- (err == nil && waited)
+		}()
+		go func() {
+			_, waited, err := svc.WaitForEvents(ctxB, scopeB, cidB, 0, 4*time.Second, 0)
+			doneB <- (err == nil && waited)
+		}()
+		deadline := time.After(time.Second)
+		for {
+			svc.eventHub.mu.Lock()
+			parked := svc.eventHub.parked
+			svc.eventHub.mu.Unlock()
+			if parked == 2 {
+				break
+			}
+			select {
+			case <-deadline:
+				t.Fatal("waiters did not park")
+			case <-time.After(time.Millisecond):
+			}
+		}
+
+		svc.NotifyWorkerEvents(scopeA.WorkerID)
+		select {
+		case ok := <-doneA:
+			if !ok {
+				t.Fatal("worker A waiter did not wake cleanly")
+			}
+		case <-time.After(200 * time.Millisecond):
+			t.Fatal("worker A waiter did not wake on NotifyWorkerEvents")
+		}
+		select {
+		case <-doneB:
+			t.Fatal("NotifyWorkerEvents for worker A woke unrelated worker B")
+		case <-time.After(30 * time.Millisecond):
+		}
+		cancelB()
+		<-doneB
+		svc.eventHub.mu.Lock()
+		waiterCount, parkedCount := len(svc.eventHub.waiters), svc.eventHub.parked
+		svc.eventHub.mu.Unlock()
+		if waiterCount != 0 || parkedCount != 0 {
+			t.Fatalf("waiter hub not empty: waiters=%d parked=%d", waiterCount, parkedCount)
+		}
+	})
+
+	t.Run("wrong worker registering first does not hijack valid worker release notification", func(t *testing.T) {
+		wrongEntered := make(chan struct{})
+		releaseWrong := make(chan struct{})
+		store := &eventHubTestStore{
+			onRead: func(scope Scope, _ string) error {
+				if scope.WorkerID == scopeB.WorkerID {
+					close(wrongEntered)
+					<-releaseWrong
+					return apperr.ErrNotFound
+				}
+				return nil
+			},
+		}
+		svc := New(store, nil, slog.New(slog.DiscardHandler))
+
+		wrongErr := make(chan error, 1)
+		go func() {
+			_, _, err := svc.WaitForEvents(t.Context(), scopeB, cidA, 0, 4*time.Second, 0)
+			wrongErr <- err
+		}()
+		<-wrongEntered
+
+		validDone := make(chan bool, 1)
+		go func() {
+			_, waited, err := svc.WaitForEvents(t.Context(), scopeA, cidA, 0, 4*time.Second, 0)
+			validDone <- (err == nil && waited)
+		}()
+		deadline := time.After(time.Second)
+		for {
+			svc.eventHub.mu.Lock()
+			parked := svc.eventHub.parked
+			svc.eventHub.mu.Unlock()
+			if parked == 1 {
+				break
+			}
+			select {
+			case <-deadline:
+				t.Fatal("valid worker waiter did not park")
+			case <-time.After(time.Millisecond):
+			}
+		}
+
+		close(releaseWrong)
+		if err := <-wrongErr; !errors.Is(err, apperr.ErrNotFound) {
+			t.Fatalf("wrong worker WaitForEvents err = %v, want ErrNotFound", err)
+		}
+
+		svc.NotifyWorkerEvents(scopeA.WorkerID)
+		select {
+		case ok := <-validDone:
+			if !ok {
+				t.Fatal("valid worker waiter did not wake cleanly")
+			}
+		case <-time.After(200 * time.Millisecond):
+			t.Fatal("valid worker waiter missed NotifyWorkerEvents after wrong worker registered first")
+		}
+		svc.eventHub.mu.Lock()
+		waiterCount, parkedCount := len(svc.eventHub.waiters), svc.eventHub.parked
+		svc.eventHub.mu.Unlock()
+		if waiterCount != 0 || parkedCount != 0 {
+			t.Fatalf("waiter hub not empty after wrong-worker race: waiters=%d parked=%d", waiterCount, parkedCount)
+		}
+	})
+
+	t.Run("headroom recomputed after slow initial read preserves post-wait budget", func(t *testing.T) {
+		store := &eventHubTestStore{
+			onRead: func(_ Scope, _ string) error {
+				time.Sleep(60 * time.Millisecond)
+				return nil
+			},
+		}
+		svc := New(store, nil, slog.New(slog.DiscardHandler))
+		const headroom = 120 * time.Millisecond
+		waitCtx, cancel := context.WithTimeout(t.Context(), 240*time.Millisecond)
+		defer cancel()
+		deadline, _ := waitCtx.Deadline()
+
+		_, waited, err := svc.WaitForEvents(waitCtx, scopeA, cidA, 0, 4*time.Second, headroom)
+		if err != nil || !waited {
+			t.Fatalf("slow-read WaitForEvents: waited=%v err=%v", waited, err)
+		}
+		if remaining := time.Until(deadline); remaining < headroom-40*time.Millisecond {
+			t.Fatalf("remaining budget after WaitForEvents = %v, want near headroom %v", remaining, headroom)
+		}
+	})
 }

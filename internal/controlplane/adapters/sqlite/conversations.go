@@ -511,6 +511,27 @@ func (s *Store) ConversationEvents(ctx context.Context, scope agentrun.Scope, ci
 		return agentrun.EventPage{}, fmt.Errorf("begin conversation replay: %w", err)
 	}
 	defer tx.Rollback()
+	if guard := scope.AuthGuard; guard != nil {
+		var enabled bool
+		err := tx.QueryRowContext(ctx, `SELECT enabled FROM accounts WHERE id=?`, scope.Owner).Scan(&enabled)
+		if errors.Is(err, sql.ErrNoRows) || err == nil && !enabled {
+			return agentrun.EventPage{}, agentrun.ErrHistoryAccountRevoked
+		}
+		if err != nil {
+			return agentrun.EventPage{}, fmt.Errorf("recheck conversation account: %w", err)
+		}
+		var status, owner, refsJSON string
+		var paseoRev uint64
+		var desiredRev int64
+		err = tx.QueryRowContext(ctx, `SELECT status,owner_user_id,paseo_revision,desired_revision,COALESCE(k8s_refs_json,'') FROM containers WHERE id=?`, scope.WorkerID).
+			Scan(&status, &owner, &paseoRev, &desiredRev, &refsJSON)
+		if errors.Is(err, sql.ErrNoRows) || err == nil && (status != "running" || owner != scope.Owner || paseoRev != guard.PaseoRevision || desiredRev != guard.DesiredRevision || refsJSON != guard.K8sRefsJSON) {
+			return agentrun.EventPage{}, agentrun.ErrHistoryTargetChanged
+		}
+		if err != nil {
+			return agentrun.EventPage{}, fmt.Errorf("recheck conversation Worker: %w", err)
+		}
+	}
 	if _, err := conversation(ctx, tx, scope, cid); err != nil {
 		return agentrun.EventPage{}, err
 	}

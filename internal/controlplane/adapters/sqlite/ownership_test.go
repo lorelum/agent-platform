@@ -20,7 +20,7 @@ import (
 func TestPrivateOwnershipScopesAcceptanceAndMigration(t *testing.T) {
 	s := openTestStore(t)
 	ctx := context.Background()
-	service, err := accounts.New(s)
+	service, err := accounts.NewWithMinCostForTest(s)
 	if err != nil {
 		t.Fatal(err)
 	}

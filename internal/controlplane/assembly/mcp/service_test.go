@@ -221,7 +221,7 @@ func (s beforeMCPAcceptance) AcceptMCP(ctx context.Context, id string, state mcp
 func TestPublicMCPPreservesEachTargetBinding(t *testing.T) {
 	ctx := context.Background()
 	store, _ := sqlitetest.New(t)
-	users, err := accounts.New(store)
+	users, err := accounts.NewWithMinCostForTest(store)
 	if err != nil {
 		t.Fatal(err)
 	}
