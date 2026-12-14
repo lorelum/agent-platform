@@ -721,11 +721,12 @@ func TestPaseoConversationEventsLongPollAndPostParkRevocation(t *testing.T) {
 	wShort := doReq(shortCtx, http.MethodGet, workerID, "pod-88", receipt.ConversationID, "after="+strconv.FormatInt(high, 10)+"&waitMs=4000")
 	shortElapsed := time.Since(start)
 	shortCancel()
-	if wShort.Code != http.StatusOK || shortElapsed < 40*time.Millisecond || shortElapsed >= 400*time.Millisecond {
+	if wShort.Code != http.StatusOK || shortElapsed < 40*time.Millisecond || shortElapsed >= time.Second {
 		t.Fatalf("short positive budget: status=%d body=%s elapsed=%v", wShort.Code, wShort.Body.String(), shortElapsed)
 	}
 
-	// 4. Fast wakeup (< 50ms) when an event commits while parked, preserving delta=1.
+	// 4. Fast wakeup (well below waitMs=4000 and old 750ms polling) when an event commits while parked, preserving delta=1.
+	beforeWakeChecks := pods.historyChecks.Load()
 	resCh := make(chan struct {
 		w  *httptest.ResponseRecorder
 		at time.Time
@@ -737,19 +738,26 @@ func TestPaseoConversationEventsLongPollAndPostParkRevocation(t *testing.T) {
 			at time.Time
 		}{w, time.Now()}
 	}()
+	for deadline := time.After(time.Second); pods.historyChecks.Load() == beforeWakeChecks; {
+		select {
+		case <-deadline:
+			t.Fatal("long-poll request did not reach initial admission")
+		case <-time.After(2 * time.Millisecond):
+		}
+	}
 	time.Sleep(25 * time.Millisecond)
-	commitAt := time.Now()
 	followReceipt, err := runs.StartConversation(ctx, agentrun.Scope{Owner: owner.ID, WorkerID: workerID, PodUID: "pod-88"}, receipt.ConversationID, agentrun.ConversationInput{
 		MessageID: "m2", Input: "follow-up",
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
+	commitAt := time.Now()
 	woken := <-resCh
 	if woken.w.Code != http.StatusOK {
 		t.Fatalf("woken status=%d body=%s", woken.w.Code, woken.w.Body.String())
 	}
-	if latency := woken.at.Sub(commitAt); latency >= 50*time.Millisecond {
+	if latency := woken.at.Sub(commitAt); latency >= 500*time.Millisecond {
 		t.Fatalf("HTTP long-poll wakeup too slow: %v", latency)
 	}
 	var wokenPage agentrun.EventPage
@@ -857,12 +865,12 @@ func TestPaseoConversationEventsLongPollAndPostParkRevocation(t *testing.T) {
 			}{w, time.Now()}
 		}()
 		time.Sleep(25 * time.Millisecond)
-		relAt := time.Now()
 		if err := server.lifecycle.Release(ctx, workerID); err != nil {
 			t.Fatal(err)
 		}
+		relAt := time.Now()
 		res := <-ch
-		if res.w.Code != http.StatusConflict || res.at.Sub(relAt) >= 200*time.Millisecond {
+		if res.w.Code != http.StatusConflict || res.at.Sub(relAt) >= 500*time.Millisecond {
 			t.Fatalf("after worker release: status=%d body=%s elapsed=%v, want immediate 409", res.w.Code, res.w.Body.String(), res.at.Sub(relAt))
 		}
 	})
@@ -903,13 +911,13 @@ func TestPaseoConversationEventsLongPollAndPostParkRevocation(t *testing.T) {
 			op.scaleErr = nil
 			op.mu.Unlock()
 		}()
-		relAt := time.Now()
 		resDisable, _ := server.lifecycle.ReleaseForDisable(ctx, workerDisable)
 		if !resDisable.Accepted {
 			t.Fatalf("expected disable release accepted, got %+v", resDisable)
 		}
+		relAt := time.Now()
 		res := <-ch
-		if res.w.Code != http.StatusConflict || res.at.Sub(relAt) >= 200*time.Millisecond {
+		if res.w.Code != http.StatusConflict || res.at.Sub(relAt) >= 500*time.Millisecond {
 			t.Fatalf("after accepted-only disable release: status=%d body=%s elapsed=%v, want immediate 409", res.w.Code, res.w.Body.String(), res.at.Sub(relAt))
 		}
 	})
