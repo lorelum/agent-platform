@@ -40,7 +40,7 @@ try {
   await writeFile(join(cwd, 'other.md'), witness);
   await writeFile(join(config, 'models.yml'), JSON.stringify({ providers: { fixture: { api: 'openai-completions', baseUrl: `http://127.0.0.1:${server.address().port}/v1`, apiKey: randomUUID(), models: [{ id: 'fixture', name: 'fixture', reasoning: false, input: ['text', 'image'], contextWindow: 65536, maxTokens: 2048, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 } }] } } }));
   const asset = '/opt/agent-assets/omp';
-  child = spawn(`${asset}/bin/bun`, [`${asset}/node_modules/@oh-my-pi/pi-coding-agent/src/cli.ts`, '--mode', 'rpc-ui', '--model', 'fixture/fixture', '--no-session'], { cwd, env: { ...process.env, HOME: home, PI_CODING_AGENT_DIR: config }, stdio: ['pipe','pipe','inherit'] });
+  child = spawn(`${asset}/bin/bun`, [`${asset}/node_modules/@oh-my-pi/pi-coding-agent/src/cli.ts`, '--mode', 'rpc-ui', '--model', 'fixture/fixture', '--no-session'], { cwd, env: { ...process.env, HOME: home, PI_CODING_AGENT_DIR: config, OMP_DAEMON_IDLE_EXIT_GRACE_MS: '1' }, stdio: ['pipe','pipe','inherit'] });
   const timeout = setTimeout(() => child.kill('SIGKILL'), 45000);
   let sent = false;
   try {
@@ -64,5 +64,5 @@ try {
 } finally {
   acceptSteer();
   if (child && child.exitCode === null && child.signalCode === null) { const closed = once(child,'close'); child.kill('SIGKILL'); await closed; }
-  server.close(); await rm(home, { recursive: true, force: true });
+  server.close(); await rm(home, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
 }
