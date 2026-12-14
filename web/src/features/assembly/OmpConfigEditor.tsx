@@ -4,18 +4,25 @@
 // state（不入 Query 缓存、不写 localStorage），保存不自动应用。
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
-import { Info } from '@phosphor-icons/react';
+import { useNavigate } from 'react-router-dom';
 import { withNetworkGuard } from '../../api/client';
 import type { OmpConfigProfile } from './agentconfig/api';
 import { createOmpConfig, exportOmpConfig, getOmpConfig, updateOmpConfig } from './agentconfig/api';
 import { parseYaml } from '../../shared/yaml';
-import { useNavigate } from 'react-router-dom';
-import { Dialog, ErrorBanner, Icon, InfoBanner, Loading, YamlEditor, useConfirmation, useUnsavedChanges } from '../../shared/ui';
+import {
+  ErrorBanner,
+  FormField,
+  Icon,
+  Loading,
+  PageHeader,
+  PageShell,
+  SectionCard,
+  YamlEditor,
+  useConfirmation,
+  useToast,
+  useUnsavedChanges,
+} from '../../shared/ui';
 import { AGENT_CONFIG_PATHS } from './AgentConfigTabs';
-import './config-pages.css';
-
-// 新建成功后跳转到编辑页（路由重挂载）时的一次性提示。
-let pendingNotice: string | null = null;
 
 const NEW_CONFIG_YAML = `setupVersion: 2
 extendedContext: true
@@ -39,6 +46,7 @@ export default function OmpConfigEditor({ id }: { id: string }) {
   const isNew = id === 'new';
   const queryClient = useQueryClient();
   const go = useNavigate();
+  const toast = useToast();
   const [profile, setProfile] = useState<OmpConfigProfile | null>(null);
   const [name, setName] = useState('');
   const [newId, setNewId] = useState('');
@@ -50,12 +58,6 @@ export default function OmpConfigEditor({ id }: { id: string }) {
   const [loading, setLoading] = useState(!isNew);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<unknown>(null);
-  const [notice, setNotice] = useState<string | null>(() => {
-    const carried = pendingNotice;
-    pendingNotice = null;
-    return carried;
-  });
-  const [confirmExport, setConfirmExport] = useState(false);
   const busyRef = useRef(false);
   const fileInput = useRef<HTMLInputElement>(null);
   // 请求代号：卸载或发起新读取后，迟到的凭据响应不得落地。
@@ -84,10 +86,6 @@ export default function OmpConfigEditor({ id }: { id: string }) {
         const next = await withNetworkGuard(() => getOmpConfig(id, credentials));
         if (ticket !== requestRef.current) return;
         accept(next, credentials);
-        if (pendingNotice !== null) {
-          setNotice(pendingNotice);
-          pendingNotice = null;
-        }
       } catch (err) {
         if (ticket !== requestRef.current) return;
         setError(err);
@@ -134,13 +132,12 @@ export default function OmpConfigEditor({ id }: { id: string }) {
     if (busyRef.current) return;
     const current = target === 'config' ? configText : modelsText;
     const initial = target === 'config' ? NEW_CONFIG_YAML : NEW_MODELS_YAML;
-    if (current !== initial && !await confirm(`替换 ${target}.yml 的当前内容？`, '替换内容')) return;
+    if (current !== initial && !(await confirm(`替换 ${target}.yml 的当前内容？`, '替换内容'))) return;
     if (busyRef.current) return;
     const ticket = ++requestRef.current;
     busyRef.current = true;
     setBusy(true);
     setError(null);
-    setNotice(null);
     try {
       const text = await file.text();
       if (ticket !== requestRef.current) return;
@@ -148,7 +145,7 @@ export default function OmpConfigEditor({ id }: { id: string }) {
         throw new Error(`${target}.yml 必须是有效的 YAML 键值映射。`);
       }
       changeYaml(target, text);
-      setNotice(`已导入 ${target}.yml 草稿，尚未保存。`);
+      toast.info(`已导入 ${target}.yml 草稿，尚未保存。`);
     } catch {
       if (ticket === requestRef.current) {
         setError(new Error(`无法导入 ${target}.yml，请检查文件是否可读且为 YAML 键值映射。`));
@@ -163,7 +160,6 @@ export default function OmpConfigEditor({ id }: { id: string }) {
 
   function discard() {
     setError(null);
-    setNotice(null);
     if (isNew) {
       setName('');
       setNewId('');
@@ -179,7 +175,6 @@ export default function OmpConfigEditor({ id }: { id: string }) {
   async function save() {
     if (busyRef.current) return;
     setError(null);
-    setNotice(null);
     const cleanName = name.trim();
     const cleanId = newId.trim();
     if (cleanName === '') {
@@ -217,7 +212,7 @@ export default function OmpConfigEditor({ id }: { id: string }) {
         );
         setDirty(false);
         await queryClient.invalidateQueries({ queryKey: ['omp', 'configs'] });
-        pendingNotice = '配置已创建';
+        toast.success('配置已创建');
         go(AGENT_CONFIG_PATHS.ompConfig(created.id));
         return;
       }
@@ -226,7 +221,7 @@ export default function OmpConfigEditor({ id }: { id: string }) {
       );
       accept(next, false);
       await queryClient.invalidateQueries({ queryKey: ['omp', 'configs'] });
-      setNotice(`已保存 v${next.version}`);
+      toast.success(`已保存 v${next.version}`);
     } catch (err) {
       // 失败保留草稿（含凭据展示状态）；错误按后端 message 呈现。
       setError(err);
@@ -241,7 +236,6 @@ export default function OmpConfigEditor({ id }: { id: string }) {
     busyRef.current = true;
     setBusy(true);
     setError(null);
-    setConfirmExport(false);
     try {
       const { filename, blob } = await withNetworkGuard(() => exportOmpConfig(id, credentials));
       const url = URL.createObjectURL(blob);
@@ -250,7 +244,7 @@ export default function OmpConfigEditor({ id }: { id: string }) {
       anchor.download = filename;
       anchor.click();
       window.setTimeout(() => URL.revokeObjectURL(url), 1000);
-      setNotice(credentials ? '已导出含凭据文件，请按密钥保管。' : '已导出脱敏配置。');
+      toast.info(credentials ? '已导出含凭据文件，请按密钥保管。' : '已导出脱敏配置。');
     } catch (err) {
       setError(err);
     } finally {
@@ -263,106 +257,159 @@ export default function OmpConfigEditor({ id }: { id: string }) {
   const readOnly = busy || loading;
 
   return (
-    <div className="page">
+    <PageShell>
       {unsavedChanges}
       {confirmation}
-      <button type="button" className="back-link" onClick={() => go(AGENT_CONFIG_PATHS.ompList)}>
-        <Icon name="arrow-left" size={15} /> OMP
-      </button>
-      <div className="page-head">
-        <div>
-          <h2>{isNew ? '新建 OMP 配置' : (saved?.name ?? id)}</h2>
-          {!isNew ? (
-            <p className="muted">
+      <PageHeader
+        backTo={AGENT_CONFIG_PATHS.ompList}
+        backLabel="OMP"
+        title={isNew ? '新建 OMP 配置' : (saved?.name ?? id)}
+        subtitle={
+          !isNew ? (
+            <span className="mono">
               {id}
               {saved !== null ? ` · v${saved.version}` : ''}
-            </p>
-          ) : null}
-        </div>
-        <div className="row">
-          {!isNew && dirty ? <button type="button" className="btn btn-ghost" onClick={discard} disabled={readOnly}>放弃更改</button> : null}
-          <button type="button" className="btn btn-primary" onClick={() => void save()} disabled={readOnly || !dirty}>
-            {busy ? '保存中…' : isNew ? '创建配置' : '保存更改'}
-          </button>
-        </div>
-      </div>
+            </span>
+          ) : undefined
+        }
+        actions={
+          <>
+            {!isNew && dirty ? (
+              <button type="button" className="btn btn-ghost" onClick={discard} disabled={readOnly}>
+                放弃更改
+              </button>
+            ) : null}
+            <button
+              type="button"
+              className="btn btn-primary"
+              onClick={() => void save()}
+              disabled={readOnly || !dirty}
+            >
+              {busy ? '保存中…' : isNew ? '创建配置' : '保存更改'}
+            </button>
+          </>
+        }
+      />
 
       <ErrorBanner error={error} />
-      {notice !== null ? <InfoBanner title={notice} /> : null}
 
       {loading || (!isNew && saved === null && error === null) ? (
         <Loading label="正在读取配置…" />
       ) : !isNew && saved === null ? (
         <div className="stack">
           <p className="muted">配置读取失败。</p>
-          <button type="button" className="btn" onClick={() => void load(false)}>
-            <Icon name="refresh" size={14} /> 重试
-          </button>
+          <div>
+            <button type="button" className="btn" onClick={() => void load(false)}>
+              <Icon name="refresh" size={14} /> 重试
+            </button>
+          </div>
         </div>
       ) : (
         <>
-          <div className="form-grid">
-            <label className="form-field">
-              <span>名称</span>
-              <input
-                value={name}
-                maxLength={256}
-                onChange={(event) => changeName(event.target.value)}
-                disabled={busy}
-                  autoFocus={isNew}
-              />
-            </label>
-            {isNew ? (
-              <label className="form-field">
-                <span>ID（可选）</span>
+          <SectionCard compact>
+            <div className="kv-grid">
+              <FormField label="名称" htmlFor="omp-config-name">
                 <input
-                  className="mono"
-                  value={newId}
-                  onChange={(event) => {
-                    setNewId(event.target.value);
-                    setDirty(true);
-                  }}
+                  id="omp-config-name"
+                  className="input"
+                  value={name}
+                  maxLength={256}
+                  onChange={(event) => changeName(event.target.value)}
                   disabled={busy}
-                      autoComplete="off"
+                  autoFocus={isNew}
                 />
-              </label>
-            ) : null}
-          </div>
+              </FormField>
+              {isNew ? (
+                <FormField label="ID（可选）" htmlFor="omp-config-id">
+                  <input
+                    id="omp-config-id"
+                    className="input mono"
+                    value={newId}
+                    onChange={(event) => {
+                      setNewId(event.target.value);
+                      setDirty(true);
+                    }}
+                    disabled={busy}
+                    autoComplete="off"
+                  />
+                </FormField>
+              ) : null}
+            </div>
+          </SectionCard>
 
           {revealed ? (
             <div className="banner banner-warning" role="alert">
-              <Icon name="alert" /><span>凭据明文只在本页内存中，离开即丢弃；导出文件请按密钥保管。</span>
+              <Icon name="alert" size={16} />
+              <div className="banner-body">
+                凭据明文只在本页内存中，离开即丢弃；导出文件请按密钥保管。
+              </div>
             </div>
           ) : null}
 
-          <div className="config-yaml">
-            <div className="omp-file-toolbar">
-              <div className="omp-tabs" role="tablist" aria-label="OMP 配置文件">
+          <section className="omp-editor-workspace" aria-label="OMP 配置文件编辑区">
+            <div className="omp-editor-toolbar">
+              <div className="tabs" role="tablist" aria-label="OMP 配置文件" style={{ borderBottom: 0 }}>
                 {TABS.map((entry) => (
                   <button
                     key={entry.key}
                     type="button"
                     role="tab"
                     aria-selected={tab === entry.key}
-                    className={`omp-tab${tab === entry.key ? ' active' : ''}`}
+                    className={`tab${tab === entry.key ? ' active' : ''}`}
                     onClick={() => setTab(entry.key)}
                   >
-                    {entry.file}
+                    <span className="mono">{entry.file}</span>
                     {(entry.key === 'config' ? config : models).doc === null ? (
-                      <span className="env-form-error"> · 格式错误</span>
+                      <span className="form-error"> · 格式错误</span>
                     ) : null}
                   </button>
                 ))}
               </div>
-              <button
-                type="button"
-                className="btn btn-ghost btn-small"
-                disabled={readOnly}
-                title="导入当前文件的草稿，不自动保存或应用"
-                onClick={() => fileInput.current?.click()}
-              >
-                <Icon name="upload" /> 导入 {tab}.yml
-              </button>
+              <div className="row" style={{ gap: 4 }}>
+                <button
+                  type="button"
+                  className="btn btn-ghost btn-small"
+                  disabled={readOnly}
+                  title="导入当前文件的草稿，不自动保存或应用"
+                  onClick={() => fileInput.current?.click()}
+                >
+                  <Icon name="upload" size={14} /> 导入 {tab}.yml
+                </button>
+                {!isNew ? (
+                  <>
+                    <button
+                      type="button"
+                      className="btn btn-ghost btn-small"
+                      disabled={!canTouchSaved}
+                      title={dirty ? '先保存或放弃草稿' : undefined}
+                      onClick={() => void load(!revealed)}
+                    >
+                      <Icon name={revealed ? 'eye-slash' : 'eye'} size={14} />
+                      {revealed ? '隐藏凭据' : '显示凭据'}
+                    </button>
+                    <button
+                      type="button"
+                      className="btn btn-ghost btn-small"
+                      disabled={!canTouchSaved}
+                      title={dirty ? '先保存或放弃草稿' : '导出服务端已保存版本（脱敏）'}
+                      onClick={() => void download(false)}
+                    >
+                      <Icon name="download" size={14} />
+                      导出
+                    </button>
+                    <button
+                      type="button"
+                      className="btn btn-danger-ghost btn-small"
+                      disabled={!canTouchSaved}
+                      title={dirty ? '先保存或放弃草稿' : '导出服务端已保存版本（含真实凭据）'}
+                      onClick={() => void download(true)}
+                    >
+                      <Icon name="download" size={14} />
+                      导出含凭据
+                    </button>
+                  </>
+                ) : null}
+              </div>
               <input
                 ref={fileInput}
                 type="file"
@@ -377,90 +424,28 @@ export default function OmpConfigEditor({ id }: { id: string }) {
                 }}
               />
             </div>
+
             <YamlEditor
               value={tab === 'config' ? configText : modelsText}
               onChange={(value) => changeYaml(tab, value)}
               ariaLabel={`${tab}.yml`}
               readOnly={readOnly}
+              fillHeight
             />
-            {tab === 'config' && config.doc === null ? (
-              <div className="banner banner-error" role="alert">
-                config.yml：{config.error}
-              </div>
-            ) : null}
-            {tab === 'models' && models.doc === null ? (
-              <div className="banner banner-error" role="alert">
-                models.yml：{models.error}
-              </div>
-            ) : null}
-          </div>
 
-          <div className="row">
-          {!isNew ? (
-            <>
-            <button
-              type="button"
-              className="btn btn-ghost btn-small"
-              disabled={!canTouchSaved}
-              title={dirty ? '先保存或放弃草稿' : undefined}
-              onClick={() => void load(!revealed)}
-            >
-              {revealed ? '隐藏凭据' : '显示凭据'}
-            </button>
-            <button
-              type="button"
-              className="btn btn-ghost btn-small"
-              disabled={!canTouchSaved}
-              title={dirty ? '先保存或放弃草稿' : '导出服务端已保存版本（脱敏）'}
-              onClick={() => void download(false)}
-            >
-              导出
-            </button>
-            <button
-              type="button"
-              className="btn btn-ghost btn-small config-danger"
-              disabled={!canTouchSaved}
-              title={dirty ? '先保存或放弃草稿' : '导出服务端已保存版本（含真实凭据）'}
-              onClick={() => setConfirmExport(true)}
-            >
-              导出含凭据
-            </button>
-            </>
-          ) : null}
-          </div>
-          <div className="banner banner-hint" role="status"><Info size={16} aria-hidden="true" /><span>遮罩占位符保留原凭据；清空或删除凭据字段会移除对应 Secret。保存不自动应用。</span></div>
-
+            <div className="omp-editor-footer">
+              <span>遮罩占位符保留原凭据；清空或删除凭据字段会移除对应 Secret。保存不自动应用。</span>
+              {tab === 'config' && config.doc === null ? (
+                <span className="form-error">config.yml：{config.error}</span>
+              ) : tab === 'models' && models.doc === null ? (
+                <span className="form-error">models.yml：{models.error}</span>
+              ) : (
+                <span className="mono">YAML</span>
+              )}
+            </div>
+          </section>
         </>
       )}
-
-      {confirmExport ? (
-        <Dialog title="导出含凭据" onDismiss={() => setConfirmExport(false)} dismissDisabled={busy}>
-          <div className="stack">
-            <p>
-              导出文件包含 <strong>真实凭据</strong>
-              ，仅用于离线备份或迁移；请按密钥保管，不要提交到仓库或明文留存。
-            </p>
-            <div className="row">
-              <button
-                type="button"
-                className="btn btn-danger"
-                onClick={() => void download(true)}
-                disabled={busy}
-              >
-                <Icon name="download" size={14} /> 确认导出
-              </button>
-              <button
-                type="button"
-                className="btn btn-ghost"
-                onClick={() => setConfirmExport(false)}
-                disabled={busy}
-              >
-                取消
-              </button>
-            </div>
-          </div>
-        </Dialog>
-      ) : null}
-    </div>
+    </PageShell>
   );
 }

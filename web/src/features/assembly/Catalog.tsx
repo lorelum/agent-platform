@@ -1,9 +1,14 @@
 import { useEffect, useRef, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { Link, useNavigate } from 'react-router-dom';
 import type { GatewayProtocol, Schemas } from '../../api/client';
 import { withNetworkGuard } from '../../api/client';
 import { createProfile, deleteProfile, getProfile, listProfiles, updateProfile } from './catalog/api';
-import { providedBindings as gatewayProtocolUpstreams, providedBindings as gatewayUpstreams, providedModels as listUpstreamModels } from './provided-models';
+import {
+  providedBindings as gatewayProtocolUpstreams,
+  providedBindings as gatewayUpstreams,
+  providedModels as listUpstreamModels,
+} from './provided-models';
 import {
   DEFAULT_CONTEXT_WINDOW,
   DEFAULT_REASONING_LEVELS,
@@ -17,20 +22,24 @@ import {
   type ModelEntryRow,
 } from './catalog-model';
 import {
-  Dialog,
+  ActionButton,
   EmptyState,
   ErrorBanner,
+  FeedbackBanner,
+  FormField,
   Icon,
-  InfoBanner,
   Loading,
+  PageHeader,
+  PageShell,
+  SearchInput,
+  SectionCard,
   SelectMenu,
+  useToast,
   useUnsavedChanges,
 } from '../../shared/ui';
-import { useNavigate } from 'react-router-dom';
 import { ActivateDialog } from './CatalogActivateDialog';
 import { AGENT_CONFIG_PATHS, AgentConfigTabs } from './AgentConfigTabs';
 import { PROTOCOLS, PROTOCOL_LABEL } from '../../shared/protocols';
-import './config-pages.css';
 
 type CatalogProfile = Schemas['CatalogProfile'];
 
@@ -43,10 +52,6 @@ const KEY = {
     ['provided', 'models', alias, protocol, 'catalog-options'] as const,
 };
 
-
-// 编辑页保存成功后的跨页提示（一次性）：编辑页跳转前写入，列表页挂载时消费。
-let pendingNotice: string | null = null;
-
 /** codex 框架 data 为 entries 容器；其它框架为任意对象（形状规则见 ../catalog.ts）。 */
 function entryCount(profile: CatalogProfile): number | string {
   const entries = entriesOf(profile.data);
@@ -56,14 +61,26 @@ function entryCount(profile: CatalogProfile): number | string {
 export default function Catalog() {
   const queryClient = useQueryClient();
   const go = useNavigate();
+  const toast = useToast();
   const [keyword, setKeyword] = useState('');
-  const [notice, setNotice] = useState<string | null>(() => {
-    const carried = pendingNotice;
-    pendingNotice = null;
-    return carried;
-  });
-  const [deleting, setDeleting] = useState<CatalogProfile | null>(null);
+  const [deletingId, setDeletingId] = useState<string | null>(null);
+  const [deleteError, setDeleteError] = useState<unknown>(null);
   const [activating, setActivating] = useState<CatalogProfile | null>(null);
+
+  async function handleDeleteProfile(profile: CatalogProfile) {
+    setDeletingId(profile.id);
+    setDeleteError(null);
+    try {
+      // 204 成功；被容器引用时 409（契约：引用时拒绝删除）——ErrorBanner 呈现后端 message
+      await withNetworkGuard(() => deleteProfile(profile.id));
+      toast.success('模型目录已删除');
+      void queryClient.invalidateQueries({ queryKey: KEY.profiles });
+    } catch (err) {
+      setDeleteError(err);
+    } finally {
+      setDeletingId(null);
+    }
+  }
 
   const profilesQuery = useQuery({
     queryKey: KEY.profiles,
@@ -86,25 +103,24 @@ export default function Catalog() {
   const activeAlias = upstreamsQuery.data?.activeAlias ?? null;
 
   return (
-    <div className="page">
-      <div className="page-head">
-        <h2>原生 Agent 配置</h2>
-        <button type="button" className="btn btn-primary" onClick={() => go(AGENT_CONFIG_PATHS.codexNew)}>
-          <Icon name="plus" size={15} /> 新建目录
-        </button>
-      </div>
+    <PageShell>
+      <PageHeader
+        title="原生 Agent 配置"
+        actions={
+          <button type="button" className="btn btn-primary" onClick={() => go(AGENT_CONFIG_PATHS.codexNew)}>
+            <Icon name="plus" size={15} /> 新建目录
+          </button>
+        }
+      />
       <AgentConfigTabs active="codex" />
 
-      <div className="toolbar">
-        <label className="search-field">
-          <Icon name="search" size={15} />
-          <input
-            value={keyword}
-            onChange={(event) => setKeyword(event.target.value)}
-            placeholder="搜索名称或 ID"
-            aria-label="搜索模型目录"
-          />
-        </label>
+      <div className="page-toolbar">
+        <SearchInput
+          value={keyword}
+          onChange={setKeyword}
+          placeholder="搜索名称或 ID"
+          ariaLabel="搜索模型目录"
+        />
         <button
           type="button"
           className="btn btn-ghost btn-icon-only btn-refresh"
@@ -118,17 +134,21 @@ export default function Catalog() {
       </div>
 
       <ErrorBanner error={profilesQuery.error} />
-      {notice !== null ? <InfoBanner title={notice} /> : null}
+      <ErrorBanner error={deleteError} />
 
       {profilesQuery.isPending ? (
         <Loading label="读取模型目录…" />
       ) : profilesQuery.isError && !profilesQuery.data ? null : visible.length === 0 ? (
         <EmptyState icon={profiles.length === 0 ? 'settings' : 'search'}>
-          <strong>{profiles.length === 0 ? '暂无模型目录' : '没有匹配的目录'}</strong>
-          {profiles.length > 0 && <button type="button" className="btn" onClick={() => setKeyword('')}>清空搜索</button>}
+          <h3>{profiles.length === 0 ? '暂无模型目录' : '没有匹配的目录'}</h3>
+          {profiles.length > 0 ? (
+            <button type="button" className="btn" onClick={() => setKeyword('')}>
+              清空搜索
+            </button>
+          ) : null}
         </EmptyState>
       ) : (
-        <div className="table-scroll">
+        <div className="table-wrap">
           <table className="table">
             <thead>
               <tr>
@@ -136,7 +156,7 @@ export default function Catalog() {
                 <th>关联上游</th>
                 <th>模型</th>
                 <th>更新时间</th>
-                <th aria-label="操作" />
+                <th className="col-actions" aria-label="操作" />
               </tr>
             </thead>
             <tbody>
@@ -145,33 +165,30 @@ export default function Catalog() {
                   <td>
                     <button
                       type="button"
-                      className="config-name"
+                      className="table-primary-btn"
                       onClick={() => go(AGENT_CONFIG_PATHS.codexProfile(profile.id))}
                     >
-                      <span className="resource-name">{profile.name}</span>
-                      <span className="resource-id mono">{profile.id}</span>
+                      <span className="table-primary-title" style={{ fontWeight: 'var(--weight-medium)' }}>
+                        {profile.name}
+                      </span>
+                      <span className="mono muted small">{profile.id}</span>
                     </button>
                   </td>
                   <td>
                     {profile.upstreamAlias == null ? (
                       <span className="muted">—</span>
                     ) : (
-                      <>
-                        <span className="mono">{profile.upstreamAlias}</span>
-                      </>
+                      <span className="chip mono">{profile.upstreamAlias}</span>
                     )}
                   </td>
                   <td>{entryCount(profile)}</td>
-                  <td className="muted">{new Date(profile.updatedAt).toLocaleString()}</td>
-                  <td className="table-actions">
-                    <div className="row">
-                      <button
-                        type="button"
-                        className="btn btn-ghost btn-small"
-                        onClick={() => go(AGENT_CONFIG_PATHS.codexProfile(profile.id))}
-                      >
-                        <Icon name="edit" size={14} /> 编辑
-                      </button>
+                  <td className="muted small">
+                    {profile.updatedAt && !Number.isNaN(Date.parse(profile.updatedAt))
+                      ? new Date(profile.updatedAt).toLocaleString()
+                      : '—'}
+                  </td>
+                  <td className="col-actions">
+                    <div className="table-actions">
                       <button
                         type="button"
                         className="btn btn-ghost btn-small"
@@ -181,13 +198,22 @@ export default function Catalog() {
                       </button>
                       <button
                         type="button"
-                        className="btn btn-ghost btn-small config-danger"
-                        title={`删除目录 ${profile.name}`}
-                        aria-label={`删除目录 ${profile.name}`}
-                        onClick={() => setDeleting(profile)}
+                        className="btn btn-ghost btn-small"
+                        onClick={() => go(AGENT_CONFIG_PATHS.codexProfile(profile.id))}
                       >
-                        <Icon name="trash" size={14} /> 删除
+                        <Icon name="edit" size={14} /> 编辑
                       </button>
+                      <ActionButton
+                        label="删除"
+                        busyLabel="删除中…"
+                        icon="trash"
+                        tone="danger"
+                        title={`删除目录 ${profile.name}`}
+                        ariaLabel={`删除目录 ${profile.name}`}
+                        busy={deletingId === profile.id}
+                        disabled={deletingId !== null && deletingId !== profile.id}
+                        onClick={() => void handleDeleteProfile(profile)}
+                      />
                     </div>
                   </td>
                 </tr>
@@ -197,17 +223,6 @@ export default function Catalog() {
         </div>
       )}
 
-      {deleting !== null ? (
-        <DeleteProfileDialog
-          profile={deleting}
-          onCancel={() => setDeleting(null)}
-          onDone={(message) => {
-            setDeleting(null);
-            setNotice(message);
-            void queryClient.invalidateQueries({ queryKey: KEY.profiles });
-          }}
-        />
-      ) : null}
       {activating !== null ? (
         <ActivateDialog
           profile={activating}
@@ -215,7 +230,7 @@ export default function Catalog() {
           onCancel={() => setActivating(null)}
         />
       ) : null}
-    </div>
+    </PageShell>
   );
 }
 
@@ -223,6 +238,7 @@ export function CatalogProfileEditor({ id }: { id: string }) {
   const isNew = id === 'new';
   const queryClient = useQueryClient();
   const go = useNavigate();
+  const toast = useToast();
   const [injecting, setInjecting] = useState(false);
 
   const detailQuery = useQuery({
@@ -245,16 +261,18 @@ export function CatalogProfileEditor({ id }: { id: string }) {
         : undefined;
 
   return (
-    <div className="page">
-      <button type="button" className="back-link" onClick={() => go(AGENT_CONFIG_PATHS.codexList)}>
-        <Icon name="arrow-left" size={15} /> Codex
-      </button>
+    <PageShell>
+      {!isNew && profile === null ? (
+        <Link to={AGENT_CONFIG_PATHS.codexList} className="page-back">
+          <Icon name="arrow-left" size={14} /> Codex
+        </Link>
+      ) : null}
 
       {!isNew && detailQuery.isPending ? <Loading label="读取模型目录…" /> : null}
       {!isNew && detailQuery.error !== null ? <ErrorBanner error={detailQuery.error} /> : null}
       {!isNew && !detailQuery.isPending && detailQuery.error === null && profile === null ? (
         <EmptyState icon="search">
-          <strong>找不到这个目录</strong>
+          <h3>找不到这个目录</h3>
           <p>目录可能已被删除，请返回列表查看。</p>
           <button type="button" className="btn" onClick={() => go(AGENT_CONFIG_PATHS.codexList)}>
             返回列表
@@ -271,7 +289,7 @@ export function CatalogProfileEditor({ id }: { id: string }) {
           onApply={() => setInjecting(true)}
           onSaved={async (saved, message) => {
             queryClient.setQueryData(KEY.profile(saved.id), saved);
-            pendingNotice = message;
+            toast.success(message);
             await queryClient.invalidateQueries({ queryKey: KEY.profiles });
             go(AGENT_CONFIG_PATHS.codexList);
           }}
@@ -285,7 +303,7 @@ export function CatalogProfileEditor({ id }: { id: string }) {
           onCancel={() => setInjecting(false)}
         />
       ) : null}
-    </div>
+    </PageShell>
   );
 }
 
@@ -344,10 +362,18 @@ function ProfileForm({
   function addRow(seed?: Partial<Omit<ModelEntryRow, 'key'>>) {
     setRows((current) => {
       const row = newModelEntryRow(seed);
-      const blank = seed === undefined ? -1 : current.findIndex((item) =>
-        item.model === '' && item.displayName === '' && item.contextWindow === formatContextWindow(String(DEFAULT_CONTEXT_WINDOW)) &&
-        item.defaultReasoning === 'high' && item.reasoningLevels.join(',') === DEFAULT_REASONING_LEVELS.join(','));
-      return blank === -1 ? [...current, row] : current.map((item, index) => index === blank ? row : item);
+      const blank =
+        seed === undefined
+          ? -1
+          : current.findIndex(
+              (item) =>
+                item.model === '' &&
+                item.displayName === '' &&
+                item.contextWindow === formatContextWindow(String(DEFAULT_CONTEXT_WINDOW)) &&
+                item.defaultReasoning === 'high' &&
+                item.reasoningLevels.join(',') === DEFAULT_REASONING_LEVELS.join(','),
+            );
+      return blank === -1 ? [...current, row] : current.map((item, index) => (index === blank ? row : item));
     });
     setDirty(true);
   }
@@ -404,13 +430,13 @@ function ProfileForm({
             }),
           )
         : await withNetworkGuard(() =>
-          updateProfile(id, {
-            framework: 'codex',
-            name: cleanName,
-            data,
-            upstreamAlias: aliasPayload,
-          }),
-        );
+            updateProfile(id, {
+              framework: 'codex',
+              name: cleanName,
+              data,
+              upstreamAlias: aliasPayload,
+            }),
+          );
       setDirty(false);
       await onSaved(saved, isNew ? '目录已创建' : '目录已保存');
     } catch (err) {
@@ -424,103 +450,133 @@ function ProfileForm({
   return (
     <>
       {unsavedChanges}
-      <fieldset className="form-fields" disabled={busy}>
-      <div className="page-head">
-        <div>
-          <h2>{isNew ? '新建模型目录' : (profile?.name ?? '模型目录')}</h2>
-          {!isNew ? <p className="muted">{id}</p> : null}
-        </div>
-        <div className="row">
-          {!isNew ? <button type="button" className="btn btn-ghost" onClick={onApply} disabled={busy || dirty}>应用到环境</button> : null}
-          {!isNew && dirty ? <button type="button" className="btn btn-ghost" onClick={discard} disabled={busy}>放弃更改</button> : null}
-          <button type="button" className="btn btn-primary" onClick={() => void save()} disabled={busy || !dirty}>
-            {busy ? '保存中…' : isNew ? '创建配置' : '保存更改'}
-          </button>
-        </div>
-      </div>
-      <div className="form-grid">
-        <label className="form-field">
-          <span>名称</span>
-          <input
-            value={name}
-            onChange={(event) => {
-              setName(event.target.value);
-              setDirty(true);
-            }}
-            autoFocus
-          />
-        </label>
-        <label className="form-field">
-          <span>ID{isNew ? '' : '（不可修改）'}</span>
-          <input
-            className="mono"
-            value={id}
-            onChange={(event) => {
-              setId(event.target.value);
-              setDirty(true);
-            }}
-            disabled={!isNew}
-            autoComplete="off"
-          />
-        </label>
-        <div className="form-field">
-          <span>关联上游</span>
-          <SelectMenu
-            ariaLabel="关联上游"
-            value={alias}
-            onChange={(value) => {
-              setAlias(value);
-              setDirty(true);
-            }}
-            placeholder="未关联"
-            disabled={busy || aliasOptions === null}
-            options={[
-              { value: '', label: '未关联', note: '不绑定预置组' },
-              ...(aliasOptions ?? []).map((option) => ({ value: option, label: option })),
-              ...(alias !== '' && !(aliasOptions ?? []).includes(alias)
-                ? [{ value: alias, label: alias, note: '当前绑定（不在列表中）' }]
-                : []),
-            ]}
-          />
-          <span className="muted">
-            {aliasOptions === undefined
-              ? '读取预置组…'
-              : aliasOptions === null
-                ? '预置组读取失败；保留当前绑定，保存不受影响。'
-                : aliasOptions.length === 0
-                  ? '还没有预置上游组。'
-                  : '绑定只存别名，凭据在网关 Secret。'}
-          </span>
-        </div>
-      </div>
-
-      <ModelRowsEditor
-        rows={rows}
+      <fieldset
+        className="stack"
         disabled={busy}
-        alias={alias.trim() === '' ? null : alias.trim()}
-        onUpdate={updateRow}
-        onAdd={addRow}
-        onRemove={removeRow}
-      />
+        style={{ border: 0, padding: 0, margin: 0, minWidth: 0 }}
+      >
+        <PageHeader
+          backTo={AGENT_CONFIG_PATHS.codexList}
+          backLabel="Codex"
+          title={isNew ? '新建模型目录' : (profile?.name ?? '模型目录')}
+          subtitle={!isNew ? <span className="mono">{id}</span> : undefined}
+          actions={
+            <>
+              {!isNew ? (
+                <button type="button" className="btn btn-ghost" onClick={onApply} disabled={busy || dirty}>
+                  应用到环境
+                </button>
+              ) : null}
+              {!isNew && dirty ? (
+                <button type="button" className="btn btn-ghost" onClick={discard} disabled={busy}>
+                  放弃更改
+                </button>
+              ) : null}
+              <button
+                type="button"
+                className="btn btn-primary"
+                onClick={() => void save()}
+                disabled={busy || !dirty}
+              >
+                {busy ? '保存中…' : isNew ? '创建配置' : '保存更改'}
+              </button>
+            </>
+          }
+        />
 
-      <details onToggle={(event) => setPreviewOpen(event.currentTarget.open)}>
-        <summary>data JSON</summary>
-        {previewOpen && <pre className="mono">{JSON.stringify(rowsToData(rows), null, 2)}</pre>}
-      </details>
+        <SectionCard compact>
+          <div className="kv-grid">
+            <label className="form-field">
+              <span className="form-label-row">名称</span>
+              <input
+                className="input"
+                value={name}
+                onChange={(event) => {
+                  setName(event.target.value);
+                  setDirty(true);
+                }}
+                autoFocus
+              />
+            </label>
+            <label className="form-field">
+              <span className="form-label-row">ID{isNew ? '' : '（不可修改）'}</span>
+              <input
+                className="input mono"
+                value={id}
+                onChange={(event) => {
+                  setId(event.target.value);
+                  setDirty(true);
+                }}
+                disabled={!isNew}
+                autoComplete="off"
+              />
+            </label>
+            <FormField
+              label="关联上游"
+              hint={
+                aliasOptions === undefined
+                  ? '读取预置组…'
+                  : aliasOptions === null
+                    ? '预置组读取失败；保留当前绑定，保存不受影响。'
+                    : aliasOptions.length === 0
+                      ? '还没有预置上游组。'
+                      : '绑定只存别名，凭据在网关 Secret。'
+              }
+            >
+              <SelectMenu
+                ariaLabel="关联上游"
+                value={alias}
+                onChange={(value) => {
+                  setAlias(value);
+                  setDirty(true);
+                }}
+                placeholder="未关联"
+                disabled={busy || aliasOptions === null}
+                options={[
+                  { value: '', label: '未关联', note: '不绑定预置组' },
+                  ...(aliasOptions ?? []).map((option) => ({ value: option, label: option })),
+                  ...(alias !== '' && !(aliasOptions ?? []).includes(alias)
+                    ? [{ value: alias, label: alias, note: '当前绑定（不在列表中）' }]
+                    : []),
+                ]}
+              />
+            </FormField>
+          </div>
+        </SectionCard>
 
-      {formError !== null ? (
-        <div className="banner banner-error" role="alert">
-          {formError}
-        </div>
-      ) : null}
-      <ErrorBanner error={error} />
+        <ModelRowsEditor
+          rows={rows}
+          disabled={busy}
+          alias={alias.trim() === '' ? null : alias.trim()}
+          onUpdate={updateRow}
+          onAdd={addRow}
+          onRemove={removeRow}
+        />
+
+        <details
+          className="disclosure"
+          onToggle={(event) => setPreviewOpen(event.currentTarget.open)}
+        >
+          <summary className="disclosure-trigger">data JSON</summary>
+          {previewOpen ? (
+            <div className="disclosure-content">
+              <pre className="code-block">{JSON.stringify(rowsToData(rows), null, 2)}</pre>
+            </div>
+          ) : null}
+        </details>
+
+        {formError !== null ? <FeedbackBanner tone="danger">{formError}</FeedbackBanner> : null}
+        <ErrorBanner error={error} />
       </fieldset>
-
     </>
   );
 }
 
-function ReasoningInput({ value, onChange, onEdit }: {
+function ReasoningInput({
+  value,
+  onChange,
+  onEdit,
+}: {
   value: string[];
   onChange: (value: string[]) => void;
   onEdit: () => void;
@@ -532,25 +588,57 @@ function ReasoningInput({ value, onChange, onEdit }: {
     setDraft('');
   }
   return (
-    <div className="reasoning-input">
+    <div
+      className="row"
+      style={{
+        minHeight: 'var(--control-md)',
+        padding: '4px 8px',
+        gap: 6,
+        borderRadius: 'var(--radius-md)',
+        border: '1px solid var(--border-control)',
+        background: 'var(--bg-elevated)',
+        boxShadow: 'var(--shadow-control)',
+      }}
+    >
       {value.map((level, index) => (
-        <span className="reasoning-token" key={`${level}-${index}`}>
+        <span className="chip reasoning-token" key={`${level}-${index}`}>
           {level}
-          <button type="button" aria-label={`移除思考等级 ${level}`}
-            onClick={() => onChange(value.filter((item) => item !== level))}>
+          <button
+            type="button"
+            aria-label={`移除思考等级 ${level}`}
+            style={{ display: 'inline-flex', border: 0, background: 'none', padding: 0, color: 'var(--ink-muted)' }}
+            onClick={() => onChange(value.filter((item) => item !== level))}
+          >
             <Icon name="x" size={11} />
           </button>
         </span>
       ))}
-      <input aria-label="思考等级" value={draft}
-        onChange={(event) => { setDraft(event.target.value); onEdit(); }}
+      <input
+        aria-label="思考等级"
+        value={draft}
+        style={{
+          flex: 1,
+          minWidth: 100,
+          minHeight: 24,
+          padding: '2px 0',
+          border: 0,
+          background: 'transparent',
+          boxShadow: 'none',
+          outline: 'none',
+          fontSize: 'var(--text-sm)',
+        }}
+        onChange={(event) => {
+          setDraft(event.target.value);
+          onEdit();
+        }}
         onBlur={commit}
         onKeyDown={(event) => {
           if (event.key === 'Enter' && !event.nativeEvent.isComposing) {
             event.preventDefault();
             commit();
           }
-        }} />
+        }}
+      />
     </div>
   );
 }
@@ -595,9 +683,14 @@ function ModelRowsEditor({
     enabled: source !== null,
   });
 
-  const modelIds = source === null ? [] : modelsQuery.data ?? [];
+  const modelIds = source === null ? [] : (modelsQuery.data ?? []);
   const groupOptions = [
-    { value: '', label: protocolUpstreams.data?.activeAlias ? `协议默认槽（${protocolUpstreams.data.activeAlias}）` : '协议默认槽' },
+    {
+      value: '',
+      label: protocolUpstreams.data?.activeAlias
+        ? `协议默认槽（${protocolUpstreams.data.activeAlias}）`
+        : '协议默认槽',
+    },
     ...(protocolUpstreams.data?.groups ?? []).map((entry) => ({ value: entry.alias, label: entry.alias })),
     ...(group !== '' && !(protocolUpstreams.data?.groups ?? []).some((entry) => entry.alias === group)
       ? [{ value: group, label: group, note: '不在该协议列表' }]
@@ -605,182 +698,167 @@ function ModelRowsEditor({
   ];
 
   return (
-    <section className="card config-models">
-      <div className="section-head">
-        <h3>模型映射</h3>
+    <SectionCard
+      title="模型映射"
+      actions={
         <button type="button" className="btn btn-small" onClick={() => onAdd()}>
           <Icon name="plus" size={14} /> 添加模型
         </button>
-      </div>
+      }
+    >
+      <div className="stack">
+        {rows.length === 0 ? (
+          <p className="muted small">暂无条目，请添加模型。</p>
+        ) : (
+          <div className="stack-sm">
+            {rows.map((row, index) => (
+              <section
+                className="card-subtle stack-sm"
+                key={row.key}
+                aria-label={`模型映射 ${index + 1}`}
+              >
+                <div className="catalog-model-row" style={{ padding: 0, borderBottom: 0 }}>
+                  <label className="form-field">
+                    <span className="field-label">菜单显示名</span>
+                    <input
+                      className="input"
+                      aria-label="菜单显示名"
+                      value={row.displayName}
+                      onChange={(event) => onUpdate(index, { displayName: event.target.value })}
+                    />
+                  </label>
+                  <label className="form-field">
+                    <span className="field-label">实际请求模型</span>
+                    <input
+                      className="input mono"
+                      aria-label="实际请求模型"
+                      value={row.model}
+                      onChange={(event) => onUpdate(index, { model: event.target.value })}
+                    />
+                  </label>
+                  <label className="form-field">
+                    <span className="field-label">上下文窗口</span>
+                    <input
+                      className="input"
+                      aria-label="上下文窗口"
+                      value={row.contextWindow}
+                      onChange={(event) => onUpdate(index, { contextWindow: event.target.value })}
+                    />
+                  </label>
+                  <label className="checkbox-row" style={{ alignSelf: 'end', height: 'var(--control-md)' }}>
+                    <input
+                      type="checkbox"
+                      checked={row.supportsImages}
+                      disabled={disabled}
+                      onChange={(event) => onUpdate(index, { supportsImages: event.target.checked })}
+                    />
+                    支持图片输入
+                  </label>
+                  <button
+                    type="button"
+                    className="btn btn-danger-ghost btn-small"
+                    style={{ alignSelf: 'end', height: 'var(--control-md)' }}
+                    onClick={() => onRemove(index)}
+                    aria-label={`删除模型 ${row.model || '空白条目'}`}
+                  >
+                    <Icon name="trash" size={14} /> 删除模型
+                  </button>
+                </div>
+                <div className="kv-grid">
+                  <div className="stack-sm" style={{ gap: 6 }}>
+                    <span className="field-label">思考等级声明</span>
+                    <ReasoningInput
+                      value={row.reasoningLevels}
+                      onChange={(reasoningLevels) => onUpdate(index, { reasoningLevels })}
+                      onEdit={() => onUpdate(index, {})}
+                    />
+                  </div>
+                  <FormField label="默认思考等级">
+                    <SelectMenu
+                      ariaLabel="默认思考等级"
+                      value={row.defaultReasoning}
+                      disabled={disabled}
+                      onChange={(value) => onUpdate(index, { defaultReasoning: value })}
+                      options={[
+                        { value: '', label: '未设置' },
+                        ...row.reasoningLevels.map((level) => ({ value: level, label: level })),
+                      ]}
+                    />
+                  </FormField>
+                </div>
+              </section>
+            ))}
+          </div>
+        )}
 
-      <div className="model-mappings">
-        {rows.map((row, index) => (
-          <section className="model-mapping" key={row.key} aria-label={`模型映射 ${index + 1}`}>
-            <div className="model-mapping-head">
-              <span className="model-index">模型 {String(index + 1).padStart(2, '0')}</span>
-              <button type="button" className="btn btn-small model-remove"
-                onClick={() => onRemove(index)} aria-label={`删除模型 ${row.model || '空白条目'}`}>
-                <Icon name="trash" size={14} /> 删除模型
+        <details className="disclosure">
+          <summary className="disclosure-trigger">导入上游模型</summary>
+          <div className="disclosure-content stack-sm">
+            <div className="row">
+              <SelectMenu
+                ariaLabel="上游协议"
+                disabled={disabled}
+                value={protocol}
+                onChange={(value) => {
+                  const next = PROTOCOLS.find((item) => item === value);
+                  if (next !== undefined) {
+                    setProtocol(next);
+                    setSource(null);
+                  }
+                }}
+                options={PROTOCOLS.map((item) => ({ value: item, label: PROTOCOL_LABEL[item] }))}
+              />
+              <SelectMenu
+                ariaLabel="上游来源"
+                disabled={disabled}
+                value={group}
+                onChange={(value) => {
+                  setGroup(value);
+                  setSource(null);
+                }}
+                options={groupOptions}
+                searchable
+              />
+              <button
+                type="button"
+                className="btn btn-small"
+                disabled={modelsQuery.isFetching}
+                onClick={() => setSource({ alias: group, protocol })}
+              >
+                <Icon name="download" size={14} /> {modelsQuery.isFetching ? '读取中…' : '拉取名单'}
               </button>
             </div>
-            <div className="model-identity-fields">
-              <label className="form-field">
-                <span>菜单显示名</span>
-                <input aria-label="菜单显示名" value={row.displayName}
-                  onChange={(event) => onUpdate(index, { displayName: event.target.value })} />
-              </label>
-              <label className="form-field">
-                <span>实际请求模型</span>
-                <input aria-label="实际请求模型" className="mono" value={row.model}
-                  onChange={(event) => onUpdate(index, { model: event.target.value })} />
-              </label>
-            </div>
-            <div className="model-options">
-              <label className="form-field">
-                <span>上下文窗口</span>
-                <input aria-label="上下文窗口" value={row.contextWindow}
-                  onChange={(event) => onUpdate(index, { contextWindow: event.target.value })} />
-              </label>
-              <label className="row"><input type="checkbox" checked={row.supportsImages} disabled={disabled}
-                onChange={(event) => onUpdate(index, { supportsImages: event.target.checked })} />支持图片输入</label>
-              <div className="form-field reasoning-levels">
-                <span>思考等级声明</span>
-                <ReasoningInput value={row.reasoningLevels}
-                  onChange={(reasoningLevels) => onUpdate(index, { reasoningLevels })}
-                  onEdit={() => onUpdate(index, {})} />
+            <ErrorBanner error={protocolUpstreams.error} />
+            <ErrorBanner error={modelsQuery.error} />
+            {modelIds.length > 0 ? (
+              <div className="cap-chip-grid config-chips" style={{ maxHeight: 200, overflowY: 'auto' }}>
+                {modelIds.map((model) => {
+                  const added = rows.some((row) => row.model.trim() === model);
+                  return (
+                    <button
+                      key={model}
+                      type="button"
+                      className={`btn btn-small mono${added ? ' btn-ghost' : ''}`}
+                      disabled={added}
+                      title={added ? '已添加' : `添加 ${model}`}
+                      onClick={() => onAdd({ displayName: model, model })}
+                    >
+                      {added ? <Icon name="check" size={12} /> : <Icon name="plus" size={12} />}
+                      {model}
+                    </button>
+                  );
+                })}
               </div>
-              <div className="form-field">
-                <span>默认思考等级</span>
-                <SelectMenu ariaLabel="默认思考等级" value={row.defaultReasoning} disabled={disabled}
-                  onChange={(value) => onUpdate(index, { defaultReasoning: value })}
-                  options={[{ value: '', label: '未设置' }, ...row.reasoningLevels.map((level) => ({ value: level, label: level }))]} />
-              </div>
-            </div>
-          </section>
-        ))}
-      </div>
-      {rows.length === 0 ? <p className="muted">暂无条目，请添加模型。</p> : null}
-
-      <details>
-        <summary>导入上游模型</summary>
-        <div className="config-import-body">
-          <div className="row">
-            <SelectMenu
-              ariaLabel="上游协议"
-              disabled={disabled}
-              value={protocol}
-              onChange={(value) => {
-                const next = PROTOCOLS.find((item) => item === value);
-                if (next !== undefined) {
-                  setProtocol(next);
-                  setSource(null);
-                }
-              }}
-              options={PROTOCOLS.map((item) => ({ value: item, label: PROTOCOL_LABEL[item] }))}
-            />
-            <SelectMenu
-              ariaLabel="上游来源"
-              disabled={disabled}
-              value={group}
-              onChange={(value) => {
-                setGroup(value);
-                setSource(null);
-              }}
-              options={groupOptions}
-              searchable
-            />
-            <button
-              type="button"
-              className="btn btn-small"
-              disabled={modelsQuery.isFetching}
-              onClick={() => setSource({ alias: group, protocol })}
-            >
-              <Icon name="download" size={14} /> {modelsQuery.isFetching ? '读取中…' : '拉取名单'}
-            </button>
+            ) : null}
+            {source !== null &&
+            !modelsQuery.isFetching &&
+            modelsQuery.data !== undefined &&
+            modelIds.length === 0 ? (
+              <p className="muted small">名单为空。</p>
+            ) : null}
           </div>
-          <ErrorBanner error={protocolUpstreams.error} />
-          <ErrorBanner error={modelsQuery.error} />
-          {modelIds.length > 0 ? (
-            <div className="config-chips">
-              {modelIds.map((model) => {
-                const added = rows.some((row) => row.model.trim() === model);
-                return (
-                  <button
-                    key={model}
-                    type="button"
-                    className={`config-chip mono${added ? ' added' : ''}`}
-                    disabled={added}
-                    title={added ? '已添加' : `添加 ${model}`}
-                    onClick={() => onAdd({ displayName: model, model })}
-                  >
-                    {added ? <Icon name="check" size={12} /> : <Icon name="plus" size={12} />}
-                    {model}
-                  </button>
-                );
-              })}
-            </div>
-          ) : null}
-          {source !== null &&
-          !modelsQuery.isFetching &&
-          modelsQuery.data !== undefined &&
-          modelIds.length === 0 ? (
-            <p className="muted">名单为空。</p>
-          ) : null}
-        </div>
-      </details>
-    </section>
-  );
-}
-
-// ---- 删除对话框（二段确认）----
-
-function DeleteProfileDialog({
-  profile,
-  onDone,
-  onCancel,
-}: {
-  profile: CatalogProfile;
-  onDone: (message: string) => void;
-  onCancel: () => void;
-}) {
-  const [error, setError] = useState<unknown>(null);
-  const [busy, setBusy] = useState(false);
-  const deleteInFlight = useRef(false);
-
-  async function onDelete() {
-    if (deleteInFlight.current) return;
-    deleteInFlight.current = true;
-    setBusy(true);
-    setError(null);
-    try {
-      // 204 成功；被容器引用时 409（契约：引用时拒绝删除）——ErrorBanner 呈现后端 message
-      await withNetworkGuard(() => deleteProfile(profile.id));
-      onDone('profile 已删除');
-    } catch (err) {
-      setError(err);
-    } finally {
-      setBusy(false);
-      deleteInFlight.current = false;
-    }
-  }
-
-  return (
-    <Dialog title={`删除 · ${profile.name}`} onDismiss={onCancel} dismissDisabled={busy}>
-      <div className="stack">
-        <p>
-          删除 profile <strong>{profile.name}</strong>（<span className="mono">{profile.id}</span>
-          ）？被容器引用时服务端会拒绝。
-        </p>
-        <ErrorBanner error={error} />
-        <div className="row">
-          <button type="button" className="btn btn-danger" onClick={() => void onDelete()} disabled={busy}>
-            {busy ? '删除中…' : '确认删除'}
-          </button>
-          <button type="button" className="btn btn-ghost" onClick={onCancel} disabled={busy}>
-            取消
-          </button>
-        </div>
+        </details>
       </div>
-    </Dialog>
+    </SectionCard>
   );
 }

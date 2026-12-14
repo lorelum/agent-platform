@@ -1,26 +1,72 @@
-import { createContext, use, useCallback, useEffect, useState, type ReactNode } from 'react';
+import { createContext, use, useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
 import { type QueryClient, useQuery } from '@tanstack/react-query';
 import { Link } from 'react-router-dom';
 import { ApiError, authedFetch, readJson, type AuthenticatedRequest, type Schemas } from '../../api/client';
-import { Icon } from '../../shared/ui';
+import { CopyButton, Icon } from '../../shared/ui';
 import { getContainerOmpConfigStatus } from './agentconfig/api';
 import { getCatalogActivationStatus } from './catalog/api';
 import { assemblyReloadSummary } from './AssemblyReload';
 
-const labels = { skills: 'Skill 模板', catalog: 'Codex 模型目录', omp: 'OMP 配置' };
-type AssemblyKind = keyof typeof labels;
+const labels = {
+  skills: 'Skill 模板',
+  instructions: '用户指令',
+  mcp: 'MCP',
+  catalog: 'Codex 模型目录',
+  omp: 'OMP 配置',
+};
+export type AssemblyKind = keyof typeof labels;
 type Ticket = { kind: AssemblyKind; workerId: string; workerName: string; operationId: string };
 type Scope = NonNullable<AuthenticatedRequest['scope']>;
 type Tracked = Ticket & { scope: Scope; startedAt: number };
-type Outcome = { status: 'succeeded' | 'failed' | 'partial' | 'unknown'; reason?: string; operation?: Schemas['InjectionOperation']; nativeStatus?: Schemas['CatalogActivationStatus'] | Schemas['OMPApplyStatus'] };
-type Result = { status: 'pending' } | Outcome;
-type Entry = Tracked & { outcome?: Outcome };
+export type AssemblyOutcome = {
+  status: 'succeeded' | 'failed' | 'partial' | 'unknown';
+  reason?: string;
+  operation?: Schemas['InjectionOperation'];
+  nativeStatus?: Schemas['CatalogActivationStatus'] | Schemas['OMPApplyStatus'];
+};
+export type ReportInput = {
+  kind: AssemblyKind;
+  workerId: string;
+  workerName?: string;
+  operationId: string;
+  label?: string;
+  outcome?: AssemblyOutcome;
+  onReread?: () => void;
+};
+type Result = { status: 'pending' } | AssemblyOutcome;
+type Entry = Tracked & {
+  label?: string;
+  managedByCaller?: boolean;
+  outcome?: AssemblyOutcome;
+  toastDismissed?: boolean;
+  onReread?: () => void;
+};
 
-const Feedback = createContext<{
+const MAX_ENTRIES = 15;
+const MAX_VISIBLE_TOASTS = 3;
+
+const statusTextMap: Record<AssemblyOutcome['status'], string> = {
+  succeeded: '操作完成',
+  failed: '应用失败',
+  partial: '部分结果待核实',
+  unknown: '结果无法确认',
+};
+
+const statusBadgeMap: Record<AssemblyOutcome['status'], string> = {
+  succeeded: 'badge-ok',
+  failed: 'badge-error',
+  partial: 'badge-warn',
+  unknown: 'badge-warn',
+};
+
+type AssemblyFeedbackContextValue = {
   scope: Scope;
   track: (ticket: Ticket) => void;
+  report: (item: ReportInput) => void;
   pending: (workerId: string, kind?: AssemblyKind) => boolean;
-} | null>(null);
+};
+
+const Feedback = createContext<AssemblyFeedbackContextValue | null>(null);
 
 export function useAssemblyFeedback() {
   const value = use(Feedback);
@@ -28,86 +74,473 @@ export function useAssemblyFeedback() {
   return value;
 }
 
+export function useOptionalAssemblyFeedback() {
+  return use(Feedback);
+}
+
+function environmentLink(item: Entry) {
+  const tab = item.kind === 'catalog' || item.kind === 'omp' ? 'agents' : 'resources';
+  const search = new URLSearchParams({ tab });
+  if (item.scope === 'management') search.set('scope', 'management');
+  return `/environments/${encodeURIComponent(item.workerId)}?${search}`;
+}
+
+function entryTitle(item: Entry) {
+  return `${item.workerName} · ${item.label ?? labels[item.kind]}`;
+}
+
 export function AssemblyFeedback({ scope, pageClient, children }: { scope: Scope; pageClient: QueryClient; children: ReactNode }) {
   const [entries, setEntries] = useState<Entry[]>([]);
-  const dismiss = useCallback((operationId: string) => {
-    setEntries((items) => items.filter((entry) => entry.operationId !== operationId));
+  const [panelOpen, setPanelOpen] = useState(false);
+  const dockRef = useRef<HTMLDivElement>(null);
+
+  const dismissEntry = useCallback((operationId: string) => {
+    setEntries((items) => {
+      const next = items.filter((entry) => entry.operationId !== operationId);
+      if (next.length === 0) setPanelOpen(false);
+      return next;
+    });
   }, []);
-  const finish = useCallback((ticket: Tracked, outcome: Outcome) => {
-    setEntries((items) => items.map((item) => item === ticket ? { ...item, outcome } : item));
-    if (scope !== ticket.scope) return;
-    const { kind, workerId } = ticket;
-    if (kind === 'skills') {
-      void pageClient.invalidateQueries({ queryKey: ['worker-skill-inventory', workerId] });
-    } else {
-      void pageClient.invalidateQueries({ queryKey: [kind === 'catalog' ? 'catalog-activation' : 'omp-apply', workerId], refetchType: 'none' });
-      if (outcome.nativeStatus) {
-        pageClient.setQueryData([kind === 'catalog' ? 'catalog-activation' : 'omp-apply', workerId, ticket.operationId], outcome.nativeStatus);
+
+  const dismissToast = useCallback((operationId: string) => {
+    setEntries((items) =>
+      items.map((entry) => (entry.operationId === operationId ? { ...entry, toastDismissed: true } : entry)),
+    );
+  }, []);
+
+  const clearFinished = useCallback(() => {
+    setEntries((items) => {
+      const remaining = items.filter((entry) => !entry.outcome);
+      if (remaining.length === 0) setPanelOpen(false);
+      return remaining;
+    });
+  }, []);
+
+  const reread = useCallback((operationId: string) => {
+    let customReread: (() => void) | undefined;
+    setEntries((items) =>
+      items.map((entry) => {
+        if (entry.operationId !== operationId) return entry;
+        if (entry.onReread) {
+          customReread = entry.onReread;
+          return { ...entry, outcome: undefined, toastDismissed: false, startedAt: Date.now() };
+        }
+        return { ...entry, outcome: undefined, toastDismissed: false, startedAt: Date.now() };
+      }),
+    );
+    customReread?.();
+  }, []);
+
+  const finish = useCallback(
+    (ticket: Tracked, outcome: AssemblyOutcome) => {
+      setEntries((items) =>
+        items.map((item) => (item === ticket ? { ...item, outcome, toastDismissed: false } : item)),
+      );
+      if (scope !== ticket.scope) return;
+      const { kind, workerId } = ticket;
+      if (kind === 'skills') {
+        void pageClient.invalidateQueries({ queryKey: ['worker-skill-inventory', workerId] });
+      } else if (kind === 'catalog' || kind === 'omp') {
+        void pageClient.invalidateQueries({
+          queryKey: [kind === 'catalog' ? 'catalog-activation' : 'omp-apply', workerId],
+          refetchType: 'none',
+        });
+        if (outcome.nativeStatus) {
+          pageClient.setQueryData(
+            [kind === 'catalog' ? 'catalog-activation' : 'omp-apply', workerId, ticket.operationId],
+            outcome.nativeStatus,
+          );
+        }
+        void pageClient.invalidateQueries({ queryKey: ['environment', workerId] });
       }
-      void pageClient.invalidateQueries({ queryKey: ['environment', workerId] });
-    }
-  }, [pageClient, scope]);
+    },
+    [pageClient, scope],
+  );
 
-  function track(ticket: Ticket) {
-    const entry = { ...ticket, scope, startedAt: Date.now() };
-    setEntries((items) => [...items.filter((item) => !(item.outcome && item.scope === scope && item.workerId === ticket.workerId && item.kind === ticket.kind)), entry]);
-  }
-  return <Feedback value={{ scope, track, pending: (id, kind) => entries.some((item) => !item.outcome && item.scope === scope && item.workerId === id && (!kind || item.kind === kind)) }}>
-    {entries.length > 0 ? <div className="assembly-notices stack" aria-label="装配操作通知">
-      {entries.map((item) => {
-        const { operationId, workerId, workerName, kind, outcome } = item;
-        const title = `${workerName} · ${labels[kind]}`;
-        if (!outcome) return <div className="banner banner-info" role="status" key={operationId}>
-          <Watch ticket={item} onFinish={finish} />
-          <Icon name="refresh" />
-          <span>{title}：处理中</span>
-        </div>;
-        const { operation } = outcome;
-        const message = { succeeded: '操作完成', failed: '应用失败', partial: '部分结果待核实', unknown: '结果无法确认' }[outcome.status];
-        const success = outcome.status === 'succeeded';
-        const search = new URLSearchParams({ tab: kind === 'skills' ? 'resources' : 'agents' });
-        if (item.scope === 'management') search.set('scope', 'management');
-        return <div className={success ? 'banner banner-info' : outcome.status === 'failed' ? 'banner banner-error assembly-notice-error' : 'banner banner-warning'} role={success ? 'status' : 'alert'} key={operationId}>
-          <Icon name={success ? 'check' : 'alert'} />
-          <div>
-            <div>{title}：{message}</div>
-            {operation || outcome.reason ? <details className="error-details"><summary>操作详情</summary>
-              {outcome.reason && <div>{outcome.reason}</div>}
-            {operation ? <>
-              {operation.items?.length ? <ul>{operation.items.map((file) => <li key={file.directory}>
-                <code>{file.directory}</code> · {file.status === 'succeeded' ? '目录已写入' : file.status === 'failed' ? '目录写入失败' : '目录写入结果未知'}
-              </li>)}</ul> : <div>{outcome.status === 'succeeded' ? '没有待写入的目录。' : '目录写入结果未知。'}</div>}
-              {operation.reload ? <div>{assemblyReloadSummary(operation.reloadStatus)}</div> : null}
-            </> : null}
-            </details> : null}
-            <Link to={`/environments/${encodeURIComponent(workerId)}?${search}`}>查看环境</Link>
-          </div>
-          {outcome.status === 'unknown' ? <button type="button" className="btn btn-ghost btn-small" onClick={() => {
-            setEntries((items) => items.map((entry) => entry.operationId === operationId ? { ...entry, outcome: undefined, startedAt: Date.now() } : entry));
-          }}>回读操作状态</button> : null}
-          <NoticeClose operationId={operationId} title={title} autoDismiss={success} dismiss={dismiss} />
-        </div>;
-      })}
-    </div> : null}
-    {children}
-  </Feedback>;
-}
+  const track = useCallback(
+    (ticket: Ticket) => {
+      const opId = ticket.operationId || `${ticket.kind}-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+      const entry: Entry = {
+        ...ticket,
+        operationId: opId,
+        scope,
+        startedAt: Date.now(),
+        toastDismissed: false,
+      };
+      setEntries((items) => {
+        const filtered = items.filter((item) => item.operationId !== opId);
+        return [...filtered, entry].slice(-MAX_ENTRIES);
+      });
+    },
+    [scope],
+  );
 
-function NoticeClose({ operationId, title, autoDismiss, dismiss }: {
-  operationId: string; title: string; autoDismiss: boolean; dismiss: (id: string) => void;
-}) {
+  const report = useCallback(
+    (input: ReportInput) => {
+      const opId = input.operationId || `${input.kind}-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+      const nextEntry: Entry = {
+        kind: input.kind,
+        workerId: input.workerId,
+        workerName: input.workerName || input.workerId,
+        operationId: opId,
+        label: input.label,
+        scope,
+        startedAt: Date.now(),
+        managedByCaller: true,
+        outcome: input.outcome,
+        toastDismissed: false,
+        onReread: input.onReread,
+      };
+      setEntries((items) => {
+        const existingIndex = items.findIndex((item) => item.operationId === opId);
+        if (existingIndex >= 0) {
+          const copy = [...items];
+          copy[existingIndex] = { ...copy[existingIndex]!, ...nextEntry };
+          return copy;
+        }
+        return [...items, nextEntry].slice(-MAX_ENTRIES);
+      });
+    },
+    [scope],
+  );
+
+  // Close Activity Panel on Escape or outside click
   useEffect(() => {
-    if (!autoDismiss) return;
-    const timer = window.setTimeout(() => dismiss(operationId), 3000);
-    return () => window.clearTimeout(timer);
-  }, [autoDismiss, dismiss, operationId]);
-  return <button type="button" className="btn btn-ghost btn-icon-only assembly-notice-close"
-    aria-label={`关闭通知：${title}`} onClick={() => dismiss(operationId)}>
-    <Icon name="x" size={14} />
-  </button>;
+    if (!panelOpen) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') setPanelOpen(false);
+    };
+    const onPointerDown = (event: PointerEvent) => {
+      if (dockRef.current && !dockRef.current.contains(event.target as Node)) {
+        setPanelOpen(false);
+      }
+    };
+    document.addEventListener('keydown', onKeyDown);
+    document.addEventListener('pointerdown', onPointerDown);
+    return () => {
+      document.removeEventListener('keydown', onKeyDown);
+      document.removeEventListener('pointerdown', onPointerDown);
+    };
+  }, [panelOpen]);
+
+  const activeCount = entries.filter((item) => !item.outcome).length;
+  const errorCount = entries.filter((item) => item.outcome?.status === 'failed').length;
+  const warnCount = entries.filter(
+    (item) => item.outcome?.status === 'unknown' || item.outcome?.status === 'partial',
+  ).length;
+  const finishedCount = entries.length - activeCount;
+
+  const dockTone =
+    activeCount > 0 ? 'running' : errorCount > 0 ? 'error' : warnCount > 0 ? 'warn' : 'ok';
+  const dockSummary =
+    activeCount > 0
+      ? `处理中 ${activeCount}`
+      : errorCount > 0
+        ? `失败 ${errorCount}${entries.length > errorCount ? ` / ${entries.length}` : ''}`
+        : warnCount > 0
+          ? `待确认 ${warnCount}${entries.length > warnCount ? ` / ${entries.length}` : ''}`
+          : `已完成 ${entries.length}`;
+
+  const allVisibleToasts = panelOpen ? [] : entries.filter((item) => !item.toastDismissed);
+  const visibleToasts = allVisibleToasts.slice(-MAX_VISIBLE_TOASTS);
+
+  return (
+    <Feedback
+      value={{
+        scope,
+        track,
+        report,
+        pending: (id, kind) =>
+          entries.some(
+            (item) => !item.outcome && item.scope === scope && item.workerId === id && (!kind || item.kind === kind),
+          ),
+      }}
+    >
+      {/* Background watchers stay mounted for poll-tracked entries */}
+      {entries.map((item) =>
+        !item.outcome && !item.managedByCaller ? (
+          <Watch key={item.operationId} ticket={item} onFinish={finish} />
+        ) : null,
+      )}
+
+      {children}
+
+      {entries.length > 0 ? (
+        <div ref={dockRef} className="assembly-notices" aria-label="装配操作通知">
+          {/* Layer 1: Minimalist Floating Toasts (stacked up to 3, hidden while Activity Panel is open) */}
+          {visibleToasts.length > 0 ? (
+            <div className="assembly-toast-stack">
+              {visibleToasts.map((item) => (
+                <AssemblyToast
+                  key={item.operationId}
+                  item={item}
+                  onOpenDetails={() => setPanelOpen(true)}
+                  onReread={() => reread(item.operationId)}
+                  onDismissToast={() => dismissToast(item.operationId)}
+                />
+              ))}
+            </div>
+          ) : null}
+
+          {/* Layer 2: Activity Center Popover Panel */}
+          {panelOpen ? (
+            <section className="activity-panel" aria-label="装配活动中心">
+              <header className="activity-panel-head">
+                <div className="row" style={{ gap: 8 }}>
+                  <strong>装配活动</strong>
+                  <span className="activity-count">{entries.length}</span>
+                </div>
+                <div className="row" style={{ gap: 4 }}>
+                  {finishedCount > 0 ? (
+                    <button type="button" className="btn btn-ghost btn-small" onClick={clearFinished}>
+                      清空已结束
+                    </button>
+                  ) : null}
+                  <button
+                    type="button"
+                    className="btn btn-ghost btn-icon-only btn-small"
+                    aria-label="关闭活动面板"
+                    onClick={() => setPanelOpen(false)}
+                  >
+                    <Icon name="x" size={14} />
+                  </button>
+                </div>
+              </header>
+
+              <div className="activity-panel-body">
+                {[...entries].reverse().map((item) => {
+                  const title = entryTitle(item);
+                  const outcome = item.outcome;
+                  const envHref = environmentLink(item);
+                  const operation = outcome?.operation;
+                  const showOpId = Boolean(item.operationId) && !item.operationId.startsWith('local-');
+                  return (
+                    <article className="activity-item" key={item.operationId}>
+                      <div className="activity-item-head">
+                        <div className="activity-item-title">
+                          {!outcome ? (
+                            <Icon name="spinner" size={15} className="spin activity-icon-info" />
+                          ) : outcome.status === 'succeeded' ? (
+                            <Icon name="check-circle" size={15} className="activity-icon-ok" />
+                          ) : (
+                            <Icon
+                              name="alert"
+                              size={15}
+                              className={outcome.status === 'failed' ? 'activity-icon-error' : 'activity-icon-warn'}
+                            />
+                          )}
+                          <span className="activity-item-name" title={title}>
+                            <strong>{item.workerName}</strong>
+                            <span className="muted"> · {item.label ?? labels[item.kind]}</span>
+                          </span>
+                        </div>
+                        <div className="row" style={{ gap: 6, flexShrink: 0 }}>
+                          <span className={`badge ${outcome ? statusBadgeMap[outcome.status] : 'badge-info'}`}>
+                            <span className="badge-dot" aria-hidden="true" />
+                            {outcome ? statusTextMap[outcome.status] : '处理中'}
+                          </span>
+                          <button
+                            type="button"
+                            className="btn btn-ghost btn-icon-only btn-small"
+                            aria-label={`关闭通知：${title}`}
+                            onClick={() => dismissEntry(item.operationId)}
+                            style={{ width: 24, height: 24 }}
+                          >
+                            <Icon name="x" size={12} />
+                          </button>
+                        </div>
+                      </div>
+
+                      {outcome && (outcome.reason || operation) ? (
+                        <div className="activity-item-details">
+                          {outcome.reason ? <p className="activity-item-reason">{outcome.reason}</p> : null}
+                          {operation ? (
+                            operation.items?.length ? (
+                              <ul className="activity-dir-list">
+                                {operation.items.map((file) => (
+                                  <li key={file.directory} className="activity-dir-row">
+                                    <code className="mono">{file.directory}</code>
+                                    <span
+                                      className={`activity-dir-state ${
+                                        file.status === 'succeeded'
+                                          ? 'is-ok'
+                                          : file.status === 'failed'
+                                            ? 'is-error'
+                                            : 'is-warn'
+                                      }`}
+                                    >
+                                      {file.status === 'succeeded'
+                                        ? '目录已写入'
+                                        : file.status === 'failed'
+                                          ? '写入失败'
+                                          : '结果未知'}
+                                    </span>
+                                  </li>
+                                ))}
+                              </ul>
+                            ) : !outcome.reason ? (
+                              <p className="activity-item-reason">
+                                {outcome.status === 'succeeded' ? '配置已同步完成。' : '目录写入结果未知。'}
+                              </p>
+                            ) : null
+                          ) : null}
+                          {operation?.reload && outcome.status !== 'failed' ? (() => {
+                            const reloadText = assemblyReloadSummary(operation.reloadStatus);
+                            return reloadText !== outcome.reason ? (
+                              <p className="activity-item-reason">{reloadText}</p>
+                            ) : null;
+                          })() : null}
+                        </div>
+                      ) : null}
+
+                      <footer className="activity-item-foot">
+                        {showOpId ? (
+                          <span className="activity-op-id">
+                            <span className="mono" title={item.operationId}>
+                              {item.operationId.length > 14 ? `${item.operationId.slice(0, 14)}…` : item.operationId}
+                            </span>
+                            <CopyButton value={item.operationId} label="复制操作 ID" />
+                          </span>
+                        ) : (
+                          <span />
+                        )}
+                        <div className="row" style={{ gap: 4 }}>
+                          {outcome?.status === 'unknown' ? (
+                            <button
+                              type="button"
+                              className="btn btn-ghost btn-small"
+                              onClick={() => reread(item.operationId)}
+                            >
+                              回读操作状态
+                            </button>
+                          ) : null}
+                          <Link
+                            className="btn btn-ghost btn-small"
+                            to={envHref}
+                            onClick={() => setPanelOpen(false)}
+                          >
+                            查看环境
+                          </Link>
+                        </div>
+                      </footer>
+                    </article>
+                  );
+                })}
+              </div>
+            </section>
+          ) : null}
+
+          {/* Activity Center Corner Trigger Badge */}
+          <button
+            type="button"
+            className={`activity-trigger is-${dockTone}${panelOpen ? ' is-open' : ''}`}
+            aria-expanded={panelOpen}
+            aria-label="打开装配活动中心"
+            onClick={() => setPanelOpen((open) => !open)}
+          >
+            <span className={`activity-dot is-${dockTone}`} aria-hidden="true" />
+            <Icon name="bell" size={14} />
+            <span className="activity-trigger-label">{dockSummary}</span>
+            <Icon name="chevron-down" size={12} className="activity-trigger-caret" />
+          </button>
+        </div>
+      ) : null}
+    </Feedback>
+  );
 }
 
-function Watch({ ticket, onFinish }: { ticket: Tracked; onFinish: (ticket: Tracked, outcome: Outcome) => void }) {
+function AssemblyToast({
+  item,
+  onOpenDetails,
+  onReread,
+  onDismissToast,
+}: {
+  item: Entry;
+  onOpenDetails: () => void;
+  onReread: () => void;
+  onDismissToast: () => void;
+}) {
+  const { outcome } = item;
+  const title = entryTitle(item);
+  const success = outcome?.status === 'succeeded';
+  const envHref = environmentLink(item);
+
+  // Auto-hide the floating toast on success after 3.5s while keeping the record in Activity Center
+  useEffect(() => {
+    if (!success) return;
+    const timer = window.setTimeout(onDismissToast, 3500);
+    return () => window.clearTimeout(timer);
+  }, [onDismissToast, success]);
+
+  if (!outcome) {
+    return (
+      <div className="assembly-toast is-running" role="status">
+        <Icon name="spinner" size={15} className="spin activity-icon-info" />
+        <div className="assembly-toast-body">
+          <div className="assembly-toast-title">{title}：处理中</div>
+        </div>
+        <button
+          type="button"
+          className="btn btn-ghost btn-icon-only btn-small"
+          aria-label={`收起提示：${title}`}
+          onClick={onDismissToast}
+          style={{ width: 24, height: 24 }}
+        >
+          <Icon name="x" size={12} />
+        </button>
+      </div>
+    );
+  }
+
+  const toneClass = success ? 'is-ok' : outcome.status === 'failed' ? 'is-error' : 'is-warn';
+  const message = statusTextMap[outcome.status];
+
+  return (
+    <div className={`assembly-toast ${toneClass}`} role={success ? 'status' : 'alert'}>
+      <Icon
+        name={success ? 'check-circle' : 'alert'}
+        size={15}
+        className={success ? 'activity-icon-ok' : outcome.status === 'failed' ? 'activity-icon-error' : 'activity-icon-warn'}
+      />
+      <div className="assembly-toast-body">
+        <div className="assembly-toast-title">
+          <strong>{title}</strong>：{message}
+        </div>
+        {outcome.reason ? (
+          <div className="assembly-toast-reason" title={outcome.reason}>
+            {outcome.reason}
+          </div>
+        ) : null}
+        <div className="assembly-toast-actions">
+          <button type="button" className="assembly-toast-action" onClick={onOpenDetails}>
+            查看详情
+          </button>
+          {outcome.status === 'unknown' ? (
+            <button type="button" className="assembly-toast-action" onClick={onReread}>
+              回读状态
+            </button>
+          ) : null}
+          {!success ? (
+            <Link className="assembly-toast-action" to={envHref}>
+              查看环境
+            </Link>
+          ) : null}
+        </div>
+      </div>
+      <button
+        type="button"
+        className="btn btn-ghost btn-icon-only btn-small"
+        aria-label={`关闭通知：${title}`}
+        onClick={onDismissToast}
+        style={{ width: 24, height: 24 }}
+      >
+        <Icon name="x" size={12} />
+      </button>
+    </div>
+  );
+}
+
+function Watch({ ticket, onFinish }: { ticket: Tracked; onFinish: (ticket: Tracked, outcome: AssemblyOutcome) => void }) {
   const result = useQuery({
     queryKey: ['assembly-feedback', ticket.scope, ticket.workerId, ticket.kind, ticket.operationId, ticket.startedAt],
     queryFn: ({ signal }) => readStatus(ticket, AbortSignal.any([signal, AbortSignal.timeout(10_000)])),
@@ -116,11 +549,17 @@ function Watch({ ticket, onFinish }: { ticket: Tracked; onFinish: (ticket: Track
     refetchOnWindowFocus: false,
     refetchOnReconnect: false,
     refetchIntervalInBackground: true,
-    refetchInterval: ({ state }) => state.data?.status === 'pending' ? (ticket.kind === 'skills' ? 1000 : 2000) : false,
+    refetchInterval: ({ state }) => (state.data?.status === 'pending' ? (ticket.kind === 'skills' ? 1000 : 2000) : false),
   });
   useEffect(() => {
-    if (result.isError) onFinish(ticket, { status: 'unknown', reason: result.error instanceof ApiError && result.error.status === 404 ? '未找到本次操作的结果。' : '状态查询失败。' });
-    else if (result.data && result.data.status !== 'pending') onFinish(ticket, result.data);
+    if (result.isError) {
+      onFinish(ticket, {
+        status: 'unknown',
+        reason: result.error instanceof ApiError && result.error.status === 404 ? '未找到本次操作的结果。' : '状态查询失败。',
+      });
+    } else if (result.data && result.data.status !== 'pending') {
+      onFinish(ticket, result.data);
+    }
   }, [onFinish, result.data, result.error, result.isError, ticket]);
   return null;
 }
@@ -130,19 +569,26 @@ async function readStatus(ticket: Tracked, signal: AbortSignal): Promise<Result>
   const { kind, workerId, operationId, scope } = ticket;
   const init = { scope, signal };
   if (kind === 'skills') {
-    const { operation } = await readJson<Schemas['WorkerSkills']>(await authedFetch(`/v1/containers/${encodeURIComponent(workerId)}/skills`, init));
+    const { operation } = await readJson<Schemas['WorkerSkills']>(
+      await authedFetch(`/v1/containers/${encodeURIComponent(workerId)}/skills`, init),
+    );
     if (operation?.id !== operationId) return { status: 'unknown', reason: '未找到本次操作的结果。' };
     if (operation.status === 'accepted' || operation.status === 'dispatched') return { status: 'pending' };
     return { status: operation.status === 'completed' ? 'succeeded' : operation.status, operation };
   }
-  const state = kind === 'catalog'
-    ? await getCatalogActivationStatus(workerId, operationId, init)
-    : await getContainerOmpConfigStatus(workerId, operationId, init);
+  const state =
+    kind === 'catalog'
+      ? await getCatalogActivationStatus(workerId, operationId, init)
+      : await getContainerOmpConfigStatus(workerId, operationId, init);
   if (state.operationId !== operationId || state.status === 'none') return { status: 'unknown', reason: '未找到本次操作的结果。' };
   if (state.status === 'activating' || state.status === 'applying') return { status: 'pending' };
   if (state.status === 'activated') return { status: 'succeeded', nativeStatus: state };
   const { result } = state;
-  const stageReason = result && (result.file.reason || result.discovery.reason ||
-    result.directories.find((item) => item.reason)?.reason || result.sessions.find((item) => item.reason)?.reason);
+  const stageReason =
+    result &&
+    (result.file.reason ||
+      result.discovery.reason ||
+      result.directories.find((item) => item.reason)?.reason ||
+      result.sessions.find((item) => item.reason)?.reason);
   return { status: state.status, reason: state.failedReason || stageReason, nativeStatus: state };
 }

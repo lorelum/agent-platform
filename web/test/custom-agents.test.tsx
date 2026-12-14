@@ -280,16 +280,22 @@ it('keeps the official resource rail available across catalog filters and suppor
     ] });
   };
   await mount('/custom-agents');
-  const rail = () => host.querySelector('aside:not([inert]) [aria-label="Custom 资源"]');
-  expect(rail()?.querySelector('[aria-label="Skill"]')?.textContent).toContain('v1');
+  const layout = () => host.querySelector('.ca-catalog-layout');
+  const rail = () => host.querySelector('[aria-label="Custom 资源"]');
   expect(host.querySelector('a[href="/custom-agents/p/daily"]')).not.toBeNull();
-  await click('收起 Custom 资源'); expect(rail()).toBeNull();
-  await click('展开 Custom 资源'); expect(rail()?.querySelector('[aria-label="自定义工具"]')?.textContent).toContain('save_report');
-  await click('官方'); expect(rail()?.querySelector('[aria-label="MCP"]')?.textContent).toContain('协议 2025-03-26');
+  expect(layout()?.getAttribute('data-rail')).toBe('open');
+  expect(rail()?.querySelector('[aria-label="Skill"]')?.textContent).toContain('v1');
+  expect(rail()?.querySelector('[aria-label="自定义工具"]')?.textContent).toContain('save_report');
+  expect(rail()?.querySelector('[aria-label="MCP"]')?.textContent).toContain('协议 2025-03-26');
   skillVersion = 'v2'; await click('刷新 Custom 资源');
   expect(rail()?.querySelector('[aria-label="Skill"]')?.textContent).toContain('v2');
   expect(rail()?.textContent).not.toMatch(/已安装|已配置|允许/);
+  await click('收起可用能力'); expect(layout()?.getAttribute('data-rail')).toBe('closed');
+  await click('官方');
   expect(host.querySelector('a[href="/custom-agents/p/daily"]')).toBeNull();
+  await click('可用能力');
+  expect(layout()?.getAttribute('data-rail')).toBe('open');
+  expect(rail()?.querySelector('[aria-label="Skill"]')?.textContent).toContain('v2');
 });
 
 it.each(['disabled', 'failed assignment read'] as const)('never offers additions on a %s Worker view', async mode => {

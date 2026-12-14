@@ -203,7 +203,7 @@ it('keeps a public MCP selected for its Agent and confirms clear with zero match
       await vi.waitFor(() => {
         const outcome = host.querySelector('[aria-label="本次应用结果"]');
         expect(outcome?.textContent).toContain('没有匹配的会话');
-        expect(outcome?.textContent).toContain('原生采用 结果未知');
+        expect(outcome?.textContent).toContain('原生采用 状态待确认');
       });
     });
   } finally {

@@ -3,10 +3,10 @@ import { Link } from 'react-router-dom';
 import { useQuery } from '@tanstack/react-query';
 import type { Schemas } from '../../api/client';
 import { ApiError, authedFetch, readJson } from '../../api/client';
-import { Dialog, EmptyState, ErrorBanner, Field, Icon, Loading, SelectMenu, StatusBadge } from '../../shared/ui';
+import { Dialog, Disclosure, EmptyState, ErrorBanner, Field, Icon, Loading, SearchInput, SelectMenu, StatusBadge, useToast } from '../../shared/ui';
 import { listMCPSources } from './mcp-api';
 import { assemblyReloadSummary } from './AssemblyReload';
-import './config-pages.css';
+import { useOptionalAssemblyFeedback } from './AssemblyFeedback';
 
 type Agent = 'codex' | 'omp';
 type Target = Agent | 'both';
@@ -16,7 +16,19 @@ const isPublicMCP = (id?: string) => id?.startsWith('public-') === true;
 const nativeSourceLabel = (entry: Schemas['MCPNativeEntry']) =>
   entry.source === 'platform' ? (isPublicMCP(entry.name) ? '团队共享' : '平台管理') : '非托管';
 
-export function MCPPanel({ id, running, agents }: { id: string; running: boolean; agents: string[] }) {
+export function MCPPanel({
+  id,
+  workerName,
+  running,
+  agents,
+}: {
+  id: string;
+  workerName?: string;
+  running: boolean;
+  agents: string[];
+}) {
+  const toast = useToast();
+  const feedback = useOptionalAssemblyFeedback();
   const sources = useQuery({ queryKey: ['mcp-sources'], queryFn: listMCPSources });
   const state = useQuery({
     queryKey: ['worker-mcp', id],
@@ -39,35 +51,71 @@ export function MCPPanel({ id, running, agents }: { id: string; running: boolean
   const [receipt, setReceipt] = useState<Schemas['MCPOperation'] | null>(null);
   const previousOperation = useRef<Schemas['MCPOperation'] | undefined>(state.data?.operation);
   const operation = state.data?.operation;
+
   useEffect(() => {
     if (!operation || previousOperation.current === operation) return;
     const previous = previousOperation.current;
     previousOperation.current = operation;
-    if (running && (previous || operation.id === receipt?.id) &&
-        !['accepted', 'dispatched'].includes(operation.status) &&
-        (previous?.id !== operation.id || previous?.status !== operation.status)) {
+    if (
+      running && (previous || operation.id === receipt?.id) &&
+      !['accepted', 'dispatched'].includes(operation.status) &&
+      (previous?.id !== operation.id || previous?.status !== operation.status)
+    ) {
       void native.refetch({ cancelRefetch: false });
+      if (operation.id === receipt?.id && (!previous || previous.id !== operation.id || ['accepted', 'dispatched'].includes(previous.status))) {
+        const mapped =
+          operation.status === 'completed'
+            ? 'succeeded'
+            : operation.status === 'partial'
+              ? 'partial'
+              : 'unknown';
+        if (feedback) {
+          feedback.report({
+            kind: 'mcp',
+            workerId: id,
+            workerName,
+            operationId: operation.id || `local-mcp-${Date.now()}`,
+            outcome: {
+              status: mapped,
+              reason:
+                mapped === 'succeeded'
+                  ? '托管 MCP 配置已同步生效。'
+                  : 'MCP 应用结果待核实。',
+            },
+            onReread: () => {
+              void state.refetch();
+              if (running) void native.refetch();
+            },
+          });
+        } else {
+          if (operation.status === 'completed') toast.success('MCP 应用已完成');
+          else if (operation.status === 'partial' || operation.status === 'unknown') toast.warning('MCP 应用结果待核实');
+        }
+      }
     }
-  }, [running, operation, receipt?.id, native.refetch]);
+  }, [feedback, id, running, operation, receipt?.id, native, state, toast, workerName]);
+
   const target = draft?.target ?? installed[0] ?? 'codex';
   const targets = target === 'both' ? installed : installed.filter((agent) => agent === target);
-  const nativeEntries = targets.flatMap((agent) => (native.data?.agents[agent]?.entries ?? []).map((entry) => ({ agent, entry })));
-  const unconfirmedNativeAgents = targets.filter((agent) => native.data?.agents[agent]?.status !== 'current');
+  const nativeEntries = targets.flatMap((agent) => (native.data?.agents?.[agent]?.entries ?? []).map((entry) => ({ agent, entry })));
+  const unconfirmedNativeAgents = targets.filter((agent) => native.data?.agents?.[agent]?.status !== 'current');
   const privateSources = sources.data?.items ?? [];
-  const accepted = targets.flatMap((agent) => state.data?.snapshot.agents[agent] ?? []);
+  const accepted = targets.flatMap((agent) => state.data?.snapshot?.agents?.[agent] ?? []);
   const available = [...privateSources, ...accepted.filter((entry, index, entries) => isPublicMCP(entry.id) && entries.findIndex((item) => item.id === entry.id) === index)];
-  const currentIds = (agent: Agent) => (state.data?.snapshot.agents[agent] ?? []).flatMap(entry => entry.id ? [entry.id] : []);
-  const initial = targets.map(agent => ({ agent, ids: new Set(currentIds(agent)) }));
+  const currentIds = (agent: Agent) => (state.data?.snapshot?.agents?.[agent] ?? []).flatMap((entry) => entry.id ? [entry.id] : []);
+  const initial = targets.map((agent) => ({ agent, ids: new Set(currentIds(agent)) }));
+
   function choice(sourceId: string) {
     if (draft && Object.hasOwn(draft.changes, sourceId)) return draft.changes[sourceId]!;
-    const count = initial.filter(item => item.ids.has(sourceId)).length;
+    const count = initial.filter((item) => item.ids.has(sourceId)).length;
     return count === 0 ? false : count === targets.length ? true : 'mixed';
   }
-  const orderedIds = new Set([...accepted.flatMap(entry => entry.id ? [entry.id] : []), ...Object.keys(draft?.changes ?? {})]);
-  const availableIds = new Set(available.map(entry => entry.id));
-  const selected = [...orderedIds].filter(id => availableIds.has(id) && choice(id) === true);
-  const mixed = available.some(s => s.id && choice(s.id) === 'mixed');
-  const sourceName = (id: string) => available.find(s => s.id === id)?.name ?? id;
+
+  const orderedIds = new Set([...accepted.flatMap((entry) => entry.id ? [entry.id] : []), ...Object.keys(draft?.changes ?? {})]);
+  const availableIds = new Set(available.map((entry) => entry.id));
+  const selected = [...orderedIds].filter((sourceId) => availableIds.has(sourceId) && choice(sourceId) === true);
+  const mixed = available.some((s) => s.id && choice(s.id) === 'mixed');
+  const sourceName = (sourceId: string) => available.find((s) => s.id === sourceId)?.name ?? sourceId;
   const needle = keyword.trim().toLowerCase();
   const visible = available.filter((source) => `${source.name} ${source.id}`.toLowerCase().includes(needle));
   const inFlight = state.data?.operation.status === 'accepted' || state.data?.operation.status === 'dispatched';
@@ -81,6 +129,7 @@ export function MCPPanel({ id, running, agents }: { id: string; running: boolean
 
   async function apply() {
     if (disabled || uncertain || mixed || !targets.length || (!selected.length && !accepted.length)) return;
+    const clearing = selected.length === 0 && accepted.length > 0;
     setBusy(true);
     setError(null);
     const path = `/v1/containers/${encodeURIComponent(id)}/mcp`;
@@ -91,12 +140,71 @@ export function MCPPanel({ id, running, agents }: { id: string; running: boolean
       const { confirmation } = await readJson<Schemas['MCPPreview']>(await authedFetch(`${path}/preview`, { ...options, body: JSON.stringify(request) }));
       submitting = true;
       setReceipt(null);
-      const receipt = await readJson<Schemas['MCPOperation']>(await authedFetch(path, { ...options, body: JSON.stringify({ ...request, confirmation }) }));
-      setReceipt(receipt);
+      const nextReceipt = await readJson<Schemas['MCPOperation']>(await authedFetch(path, { ...options, body: JSON.stringify({ ...request, confirmation }) }));
+      setReceipt(nextReceipt);
       setDraft({ target, changes: {} });
+      const opId = nextReceipt.id || `local-mcp-${Date.now()}`;
+      if (feedback) {
+        const status =
+          nextReceipt.status === 'completed'
+            ? 'succeeded'
+            : nextReceipt.status === 'partial'
+              ? 'partial'
+              : nextReceipt.status === 'unknown'
+                ? 'unknown'
+                : undefined;
+        feedback.report({
+          kind: 'mcp',
+          workerId: id,
+          workerName,
+          operationId: opId,
+          label: clearing ? '清空托管 MCP' : 'MCP 配置',
+          outcome: status
+            ? {
+                status,
+                reason:
+                  status === 'succeeded'
+                    ? clearing
+                      ? '已清空目标 Agent 的托管 MCP。'
+                      : '已同步所选 MCP 配置。'
+                    : 'MCP 应用结果待确认，请刷新核实。',
+              }
+            : undefined,
+          onReread: () => {
+            void state.refetch();
+            if (running) void native.refetch();
+          },
+        });
+      } else {
+        if (nextReceipt.status === 'completed') toast.success(clearing ? '已清空托管 MCP' : '已应用 MCP');
+        else if (nextReceipt.status === 'partial' || nextReceipt.status === 'unknown') toast.warning('MCP 应用结果待确认');
+        else toast.info(clearing ? '已提交清空托管 MCP 请求' : '已提交 MCP 应用请求');
+      }
     } catch (err) {
       setError(err);
-      if (submitting) setUncertain(!(err instanceof ApiError && err.status >= 400 && err.status < 500 && err.status !== 408));
+      const nextUncertain = submitting && !(err instanceof ApiError && err.status >= 400 && err.status < 500 && err.status !== 408);
+      if (submitting) setUncertain(nextUncertain);
+      if (feedback) {
+        feedback.report({
+          kind: 'mcp',
+          workerId: id,
+          workerName,
+          operationId: `local-mcp-err-${Date.now()}`,
+          label: clearing ? '清空托管 MCP' : 'MCP 配置',
+          outcome: {
+            status: nextUncertain ? 'unknown' : 'failed',
+            reason: err instanceof Error ? err.message : nextUncertain ? 'MCP 应用结果未确认，请刷新核实。' : '应用 MCP 失败。',
+          },
+          onReread: () => {
+            setUncertain(false);
+            void state.refetch();
+            if (running) void native.refetch();
+          },
+        });
+      } else {
+        if (nextUncertain) toast.warning('MCP 应用结果未确认，请刷新核实');
+        else toast.error(err instanceof Error ? err.message : '应用 MCP 失败');
+      }
     } finally {
       if (submitting) void state.refetch();
       setBusy(false);
@@ -109,97 +217,213 @@ export function MCPPanel({ id, running, agents }: { id: string; running: boolean
         <h3>MCP</h3>
         <div className="row">
           <Link className="btn btn-ghost btn-small" to="/mcp">管理配置</Link>
-          <button type="button" className="btn btn-ghost btn-icon-only btn-small" aria-label="刷新 MCP 状态" title="刷新 MCP 状态" disabled={busy || state.isFetching || sources.isFetching || native.isFetching} onClick={async () => {
-            const [latest] = await Promise.all([state.refetch(), sources.refetch(), running ? native.refetch() : null]);
-            if (latest.isSuccess) setUncertain(false);
-          }}>
+          <button
+            type="button"
+            className="btn btn-ghost btn-icon-only btn-small"
+            aria-label="刷新 MCP 状态"
+            title="刷新 MCP 状态"
+            disabled={busy || state.isFetching || sources.isFetching || native.isFetching}
+            onClick={async () => {
+              const [latest] = await Promise.all([state.refetch(), sources.refetch(), running ? native.refetch() : null]);
+              if (latest.isSuccess) setUncertain(false);
+            }}
+          >
             <Icon name="refresh" size={14} className={state.isFetching || sources.isFetching || native.isFetching ? 'spin' : undefined} />
           </button>
         </div>
       </div>
       <ErrorBanner error={state.error ?? sources.error ?? error} />
-      {sources.isPending || state.isPending ? <Loading /> : (sources.isError && !sources.data) || (state.isError && !state.data) ? null : installed.length === 0 ? (
+      {sources.isPending || state.isPending ? (
+        <Loading />
+      ) : (sources.isError && !sources.data) || (state.isError && !state.data) ? null : installed.length === 0 ? (
         <p className="muted">没有可配置的 Agent</p>
       ) : (
         <>
-          <div className="mcp-controls">
-            <SelectMenu ariaLabel="MCP 目标 Agent" value={target === 'both' ? '' : target} disabled={disabled} options={[{ value: '', label: '全部 Agent' }, ...installed.map((agent) => ({ value: agent, label: AGENT_LABELS[agent] }))]} onChange={(value) => {
-              if (value === '') selectTarget('both');
-              else if (value === 'codex' || value === 'omp') selectTarget(value);
-            }} />
-            <label className="search-field"><Icon name="search" size={15} /><input aria-label="搜索 MCP 配置" value={keyword} onChange={(event) => setKeyword(event.target.value)} /></label>
+          <div className="page-toolbar">
+            <div className="toolbar-group">
+              <SelectMenu
+                ariaLabel="MCP 目标 Agent"
+                value={target === 'both' ? '' : target}
+                disabled={disabled}
+                options={[{ value: '', label: '全部 Agent' }, ...installed.map((agent) => ({ value: agent, label: AGENT_LABELS[agent] }))]}
+                onChange={(value) => {
+                  if (value === '') selectTarget('both');
+                  else if (value === 'codex' || value === 'omp') selectTarget(value);
+                }}
+              />
+              <SearchInput value={keyword} onChange={setKeyword} placeholder="搜索 MCP 配置" ariaLabel="搜索 MCP 配置" />
+            </div>
           </div>
           <ErrorBanner error={native.error} />
-          {running && native.isPending ? <Loading /> : native.data ? <>
-            {unconfirmedNativeAgents.length ? <span className="badge badge-warn">{unconfirmedNativeAgents.map((agent) => AGENT_LABELS[agent]).join(' / ')} · MCP 清单未确认</span> : null}
-            {nativeEntries.length ? <div className="selection-list" role="group" aria-label="现有 MCP 配置">
-              {nativeEntries.map(({ agent, entry }) => {
-                const name = available.find((source) => source.id === entry.name)?.name ?? entry.name;
-                const status = entry.state === 'missing' ? '缺失' : entry.source === 'native' ? null : entry.state === 'current' ? '与接受快照一致' : '与接受快照不同';
-                return <button type="button" key={`${agent}:${entry.name}`} className="selection-option mcp-inventory-option" aria-haspopup="dialog" onClick={() => setDetail({ agent, entry })}>
-                  <span className="selection-copy">
-                    <span className="resource-name">{name}</span>
-                    <span className="resource-meta">{AGENT_LABELS[agent]} · {nativeSourceLabel(entry)}{status ? ` · ${status}` : ''}</span>
+          {running && native.isPending ? (
+            <Loading />
+          ) : native.data ? (
+            <>
+              {unconfirmedNativeAgents.length ? (
+                <div>
+                  <span className="badge badge-warn">
+                    <span className="badge-dot" aria-hidden="true" />
+                    {unconfirmedNativeAgents.map((agent) => AGENT_LABELS[agent]).join(' / ')} · MCP 清单未确认
                   </span>
-                  <Icon name="arrow-right" size={14} />
-                </button>;
-              })}
-            </div> : !unconfirmedNativeAgents.length ? <EmptyState icon="mcp"><strong>暂无 MCP</strong></EmptyState> : null}
-          </> : null}
+                </div>
+              ) : null}
+              {nativeEntries.length ? (
+                <div className="stack-sm bounded-card-list" role="group" aria-label="现有 MCP 配置">
+                  {nativeEntries.map(({ agent, entry }) => {
+                    const name = available.find((source) => source.id === entry.name)?.name ?? entry.name;
+                    const status = entry.state === 'missing' ? '缺失' : entry.source === 'native' ? null : entry.state === 'current' ? '与接受快照一致' : '与接受快照不同';
+                    return (
+                      <button
+                        type="button"
+                        key={`${agent}:${entry.name}`}
+                        className="selection-card"
+                        style={{ alignItems: 'center', justifyContent: 'space-between', width: '100%' }}
+                        aria-haspopup="dialog"
+                        onClick={() => setDetail({ agent, entry })}
+                      >
+                        <span className="stack-sm" style={{ gap: 2, minWidth: 0 }}>
+                          <strong>{name}</strong>
+                          <span className="muted small">
+                            {AGENT_LABELS[agent]} · {nativeSourceLabel(entry)}{status ? ` · ${status}` : ''}
+                          </span>
+                        </span>
+                        <Icon name="arrow-right" size={14} />
+                      </button>
+                    );
+                  })}
+                </div>
+              ) : !unconfirmedNativeAgents.length ? (
+                <EmptyState icon="mcp" compact>
+                  <h3>暂无 MCP</h3>
+                </EmptyState>
+              ) : null}
+            </>
+          ) : null}
           {visible.length > 0 ? (
-            <div className="selection-list" role="group" aria-label="选择 MCP">
+            <div className="stack-sm bounded-card-list" role="group" aria-label="选择 MCP">
               {visible.map((source) => {
                 const checked = source.id ? choice(source.id) : false;
-                return <button type="button" key={source.id} className="selection-option" aria-label={source.name} aria-pressed={checked} disabled={disabled || !source.id} onClick={() => {
-                  if (!source.id) return;
-                  setDraft({ target, changes: { ...draft?.changes, [source.id]: checked !== true } });
-                }}>
-                  <span className="selection-copy"><span className="resource-name">{source.name}</span><span className="resource-meta">{isPublicMCP(source.id) ? '团队共享 · ' : ''}{source.transport === 'stdio' ? 'stdio' : 'Streamable HTTP'} · v{source.revision}{source.enabled ? '' : ' · 停用'}</span></span>
-                  <span className={checked ? 'badge' : 'resource-meta'}>{checked === 'mixed' ? '部分已选' : checked ? <><Icon name="check" size={12} /> 已选择</> : '选择'}</span>
-                </button>;
+                return (
+                  <button
+                    type="button"
+                    key={source.id}
+                    className={`selection-card${checked === true ? ' selected' : ''}`}
+                    style={{ alignItems: 'center', justifyContent: 'space-between', width: '100%' }}
+                    aria-label={source.name}
+                    aria-pressed={checked}
+                    disabled={disabled || !source.id}
+                    onClick={() => {
+                      if (!source.id) return;
+                      setDraft({ target, changes: { ...draft?.changes, [source.id]: checked !== true } });
+                    }}
+                  >
+                    <span className="stack-sm" style={{ gap: 2, minWidth: 0 }}>
+                      <strong>{source.name}</strong>
+                      <span className="muted small">
+                        {isPublicMCP(source.id) ? '团队共享 · ' : ''}
+                        {source.transport === 'stdio' ? 'stdio' : 'Streamable HTTP'} · v{source.revision}
+                        {source.enabled ? '' : ' · 停用'}
+                      </span>
+                    </span>
+                    <span className={checked === true ? 'chip chip-signal' : checked === 'mixed' ? 'badge badge-warn' : 'muted small'}>
+                      {checked === 'mixed' ? '部分已选' : checked ? <><Icon name="check" size={12} /> 已选择</> : '选择'}
+                    </span>
+                  </button>
+                );
               })}
             </div>
           ) : available.length > 0 ? (
-            <div className="row"><span className="muted">没有匹配的 MCP</span>{needle ? <button type="button" className="btn btn-small" onClick={() => setKeyword('')}>清空搜索</button> : null}</div>
+            <div className="row">
+              <span className="muted small">没有匹配的 MCP</span>
+              {needle ? <button type="button" className="btn btn-small" onClick={() => setKeyword('')}>清空搜索</button> : null}
+            </div>
           ) : null}
-          {targets.length > 1 && <div className="stack" aria-label="各 Agent 的变更">
-            {initial.map(({ agent, ids }) => {
-              const add = selected.filter(id => !ids.has(id));
-              const remove = [...ids].filter(id => choice(id) === false || !availableIds.has(id));
-              return add.length || remove.length ? <div className="env-stage" key={agent}><strong>{AGENT_LABELS[agent]}</strong>
-                {add.length > 0 && <span>新增：{add.map(sourceName).join('、')}</span>}{remove.length > 0 && <span>移除：{remove.map(sourceName).join('、')}</span>}</div> : null;
-            })}
-          </div>}
-          <div className="mcp-actions">
-            <button type="button" className={selected.length === 0 && accepted.length > 0 && !mixed ? 'btn btn-danger' : 'btn btn-primary'} disabled={disabled || uncertain || mixed || targets.length === 0 || (selected.length === 0 && accepted.length === 0)} onClick={() => void apply()}>{busy ? '提交中…' : readingReceipt || inFlight ? '已受理，处理中…' : !mixed && selected.length === 0 && accepted.length > 0 ? '清空托管 MCP' : '应用 MCP'}</button>
+          {targets.length > 1 ? (
+            <div className="stack-sm" aria-label="各 Agent 的变更">
+              {initial.map(({ agent, ids }) => {
+                const add = selected.filter((sourceId) => !ids.has(sourceId));
+                const remove = [...ids].filter((sourceId) => choice(sourceId) === false || !availableIds.has(sourceId));
+                return add.length || remove.length ? (
+                  <div className="card-subtle row small" key={agent}>
+                    <strong>{AGENT_LABELS[agent]}</strong>
+                    {add.length > 0 ? <span>新增：{add.map(sourceName).join('、')}</span> : null}
+                    {remove.length > 0 ? <span>移除：{remove.map(sourceName).join('、')}</span> : null}
+                  </div>
+                ) : null;
+              })}
+            </div>
+          ) : null}
+          <div className="row">
+            <button
+              type="button"
+              className={selected.length === 0 && accepted.length > 0 && !mixed ? 'btn btn-danger' : 'btn btn-primary'}
+              disabled={disabled || uncertain || mixed || targets.length === 0 || (selected.length === 0 && accepted.length === 0)}
+              onClick={() => void apply()}
+            >
+              {busy ? '提交中…' : readingReceipt || inFlight ? '已受理，处理中…' : !mixed && selected.length === 0 && accepted.length > 0 ? '清空托管 MCP' : '应用 MCP'}
+            </button>
           </div>
-          {!mixed && selected.length === 0 && accepted.length > 0 && <p className="muted">清空所选 Agent 的平台托管 MCP；非托管配置不变。</p>}
           {uncertain || receipt ? (
-            <div className="application-feedback" role="status" aria-label="本次应用结果">
-              <span className="resource-meta">本次应用</span>
-              {currentOperation ? <>
-                {readingReceipt ? <span>已受理，正在回读…</span> : currentOperation.status === 'partial' ? <span>部分结果待核实</span> : <StatusBadge value={currentOperation.status} />}
-                {currentOperation.agents.map((agent) => <div className="env-stage" key={agent}>
-                  <span>{AGENT_LABELS[agent]}</span>
-                  <span>文件交付 <StatusBadge value={currentOperation.delivery[agent] ?? 'unknown'} /></span>
-                  {currentOperation.reload && !readingReceipt && !inFlight && currentOperation.delivery[agent] !== 'failed' ? <span>{mcpRefreshSummary(currentOperation.native?.[agent])}</span> : null}
-                </div>)}
-                <span>连接 <StatusBadge value={currentOperation.connection} /></span>
-                <span>注册 <StatusBadge value={currentOperation.registration} /></span>
-                <span>原生采用 <StatusBadge value={currentOperation.adoption} /></span>
-              </> : <span className="resource-meta">结果未知。请回读 MCP 状态核实。</span>}
+            <div className="card-subtle stack-sm" role="status" aria-label="本次应用结果">
+              <div className="row">
+                <span className="muted small">本次应用</span>
+                {currentOperation ? (
+                  readingReceipt ? (
+                    <span className="small">已受理，正在回读…</span>
+                  ) : currentOperation.status === 'partial' ? (
+                    <span className="badge badge-warn">部分结果待核实</span>
+                  ) : (
+                    <StatusBadge value={currentOperation.status} />
+                  )
+                ) : (
+                  <span className="muted small">结果未知。请回读 MCP 状态核实。</span>
+                )}
+              </div>
+              {currentOperation ? (
+                <>
+                  {currentOperation.agents.map((agent) => (
+                    <div className="row small" key={agent}>
+                      <strong>{AGENT_LABELS[agent]}</strong>
+                      <span>文件交付 <StatusBadge value={currentOperation.delivery[agent] ?? 'unknown'} /></span>
+                      {currentOperation.reload && !readingReceipt && !inFlight && currentOperation.delivery[agent] !== 'failed' ? (
+                        <span className="muted">{mcpRefreshSummary(currentOperation.native?.[agent])}</span>
+                      ) : null}
+                    </div>
+                  ))}
+                  <div className="row small">
+                    <span>连接 <StatusBadge value={currentOperation.connection} /></span>
+                    <span>注册 <StatusBadge value={currentOperation.registration} /></span>
+                    <span>原生采用 <StatusBadge value={currentOperation.adoption} /></span>
+                  </div>
+                </>
+              ) : null}
             </div>
           ) : null}
         </>
       )}
-      {detail ? <Dialog title="MCP 原生配置" onDismiss={() => setDetail(null)}>
-        <div className="stack"><div className="field-grid">
-          <Field label="Agent">{AGENT_LABELS[detail.agent]}</Field><Field label="来源">{nativeSourceLabel(detail.entry)}{detail.entry.source === 'native' ? ' · 只读' : ''}</Field>
-          <div className="span-2"><Field label="名称"><span className="mono">{detail.entry.name}</span></Field></div>
-          <Field label="配置格式">{detail.entry.supported ? detail.entry.config?.transport : '未支持'}</Field><Field label="连接">未知</Field>
-        </div>{detail.entry.config ? <details><summary>原生配置</summary><pre className="env-code-block">{JSON.stringify(detail.entry.config, null, 2)}</pre></details> : null}
-        <div className="dialog-actions"><button className="btn" onClick={() => setDetail(null)}>关闭</button></div></div>
-      </Dialog> : null}
+      {detail ? (
+        <Dialog title="MCP 原生配置" onDismiss={() => setDetail(null)}>
+          <div className="stack">
+            <div className="kv-grid">
+              <Field label="Agent">{AGENT_LABELS[detail.agent]}</Field>
+              <Field label="来源">{nativeSourceLabel(detail.entry)}{detail.entry.source === 'native' ? ' · 只读' : ''}</Field>
+              <div style={{ gridColumn: '1 / -1' }}>
+                <Field label="名称"><span className="mono">{detail.entry.name}</span></Field>
+              </div>
+              <Field label="配置格式">{detail.entry.supported ? detail.entry.config?.transport : '未支持'}</Field>
+              <Field label="连接">未知</Field>
+            </div>
+            {detail.entry.config ? (
+              <Disclosure variant="inline" title="原生配置">
+                <pre className="code-block">{JSON.stringify(detail.entry.config, null, 2)}</pre>
+              </Disclosure>
+            ) : null}
+            <div className="dialog-actions">
+              <button type="button" className="btn" onClick={() => setDetail(null)}>关闭</button>
+            </div>
+          </div>
+        </Dialog>
+      ) : null}
     </section>
   );
 }

@@ -2,23 +2,33 @@
 // 容器需要显式“应用并重载”。被容器（含 released）引用的配置禁止删除。
 import { useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { useNavigate } from 'react-router-dom';
 import { ApiError, withNetworkGuard } from '../../api/client';
 import type { OmpConfigProfile } from './agentconfig/api';
 import { deleteOmpConfig, listOmpConfigs } from './agentconfig/api';
-import { useNavigate } from 'react-router-dom';
-import { Dialog, EmptyState, ErrorBanner, Icon, InfoBanner, Loading } from '../../shared/ui';
+import {
+  ActionButton,
+  EmptyState,
+  ErrorBanner,
+  Icon,
+  Loading,
+  PageHeader,
+  PageShell,
+  SearchInput,
+  useToast,
+} from '../../shared/ui';
 import { AGENT_CONFIG_PATHS, AgentConfigTabs } from './AgentConfigTabs';
 import OmpInjectDialog from './OmpInjectDialog';
-import './config-pages.css';
 
 const KEY = { configs: ['omp', 'configs'] as const };
 
 export default function OmpConfigs() {
   const queryClient = useQueryClient();
   const go = useNavigate();
+  const toast = useToast();
   const [keyword, setKeyword] = useState('');
-  const [notice, setNotice] = useState<string | null>(null);
-  const [deleting, setDeleting] = useState<OmpConfigProfile | null>(null);
+  const [deletingId, setDeletingId] = useState<string | null>(null);
+  const [deleteError, setDeleteError] = useState<unknown>(null);
   const [injecting, setInjecting] = useState<OmpConfigProfile | null>(null);
 
   const configsQuery = useQuery({
@@ -32,27 +42,42 @@ export default function OmpConfigs() {
     needle === ''
       ? configs
       : configs.filter((config) => `${config.name} ${config.id}`.toLowerCase().includes(needle));
+  const inUse = deleteError instanceof ApiError && deleteError.code === 'CONFIG_IN_USE';
+
+  async function handleDelete(config: OmpConfigProfile) {
+    if (deletingId !== null) return;
+    setDeletingId(config.id);
+    setDeleteError(null);
+    try {
+      await withNetworkGuard(() => deleteOmpConfig(config.id));
+      toast.success('已删除 OMP 配置');
+      void queryClient.invalidateQueries({ queryKey: KEY.configs });
+    } catch (err) {
+      setDeleteError(err);
+    } finally {
+      setDeletingId(null);
+    }
+  }
 
   return (
-    <div className="page">
-      <div className="page-head">
-        <h2>原生 Agent 配置</h2>
-        <button type="button" className="btn btn-primary" onClick={() => go(AGENT_CONFIG_PATHS.ompNew)}>
-          <Icon name="plus" size={15} /> 新建配置
-        </button>
-      </div>
+    <PageShell>
+      <PageHeader
+        title="原生 Agent 配置"
+        actions={
+          <button type="button" className="btn btn-primary" onClick={() => go(AGENT_CONFIG_PATHS.ompNew)}>
+            <Icon name="plus" size={15} /> 新建配置
+          </button>
+        }
+      />
       <AgentConfigTabs active="omp" />
 
-      <div className="toolbar">
-        <label className="search-field">
-          <Icon name="search" size={15} />
-          <input
-            value={keyword}
-            onChange={(event) => setKeyword(event.target.value)}
-            placeholder="搜索名称或 ID"
-            aria-label="搜索 OMP 配置"
-          />
-        </label>
+      <div className="page-toolbar">
+        <SearchInput
+          value={keyword}
+          onChange={setKeyword}
+          placeholder="搜索名称或 ID"
+          ariaLabel="搜索 OMP 配置"
+        />
         <button
           type="button"
           className="btn btn-ghost btn-icon-only btn-refresh"
@@ -65,25 +90,36 @@ export default function OmpConfigs() {
         </button>
       </div>
 
-      <ErrorBanner error={configsQuery.error} />
-      {notice !== null ? <InfoBanner title={notice} /> : null}
+      {inUse ? (
+        <div className="banner banner-warning" role="alert">
+          <Icon name="alert" size={16} />
+          <div className="banner-body">
+            该配置仍被容器（含已释放实例）应用。请先给这些实例应用其他配置。
+          </div>
+        </div>
+      ) : null}
+      <ErrorBanner error={deleteError ?? configsQuery.error} />
 
       {configsQuery.isPending ? (
         <Loading label="正在读取 OMP 配置…" />
       ) : configsQuery.isError && !configsQuery.data ? null : visible.length === 0 ? (
         <EmptyState icon={configs.length === 0 ? 'settings' : 'search'}>
-          <strong>{configs.length === 0 ? '暂无 OMP 配置' : '没有匹配的配置'}</strong>
-          {configs.length > 0 && <button type="button" className="btn" onClick={() => setKeyword('')}>清空搜索</button>}
+          <h3>{configs.length === 0 ? '暂无 OMP 配置' : '没有匹配的配置'}</h3>
+          {configs.length > 0 ? (
+            <button type="button" className="btn" onClick={() => setKeyword('')}>
+              清空搜索
+            </button>
+          ) : null}
         </EmptyState>
       ) : (
-        <div className="table-scroll">
+        <div className="table-wrap">
           <table className="table">
             <thead>
               <tr>
                 <th>名称</th>
                 <th>版本</th>
                 <th>更新时间</th>
-                <th aria-label="操作" />
+                <th className="col-actions" aria-label="操作" />
               </tr>
             </thead>
             <tbody>
@@ -92,24 +128,25 @@ export default function OmpConfigs() {
                   <td>
                     <button
                       type="button"
-                      className="config-name"
+                      className="table-primary-btn"
                       onClick={() => go(AGENT_CONFIG_PATHS.ompConfig(config.id))}
                     >
-                      <span className="resource-name">{config.name}</span>
-                      <span className="resource-id mono">{config.id}</span>
+                      <span className="table-primary-title" style={{ fontWeight: 'var(--weight-medium)' }}>
+                        {config.name}
+                      </span>
+                      <span className="mono muted small">{config.id}</span>
                     </button>
                   </td>
-                  <td className="mono">v{config.version}</td>
-                  <td className="muted">{new Date(config.updatedAt).toLocaleString()}</td>
-                  <td className="table-actions">
-                    <div className="row">
-                      <button
-                        type="button"
-                        className="btn btn-ghost btn-small"
-                        onClick={() => go(AGENT_CONFIG_PATHS.ompConfig(config.id))}
-                      >
-                        <Icon name="edit" size={14} /> 编辑
-                      </button>
+                  <td>
+                    <span className="chip mono">v{config.version}</span>
+                  </td>
+                  <td className="muted small">
+                    {config.updatedAt && !Number.isNaN(Date.parse(config.updatedAt))
+                      ? new Date(config.updatedAt).toLocaleString()
+                      : '—'}
+                  </td>
+                  <td className="col-actions">
+                    <div className="table-actions">
                       <button
                         type="button"
                         className="btn btn-ghost btn-small"
@@ -119,13 +156,21 @@ export default function OmpConfigs() {
                       </button>
                       <button
                         type="button"
-                        className="btn btn-ghost btn-small config-danger"
-                        title={`删除配置 ${config.id}`}
-                        aria-label={`删除配置 ${config.id}`}
-                        onClick={() => setDeleting(config)}
+                        className="btn btn-ghost btn-small"
+                        onClick={() => go(AGENT_CONFIG_PATHS.ompConfig(config.id))}
                       >
-                        <Icon name="trash" size={14} /> 删除
+                        <Icon name="edit" size={14} /> 编辑
                       </button>
+                      <ActionButton
+                        icon="trash"
+                        label="删除"
+                        busyLabel="删除中…"
+                        title={`删除配置 ${config.id}`}
+                        ariaLabel={`删除配置 ${config.id}`}
+                        disabled={deletingId !== null}
+                        busy={deletingId === config.id}
+                        onClick={() => handleDelete(config)}
+                      />
                     </div>
                   </td>
                 </tr>
@@ -138,67 +183,6 @@ export default function OmpConfigs() {
       {injecting !== null ? (
         <OmpInjectDialog profile={injecting} onCancel={() => setInjecting(null)} />
       ) : null}
-      {deleting !== null ? (
-        <DeleteOmpConfigDialog
-          profile={deleting}
-          onCancel={() => setDeleting(null)}
-          onDeleted={(message) => {
-            setDeleting(null);
-            setNotice(message);
-            void queryClient.invalidateQueries({ queryKey: KEY.configs });
-          }}
-        />
-      ) : null}
-    </div>
-  );
-}
-
-function DeleteOmpConfigDialog({
-  profile,
-  onCancel,
-  onDeleted,
-}: {
-  profile: OmpConfigProfile;
-  onCancel: () => void;
-  onDeleted: (message: string) => void;
-}) {
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<unknown>(null);
-  const inUse = error instanceof ApiError && error.code === 'CONFIG_IN_USE';
-
-  async function onDelete() {
-    if (busy) return;
-    setBusy(true);
-    setError(null);
-    try {
-      await withNetworkGuard(() => deleteOmpConfig(profile.id));
-      onDeleted(`已删除 OMP 配置「${profile.name}」`);
-    } catch (err) {
-      setError(err);
-    } finally {
-      setBusy(false);
-    }
-  }
-
-  return (
-    <Dialog title={`删除 · ${profile.name}`} onDismiss={onCancel} dismissDisabled={busy}>
-      <div className="stack">
-        <p>删除后不可恢复。仍被环境引用时无法删除。</p>
-        {inUse ? (
-          <div className="banner banner-warning" role="alert">
-            该配置仍被容器（含已释放实例）应用。请先给这些实例应用其他配置。
-          </div>
-        ) : null}
-        <ErrorBanner error={error} />
-        <div className="row">
-          <button type="button" className="btn btn-danger" onClick={() => void onDelete()} disabled={busy}>
-            {busy ? '删除中…' : '确认删除'}
-          </button>
-          <button type="button" className="btn btn-ghost" onClick={onCancel} disabled={busy}>
-            取消
-          </button>
-        </div>
-      </div>
-    </Dialog>
+    </PageShell>
   );
 }

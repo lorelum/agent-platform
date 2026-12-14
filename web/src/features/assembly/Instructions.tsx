@@ -6,10 +6,21 @@ import { authedFetch, readJson } from '../../api/client';
 import { injectionTargets } from '../../api/containers';
 import { InstructionsPanel } from './InstructionsPanel';
 import { listInstructions } from './instructions-api';
-import { PublicCopyUpdate, ResourceWorkspace } from './ResourceLibrary'
+import { PublicCopyUpdate, ResourceWorkspace } from './ResourceLibrary';
 import { InstructionDialog } from './ResourceDialogs';
-import { Dialog, EmptyState, ErrorBanner, Icon, Loading, SelectMenu, useEditorDismiss } from '../../shared/ui';
-import './config-pages.css';
+import {
+  ActionButton,
+  Dialog,
+  EmptyState,
+  ErrorBanner,
+  FormField,
+  Icon,
+  Loading,
+  SearchInput,
+  SelectMenu,
+  useEditorDismiss,
+  useToast,
+} from '../../shared/ui';
 
 export default function Instructions() {
   const query = useQuery({
@@ -17,17 +28,19 @@ export default function Instructions() {
     queryFn: listInstructions,
   });
   const [keyword, setKeyword] = useState('');
-  const [editing, setEditing] = useState<Schemas['InstructionWrite'] & { id?: string } | null>(null);
-  const [deleting, setDeleting] = useState<Schemas['Instruction'] | null>(null);
+  const [editing, setEditing] = useState<(Schemas['InstructionWrite'] & { id?: string }) | null>(null);
+  const [deletingId, setDeletingId] = useState<string | null>(null);
   const [injecting, setInjecting] = useState<Schemas['Instruction'] | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<unknown>(null);
+  const toast = useToast();
   const items = query.data?.items ?? [];
   const original = items.find((item) => item.id === editing?.id);
-  const dirty = editing !== null && (
-    editing.name !== (original?.name ?? '') || editing.agent !== (original?.agent ?? 'codex') ||
-    editing.content !== (original?.content ?? '')
-  );
+  const dirty =
+    editing !== null &&
+    (editing.name !== (original?.name ?? '') ||
+      editing.agent !== (original?.agent ?? 'codex') ||
+      editing.content !== (original?.content ?? ''));
   const { dismiss, protection } = useEditorDismiss(dirty, busy, () => setEditing(null));
   const needle = keyword.trim().toLowerCase();
   const visible = items.filter((item) => `${item.name} ${item.id}`.toLowerCase().includes(needle));
@@ -43,16 +56,18 @@ export default function Instructions() {
     setBusy(true);
     setError(null);
     try {
-      await readJson(await authedFetch(editing.id ? `/v1/instructions/${editing.id}` : '/v1/instructions', {
-        method: editing.id ? 'PUT' : 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          name: editing.name,
-          agent: editing.agent,
-          content: editing.content,
-          revision: editing.revision,
+      await readJson(
+        await authedFetch(editing.id ? `/v1/instructions/${editing.id}` : '/v1/instructions', {
+          method: editing.id ? 'PUT' : 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            name: editing.name,
+            agent: editing.agent,
+            content: editing.content,
+            revision: editing.revision,
+          }),
         }),
-      }));
+      );
       setEditing(null);
       await query.refetch();
     } catch (err) {
@@ -62,35 +77,37 @@ export default function Instructions() {
     }
   }
 
-  async function remove() {
-    if (!deleting) return;
-    setBusy(true);
+  async function remove(item: Schemas['Instruction']) {
+    setDeletingId(item.id);
     setError(null);
     try {
-      const response = await authedFetch(`/v1/instructions/${deleting.id}`, { method: 'DELETE' });
+      const response = await authedFetch(`/v1/instructions/${item.id}`, { method: 'DELETE' });
       if (!response.ok) await readJson(response);
-      setDeleting(null);
       await query.refetch();
+      toast.success(`已删除用户指令「${item.name}」`);
     } catch (err) {
       setError(err);
     } finally {
-      setBusy(false);
+      setDeletingId(null);
     }
   }
 
-  const createAction = <button type="button" className="btn btn-primary" onClick={create}><Icon name="plus" size={15} />新建指令</button>;
+  const createAction = (
+    <button type="button" className="btn btn-primary" onClick={create}>
+      <Icon name="plus" size={15} />
+      新建指令
+    </button>
+  );
+
   return (
     <ResourceWorkspace kind="instruction" actions={items.length ? createAction : null}>
-      <div className="toolbar">
-        <label className="search-field">
-          <Icon name="search" size={15} />
-          <input
-            value={keyword}
-            onChange={(event) => setKeyword(event.target.value)}
-            placeholder="搜索名称或 ID"
-            aria-label="搜索用户指令"
-          />
-        </label>
+      <div className="page-toolbar">
+        <SearchInput
+          value={keyword}
+          onChange={setKeyword}
+          placeholder="搜索名称或 ID"
+          ariaLabel="搜索用户指令"
+        />
         <button
           type="button"
           className="btn btn-ghost btn-icon-only btn-refresh"
@@ -102,16 +119,22 @@ export default function Instructions() {
           <Icon name="refresh" size={14} className={query.isFetching ? 'spin' : undefined} />
         </button>
       </div>
-      <ErrorBanner error={query.error} />
+      <ErrorBanner error={(!editing ? error : null) ?? query.error} />
       {query.isPending ? (
         <Loading />
       ) : query.isError && !query.data ? null : visible.length === 0 ? (
         <EmptyState icon={items.length === 0 ? 'instructions' : 'search'}>
-          <strong>{items.length === 0 ? '暂无用户指令' : '没有匹配的配置'}</strong>
-          {!items.length ? createAction : <button type="button" className="btn" onClick={() => setKeyword('')}>清空搜索</button>}
+          <h3>{items.length === 0 ? '暂无用户指令' : '没有匹配的配置'}</h3>
+          {!items.length ? (
+            createAction
+          ) : (
+            <button type="button" className="btn" onClick={() => setKeyword('')}>
+              清空搜索
+            </button>
+          )}
         </EmptyState>
       ) : (
-        <div className="table-scroll">
+        <div className="table-wrap">
           <table className="table">
             <thead>
               <tr>
@@ -119,7 +142,7 @@ export default function Instructions() {
                 <th>Agent</th>
                 <th>原生文件名</th>
                 <th>版本</th>
-                <th aria-label="操作" />
+                <th className="col-actions" aria-label="操作" />
               </tr>
             </thead>
             <tbody>
@@ -128,41 +151,52 @@ export default function Instructions() {
                   <td>
                     <button
                       type="button"
-                      className="config-name"
-                      onClick={() => { setError(null); setEditing(item); }}
+                      className="table-primary-btn"
+                      onClick={() => {
+                        setError(null);
+                        setEditing(item);
+                      }}
                     >
-                      <span className="resource-name">{item.name}</span>
-                      <span className="resource-id mono">{item.id}</span>
+                      <span className="table-primary-title" style={{ fontWeight: 'var(--weight-medium)' }}>
+                        {item.name}
+                      </span>
+                      <span className="mono muted small">{item.id}</span>
                     </button>
                   </td>
                   <td>
-                    <span className="badge instruction-agent">
-                      {item.agent === 'omp' ? 'OMP' : 'Codex'}
-                    </span>
+                    <span className="chip">{item.agent === 'omp' ? 'OMP' : 'Codex'}</span>
                   </td>
-                  <td className="mono">AGENTS.md</td>
-                  <td className="mono">v{item.revision}</td>
-                  <td className="table-actions">
-                    <div className="row">
-                      {item.id.startsWith('copy-') ? <PublicCopyUpdate kind="instruction" id={item.id} name={item.name} /> : null}
-                      <button type="button" className="btn btn-small" onClick={() => setInjecting(item)}>
+                  <td className="mono muted small">AGENTS.md</td>
+                  <td>
+                    <span className="chip mono">v{item.revision}</span>
+                  </td>
+                  <td className="col-actions">
+                    <div className="table-actions">
+                      {item.id.startsWith('copy-') ? (
+                        <PublicCopyUpdate kind="instruction" id={item.id} name={item.name} />
+                      ) : null}
+                      <button type="button" className="btn btn-ghost btn-small" onClick={() => setInjecting(item)}>
                         <Icon name="upload" size={14} /> 注入
                       </button>
                       <button
                         type="button"
                         className="btn btn-ghost btn-small"
-                        onClick={() => { setError(null); setEditing(item); }}
+                        onClick={() => {
+                          setError(null);
+                          setEditing(item);
+                        }}
                       >
                         <Icon name="edit" size={14} /> 编辑
                       </button>
-                      <button
-                        type="button"
-                        className="btn btn-ghost btn-small config-danger"
-                        aria-label={`删除用户指令 ${item.name}`}
-                        onClick={() => { setError(null); setDeleting(item); }}
-                      >
-                        <Icon name="trash" size={14} /> 删除
-                      </button>
+                      <ActionButton
+                        icon="trash"
+                        label="删除"
+                        busyLabel="删除中…"
+                        ariaLabel={`删除用户指令 ${item.name}`}
+                        disabled={deletingId !== null}
+                        busy={deletingId === item.id}
+                        onClick={() => void remove(item)}
+                      />
                     </div>
                   </td>
                 </tr>
@@ -172,22 +206,16 @@ export default function Instructions() {
         </div>
       )}
       {injecting ? <InjectDialog instruction={injecting} onClose={() => setInjecting(null)} /> : null}
-      {editing ? <InstructionDialog value={editing} onChange={setEditing} onSubmit={save} onClose={dismiss} busy={busy} error={error} protection={protection} /> : null}
-      {deleting ? (
-        <Dialog title="删除用户指令" onDismiss={() => setDeleting(null)} dismissDisabled={busy}>
-          <div className="stack">
-            <p>删除「{deleting.name}」？</p>
-            <ErrorBanner error={error} />
-            <div className="dialog-actions">
-              <button type="button" className="btn" disabled={busy} onClick={() => setDeleting(null)}>
-                取消
-              </button>
-              <button type="button" className="btn btn-danger" disabled={busy} onClick={() => void remove()}>
-                {busy ? '删除中…' : '确认删除'}
-              </button>
-            </div>
-          </div>
-        </Dialog>
+      {editing ? (
+        <InstructionDialog
+          value={editing}
+          onChange={setEditing}
+          onSubmit={save}
+          onClose={dismiss}
+          busy={busy}
+          error={error}
+          protection={protection}
+        />
       ) : null}
     </ResourceWorkspace>
   );
@@ -197,12 +225,46 @@ function InjectDialog({ instruction, onClose }: { instruction: Schemas['Instruct
   const [selected, setSelected] = useState('');
   const [busy, setBusy] = useState(false);
   const environments = useQuery(injectionTargets);
-  const targets = (environments.data ?? []).filter((item) => item.status === 'running' && item.agents?.includes(instruction.agent));
+  const targets = (environments.data ?? []).filter(
+    (item) => item.status === 'running' && item.agents?.includes(instruction.agent),
+  );
   const target = targets.find((item) => item.id === selected);
-  return <Dialog title={`注入用户指令 · ${instruction.name}`} onDismiss={onClose} dismissDisabled={busy} wide className="skill-inject-dialog"><div className="stack">
-    <label className="form-field"><span>目标环境</span><SelectMenu ariaLabel="选择目标环境" value={selected} onChange={setSelected} disabled={busy} placeholder="选择环境" searchable options={targets.map((item) => ({ value: item.id, label: item.name, triggerLabel: item.name, searchText: `${item.name} ${item.id}` }))} /></label>
-    <ErrorBanner error={environments.error} />
-    {environments.isPending ? <Loading /> : environments.isSuccess && !targets.length ? <p className="muted">暂无安装 {instruction.agent === 'omp' ? 'OMP' : 'Codex'} 的运行中环境</p> : null}
-    <InstructionsPanel key={selected} id={selected} running={!!target} agents={target?.agents ?? []} lockedInstruction={instruction} onBusyChange={setBusy} onCancel={onClose} />
-  </div></Dialog>;
+
+  return (
+    <Dialog title={`注入用户指令 · ${instruction.name}`} size="compact" onDismiss={onClose} dismissDisabled={busy}>
+      <div className="stack">
+        <FormField label="目标环境">
+          <SelectMenu
+            ariaLabel="选择目标环境"
+            value={selected}
+            onChange={setSelected}
+            disabled={busy}
+            placeholder="选择环境"
+            searchable
+            options={targets.map((item) => ({
+              value: item.id,
+              label: item.name,
+              triggerLabel: item.name,
+              searchText: `${item.name} ${item.id}`,
+            }))}
+          />
+        </FormField>
+        <ErrorBanner error={environments.error} />
+        {environments.isPending ? (
+          <Loading />
+        ) : environments.isSuccess && !targets.length ? (
+          <p className="muted small">暂无安装 {instruction.agent === 'omp' ? 'OMP' : 'Codex'} 的运行中环境</p>
+        ) : null}
+        <InstructionsPanel
+          key={selected}
+          id={selected}
+          running={!!target}
+          agents={target?.agents ?? []}
+          lockedInstruction={instruction}
+          onBusyChange={setBusy}
+          onCancel={onClose}
+        />
+      </div>
+    </Dialog>
+  );
 }

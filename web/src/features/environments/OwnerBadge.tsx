@@ -3,6 +3,15 @@ import { useQuery } from '@tanstack/react-query';
 import { authedFetch, readJson, type Schemas } from '../../api/client';
 import { getSession } from '../../shared/auth';
 
+const OWNER_TONES = [
+  'var(--tone-1)',
+  'var(--tone-2)',
+  'var(--tone-3)',
+  'var(--tone-4)',
+  'var(--tone-5)',
+  'var(--tone-6)',
+] as const;
+
 // The ordinary-user directory excludes the current administrator; include the session.
 export function useOwnerNames(management: boolean) {
   const session = useQuery({ queryKey: ['session'], queryFn: getSession, staleTime: Infinity });
@@ -28,10 +37,11 @@ export function OwnerBadge({ ownerId, names }: { ownerId?: string | null; names:
   hash = Math.imul(hash ^ (hash >>> 16), 0x45d9f3b);
   hash ^= hash >>> 16;
   const username = ownerId ? names.get(ownerId) : undefined;
+  const tone = username ? OWNER_TONES[(hash >>> 0) % OWNER_TONES.length] : 'var(--ink-muted)';
   return (
     <span
-      className={`env-owner-badge${username ? '' : ' env-owner-badge-unknown'}`}
-      style={{ '--owner-hue': (hash >>> 0) % 360 } as CSSProperties}
+      className="env-owner-badge"
+      style={{ '--owner-tone': tone } as CSSProperties}
       title={ownerId ? `账号 ID：${ownerId}` : '尚未关联所有者账号'}
     >
       {username ?? (ownerId ? '姓名未确认' : '待迁移')}

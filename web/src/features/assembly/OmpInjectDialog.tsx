@@ -4,7 +4,7 @@ import { useQuery } from '@tanstack/react-query';
 import { withNetworkGuard } from '../../api/client';
 import type { OmpConfigProfile } from './agentconfig/api';
 import { getContainer, injectionTargets } from '../../api/containers';
-import { Dialog, ErrorBanner, Loading, SelectMenu, StatusBadge } from '../../shared/ui';
+import { Dialog, ErrorBanner, FormField, Loading, SelectMenu, StatusBadge } from '../../shared/ui';
 import { OmpApplyPanel } from './OmpApplyPanel';
 
 export default function OmpInjectDialog({
@@ -26,11 +26,12 @@ export default function OmpInjectDialog({
   const containers = containersQuery.data ?? [];
 
   return (
-    <Dialog title={`应用 OMP 配置 · ${profile.name}`} onDismiss={onCancel} dismissDisabled={busy} wide>
+    <Dialog title={`应用 OMP 配置 · ${profile.name}`} onDismiss={onCancel} dismissDisabled={busy}>
       <div className="stack">
-        <p className="resource-meta">{profile.id} · v{profile.version}（实际应用版本以受理时为准）</p>
-        <div className="form-field">
-          <span>目标环境</span>
+        <p className="muted small">
+          <span className="mono">{profile.id} · v{profile.version}</span>（实际应用版本以受理时为准）
+        </p>
+        <FormField label="目标环境">
           {containersQuery.isPending ? <Loading label="读取环境…" /> : null}
           <ErrorBanner error={containersQuery.error} />
           {containersQuery.data ? (
@@ -47,27 +48,46 @@ export default function OmpInjectDialog({
                 triggerLabel: `${container.name}（${container.id}）`,
                 searchText: `${container.name} ${container.id} ${container.status}`,
                 label: (
-                  <>
-                    <span className="select-option-main">{container.name}</span>
-                    <span className="select-option-sub mono">{container.id}</span>
-                  </>
+                  <span className="row" style={{ gap: 6 }}>
+                    <span>{container.name}</span>
+                    <span className="mono muted small">{container.id}</span>
+                  </span>
                 ),
                 note: <StatusBadge value={container.status} />,
               }))}
             />
           ) : null}
-        </div>
+        </FormField>
 
         {selected !== '' ? (
           detailQuery.isPending ? (
             <Loading label="读取环境详情…" />
           ) : detailQuery.data ? (
-            <OmpApplyPanel key={selected} detail={detailQuery.data} lockedConfigId={profile.id} onAccepted={onCancel} onBusyChange={setBusy} />
+            <OmpApplyPanel
+              key={selected}
+              detail={detailQuery.data}
+              lockedConfigId={profile.id}
+              onAccepted={onCancel}
+              onCancel={onCancel}
+              onBusyChange={setBusy}
+            />
           ) : (
-            <ErrorBanner error={detailQuery.error} />
+            <>
+              <ErrorBanner error={detailQuery.error} />
+              <div className="dialog-actions">
+                <button type="button" className="btn" onClick={onCancel} disabled={busy}>
+                  关闭
+                </button>
+              </div>
+            </>
           )
-        ) : null}
-
+        ) : (
+          <div className="dialog-actions">
+            <button type="button" className="btn" onClick={onCancel} disabled={busy}>
+              取消
+            </button>
+          </div>
+        )}
       </div>
     </Dialog>
   );

@@ -63,22 +63,12 @@ it('retries an accepted runtime update with the original key and request after l
     expect(checks).toBe(0);
     await click('检查更新');
     await click('更新到登记候选');
-    const confirmation = host.querySelector<HTMLInputElement>('[role="dialog"] input[type="checkbox"]');
-    if (!confirmation) throw new Error('Update confirmation not found');
-    await act(async () => confirmation.click());
-    await click('确认更新');
     expect(version).toBe(8);
-    await click('关闭更新对话框');
     await click('重试原更新');
-    const retryConfirmation = host.querySelector<HTMLInputElement>('[role="dialog"] input[type="checkbox"]');
-    if (!retryConfirmation) throw new Error('Retry confirmation not found');
-    await act(async () => retryConfirmation.click());
-    await click('确认更新');
     expect(requests).toEqual([accepted, accepted]);
     expect(JSON.parse(requests[1].body)).toEqual({ revision: 7, target });
     expect(checks).toBe(1);
     expect(updates).toBe(1);
-    expect(host.querySelector('[role="dialog"]')).toBeNull();
   } finally {
     await act(async () => root.unmount());
     client.clear();

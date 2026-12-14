@@ -14,11 +14,17 @@ import {
   CopyButton,
   Dialog,
   ErrorBanner,
+  FeedbackBanner,
+  Field,
+  FormField,
   Icon,
-  InfoBanner,
+  PageHeader,
+  PageShell,
+  PasswordInput,
   SelectMenu,
   StatusBadge,
   useEditorDismiss,
+  useToast,
 } from '../../shared/ui';
 import { GatewayUpstreamsTab } from './GatewayUpstreamGroups';
 import type { GatewayConfigView, GatewayGroup } from './gateway-helpers';
@@ -33,13 +39,12 @@ import {
   useProtocolUpstreams,
   validateOrigin,
 } from './gateway-helpers';
-import './gateway.css';
 
 type Tab = 'routes' | 'upstreams';
 
 const TABS: Array<{ key: Tab; label: string }> = [
   { key: 'routes', label: '协议路由' },
-  { key: 'upstreams', label: '上游组' },
+  { key: 'upstreams', label: '上游预设' },
 ];
 
 export default function Gateway() {
@@ -54,12 +59,8 @@ export default function Gateway() {
   }
 
   return (
-    <div className="page">
-      <div className="page-head">
-        <div>
-          <h1>模型网关</h1>
-        </div>
-      </div>
+    <PageShell>
+      <PageHeader title="模型网关" />
       <div className="tabs" role="tablist" aria-label="模型网关">
         {TABS.map((item) => (
           <button
@@ -77,13 +78,9 @@ export default function Gateway() {
         ))}
       </div>
       <div role="tabpanel" id="gateway-panel" aria-labelledby={`gateway-tab-${tab}`}>
-        {tab === 'routes' ? (
-          <RoutesTab />
-        ) : (
-          <GatewayUpstreamsTab />
-        )}
+        {tab === 'routes' ? <RoutesTab /> : <GatewayUpstreamsTab />}
       </div>
-    </div>
+    </PageShell>
   );
 }
 
@@ -93,21 +90,22 @@ function tabFrom(value: string | null): Tab {
 
 function RoutesTab() {
   const groupsQuery = useGatewayGroups();
-  const [notice, setNotice] = useState<string | null>(null);
+  const [switchError, setSwitchError] = useState<unknown>(null);
 
   return (
     <div className="stack">
-      {notice !== null ? <InfoBanner title={notice} /> : null}
       <ErrorBanner error={groupsQuery.error} />
-      <div className="table-scroll">
-        <table className="table gateway-routes">
+      <ErrorBanner error={switchError} />
+      <div className="table-wrap">
+        <table className="table">
           <thead>
             <tr>
               <th>协议</th>
-              <th>默认上游</th>
+              <th>上游预设</th>
+              <th>上游地址</th>
               <th>Key 指纹</th>
-              <th>生效组 / 目录状态</th>
-              <th aria-label="操作" />
+              <th>目录状态</th>
+              <th className="col-actions" aria-label="操作" />
             </tr>
           </thead>
           <tbody>
@@ -117,7 +115,7 @@ function RoutesTab() {
                 protocol={protocol}
                 groups={groupsQuery.data?.groups ?? []}
                 groupsReady={groupsQuery.data !== undefined}
-                onNotice={setNotice}
+                onError={setSwitchError}
               />
             ))}
           </tbody>
@@ -131,13 +129,14 @@ function ProtocolRow({
   protocol,
   groups,
   groupsReady,
-  onNotice,
+  onError,
 }: {
   protocol: GatewayProtocol;
   groups: GatewayGroup[];
   groupsReady: boolean;
-  onNotice: (message: string) => void;
+  onError: (error: unknown) => void;
 }) {
+  const toast = useToast();
   const configQuery = useProtocolConfig(protocol);
   const upstreamsQuery = useProtocolUpstreams(protocol);
   const [editing, setEditing] = useState(false);
@@ -146,6 +145,10 @@ function ProtocolRow({
   const label = PROTOCOL_LABEL[protocol];
   const fingerprint = config?.apiKey.configured ? config.apiKey.fingerprint : null;
   const configured = !!config?.upstreamBaseURL && !!config.apiKey.configured;
+  const activeAlias = upstreamsQuery.data?.activeAlias ?? null;
+  const matchedActiveAlias =
+    activeAlias !== null && groups.some((group) => group.alias === activeAlias) ? activeAlias : '';
+
   const health = useQuery({
     queryKey: ['gateway', 'protocol-models', protocol, config?.generation],
     queryFn: () => withNetworkGuard(() => listUpstreamModels(undefined, protocol)),
@@ -156,16 +159,14 @@ function ProtocolRow({
   return (
     <>
       <tr>
-        <td>
-          <span className="gateway-protocol">{label}</span>
-        </td>
+        <td style={{ whiteSpace: 'nowrap', fontWeight: 500 }}>{label}</td>
         {configQuery.isPending && config === undefined ? (
-          <td colSpan={4}>
+          <td colSpan={5}>
             <span className="muted">读取中…</span>
           </td>
         ) : configQuery.isError && config === undefined ? (
-          <td colSpan={4}>
-            <span className="gateway-row-error">
+          <td colSpan={5}>
+            <span className="row" style={{ gap: 8, color: 'var(--danger)', fontSize: 'var(--text-xs)' }}>
               <span>配置读取失败</span>
               <button
                 type="button"
@@ -178,28 +179,11 @@ function ProtocolRow({
           </td>
         ) : (
           <>
-            <td>
-              {config !== undefined && config.upstreamBaseURL !== '' ? (
-                <span className="mono gateway-address">{config.upstreamBaseURL}</span>
-              ) : (
-                <span className="muted">未配置</span>
-              )}
-            </td>
-            <td>
-              {fingerprint !== null ? (
-                <span className="gateway-fingerprint">
-                  <span className="mono">{fingerprint}</span>
-                  <CopyButton value={fingerprint} label="复制 key 指纹" />
-                </span>
-              ) : (
-                <span className="muted">—</span>
-              )}
-            </td>
-            <td>
+            <td style={{ whiteSpace: 'nowrap' }}>
               {upstreamsQuery.isPending && upstreamsQuery.data === undefined ? (
                 <span className="muted">读取中…</span>
               ) : upstreamsQuery.isError && upstreamsQuery.data === undefined ? (
-                <span className="gateway-row-error">
+                <span className="row" style={{ gap: 6, color: 'var(--danger)', fontSize: 'var(--text-xs)' }}>
                   <span>读取失败</span>
                   <button
                     type="button"
@@ -209,35 +193,91 @@ function ProtocolRow({
                     重试
                   </button>
                 </span>
-              ) : upstreamsQuery.data?.activeAlias ? (
-                <span className="mono">{upstreamsQuery.data.activeAlias}</span>
+              ) : matchedActiveAlias ? (
+                <span className="chip mono">{matchedActiveAlias}</span>
+              ) : configured ? (
+                <span className="muted small">自定义覆盖</span>
               ) : (
-                <span className="muted">无法唯一确定</span>
+                <span className="muted">—</span>
               )}
-              <div className="gateway-protocol-status" title={health.error instanceof Error ? health.error.message : '模型目录探测结果，不代表推理调用成功'}>
-                {health.isSuccess && configured ? <span>目录可达</span> : <StatusBadge value={!configured ? '未配置' : health.isFetching ? '探测中' : health.isError ? 'failed' : '待探测'} />}
+            </td>
+            <td style={{ maxWidth: 220 }}>
+              {config !== undefined && config.upstreamBaseURL !== '' ? (
+                <span
+                  className="mono"
+                  title={config.upstreamBaseURL}
+                  style={{ display: 'block', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}
+                >
+                  {config.upstreamBaseURL}
+                </span>
+              ) : (
+                <span className="muted">未配置</span>
+              )}
+            </td>
+            <td style={{ whiteSpace: 'nowrap' }}>
+              {fingerprint !== null ? (
+                <span className="row" style={{ flexWrap: 'nowrap', gap: 4, whiteSpace: 'nowrap' }}>
+                  <span className="mono">{fingerprint}</span>
+                  <CopyButton value={fingerprint} label="复制 key 指纹" />
+                </span>
+              ) : (
+                <span className="muted">—</span>
+              )}
+            </td>
+            <td style={{ whiteSpace: 'nowrap' }}>
+              <div
+                className="row"
+                style={{ flexWrap: 'nowrap', gap: 8, whiteSpace: 'nowrap' }}
+                title={health.error instanceof Error ? health.error.message : '模型目录探测结果，不代表推理调用成功'}
+              >
+                {health.isSuccess && configured ? (
+                  <span className="badge badge-ok">
+                    <span className="badge-dot" aria-hidden="true" />
+                    目录可达
+                  </span>
+                ) : !configured ? (
+                  <StatusBadge value="未配置" />
+                ) : health.isFetching ? (
+                  <StatusBadge value="probing" />
+                ) : health.isError ? (
+                  <span className="badge badge-error">
+                    <span className="badge-dot" aria-hidden="true" />
+                    探测失败
+                  </span>
+                ) : (
+                  <StatusBadge value="待探测" />
+                )}
                 {health.isSuccess ? <small className="muted">{health.data.models.length} 个模型</small> : null}
-                {configured ? <button type="button" className="btn btn-ghost btn-small" disabled={health.isFetching} onClick={() => void health.refetch()}>探测</button> : null}
+                {configured ? (
+                  <button
+                    type="button"
+                    className="btn btn-ghost btn-small"
+                    disabled={health.isFetching}
+                    onClick={() => void health.refetch()}
+                  >
+                    探测
+                  </button>
+                ) : null}
               </div>
             </td>
-            <td className="table-actions">
-              <div className="row gateway-actions">
+            <td className="col-actions">
+              <div className="table-actions">
+                <button
+                  type="button"
+                  className="btn btn-small"
+                  onClick={() => setActivating(true)}
+                  disabled={config === undefined || !groupsReady || groups.length === 0}
+                  title={groupsReady && groups.length === 0 ? '先在上游预设中创建预设' : undefined}
+                >
+                  <Icon name="network" size={14} /> 选择预设
+                </button>
                 <button
                   type="button"
                   className="btn btn-ghost btn-small"
                   onClick={() => setEditing(true)}
                   disabled={config === undefined}
                 >
-                  <Icon name="edit" size={14} /> 直接编辑
-                </button>
-                <button
-                  type="button"
-                  className="btn btn-soft btn-small"
-                  onClick={() => setActivating(true)}
-                  disabled={config === undefined || !groupsReady || groups.length === 0}
-                  title={groupsReady && groups.length === 0 ? '先在上游组中创建预置组' : undefined}
-                >
-                  <Icon name="network" size={14} /> 选择预置组
+                  手动覆盖
                 </button>
               </div>
             </td>
@@ -251,20 +291,22 @@ function ProtocolRow({
           onClose={() => setEditing(false)}
           onSaved={() => {
             setEditing(false);
-            onNotice(`已保存 ${label} 默认槽`);
+            onError(null);
+            toast.success(`已保存 ${label} 上游配置`);
           }}
         />
       ) : null}
       {activating && config !== undefined ? (
-        <ActivateDialog
+        <ActivatePresetDialog
           protocol={protocol}
           groups={groups}
           current={config}
-          activeAlias={upstreamsQuery.data?.activeAlias ?? null}
+          activeAlias={activeAlias}
           onClose={() => setActivating(false)}
           onSaved={(alias) => {
             setActivating(false);
-            onNotice(`已将「${alias}」设为 ${label} 默认槽`);
+            onError(null);
+            toast.success(`已将 ${label} 切换至预设「${alias}」`);
           }}
         />
       ) : null}
@@ -356,73 +398,91 @@ function SlotEditDialog({
   }
 
   return (
-    <Dialog title={`编辑 ${label} 默认上游`} onDismiss={dismiss} dismissDisabled={mutation.isPending} wide>
+    <Dialog title={`手动覆盖 ${label} 上游`} onDismiss={dismiss} dismissDisabled={mutation.isPending}>
       {protection}
-      <fieldset className="form-fields stack" disabled={mutation.isPending}>
-        <div className="form-grid">
-          <label className="form-field span-2">
-            <span>上游地址</span>
-            <input
-              className="mono"
-              value={baseURL}
-              onChange={(event) => {
-                setBaseURLDraft(event.target.value);
-                setFormError(null);
-              }}
-              autoComplete="off"
-              spellCheck={false}
-            />
-          </label>
-          <label className="form-field">
-            <span>API key</span>
-            <input
-              type="password"
+      <fieldset
+        className="stack"
+        disabled={mutation.isPending}
+        style={{ border: 0, padding: 0, margin: 0, minWidth: 0 }}
+      >
+        <FormField label="上游地址" htmlFor="gateway-slot-base-url">
+          <input
+            id="gateway-slot-base-url"
+            className="mono"
+            value={baseURL}
+            onChange={(event) => {
+              setBaseURLDraft(event.target.value);
+              setFormError(null);
+            }}
+            autoComplete="off"
+            spellCheck={false}
+          />
+        </FormField>
+        <div
+          style={{
+            display: 'grid',
+            gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))',
+            gap: 'var(--space-4)',
+            alignItems: 'start',
+          }}
+        >
+          <FormField label="API key" htmlFor="gateway-slot-api-key" hint="留空不修改，写入后不回显。">
+            <PasswordInput
+              id="gateway-slot-api-key"
               value={apiKey}
               onChange={(event) => {
                 setApiKey(event.target.value);
                 setFormError(null);
               }}
               autoComplete="new-password"
+              disabled={mutation.isPending}
             />
-            <small>留空不修改，写入后不回显。</small>
-          </label>
-          <div className="form-field">
-            <span>当前 key</span>
+          </FormField>
+          <Field label="当前 key">
             <span className="muted mono">
               {current.apiKey.configured ? (current.apiKey.fingerprint ?? '—') : '未配置'}
             </span>
-          </div>
+          </Field>
         </div>
-        <p className="gateway-note">影响 {label} 的全部调用方；写入后不自动回滚。</p>
-        {formError !== null ? (
-          <div className="banner banner-error" role="alert">
-            {formError}
-          </div>
-        ) : null}
+        <p className="form-hint">直接覆盖 {label} 的当前上游配置；不会修改已保存的上游预设。</p>
+        {formError !== null ? <FeedbackBanner tone="danger">{formError}</FeedbackBanner> : null}
         <ErrorBanner error={mutation.error} />
         {isUnknownWrite(mutation.error) ? (
-          <div className="gateway-unknown">
-            <button
-              type="button"
-              className="btn btn-primary btn-small"
-              onClick={() => void readCurrent()}
-              disabled={reading}
-            >
-              <Icon name="refresh" size={14} className={reading ? 'spin' : undefined} /> 读取当前配置
-            </button>
+          <div className="card-subtle stack-sm">
+            <div>
+              <button
+                type="button"
+                className="btn btn-primary btn-small"
+                onClick={() => void readCurrent()}
+                disabled={reading}
+              >
+                <Icon name="refresh" size={14} className={reading ? 'spin' : undefined} /> 读取当前配置
+              </button>
+            </div>
             <ErrorBanner error={readError} />
             {compare !== null ? (
               <div className="gateway-compare">
-                <span>当前地址</span>
-                <span className="mono">{compare.upstreamBaseURL || '未配置'}</span>
-                <span>草稿地址</span>
-                <span className="mono">{baseURL.trim() || '未配置'}</span>
-                <span>当前 key 指纹</span>
-                <span className="mono">{compare.apiKey.fingerprint ?? '未配置'}</span>
-                <span>草稿 key</span>
-                <span>{apiKey.trim() !== '' ? '新 key（不回显）' : '不修改'}</span>
-                <span>当前 generation</span>
-                <span className="mono">{compare.generation}</span>
+                <div className="gateway-compare-box">
+                  <span className="field-label">当前生效</span>
+                  <Field label="当前地址">
+                    <span className="mono">{compare.upstreamBaseURL || '未配置'}</span>
+                  </Field>
+                  <Field label="当前 key 指纹">
+                    <span className="mono">{compare.apiKey.fingerprint ?? '未配置'}</span>
+                  </Field>
+                  <Field label="当前 generation">
+                    <span className="mono">{compare.generation}</span>
+                  </Field>
+                </div>
+                <div className="gateway-compare-box">
+                  <span className="field-label">当前草稿</span>
+                  <Field label="草稿地址">
+                    <span className="mono">{baseURL.trim() || '未配置'}</span>
+                  </Field>
+                  <Field label="草稿 key">
+                    <span>{apiKey.trim() !== '' ? '新 key（不回显）' : '不修改'}</span>
+                  </Field>
+                </div>
               </div>
             ) : null}
           </div>
@@ -445,7 +505,7 @@ function SlotEditDialog({
   );
 }
 
-function ActivateDialog({
+function ActivatePresetDialog({
   protocol,
   groups,
   current,
@@ -463,13 +523,9 @@ function ActivateDialog({
   const queryClient = useQueryClient();
   const label = PROTOCOL_LABEL[protocol];
   const [alias, setAlias] = useState(
-    activeAlias !== null && groups.some((group) => group.alias === activeAlias)
-      ? activeAlias
-      : '',
+    activeAlias !== null && groups.some((group) => group.alias === activeAlias) ? activeAlias : (groups[0]?.alias ?? ''),
   );
-  const [compare, setCompare] = useState<{ config: GatewayConfigView; activeAlias: string | null } | null>(
-    null,
-  );
+  const [compare, setCompare] = useState<{ config: GatewayConfigView; activeAlias: string | null } | null>(null);
   const [readError, setReadError] = useState<unknown>(null);
   const [reading, setReading] = useState(false);
   const selected = groups.find((group) => group.alias === alias) ?? null;
@@ -488,17 +544,19 @@ function ActivateDialog({
     setReading(true);
     setReadError(null);
     try {
-      const config = await queryClient.fetchQuery({
-        queryKey: gatewayKeys.config(protocol),
-        queryFn: () => withNetworkGuard(() => gatewayProtocolConfig(protocol)),
-        staleTime: 0,
-      });
-      const upstreams = await queryClient.fetchQuery({
-        queryKey: gatewayKeys.upstreams(protocol),
-        queryFn: () => withNetworkGuard(() => gatewayProtocolUpstreams(protocol)),
-        staleTime: 0,
-      });
-      setCompare({ config, activeAlias: upstreams.activeAlias });
+      const [nextConfig, nextUpstreams] = await Promise.all([
+        queryClient.fetchQuery({
+          queryKey: gatewayKeys.config(protocol),
+          queryFn: () => withNetworkGuard(() => gatewayProtocolConfig(protocol)),
+          staleTime: 0,
+        }),
+        queryClient.fetchQuery({
+          queryKey: gatewayKeys.upstreams(protocol),
+          queryFn: () => withNetworkGuard(() => gatewayProtocolUpstreams(protocol)),
+          staleTime: 0,
+        }),
+      ]);
+      setCompare({ config: nextConfig, activeAlias: nextUpstreams.activeAlias ?? null });
     } catch (error) {
       setReadError(error);
     } finally {
@@ -507,54 +565,71 @@ function ActivateDialog({
   }
 
   return (
-    <Dialog title={`设置 ${label} 默认槽`} onDismiss={onClose} dismissDisabled={mutation.isPending} wide>
+    <Dialog title={`选择 ${label} 上游预设`} onDismiss={onClose} dismissDisabled={mutation.isPending}>
       <div className="stack">
-        <div className="form-field">
-          <span>预置组</span>
+        <FormField label="目标预设">
           <SelectMenu
-            ariaLabel="选择预置组"
+            ariaLabel="选择上游预设"
             value={alias}
-            placeholder="选择目标预置组"
+            placeholder="选择目标预设"
             options={groups.map((group) => ({
               value: group.alias,
               label: <span className="mono">{group.alias}</span>,
+              triggerLabel: group.alias,
               note: `${group.baseURL} · ${group.keyFingerprint}`,
             }))}
             onChange={setAlias}
             disabled={mutation.isPending}
           />
+        </FormField>
+        <div className="table-wrap">
+          <table className="table" aria-label="上游切换对比">
+            <thead>
+              <tr>
+                <th>配置</th>
+                <th>当前</th>
+                <th>切换后</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td>上游预设</td>
+                <td className="mono">{activeAlias ?? '未匹配'}</td>
+                <td className="mono">{selected?.alias ?? '待选择'}</td>
+              </tr>
+              <tr>
+                <td>上游地址</td>
+                <td className="mono">{current.upstreamBaseURL || '未配置'}</td>
+                <td className="mono">{selected?.baseURL ?? '—'}</td>
+              </tr>
+              <tr>
+                <td>Key 指纹</td>
+                <td className="mono">{current.apiKey.fingerprint ?? '—'}</td>
+                <td className="mono">{selected?.keyFingerprint ?? '—'}</td>
+              </tr>
+            </tbody>
+          </table>
         </div>
-        <div className="table-scroll"><table className="table" aria-label="上游切换对比">
-          <thead><tr><th>配置</th><th>当前</th><th>切换后</th></tr></thead>
-          <tbody>
-            <tr><th scope="row">预置组</th><td>{activeAlias ?? '无法唯一确定'}</td><td>{selected?.alias ?? '待选择'}</td></tr>
-            <tr><th scope="row">上游地址</th><td className="mono">{current.upstreamBaseURL || '未配置'}</td><td className="mono">{selected?.baseURL ?? '—'}</td></tr>
-            <tr><th scope="row">Key 指纹</th><td className="mono">{current.apiKey.fingerprint ?? '—'}</td><td className="mono">{selected?.keyFingerprint ?? '—'}</td></tr>
-          </tbody>
-        </table></div>
-        <p className="gateway-note">只影响 {label}；写入后不自动回滚。</p>
         <ErrorBanner error={mutation.error} />
         {isUnknownWrite(mutation.error) ? (
-          <div className="gateway-unknown">
-            <button
-              type="button"
-              className="btn btn-primary btn-small"
-              onClick={() => void readCurrent()}
-              disabled={reading}
-            >
-              <Icon name="refresh" size={14} className={reading ? 'spin' : undefined} /> 读取当前槽
-            </button>
+          <div className="card-subtle stack-sm">
+            <div>
+              <button
+                type="button"
+                className="btn btn-primary btn-small"
+                onClick={() => void readCurrent()}
+                disabled={reading}
+              >
+                <Icon name="refresh" size={14} className={reading ? 'spin' : undefined} /> 读取当前配置
+              </button>
+            </div>
             <ErrorBanner error={readError} />
             {compare !== null ? (
-              <div className="gateway-compare">
-                <span>当前地址</span>
-                <span className="mono">{compare.config.upstreamBaseURL || '未配置'}</span>
-                <span>当前 key 指纹</span>
-                <span className="mono">{compare.config.apiKey.fingerprint ?? '未配置'}</span>
-                <span>当前生效组</span>
-                <span className="mono">{compare.activeAlias ?? '无法唯一确定'}</span>
-                <span>当前 generation</span>
-                <span className="mono">{compare.config.generation}</span>
+              <div className="kv-grid">
+                <Field label="当前生效预设"><span className="mono">{compare.activeAlias ?? '未匹配'}</span></Field>
+                <Field label="当前地址"><span className="mono">{compare.config.upstreamBaseURL || '未配置'}</span></Field>
+                <Field label="当前 key 指纹"><span className="mono">{compare.config.apiKey.fingerprint ?? '未配置'}</span></Field>
+                <Field label="当前 generation"><span className="mono">{compare.config.generation}</span></Field>
               </div>
             ) : null}
           </div>
@@ -567,9 +642,14 @@ function ActivateDialog({
             type="button"
             className={isUnknownWrite(mutation.error) ? 'btn' : 'btn btn-primary'}
             onClick={() => mutation.mutate(alias)}
-            disabled={mutation.isPending || selected === null || alias === activeAlias || (isUnknownWrite(mutation.error) && !compare)}
+            disabled={
+              mutation.isPending ||
+              selected === null ||
+              alias === activeAlias ||
+              (isUnknownWrite(mutation.error) && !compare)
+            }
           >
-            {mutation.isPending ? '切换中…' : alias === activeAlias ? '当前默认' : '设为默认'}
+            {mutation.isPending ? '切换中…' : alias === activeAlias ? '当前生效' : '设为生效'}
           </button>
         </div>
       </div>

@@ -12,7 +12,6 @@ import Gateway from '../src/features/gateway/Gateway';
 import OmpConfigEditor from '../src/features/assembly/OmpConfigEditor';
 import MCP from '../src/features/assembly/MCP';
 import { PluginPanel } from '../src/features/assembly/PluginPanel';
-import Plugins from '../src/features/assembly/Plugins';
 import YamlEditor from '../src/shared/YamlEditor';
 import { EditorView } from '@codemirror/view';
 import { undo } from '@codemirror/commands';
@@ -137,13 +136,11 @@ it.each(['codex', 'omp'] as const)('uninstalls only the selected %s copy of a pl
     return Response.json(init?.method === 'POST' ? { status: 'completed', native: 'succeeded', persistence: 'succeeded' } : { ...inventory, plugins: [] });
   });
   await mount(<PluginPanel id="example" running agents={['codex', 'omp']} />);
-  const row = [...host.querySelectorAll<HTMLTableRowElement>('tbody tr')].find(r => r.cells[1]?.textContent === (agent === 'codex' ? 'Codex' : 'OMP'))!;
+  const row = host.querySelector<HTMLElement>(`li.resource-row[data-agent="${agent}"]`)!;
   await click('管理', row);
   const dialog = document.querySelector('[role="dialog"]')!;
   expect(dialog.querySelector('[role="switch"], [role="combobox"]')).toBeNull();
   await click('卸载', dialog);
-  expect(calls).toEqual([]);
-  await click('确认卸载', dialog);
   const path = `/v1/containers/example/plugins/${agent}`;
   expect(calls).toEqual([[path, { action: 'uninstall', target: 'shared-id', confirmed: true }], [path, null]]);
   await vi.waitFor(() => expect(dialog.textContent).toContain('未安装'));
@@ -187,34 +184,6 @@ it.each([200, 503])('reads back only the changed Hook Agent after HTTP %i and st
   await act(async () => { await delay(0); });
   expect(fetcher.mock.calls.map(([url]) => url).sort()).toEqual([codex, omp]);
 });
-
-it.each([['MCP', MCP], ['Plugin', Plugins]])('shows all paginated environments in the top-level %s picker', async (label, Page) => {
-  const workers = Array.from({ length: 102 }, (_, i) => ({ id: `worker-${i}`, name: `环境 ${i}`, status: 'released' }));
-  const pages: string[] = [];
-  vi.stubGlobal('fetch', async (path: string) => {
-    if (path === '/v1/mcp-sources' || path.startsWith('/v1/plugin-sources?')) return Response.json({ items: [] });
-    if (path.startsWith('/v1/containers?')) {
-      pages.push(path);
-      if (pages.length === 1) return Response.json({ items: workers.slice(0, 100), next_page_token: '+next/100=' });
-      if (pages.length === 2) return Response.json({ items: workers.slice(100) });
-    }
-    throw new Error(`Unexpected request: ${path}`);
-  });
-  await mount(<Page />);
-  await vi.waitFor(async () => {
-    await act(async () => { await delay(0); });
-    expect(pages).toEqual(['/v1/containers?page_size=100', '/v1/containers?page_token=%2Bnext%2F100%3D&page_size=100']);
-  });
-  const picker = host.querySelector<HTMLButtonElement>(`[aria-label="${label} 环境"]`)!;
-  await act(async () => picker.click());
-  expect([...document.querySelectorAll('[role="option"]')].map((item) => item.textContent?.trim())).toEqual(['资源库', ...workers.map(({ name }) => name)]);
-});
-
-function editor() {
-  const field = host.querySelector('textarea');
-  if (!field) throw new Error('Configuration editor not found');
-  return field;
-}
 
 async function refreshSlot() {
   activeSlot = { ...slot, upstreamBaseURL: 'https://b.example', generation: 2 };
@@ -285,8 +254,6 @@ describe('environment Desktop login', () => {
     });
 
     await mount(<ContainerDetail id="example" />);
-    expect(host.textContent).toContain(`Paseo Desktop：${sslChoice}`);
-    await act(async () => host.querySelector<HTMLButtonElement>('[aria-label="复制原生连接地址"]')!.click());
     expect(connectionRequests).toEqual([]);
 
     await click('连接信息', host);
@@ -295,7 +262,7 @@ describe('environment Desktop login', () => {
     expect(dialog.querySelector<HTMLInputElement>('input[type="password"]')?.value).toBe(password);
     expect(connectionRequests).toEqual([expect.objectContaining({ credentials: 'same-origin', cache: 'no-store' })]);
     await act(async () => dialog.querySelector<HTMLButtonElement>('[aria-label="复制连接地址"]')!.click());
-    expect(writeText.mock.calls).toEqual([[authority], [authority]]);
+    expect(writeText.mock.calls).toEqual([[authority]]);
 
     await click('关闭', dialog);
     expect(document.querySelector('#connection-password')).toBeNull();
@@ -328,19 +295,19 @@ describe('environment Desktop login', () => {
       await act(async () => { await delay(0); });
       expect(scope.textContent).toContain(text);
     });
-    const pending = '等待 Bridge 确认目标 Pod';
+    const pending = '正在同步运行通道';
 
     await mount(<ContainerDetail id="example" />);
     const title = host.querySelector('.env-title-row')!;
     const runtime = host.querySelector('[aria-label="运行版本"]')!;
-    expect(title.textContent).toContain('已释放');
-    await waitForText(runtime, '副本尚未归零');
+    expect(title.textContent).toContain('已休眠');
+    await waitForText(runtime, '实例尚未完全停止');
     expect(runtime.textContent).not.toContain(pending);
 
     await click('唤醒', host.querySelector('.env-identity-actions')!);
-    await waitForText(title, '准备中');
-    await waitForText(runtime, '更新中');
-    expect(runtime.textContent).not.toContain('副本尚未归零');
+    await waitForText(title, '启动中');
+    await waitForText(runtime, '正在更新');
+    expect(runtime.textContent).not.toContain('实例尚未完全停止');
     expect(runtime.textContent).not.toContain(pending);
 
     observed = { state: 'updating', reason: 'bridge_target_pending' };
@@ -349,7 +316,7 @@ describe('environment Desktop login', () => {
 
     observed = { state: 'complete' };
     await click('刷新运行结果', runtime);
-    await waitForText(runtime, 'Pod / IPC 已确认');
+    await waitForText(runtime, '已就绪');
     expect(runtime.textContent).not.toContain(pending);
   });
 });
@@ -387,66 +354,23 @@ it('polls a creating worker from pending evidence through an observation error t
   expect(runtime.textContent).toContain('base:baseline-v2.58');
   await waitForText('无法核验实际运行资源');
   expect(runtime.querySelector('[role="alert"]')).not.toBeNull();
-  await waitForText('Pod / IPC 已确认');
+  await waitForText('已就绪');
   expect(runtime.querySelector('[role="alert"]')).toBeNull();
   expect(readStatus).toHaveBeenCalledTimes(3);
 }, 12000);
 
-describe('configuration draft safety', () => {
-  it('keeps the draft revision through refetch and preserves the draft on 409', async () => {
+describe('lifecycle & gateway draft safety', () => {
+  it('shows a rejected lifecycle action inline and keeps it actionable', async () => {
     await mount(<ContainerDetail id="example" />);
-    await act(async () => host.querySelector<HTMLElement>('.env-advanced-config summary')!.click());
-    const field = editor();
-    await input(field, '{"a":2,"b":1}');
-    stored = { version: 2, config: { a: 1, b: 2 } };
-    await click('刷新', field.closest('section')!);
-    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)); });
-    expect(client.getQueryData(['environment-config', 'example'])).toMatchObject({ version: 2 });
-    await click('保存附加配置');
-    expect(writes).toEqual([{ version: 1, config: { a: 2, b: 1 } }]);
-    expect(stored).toEqual({ version: 2, config: { a: 1, b: 2 } });
-    expect(field.value).toBe('{"a":2,"b":1}');
-    configReadFails = true;
-    await click('放弃草稿并加载最新配置');
-    expect(field.value).toBe('{"a":2,"b":1}');
-    expect(button('保存附加配置').disabled).toBe(false);
-    configReadFails = false;
-    await click('放弃草稿并加载最新配置');
-    expect(JSON.parse(field.value)).toEqual({ a: 1, b: 2 });
-    expect(button('保存附加配置').disabled).toBe(true);
-    await input(field, '{"a":2,"b":2}');
-    await click('保存附加配置');
-    expect(writes.map(request => request.version)).toEqual([1, 2]);
-    expect(stored).toEqual({ version: 3, config: { a: 2, b: 2 } });
-  });
-
-  it('advances the draft baseline after a successful save', async () => {
-    await mount(<ContainerDetail id="example" />);
-    await act(async () => host.querySelector<HTMLElement>('.env-advanced-config summary')!.click());
-    await input(editor(), '{"a":2,"b":1}');
-    await click('保存附加配置');
-    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)); });
-    expect(button('保存附加配置').disabled).toBe(true);
-    await input(editor(), '{"a":3,"b":1}');
-    await click('保存附加配置');
-    expect(writes.map((request) => request.version)).toEqual([1, 2]);
-    expect(stored).toEqual({ version: 3, config: { a: 3, b: 1 } });
-  });
-
-  it('keeps a rejected lifecycle action visible and actionable inside its confirmation dialog', async () => {
-    await mount(<ContainerDetail id="example" />);
-    await click('重启');
-    const dialog = document.querySelector('[role="dialog"]')!;
-    await click('确认重启', dialog);
-    expect(dialog.querySelector('[role="alert"]')).not.toBeNull();
-    expect(button('确认重启', dialog).disabled).toBe(false);
-    await click('取消', dialog);
+    await click('重启', host);
     expect(document.querySelector('[role="dialog"]')).toBeNull();
+    expect(host.querySelector('[role="alert"]')).not.toBeNull();
+    expect(button('重启', host).disabled).toBe(false);
   });
 
   it.each([
-    { action: 'release', before: 'running', after: 'released', label: '释放', next: '唤醒' },
-    { action: 'wake', before: 'released', after: 'creating', label: '唤醒', next: '释放' },
+    { action: 'release', before: 'running', after: 'released', label: '休眠', next: '唤醒' },
+    { action: 'wake', before: 'released', after: 'creating', label: '唤醒', next: '休眠' },
   ])('shows $action acknowledgement and enables only valid actions before the detail read finishes', async ({ action, before, after, label, next }) => {
     const original = { id: 'example', name: 'Example', status: before, version: 1 };
     client.setQueryData(['environment', 'example'], original);
@@ -461,7 +385,6 @@ describe('configuration draft safety', () => {
     }));
     await mount(<ContainerDetail id="example" />);
     await click(label, host);
-    if (action === 'release') await click('确认释放', document.querySelector('[role="dialog"]')!);
     expect(document.querySelector('[role="dialog"]')).toBeNull();
     expect(host.textContent).toContain(`正在提交${label}请求`);
     expect(host.textContent).not.toContain(`${label}已受理`);
@@ -471,7 +394,7 @@ describe('configuration draft safety', () => {
     await act(async () => { await delay(15); });
     expect(host.textContent).toContain(`${label}已受理`);
     expect(button(next, host).disabled).toBe(action === 'wake');
-    if (action === 'wake') expect(host.textContent).toContain('准备中，自动刷新');
+    if (action === 'wake') expect(host.textContent).toContain('启动中，自动刷新');
   });
 
   it('reports a rejected release inline and leaves release available after refreshing the unchanged state', async () => {
@@ -485,33 +408,15 @@ describe('configuration draft safety', () => {
       return existingFetch(path, init);
     }));
     await mount(<ContainerDetail id="example" />);
-    await click('释放', host);
-    await click('确认释放', document.querySelector('[role="dialog"]')!);
+    await click('休眠', host);
     expect(host.querySelector('[role="alert"]')?.textContent).toContain('Worker operation in progress');
-    expect(host.textContent).not.toContain('释放已受理');
-    expect(button('释放', host).disabled).toBe(false);
-  });
-
-  it('confirms tab changes that discard a draft, but permits clean navigation', async () => {
-    await mount(<ContainerDetail id="example" />);
-    await input(editor(), '{"a":2,"b":1}');
-    await click('诊断');
-    expect(document.querySelector('[role="dialog"]')).not.toBeNull();
-    await click('继续编辑');
-    expect(host.querySelector('textarea')?.value).toBe('{"a":2,"b":1}');
-    expect(document.querySelector('[role="dialog"]')).toBeNull();
-    await click('诊断');
-    await click('放弃更改并离开');
-    expect(host.querySelector('textarea')).toBeNull();
-    await click('概览');
-    editor();
-    await click('诊断');
-    expect(document.querySelector('[role="dialog"]')).toBeNull();
+    expect(host.textContent).not.toContain('休眠已受理');
+    expect(button('休眠', host).disabled).toBe(false);
   });
 
   it('follows refreshed addresses when untouched and submits only an edited key', async () => {
     await mount(<Gateway />);
-    await click('直接编辑');
+    await click('手动覆盖');
     await refreshSlot();
     const dialog = document.querySelector('[role="dialog"]')!;
     expect(dialog.querySelector('input')?.value).toBe('https://b.example');
@@ -523,7 +428,7 @@ describe('configuration draft safety', () => {
 
   it('preserves an explicitly edited address through refresh', async () => {
     await mount(<Gateway />);
-    await click('直接编辑');
+    await click('手动覆盖');
     const address = document.querySelector<HTMLInputElement>('[role="dialog"] input')!;
     await input(address, 'https://draft.example');
     await refreshSlot();

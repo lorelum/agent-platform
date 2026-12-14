@@ -12,6 +12,48 @@ const editingMode = new Compartment();
 const readOnlyMode = [EditorState.readOnly.of(true), EditorView.editable.of(false)];
 const editableMode = [EditorState.readOnly.of(false), EditorView.editable.of(true)];
 
+const editorTheme = EditorView.theme({
+  '&': {
+    height: '100%',
+    fontFamily: 'var(--font-mono)',
+    fontSize: '13.5px',
+    lineHeight: '1.7',
+    backgroundColor: 'var(--bg-card-inner)',
+    color: 'var(--ink-primary)',
+  },
+  '.cm-scroller': {
+    fontFamily: 'var(--font-mono)',
+    overflow: 'auto',
+    scrollbarWidth: 'none',
+  },
+  '.cm-scroller::-webkit-scrollbar': {
+    display: 'none',
+  },
+  '.cm-content': {
+    padding: '12px 10px',
+    caretColor: 'var(--ink-primary)',
+  },
+  '.cm-gutters': {
+    backgroundColor: 'var(--bg-card-inner)',
+    color: 'var(--ink-muted)',
+    borderRight: '1px solid var(--border-subtle)',
+    minWidth: '30px',
+  },
+  '.cm-lineNumbers .cm-gutterElement': {
+    minWidth: '28px',
+    padding: '0 8px 0 6px',
+    fontSize: '12px',
+    opacity: '0.6',
+  },
+  '.cm-activeLine': {
+    backgroundColor: 'color-mix(in srgb, var(--bg-hover) 45%, transparent)',
+  },
+  '.cm-activeLineGutter': {
+    backgroundColor: 'transparent',
+    color: 'var(--ink-secondary)',
+  },
+});
+
 const highlightStyle = HighlightStyle.define([
   { tag: tags.propertyName, color: 'var(--text)', fontWeight: '500' },
   { tag: [tags.bool, tags.number, tags.atom], color: 'var(--yaml-literal)' },
@@ -26,8 +68,16 @@ export type YamlEditorProps = {
   ariaLabel: string;
   readOnly?: boolean;
   compact?: boolean;
+  fillHeight?: boolean;
 };
-export default function YamlEditor({ value, onChange, ariaLabel, readOnly = false, compact = false }: YamlEditorProps) {
+export default function YamlEditor({
+  value,
+  onChange,
+  ariaLabel,
+  readOnly = false,
+  compact = false,
+  fillHeight = false,
+}: YamlEditorProps) {
   const host = useRef<HTMLDivElement>(null);
   const view = useRef<EditorView | null>(null);
   const changed = useRef(onChange);
@@ -40,6 +90,7 @@ export default function YamlEditor({ value, onChange, ariaLabel, readOnly = fals
         doc: value,
         extensions: [
           yaml(),
+          editorTheme,
           syntaxHighlighting(highlightStyle),
           lineNumbers(),
           highlightActiveLine(),
@@ -76,5 +127,10 @@ export default function YamlEditor({ value, onChange, ariaLabel, readOnly = fals
         annotations: externalSync.of(true),
       });
   }, [value]);
-  return <div className={`yaml-editor${compact ? ' yaml-editor-compact' : ''}`} ref={host} />;
+  return (
+    <div
+      className={`yaml-editor${compact ? ' yaml-editor-compact' : ''}${fillHeight ? ' yaml-editor-fill' : ''}`}
+      ref={host}
+    />
+  );
 }

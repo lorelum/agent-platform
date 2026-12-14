@@ -7,11 +7,20 @@ import { isRecord, withNetworkGuard } from '../../api/client';
 import { activateProfile } from './catalog/api';
 import { injectionTargets } from '../../api/containers';
 import { providedModels as listUpstreamModels } from './provided-models';
-import { Dialog, ErrorBanner, Icon, Loading, SelectMenu, StatusBadge, statusLabel } from '../../shared/ui';
+import {
+  Dialog,
+  ErrorBanner,
+  Field,
+  FormField,
+  Icon,
+  Loading,
+  SelectMenu,
+  StatusBadge,
+  statusLabel,
+} from '../../shared/ui';
 import { entriesOf } from './catalog-model';
 import { NativeApplyEvidence } from './NativeApplyEvidence';
 import { useAssemblyFeedback } from './AssemblyFeedback';
-import '../../shared/apply-panels.css';
 
 type CatalogProfile = Schemas['CatalogProfile'];
 type CatalogActivationState = Schemas['CatalogActivationStatus'];
@@ -26,13 +35,15 @@ function profileModelSlugs(profile: CatalogProfile): string[] | null {
   return slugs.length > 0 ? slugs : null;
 }
 
-export function ActivateDialog(props: {
-  profile: CatalogProfile;
-  activeAlias: string | null;
-} & (
-  | { targetContainer: Schemas['ContainerDetail']; onAccepted: (operationId: string) => void; onCancel: () => void }
-  | { targetContainer?: undefined; onAccepted?: never; onCancel: () => void }
-)) {
+export function ActivateDialog(
+  props: {
+    profile: CatalogProfile;
+    activeAlias: string | null;
+  } & (
+    | { targetContainer: Schemas['ContainerDetail']; onAccepted: (operationId: string) => void; onCancel: () => void }
+    | { targetContainer?: undefined; onAccepted?: never; onCancel: () => void }
+  ),
+) {
   const { profile, activeAlias, targetContainer, onAccepted, onCancel } = props;
   const embedded = targetContainer !== undefined;
   const [selected, setSelected] = useState(targetContainer?.id ?? '');
@@ -40,15 +51,13 @@ export function ActivateDialog(props: {
   const processing = feedback.pending(selected);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<unknown>(null);
-  const [interruptAccepted, setInterruptAccepted] = useState(false);
-  const [riskAccepted, setRiskAccepted] = useState(false);
   const boundAlias = profile.upstreamAlias ?? null;
 
   const containersQuery = useQuery({
     ...injectionTargets,
     enabled: targetContainer === undefined,
   });
-  const containers = targetContainer ? [targetContainer] : containersQuery.data ?? [];
+  const containers = targetContainer ? [targetContainer] : (containersQuery.data ?? []);
 
   const slugs = profileModelSlugs(profile);
   const modelsQuery = useQuery({
@@ -69,10 +78,14 @@ export function ActivateDialog(props: {
     setError(null);
     try {
       const receipt = await withNetworkGuard(() => activateProfile(selected, profile.id));
-      feedback.track({ kind: 'catalog', workerId: receipt.containerId, workerName: target?.name ?? selected, operationId: receipt.operationId });
+      feedback.track({
+        kind: 'catalog',
+        workerId: receipt.containerId,
+        workerName: target?.name ?? selected,
+        operationId: receipt.operationId,
+      });
       if (embedded) onAccepted(receipt.operationId);
       else onCancel();
-      setInterruptAccepted(false);
     } catch (err) {
       setError(err);
     } finally {
@@ -82,141 +95,135 @@ export function ActivateDialog(props: {
 
   const target = containers.find((container) => container.id === selected);
   const canActivate =
-    target?.status === 'running' && target.agents?.includes('codex') === true &&
-    interruptAccepted && !checkPending && !(unmatched.length > 0 && !riskAccepted);
+    target?.status === 'running' &&
+    target.agents?.includes('codex') === true &&
+    !checkPending;
 
   const content = (
-    <>
-        <div className="stack">
-          <p className="muted">
-            {boundAlias !== null ? (
-              <>
-                上游组 <span className="mono">{boundAlias}</span>
-                {boundAlias === activeAlias ? (
-                  <span className="env-agent">生效中</span>
-                ) : activeAlias !== null ? (
-                  <span> · 非当前生效组</span>
-                ) : null}
-              </>
-            ) : (
-<span>未绑定平台供给</span>
-            )}
-          </p>
-
-          {!targetContainer ? (
-          <div className="form-field">
-            <span>目标环境</span>
-            {containersQuery.isPending ? <Loading label="读取环境…" /> : null}
-            {containersQuery.error ? (
-              <div className="row">
-                <span className="muted">读取环境失败。</span>
-                <button
-                  type="button"
-                  className="btn btn-small"
-                  onClick={() => void containersQuery.refetch()}
-                >
-                  重试
-                </button>
-              </div>
+    <div className="stack">
+      <div className="row small muted">
+        {boundAlias !== null ? (
+          <>
+            <span>上游组</span>
+            <span className="chip mono">{boundAlias}</span>
+            {boundAlias === activeAlias ? (
+              <span className="chip chip-signal">生效中</span>
+            ) : activeAlias !== null ? (
+              <span>· 非当前生效组</span>
             ) : null}
-            {containersQuery.data ? (
-              <SelectMenu
-                ariaLabel="选择目标环境"
-                className="activate-container-select"
-                value={selected}
-                onChange={setSelected}
-                disabled={busy}
-                placeholder="选择运行中的 Codex 环境"
-                searchable
-                searchPlaceholder="搜索名称或 ID"
-                emptyText="没有匹配的环境"
-                options={containers.map((container) => {
-                  const running = container.status === 'running';
-                  const frameworkMatch =
-                    container.agents?.includes('codex') === true && profile.framework === 'codex';
-                  return {
-                    value: container.id,
-                    disabled: !running || !frameworkMatch,
-                    triggerLabel: `${container.name}（${container.id}）`,
-                    searchText: `${container.name} ${container.id} ${container.status}`,
-                    label: (
-                      <>
-                        <span className="select-option-main">{container.name}</span>
-                        <span className="select-option-sub mono">{container.id}</span>
-                      </>
-                    ),
-                    note: !running
-                      ? statusLabel(container.status)
-                      : !frameworkMatch
-                        ? '未安装 Codex'
-                        : statusLabel(container.status),
-                  };
-                })}
-              />
-            ) : null}
-          </div>
-          ) : null}
+          </>
+        ) : (
+          <span>未绑定平台供给</span>
+        )}
+      </div>
 
-          {containersQuery.data !== undefined &&
-          !containers.some(
-            (container) =>
-              container.status === 'running' &&
-              container.agents?.includes('codex') === true &&
-              profile.framework === 'codex',
-          ) ? (
-            <p className="muted">没有运行中的 Codex 环境。</p>
-          ) : null}
-
-          {checkPending ? <p className="muted">正在校验模型名单…</p> : null}
-          {unmatched.length > 0 ? (
-            <div className="banner banner-warn" role="alert">
-              <div className="banner-title">
-                <Icon name="alert" size={15} /> {unmatched.length} 个模型不在当前名单
-              </div>
-              <div className="mono">{unmatched.join('、')}</div>
-              <div className="banner-meta">名单为精确匹配；确认后仍可继续。</div>
-              <label className="confirm-check">
-                <input
-                  type="checkbox"
-                  checked={riskAccepted}
-                  onChange={(event) => setRiskAccepted(event.target.checked)}
-                />
-                知悉风险，仍然激活
-              </label>
+      {!targetContainer ? (
+        <FormField label="目标环境">
+          {containersQuery.isPending ? <Loading label="读取环境…" /> : null}
+          {containersQuery.error ? (
+            <div className="row">
+              <span className="muted small">读取环境失败。</span>
+              <button
+                type="button"
+                className="btn btn-small"
+                onClick={() => void containersQuery.refetch()}
+              >
+                重试
+              </button>
             </div>
           ) : null}
-          {modelsQuery.error ? (
-            <div className="banner banner-warning" role="status"><Icon name="alert" size={15} /><div>模型名单未核实
-              <details><summary>查看原因</summary>{modelsQuery.error instanceof Error ? modelsQuery.error.message : String(modelsQuery.error)}</details>
-            </div></div>
-          ) : null}
-
-          <label className="confirm-check">
-            <input
-              type="checkbox"
-              checked={interruptAccepted}
-              onChange={(event) => setInterruptAccepted(event.target.checked)}
+          {containersQuery.data ? (
+            <SelectMenu
+              ariaLabel="选择目标环境"
+              value={selected}
+              onChange={setSelected}
+              disabled={busy}
+              placeholder="选择运行中的 Codex 环境"
+              searchable
+              searchPlaceholder="搜索名称或 ID"
+              emptyText="没有匹配的环境"
+              options={containers.map((container) => {
+                const running = container.status === 'running';
+                const frameworkMatch =
+                  container.agents?.includes('codex') === true && profile.framework === 'codex';
+                return {
+                  value: container.id,
+                  disabled: !running || !frameworkMatch,
+                  triggerLabel: `${container.name}（${container.id}）`,
+                  searchText: `${container.name} ${container.id} ${container.status}`,
+                  label: (
+                    <span className="row" style={{ gap: 6 }}>
+                      <span>{container.name}</span>
+                      <span className="mono muted small">{container.id}</span>
+                    </span>
+                  ),
+                  note: !running
+                    ? statusLabel(container.status)
+                    : !frameworkMatch
+                      ? '未安装 Codex'
+                      : statusLabel(container.status),
+                };
+              })}
             />
-            确认应用模型目录并请求刷新正在运行的空闲会话。停止的会话保持停止。
-          </label>
-          <ErrorBanner error={error} />
-          <div className="row">
-            <button
-              type="button"
-              className="btn btn-primary"
-              onClick={() => void onActivate()}
-              disabled={busy || processing || !canActivate}
-            >
-              <Icon name={busy ? 'refresh' : 'download'} size={14} className={busy ? 'spin' : undefined} />
-              {busy ? '提交中…' : processing ? '后台处理中' : '应用模型目录'}
-            </button>
-            <button type="button" className="btn btn-ghost" onClick={onCancel} disabled={busy}>取消</button>
+          ) : null}
+        </FormField>
+      ) : null}
+
+      {containersQuery.data !== undefined &&
+      !containers.some(
+        (container) =>
+          container.status === 'running' &&
+          container.agents?.includes('codex') === true &&
+          profile.framework === 'codex',
+      ) ? (
+        <p className="muted small">没有运行中的 Codex 环境。</p>
+      ) : null}
+
+      {checkPending ? <p className="muted small">正在校验模型名单…</p> : null}
+      {unmatched.length > 0 ? (
+        <div className="banner banner-warning" role="status">
+          <Icon name="alert" size={16} />
+          <div className="banner-body">
+            <strong>{unmatched.length} 个模型不在当前名单</strong>
+            <div className="mono small">{unmatched.join('、')}</div>
           </div>
         </div>
-    </>
+      ) : null}
+      {modelsQuery.error ? (
+        <div className="banner banner-warning" role="status">
+          <Icon name="alert" size={16} />
+          <div className="banner-body">
+            <span>模型名单未核实</span>
+            <details className="error-details">
+              <summary>查看原因</summary>
+              <div>{modelsQuery.error instanceof Error ? modelsQuery.error.message : String(modelsQuery.error)}</div>
+            </details>
+          </div>
+        </div>
+      ) : null}
+
+      <ErrorBanner error={error} />
+      <div className="dialog-actions">
+        <button type="button" className="btn" onClick={onCancel} disabled={busy}>
+          取消
+        </button>
+        <button
+          type="button"
+          className="btn btn-primary"
+          onClick={() => void onActivate()}
+          disabled={busy || processing || !canActivate}
+        >
+          <Icon name={busy ? 'refresh' : 'download'} size={14} className={busy ? 'spin' : undefined} />
+          {busy ? '提交中…' : processing ? '后台处理中' : '应用模型目录'}
+        </button>
+      </div>
+    </div>
   );
-  return props.targetContainer !== undefined ? content : (
-    <Dialog title={`应用模型目录 · ${profile.name}`} onDismiss={props.onCancel} dismissDisabled={busy} wide>
+
+  return props.targetContainer !== undefined ? (
+    content
+  ) : (
+    <Dialog title={`应用模型目录 · ${profile.name}`} onDismiss={props.onCancel} dismissDisabled={busy}>
       {content}
     </Dialog>
   );
@@ -233,19 +240,36 @@ export function ActivationEvidence({
 }) {
   const result = status?.result;
   return (
-    <div className="env-apply-result">
-      <div className="row">
-        <span className="muted">状态</span>
-        {loading ? (
-          <span className="muted">读取中…</span>
-        ) : status ? (
-          status.status === 'activated' ? <span>处理完成</span> : <StatusBadge value={status.status} />
-        ) : (
-          <span className="muted">—</span>
-        )}
+    <div className="env-apply-result stack">
+      <div className="card-subtle stack-sm">
+        <div className="kv-grid">
+          <Field label="当前目录">
+            {status?.profileId ? (
+              <strong>{status.profileId}</strong>
+            ) : (
+              <span className="muted">暂无目录</span>
+            )}
+          </Field>
+          <Field label="应用状态">
+            {loading ? (
+              <span className="muted">读取中…</span>
+            ) : status ? (
+              status.status === 'activated' ? (
+                <span className="badge badge-ok">
+                  <span className="badge-dot" aria-hidden="true" />
+                  处理完成
+                </span>
+              ) : (
+                <StatusBadge value={status.status} />
+              )
+            ) : (
+              <span className="muted">—</span>
+            )}
+          </Field>
+        </div>
       </div>
       <ErrorBanner error={status === undefined ? error : null} />
-      {status?.failedReason ? <p className="env-warning-line">{status.failedReason}</p> : null}
+      {status?.failedReason ? <p className="muted small">{status.failedReason}</p> : null}
       {result ? (
         <NativeApplyEvidence result={result} />
       ) : loading ? (

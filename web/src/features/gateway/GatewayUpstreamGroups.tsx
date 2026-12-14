@@ -2,12 +2,32 @@ import { useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import type { GatewayProtocol, Schemas } from '../../api/client';
 import { ApiError, withNetworkGuard } from '../../api/client';
-import { deleteGatewayUpstreamGroup, listUpstreamModels, createGatewayUpstreamGroup, updateGatewayUpstreamGroup, renameGatewayUpstream } from './api';
+import {
+  createGatewayUpstreamGroup,
+  deleteGatewayUpstreamGroup,
+  listUpstreamModels,
+  renameGatewayUpstream,
+  updateGatewayUpstreamGroup,
+} from './api';
 import { listProfiles } from '../assembly/catalog/api';
-import { CopyButton, Dialog, EmptyState, ErrorBanner, Field, Icon, Loading, SelectMenu, useEditorDismiss } from '../../shared/ui';
+import {
+  ActionButton,
+  CopyButton,
+  Dialog,
+  EmptyState,
+  ErrorBanner,
+  FeedbackBanner,
+  Field,
+  FormField,
+  Icon,
+  Loading,
+  PasswordInput,
+  SelectMenu,
+  useEditorDismiss,
+  useToast,
+} from '../../shared/ui';
 import type { GatewayGroup } from './gateway-helpers';
 import { PROTOCOLS, PROTOCOL_LABEL, useGatewayGroups, validateOrigin } from './gateway-helpers';
-import './gateway.css';
 
 type Notice = { title: string; tone: 'info' | 'warn'; details?: string[] };
 
@@ -16,41 +36,69 @@ type SaveResult =
   | { kind: 'saved'; group: GatewayGroup };
 
 export function GatewayUpstreamsTab() {
+  const queryClient = useQueryClient();
+  const toast = useToast();
   const groupsQuery = useGatewayGroups();
   const [creating, setCreating] = useState(false);
   const [editing, setEditing] = useState<GatewayGroup | null>(null);
-  const [deleting, setDeleting] = useState<GatewayGroup | null>(null);
   const [probing, setProbing] = useState<GatewayGroup | null>(null);
+  const [deletingAlias, setDeletingAlias] = useState<string | null>(null);
+  const [deleteError, setDeleteError] = useState<unknown>(null);
   const [notice, setNotice] = useState<Notice | null>(null);
   const groups = groupsQuery.data?.groups ?? [];
 
   function onSaved(result: SaveResult) {
+    setDeleteError(null);
     if (result.kind === 'rename') {
       const { result: rename } = result;
-      setNotice({
-        title:
-          rename.failed.length > 0
-            ? `已改名为「${rename.group.alias}」；${rename.failed.length} 个 profile 重绑失败`
-            : `已改名为「${rename.group.alias}」，重绑 ${rename.rebound.length} 个 profile`,
-        tone: rename.failed.length > 0 ? 'warn' : 'info',
-        details: rename.failed.map((failure) => `${failure.profileId}：${failure.reason}`),
-      });
+      if (rename.failed.length > 0) {
+        setNotice({
+          title: `已改名为「${rename.group.alias}」；${rename.failed.length} 个配置重绑失败`,
+          tone: 'warn',
+          details: rename.failed.map((failure) => `${failure.profileId}：${failure.reason}`),
+        });
+      } else {
+        setNotice(null);
+        toast.success(`已改名为「${rename.group.alias}」，重绑 ${rename.rebound.length} 个配置`);
+      }
     } else {
-      setNotice({ title: `已保存「${result.group.alias}」`, tone: 'info' });
+      setNotice(null);
+      toast.success(`已保存上游预设「${result.group.alias}」`);
     }
     setCreating(false);
     setEditing(null);
   }
 
+  async function handleDelete(group: GatewayGroup) {
+    setNotice(null);
+    setDeleteError(null);
+    setDeletingAlias(group.alias);
+    try {
+      const result = await withNetworkGuard(() => deleteGatewayUpstreamGroup(group.alias));
+      void queryClient.invalidateQueries({ queryKey: ['gateway'] });
+      void queryClient.invalidateQueries({ queryKey: ['provided'] });
+      toast.success(result.existed ? `已删除上游预设「${group.alias}」` : `上游预设「${group.alias}」已不存在`);
+    } catch (err) {
+      setDeleteError(err);
+      if (err instanceof ApiError && err.status === 409) {
+        toast.error(`仍有模型配置引用「${group.alias}」，请先改绑后再删除`);
+      } else {
+        toast.error(err instanceof Error ? err.message : `删除上游预设「${group.alias}」失败`);
+      }
+    } finally {
+      setDeletingAlias(null);
+    }
+  }
+
   return (
     <div className="stack">
-      <div className="gateway-toolbar">
-        <div className="row gateway-toolbar-end">
+      <div className="page-toolbar">
+        <div className="toolbar-group" style={{ marginLeft: 'auto' }}>
           <button
             type="button"
             className="btn btn-ghost btn-icon-only btn-refresh"
-            aria-label="刷新预置组"
-            title="刷新预置组"
+            aria-label="刷新上游预设"
+            title="刷新上游预设"
             onClick={() => void groupsQuery.refetch()}
             disabled={groupsQuery.isFetching}
           >
@@ -62,11 +110,12 @@ export function GatewayUpstreamsTab() {
               className="btn btn-primary btn-small"
               onClick={() => {
                 setNotice(null);
+                setDeleteError(null);
                 setCreating(true);
               }}
               disabled={groupsQuery.data === undefined}
             >
-              <Icon name="plus" size={14} /> 新建预置组
+              <Icon name="plus" size={14} /> 新建上游预设
             </button>
           ) : null}
         </div>
@@ -74,51 +123,65 @@ export function GatewayUpstreamsTab() {
 
       {notice !== null ? <NoticeBanner notice={notice} onDismiss={() => setNotice(null)} /> : null}
       <ErrorBanner error={groupsQuery.error} />
+      {deleteError instanceof ApiError && deleteError.status === 409 ? (
+        <FeedbackBanner tone="danger" title="仍有模型配置引用该预设，请先改绑后再删除。">
+          <span className="muted small" style={{ overflowWrap: 'anywhere' }}>
+            {deleteError.message}
+          </span>
+        </FeedbackBanner>
+      ) : (
+        <ErrorBanner error={deleteError} />
+      )}
 
       {groupsQuery.isPending && groupsQuery.data === undefined ? (
-        <Loading label="正在读取预置组" />
+        <Loading label="正在读取上游预设" />
       ) : groupsQuery.data === undefined ? null : groups.length === 0 ? (
         <EmptyState icon="network">
-          <strong>暂无预置组</strong>
+          <h3>暂无上游预设</h3>
           <button
             type="button"
             className="btn btn-primary"
             onClick={() => {
               setNotice(null);
+              setDeleteError(null);
               setCreating(true);
             }}
           >
-            <Icon name="plus" /> 新建预置组
+            <Icon name="plus" size={14} /> 新建上游预设
           </button>
         </EmptyState>
       ) : (
-        <div className="table-scroll">
-          <table className="table gateway-upstreams">
+        <div className="table-wrap">
+          <table className="table">
             <thead>
               <tr>
-                <th>名称</th>
-                <th>地址</th>
-                <th>Key 指纹</th>
-                <th aria-label="操作" />
+                <th style={{ whiteSpace: 'nowrap' }}>名称</th>
+                <th style={{ minWidth: 220 }}>地址</th>
+                <th style={{ whiteSpace: 'nowrap' }}>Key 指纹</th>
+                <th className="col-actions" aria-label="操作" />
               </tr>
             </thead>
             <tbody>
               {groups.map((group) => (
                 <tr key={group.alias}>
-                  <td>
-                    <span className="mono strong">{group.alias}</span>
+                  <td style={{ whiteSpace: 'nowrap' }}>
+                    <span className="mono" style={{ fontWeight: 600 }}>
+                      {group.alias}
+                    </span>
                   </td>
-                  <td>
-                    <span className="mono gateway-address">{group.baseURL}</span>
+                  <td style={{ minWidth: 220, whiteSpace: 'nowrap' }}>
+                    <span className="mono" style={{ whiteSpace: 'nowrap' }}>
+                      {group.baseURL}
+                    </span>
                   </td>
-                  <td>
-                    <span className="gateway-fingerprint">
+                  <td style={{ whiteSpace: 'nowrap' }}>
+                    <span className="row" style={{ flexWrap: 'nowrap', gap: 4, whiteSpace: 'nowrap' }}>
                       <span className="mono">{group.keyFingerprint}</span>
                       <CopyButton value={group.keyFingerprint} label="复制 key 指纹" />
                     </span>
                   </td>
-                  <td className="table-actions">
-                    <div className="row gateway-actions">
+                  <td className="col-actions">
+                    <div className="row" style={{ flexWrap: 'nowrap', gap: 4 }}>
                       <button
                         type="button"
                         className="btn btn-ghost btn-small"
@@ -133,16 +196,15 @@ export function GatewayUpstreamsTab() {
                       >
                         <Icon name="search" size={14} /> 探测
                       </button>
-                      <button
-                        type="button"
-                        className="btn btn-ghost btn-small gateway-danger"
-                        onClick={() => {
-                          setNotice(null);
-                          setDeleting(group);
-                        }}
-                      >
-                        <Icon name="trash" size={14} /> 删除
-                      </button>
+                      <ActionButton
+                        label="删除"
+                        busyLabel="删除中…"
+                        icon="trash"
+                        tone="danger"
+                        busy={deletingAlias === group.alias}
+                        disabled={deletingAlias !== null && deletingAlias !== group.alias}
+                        onClick={() => void handleDelete(group)}
+                      />
                     </div>
                   </td>
                 </tr>
@@ -164,16 +226,6 @@ export function GatewayUpstreamsTab() {
           onSaved={onSaved}
         />
       ) : null}
-      {deleting !== null ? (
-        <DeleteGroupDialog
-          group={deleting}
-          onClose={() => setDeleting(null)}
-          onSaved={(message) => {
-            setDeleting(null);
-            setNotice({ title: message, tone: 'info' });
-          }}
-        />
-      ) : null}
       {probing !== null ? <ProbeDialog group={probing} onClose={() => setProbing(null)} /> : null}
     </div>
   );
@@ -182,20 +234,37 @@ export function GatewayUpstreamsTab() {
 function NoticeBanner({ notice, onDismiss }: { notice: Notice; onDismiss: () => void }) {
   return (
     <div
-      className={`banner ${notice.tone === 'warn' ? 'banner-warn' : 'banner-info'} gateway-notice`}
+      className={`banner ${notice.tone === 'warn' ? 'banner-warn' : 'banner-info'}`}
       role="status"
     >
-      <Icon name={notice.tone === 'warn' ? 'alert' : 'check'} />
-      <div>
+      <Icon name={notice.tone === 'warn' ? 'alert' : 'check-circle'} size={16} />
+      <div className="banner-body">
         <div>{notice.title}</div>
         {notice.details !== undefined && notice.details.length > 0 ? (
           <details className="error-details">
             <summary>查看详情</summary>
-            <ul className="gateway-failures">{notice.details.map((detail) => <li key={detail}>{detail}</li>)}</ul>
+            <ul
+              style={{
+                margin: '6px 0 0',
+                paddingLeft: 18,
+                fontSize: 'var(--text-xs)',
+                maxHeight: 140,
+                overflowY: 'auto',
+              }}
+            >
+              {notice.details.map((detail) => (
+                <li key={detail}>{detail}</li>
+              ))}
+            </ul>
           </details>
         ) : null}
       </div>
-      <button type="button" className="btn btn-ghost btn-icon-only" aria-label="关闭提示" onClick={onDismiss}>
+      <button
+        type="button"
+        className="btn btn-ghost btn-icon-only btn-small"
+        aria-label="关闭提示"
+        onClick={onDismiss}
+      >
         <Icon name="x" size={14} />
       </button>
     </div>
@@ -305,32 +374,35 @@ function GroupForm({
 
   return (
     <Dialog
-      title={mode === 'create' ? '新建预置组' : `编辑 · ${group?.alias}`}
+      title={mode === 'create' ? '新建上游预设' : `编辑 · ${group?.alias}`}
       onDismiss={dismiss}
       dismissDisabled={mutation.isPending}
     >
       {protection}
-      <fieldset className="form-fields stack" disabled={mutation.isPending}>
+      <fieldset
+        className="stack"
+        disabled={mutation.isPending}
+        style={{ border: 0, padding: 0, margin: 0, minWidth: 0 }}
+      >
         {renaming ? (
-          <div className="banner banner-info" role="note">
-            <Icon name="arrow-right" />
-            <div>
+          <FeedbackBanner tone="info">
+            <span>
               只修改标识，不更换生效连接。引用旧标识的模型目录将重新绑定。
               {refsQuery.isError
                 ? ' 引用数读取失败。'
                 : refsQuery.isPending
                   ? ' 正在统计引用…'
                   : ` 当前 ${refs ?? 0} 个引用。`}
-            </div>
-          </div>
+            </span>
+          </FeedbackBanner>
         ) : null}
         {mode === 'edit' && !renaming ? (
-          <p className="gateway-note">保存只更新组本身；已生效的默认槽仍使用旧值。</p>
+          <p className="form-hint">保存只更新预设本身；已在协议路由生效的配置仍保持当前值。</p>
         ) : null}
         <div className="stack">
-          <label className="form-field">
-            <span>标识</span>
+          <FormField label="标识" htmlFor="gateway-group-alias">
             <input
+              id="gateway-group-alias"
               className="mono"
               value={alias}
               disabled={editingConnection}
@@ -341,112 +413,57 @@ function GroupForm({
               autoComplete="off"
               spellCheck={false}
             />
-          </label>
-          {!renaming && <><label className="form-field">
-            <span>上游地址</span>
-            <input
-              className="mono"
-              value={baseURL}
-              onChange={(event) => {
-                setBaseURL(event.target.value);
-                setFormError(null);
-              }}
-              autoComplete="off"
-              spellCheck={false}
-            />
-          </label>
-          <label className="form-field">
-            <span>API key</span>
-            <input
-              type="password"
-              value={apiKey}
-              onChange={(event) => {
-                setApiKey(event.target.value);
-                setFormError(null);
-              }}
-              autoComplete="new-password"
-            />
-            <small>{mode === 'create' ? '只写不回显。' : '留空则保持原 key。'}</small>
-          </label></>}
+          </FormField>
+          {!renaming ? (
+            <>
+              <FormField label="上游地址" htmlFor="gateway-group-base-url">
+                <input
+                  id="gateway-group-base-url"
+                  className="mono"
+                  value={baseURL}
+                  onChange={(event) => {
+                    setBaseURL(event.target.value);
+                    setFormError(null);
+                  }}
+                  autoComplete="off"
+                  spellCheck={false}
+                />
+              </FormField>
+              <FormField
+                label="API key"
+                htmlFor="gateway-group-api-key"
+                hint={mode === 'create' ? '只写不回显。' : '留空则保持原 key。'}
+              >
+                <PasswordInput
+                  id="gateway-group-api-key"
+                  value={apiKey}
+                  onChange={(event) => {
+                    setApiKey(event.target.value);
+                    setFormError(null);
+                  }}
+                  autoComplete="new-password"
+                  disabled={mutation.isPending}
+                />
+              </FormField>
+            </>
+          ) : null}
         </div>
-        {formError !== null ? (
-          <div className="banner banner-error" role="alert">
-            {formError}
-          </div>
-        ) : null}
+        {formError !== null ? <FeedbackBanner tone="danger">{formError}</FeedbackBanner> : null}
         <ErrorBanner error={mutation.error} />
         <div className="dialog-actions">
           <button type="button" className="btn" onClick={dismiss} disabled={mutation.isPending}>
             取消
           </button>
-          <button type="button" className="btn btn-primary" onClick={submit} disabled={mutation.isPending || !dirty || (renaming && alias.trim() === group?.alias)}>
+          <button
+            type="button"
+            className="btn btn-primary"
+            onClick={submit}
+            disabled={mutation.isPending || !dirty || (renaming && alias.trim() === group?.alias)}
+          >
             {saveLabel}
           </button>
         </div>
       </fieldset>
-    </Dialog>
-  );
-}
-
-function DeleteGroupDialog({
-  group,
-  onClose,
-  onSaved,
-}: {
-  group: GatewayGroup;
-  onClose: () => void;
-  onSaved: (message: string) => void;
-}) {
-  const queryClient = useQueryClient();
-  const mutation = useMutation({
-    mutationFn: () => withNetworkGuard(() => deleteGatewayUpstreamGroup(group.alias)),
-    onSuccess: (result) => {
-      void queryClient.invalidateQueries({ queryKey: ['gateway'] });
-      void queryClient.invalidateQueries({ queryKey: ['provided'] });
-      onSaved(result.existed ? `已删除「${group.alias}」` : `「${group.alias}」已不存在`);
-    },
-  });
-
-  return (
-    <Dialog title={`删除「${group.alias}」`} onDismiss={onClose} dismissDisabled={mutation.isPending}>
-      <div className="stack">
-        <div className="field-grid">
-          <Field label="名称">
-            <span className="mono">{group.alias}</span>
-          </Field>
-          <Field label="地址">
-            <span className="mono">{group.baseURL}</span>
-          </Field>
-          <Field label="Key 指纹">
-            <span className="mono">{group.keyFingerprint}</span>
-          </Field>
-        </div>
-        <p className="gateway-note">只删除预置组；已生效的默认槽继续使用现值。</p>
-        {mutation.error instanceof ApiError && mutation.error.status === 409 ? (
-          <div className="banner banner-error" role="alert">
-            <Icon name="alert" />
-            <div>
-              <div>仍有 profile 引用该组，先改绑再删除。</div>
-              <div className="gateway-detail">{mutation.error.message}</div>
-            </div>
-          </div>
-        ) : (
-          <ErrorBanner error={mutation.error} />
-        )}
-        <div className="dialog-actions">
-          <button type="button" className="btn" onClick={onClose} disabled={mutation.isPending}>
-            取消
-          </button>
-          <button
-            type="button"
-            className="btn btn-danger"
-            onClick={() => mutation.mutate()}
-            disabled={mutation.isPending}
-          >
-            <Icon name="trash" size={14} /> {mutation.isPending ? '删除中…' : '删除'}
-          </button>
-        </div>
-      </div>
     </Dialog>
   );
 }
@@ -460,7 +477,7 @@ function ProbeDialog({ group, onClose }: { group: GatewayGroup; onClose: () => v
   return (
     <Dialog title={`目录探测 · ${group.alias}`} onDismiss={onClose} dismissDisabled={mutation.isPending}>
       <div className="stack">
-        <div className="field-grid">
+        <div className="kv-grid">
           <Field label="地址">
             <span className="mono">{group.baseURL}</span>
           </Field>
@@ -468,8 +485,7 @@ function ProbeDialog({ group, onClose }: { group: GatewayGroup; onClose: () => v
             <span className="mono">{group.keyFingerprint}</span>
           </Field>
         </div>
-        <div className="form-field">
-          <span>协议</span>
+        <FormField label="协议">
           <SelectMenu
             ariaLabel="探测协议"
             value={protocol}
@@ -482,16 +498,15 @@ function ProbeDialog({ group, onClose }: { group: GatewayGroup; onClose: () => v
             }}
             disabled={mutation.isPending}
           />
-        </div>
-        <p className="gateway-note">只读取模型目录，不切换默认槽。</p>
+        </FormField>
+        <p className="form-hint">只读取模型目录，不切换默认槽。</p>
         <ErrorBanner error={mutation.error} />
         {mutation.data !== undefined ? (
-          <div className="banner banner-info" role="status">
-            <Icon name="check" />
-            <div>
+          <FeedbackBanner tone="success">
+            <span>
               {PROTOCOL_LABEL[protocol]} 目录可达 · {mutation.data.models.length} 个模型
-            </div>
-          </div>
+            </span>
+          </FeedbackBanner>
         ) : null}
         <div className="dialog-actions">
           <button type="button" className="btn" onClick={onClose} disabled={mutation.isPending}>

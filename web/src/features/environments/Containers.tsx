@@ -9,6 +9,10 @@ import {
   ErrorBanner,
   Icon,
   Loading,
+  PageHeader,
+  PageShell,
+  SearchInput,
+  SegmentedControl,
   SelectMenu,
   StatusBadge,
   statusLabel,
@@ -16,11 +20,9 @@ import {
 import { listContainers } from '../../api/containers';
 import { getSession } from '../../shared/auth';
 import { OwnerBadge, useOwnerNames } from './OwnerBadge';
-import '../../shared/apply-panels.css';
-import './environments.css';
 
 const STATUS_OPTIONS = [
-  { value: '', label: '全部生命周期' },
+  { value: '', label: '全部状态' },
   ...['creating', 'running', 'released', 'deleting', 'failed'].map((value) => ({
     value,
     label: statusLabel(value),
@@ -123,85 +125,75 @@ export default function Containers() {
   }
 
   return (
-    <div className="page">
-      <div className="page-head">
-        <div className="env-page-heading">
-          <h2>常驻环境</h2>
-          {session.data?.admin ? <div className="env-view-switch" role="group" aria-label="环境视图">
-            {(['personal', 'management'] as const).map((view) => <button
-              key={view}
-              type="button"
-              className="btn btn-small"
-              aria-pressed={management === (view === 'management')}
-              onClick={() => {
+    <PageShell>
+      <PageHeader
+        title="常驻环境"
+        badge={
+          session.data?.admin ? (
+            <SegmentedControl
+              ariaLabel="环境视图"
+              value={management ? 'management' : 'personal'}
+              onChange={(view) => {
                 const next = new URLSearchParams(searchParams);
                 next.delete('ownerId');
                 if (view === 'management') next.set('scope', view);
                 else next.delete('scope');
                 setSearchParams(next);
               }}
-            >{view === 'personal' ? '我的环境' : '全部环境（管理）'}</button>)}
-          </div> : null}
-        </div>
-        <div className="row">
-          <button
-            type="button"
-            className="btn btn-ghost btn-icon-only btn-refresh"
-            aria-label="刷新环境"
-            onClick={() => void pageQuery.refetch()}
-            disabled={pageQuery.isFetching}
-            title="刷新当前页"
-          >
-            <Icon name="refresh" size={14} className={pageQuery.isFetching ? 'spin' : undefined} />
-          </button>
-          {!management && (items.length > 0 || hasFilters || !pageQuery.isSuccess) ? (
-            <Link className="btn btn-primary" to="/environments/new">
-              <Icon name="plus" size={14} /> 新建环境
-            </Link>
-          ) : null}
-        </div>
-      </div>
-
-      <div className="env-toolbar" role="search">
-        <label className="env-search">
-          <Icon name="search" size={16} />
-          <input
-            aria-label="按名称或 ID 搜索环境"
-            value={queryInput}
-            onChange={(event) => setQueryInput(event.target.value)}
-            placeholder="搜索名称或 ID"
-          />
-          {queryInput !== '' ? (
+              options={[
+                { value: 'personal', label: '我的环境' },
+                { value: 'management', label: '全部环境（管理）' },
+              ]}
+            />
+          ) : null
+        }
+        actions={
+          <>
             <button
               type="button"
-              className="btn btn-ghost btn-small"
-              onClick={() => setQueryInput('')}
-              title="清空搜索"
-              aria-label="清空搜索"
+              className="btn btn-ghost btn-icon-only btn-refresh"
+              aria-label="刷新环境"
+              onClick={() => void pageQuery.refetch()}
+              disabled={pageQuery.isFetching}
+              title="刷新当前页"
             >
-              <Icon name="x" size={14} />
+              <Icon name="refresh" size={14} className={pageQuery.isFetching ? 'spin' : undefined} />
             </button>
-          ) : null}
-        </label>
-        <SelectMenu
-          ariaLabel="按生命周期筛选"
-          value={status}
-          onChange={(value) => setFilter('status', value)}
-          options={STATUS_OPTIONS}
-        />
-        <SelectMenu
-          ariaLabel="按实际 Agent 筛选"
-          value={agent}
-          onChange={(value) => setFilter('agent', value)}
-          options={AGENT_OPTIONS}
-        />
-        <div className="env-toolbar-tail">
-          {hasFilters ? (
-            <button type="button" className="btn btn-ghost btn-small" onClick={clearFilters}>
-              <Icon name="x" size={14} /> 清空
-            </button>
-          ) : null}
+            {!management && (items.length > 0 || hasFilters || !pageQuery.isSuccess) ? (
+              <Link className="btn btn-primary" to="/environments/new">
+                <Icon name="plus" size={14} /> 新建环境
+              </Link>
+            ) : null}
+          </>
+        }
+      />
+
+      <div className="page-toolbar" role="search">
+        <div className="toolbar-group">
+          <SearchInput
+            value={queryInput}
+            onChange={setQueryInput}
+            placeholder="搜索名称或 ID"
+            ariaLabel="按名称或 ID 搜索环境"
+          />
+          <SelectMenu
+            ariaLabel="按状态筛选"
+            value={status}
+            onChange={(value) => setFilter('status', value)}
+            options={STATUS_OPTIONS}
+          />
+          <SelectMenu
+            ariaLabel="按实际 Agent 筛选"
+            value={agent}
+            onChange={(value) => setFilter('agent', value)}
+            options={AGENT_OPTIONS}
+          />
         </div>
+        {hasFilters ? (
+          <button type="button" className="btn btn-ghost btn-small" onClick={clearFilters}>
+            <Icon name="x" size={14} /> 清空
+          </button>
+        ) : null}
       </div>
 
       <ErrorBanner error={pageQuery.error} />
@@ -210,107 +202,124 @@ export default function Containers() {
         <Loading label="正在读取环境…" />
       ) : pageQuery.error && !pageQuery.data ? (
         <EmptyState icon="alert">
-          <strong>暂时无法读取环境</strong>
+          <h3>暂时无法读取环境</h3>
           <p>请检查连接，或稍后重试。</p>
-          <button className="btn" onClick={() => void pageQuery.refetch()}>
+          <button type="button" className="btn" onClick={() => void pageQuery.refetch()}>
             重试
           </button>
         </EmptyState>
       ) : items.length === 0 ? (
         <EmptyState icon={hasFilters ? 'search' : 'server'}>
-          <strong>{cursorStack.length ? '本页已没有环境' : hasFilters ? '没有匹配的环境' : '还没有环境'}</strong>
-          {cursorStack.length ? <button type="button" className="btn" onClick={previousPage}>上一页</button> : hasFilters ? (
+          <h3>{cursorStack.length ? '本页已没有环境' : hasFilters ? '没有匹配的环境' : '还没有环境'}</h3>
+          {cursorStack.length ? (
+            <button type="button" className="btn" onClick={previousPage}>
+              上一页
+            </button>
+          ) : hasFilters ? (
             <button type="button" className="btn btn-small" onClick={clearFilters}>
               清空筛选
             </button>
           ) : (
             <Link className="btn btn-primary" to="/environments/new">
-              <Icon name="plus" /> 新建环境
+              <Icon name="plus" size={14} /> 新建环境
             </Link>
           )}
         </EmptyState>
       ) : (
         <>
-          <div className="table-scroll">
-            <table className="table env-table">
+          <div className="table-wrap">
+            <table className="table">
               <thead>
                 <tr>
                   <th>环境</th>
-                  {management ? <th className="env-owner-column">所有者</th> : null}
-                  <th className="env-col-secondary">Agent</th>
-                  <th>生命周期</th>
-                  <th className="env-col-secondary">运维连接</th>
-                  <th aria-label="打开" />
+                  {management ? <th>所有者</th> : null}
+                  <th>Agent</th>
+                  <th>状态</th>
+                  <th>运维连接</th>
+                  <th className="col-actions" aria-label="打开" />
                 </tr>
               </thead>
               <tbody>
                 {items.map((environment) => (
-                  <EnvironmentRow key={environment.id} environment={environment} management={management} ownerNames={ownerNames} />
+                  <EnvironmentRow
+                    key={environment.id}
+                    environment={environment}
+                    management={management}
+                    ownerNames={ownerNames}
+                  />
                 ))}
               </tbody>
             </table>
           </div>
-          {(cursorStack.length > 0 || pageQuery.data?.next_page_token) && <div className="env-pager">
-            <span className="muted">
-              本页 {items.length} 个环境 · 第 {pageNumber} 页{pageQuery.isFetching ? ' · 更新中…' : ''}
-            </span>
-            <div className="env-pager-actions">
-              <button
-                type="button"
-                className="btn btn-ghost btn-small"
-                onClick={previousPage}
-                disabled={cursorStack.length === 0 || pageQuery.isFetching}
-              >
-                <Icon name="arrow-left" size={14} /> 上一页
-              </button>
-              <button
-                type="button"
-                className="btn btn-ghost btn-small"
-                onClick={nextPage}
-                disabled={!pageQuery.data?.next_page_token || pageQuery.isFetching}
-              >
-                下一页 <Icon name="arrow-right" size={14} />
-              </button>
+          {(cursorStack.length > 0 || pageQuery.data?.next_page_token) && (
+            <div className="row-between">
+              <span className="muted small">
+                本页 {items.length} 个环境 · 第 {pageNumber} 页{pageQuery.isFetching ? ' · 更新中…' : ''}
+              </span>
+              <div className="row">
+                <button
+                  type="button"
+                  className="btn btn-ghost btn-small"
+                  onClick={previousPage}
+                  disabled={cursorStack.length === 0 || pageQuery.isFetching}
+                >
+                  <Icon name="arrow-left" size={14} /> 上一页
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-ghost btn-small"
+                  onClick={nextPage}
+                  disabled={!pageQuery.data?.next_page_token || pageQuery.isFetching}
+                >
+                  下一页 <Icon name="arrow-right" size={14} />
+                </button>
+              </div>
             </div>
-          </div>}
+          )}
         </>
       )}
-    </div>
+    </PageShell>
   );
 }
 
-function EnvironmentRow({ environment, management, ownerNames }: { environment: Schemas['ContainerSummary']; management: boolean; ownerNames: ReadonlyMap<string, string> }) {
+function EnvironmentRow({
+  environment,
+  management,
+  ownerNames,
+}: {
+  environment: Schemas['ContainerSummary'];
+  management: boolean;
+  ownerNames: ReadonlyMap<string, string>;
+}) {
   const agents = environment.agents ?? [];
   const lifecycleNote = environment.failureReason ? statusLabel(environment.failureReason) : null;
+  const mutedRow = environment.status === 'deleting' || environment.status === 'failed';
+  const detailPath = `/environments/${encodeURIComponent(environment.id)}${management ? '?scope=management' : ''}`;
   return (
-    <tr
-      className={
-        environment.status === 'deleting' || environment.status === 'failed' ? 'env-row-muted' : undefined
-      }
-    >
+    <tr style={mutedRow ? { opacity: 0.72 } : undefined}>
       <td>
-        <div className="env-name-cell">
-          <Link className="env-name-link" to={`/environments/${encodeURIComponent(environment.id)}${management ? '?scope=management' : ''}`}>
+        <div className="stack-sm" style={{ gap: 2, minWidth: 180 }}>
+          <Link to={detailPath} style={{ fontWeight: 'var(--weight-medium)', overflowWrap: 'anywhere' }}>
             {environment.name}
           </Link>
-          <span className="env-id">
-            <span className="mono">{environment.id}</span>
+          <span className="row muted small" style={{ gap: 4, flexWrap: 'nowrap' }}>
+            <span className="mono" style={{ overflow: 'hidden', textOverflow: 'ellipsis' }}>
+              {environment.id}
+            </span>
             <CopyButton value={environment.id} label="复制环境 ID" />
-          </span>
-          <span className="env-mobile-meta">
-            <span>{agents.length > 0 ? agents.join(' + ') : 'Agents 未知'}</span>
-            <span>IPC {environment.runtime ? statusLabel(environment.runtime.state) : '未上报'}</span>
           </span>
         </div>
       </td>
-      {management ? <td className="env-owner-column">
-        <OwnerBadge ownerId={environment.ownerUserId} names={ownerNames} />
-      </td> : null}
-      <td className="env-col-secondary">
+      {management ? (
+        <td>
+          <OwnerBadge ownerId={environment.ownerUserId} names={ownerNames} />
+        </td>
+      ) : null}
+      <td>
         {agents.length > 0 ? (
-          <span className="env-agent-list">
+          <span className="row" style={{ gap: 6 }}>
             {agents.map((name) => (
-              <span key={name} className="env-agent">
+              <span key={name} className="chip">
                 {name}
               </span>
             ))}
@@ -320,22 +329,16 @@ function EnvironmentRow({ environment, management, ownerNames }: { environment: 
         )}
       </td>
       <td>
-        <StatusBadge value={environment.status} />
-        {lifecycleNote ? <div className="env-lifecycle-note">{lifecycleNote}</div> : null}
+        <div className="stack-sm" style={{ gap: 3, alignItems: 'flex-start' }}>
+          <StatusBadge value={environment.status} />
+          {lifecycleNote ? <span className="muted small">{lifecycleNote}</span> : null}
+        </div>
       </td>
-      <td className="env-col-secondary">
-        {environment.runtime ? (
-          <StatusBadge value={environment.runtime.state} />
-        ) : (
-          <span className="muted">—</span>
-        )}
+      <td>
+        {environment.runtime ? <StatusBadge value={environment.runtime.state} /> : <span className="muted">—</span>}
       </td>
-      <td className="table-actions">
-        <Link
-          className="btn btn-ghost btn-small"
-          to={`/environments/${encodeURIComponent(environment.id)}${management ? '?scope=management' : ''}`}
-          aria-label={`打开 ${environment.name}`}
-        >
+      <td className="col-actions">
+        <Link className="btn btn-ghost btn-small btn-icon-only" to={detailPath} aria-label={`打开 ${environment.name}`}>
           <Icon name="arrow-right" size={15} />
         </Link>
       </td>

@@ -9,12 +9,12 @@ const TABS = [
 export function AgentConfigTabs({ active }: { active: (typeof TABS)[number]['key'] }) {
   const go = useNavigate();
   return (
-    <nav className="config-tabs" aria-label="Agent 配置">
+    <nav className="tabs" aria-label="Agent 配置">
       {TABS.map((tab) => (
         <button
           key={tab.key}
           type="button"
-          className={`config-tab${tab.key === active ? ' active' : ''}`}
+          className={`tab${tab.key === active ? ' active' : ''}`}
           aria-current={tab.key === active ? 'page' : undefined}
           onClick={() => {
             if (tab.key !== active) go(tab.path);

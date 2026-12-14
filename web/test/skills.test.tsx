@@ -60,7 +60,8 @@ it('injects a Skill template in one confirmation and displays refresh evidence s
     await act(async () => { select.value = 'worker'; select.dispatchEvent(new Event('change', { bubbles: true })); await delay(0); });
     expect(host.querySelector('[aria-label="应用方式"]')).toBeNull();
     expect(requests).toEqual([]);
-    await click('确认注入');
+    const submitBtn = [...host.querySelectorAll<HTMLButtonElement>('[role="dialog"] button')].find((b) => b.textContent?.trim() === '注入')!;
+    await act(async () => { submitBtn.click(); await delay(0); });
     expect(requests).toEqual([
       { path: '/v1/containers/worker/skills/preview', body: { templateId: 'daily', reload: true } },
       { path: '/v1/containers/worker/skills', body: { templateId: 'daily', reload: true, confirmation: 'confirmed-scope' } },
@@ -72,9 +73,13 @@ it('injects a Skill template in one confirmation and displays refresh evidence s
       await act(async () => { await delay(0); });
       const notice = host.querySelector('.assembly-notices [role="alert"]');
       expect(notice?.textContent).toContain('部分结果待核实');
-      expect(notice?.querySelector('details:not([open])')?.textContent).toContain('review · 目录已写入');
       expect(notice?.querySelector('a')?.getAttribute('href')).toBe('/environments/worker?tab=resources');
+      expect(host.querySelector('.activity-panel')).toBeNull();
     });
+    await click('查看详情');
+    const panel = host.querySelector('.activity-panel');
+    expect(panel?.textContent).toContain('review');
+    expect(panel?.textContent).toContain('目录已写入');
   } finally { await view.close(); }
 });
 
@@ -152,9 +157,7 @@ it('imports selected GitHub skills using the resolved commit and requires confir
       target.value = 'existing'; target.dispatchEvent(new Event('change', { bubbles: true }));
     });
     await view.click('更新 1 项');
-    expect(requests).toHaveLength(1);
-    expect(view.host.querySelector('[aria-label="更新 Skill"]')).not.toBeNull();
-    await view.click('确认更新');
+    expect(requests).toHaveLength(2);
     expect(requests[1]).toMatchObject({ body: { repository: 'team/skills', ref: 'a'.repeat(40), selections: [{ path: 'repository/review', name: 'review', directory: 'review', id: 'existing', revision: 2 }] } });
   } finally { await view.close(); }
 });
@@ -247,18 +250,18 @@ it('does not submit after an instruction snapshot fails or replay a lost clear r
     if (!select) throw new Error('Missing instruction picker');
     await act(async () => { select.value = 'omp-config'; select.dispatchEvent(new Event('change', { bubbles: true })); await delay(0); });
     expect(host.querySelector('[aria-label="应用方式"]')).toBeNull();
-    await click('确认覆盖并注入');
+    await click('注入');
     expect(requests).toEqual([
       { path: '/v1/containers/worker/instructions/preview', body: { agent: 'omp', configId: 'omp-config', clear: false, reload: true } },
     ]);
-    await click('确认清除 omp');
+    await click('清除 omp');
     expect(host.querySelector('[role="dialog"]')).toBeNull();
     expect(requests).toEqual([
       { path: '/v1/containers/worker/instructions/preview', body: { agent: 'omp', configId: 'omp-config', clear: false, reload: true } },
       { path: '/v1/containers/worker/instructions/preview', body: { agent: 'omp', clear: true, reload: true } },
       { path: '/v1/containers/worker/instructions', body: { agent: 'omp', clear: true, reload: true, confirmation: 'clear-preview' } },
     ]);
-    const clear = await click('确认清除 omp');
+    const clear = await click('清除 omp');
     expect(clear).toHaveProperty('disabled', true);
     expect(requests).toHaveLength(3);
   } finally {
