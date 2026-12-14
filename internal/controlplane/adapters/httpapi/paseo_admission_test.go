@@ -725,27 +725,34 @@ func TestPaseoConversationEventsLongPollAndPostParkRevocation(t *testing.T) {
 		t.Fatalf("short positive budget: status=%d body=%s elapsed=%v", wShort.Code, wShort.Body.String(), shortElapsed)
 	}
 
-	// 4. Fast wakeup (well below waitMs=4000 and old 750ms polling) when an event commits while parked, preserving delta=1.
-	beforeWakeChecks := pods.historyChecks.Load()
-	resCh := make(chan struct {
+	type parkedResult struct {
 		w  *httptest.ResponseRecorder
 		at time.Time
-	}, 1)
-	go func() {
-		w := doReq(ctx, http.MethodGet, workerID, "pod-88", receipt.ConversationID, "after="+strconv.FormatInt(high, 10)+"&waitMs=4000&delta=1")
-		resCh <- struct {
-			w  *httptest.ResponseRecorder
-			at time.Time
-		}{w, time.Now()}
-	}()
-	for deadline := time.After(time.Second); pods.historyChecks.Load() == beforeWakeChecks; {
-		select {
-		case <-deadline:
-			t.Fatal("long-poll request did not reach initial admission")
-		case <-time.After(2 * time.Millisecond):
-		}
 	}
-	time.Sleep(25 * time.Millisecond)
+	// startParkedLongPoll launches an events long-poll and blocks until the initial
+	// admission (including account, Worker, Secret, and Pod verification) has run.
+	startParkedLongPoll := func(t *testing.T, reqCtx context.Context, wID, podUID, cid, query string) (<-chan parkedResult, int32) {
+		t.Helper()
+		before := pods.historyChecks.Load()
+		ch := make(chan parkedResult, 1)
+		go func() {
+			w := doReq(reqCtx, http.MethodGet, wID, podUID, cid, query)
+			ch <- parkedResult{w: w, at: time.Now()}
+		}()
+		for deadline := time.After(time.Second); pods.historyChecks.Load() == before; {
+			select {
+			case <-deadline:
+				t.Fatal("long-poll request did not complete initial admission")
+			case <-time.After(2 * time.Millisecond):
+			}
+		}
+		// Allow WaitForEvents to complete its initial empty read and enter select.
+		time.Sleep(15 * time.Millisecond)
+		return ch, before
+	}
+
+	// 4. Fast wakeup (well below waitMs=4000 and old 750ms polling) when an event commits while parked, preserving delta=1.
+	resCh, _ := startParkedLongPoll(t, ctx, workerID, "pod-88", receipt.ConversationID, "after="+strconv.FormatInt(high, 10)+"&waitMs=4000&delta=1")
 	followReceipt, err := runs.StartConversation(ctx, agentrun.Scope{Owner: owner.ID, WorkerID: workerID, PodUID: "pod-88"}, receipt.ConversationID, agentrun.ConversationInput{
 		MessageID: "m2", Input: "follow-up",
 	})
@@ -776,17 +783,11 @@ func TestPaseoConversationEventsLongPollAndPostParkRevocation(t *testing.T) {
 	high = snap.SnapshotCursor
 
 	// 5. Client cancel while parked exits promptly without performing a post-wait admission re-check.
-	beforeChecks := pods.historyChecks.Load()
 	cancelCtx, cancelReq := context.WithCancel(ctx)
-	cancelDone := make(chan struct{})
-	go func() {
-		defer close(cancelDone)
-		_ = doReq(cancelCtx, http.MethodGet, workerID, "pod-88", receipt.ConversationID, "after="+strconv.FormatInt(high, 10)+"&waitMs=4000")
-	}()
-	time.Sleep(25 * time.Millisecond)
+	cancelCh, beforeChecks := startParkedLongPoll(t, cancelCtx, workerID, "pod-88", receipt.ConversationID, "after="+strconv.FormatInt(high, 10)+"&waitMs=4000")
 	cancelReq()
 	select {
-	case <-cancelDone:
+	case <-cancelCh:
 	case <-time.After(200 * time.Millisecond):
 		t.Fatal("canceled long-poll did not exit promptly")
 	}
@@ -794,13 +795,9 @@ func TestPaseoConversationEventsLongPollAndPostParkRevocation(t *testing.T) {
 		t.Fatalf("canceled long-poll ran %d history checks, want exactly 1 (initial admission only)", checks)
 	}
 
-	// 6. Post-park revocation: account disabled, secret revoked, pod replaced -> 403/409, NEVER 200.
+	// 6. Post-park revocation: account disabled, secret revoked/replaced, pod replaced, release -> 403/409, NEVER 200.
 	t.Run("post-park account disable returns 403", func(t *testing.T) {
-		ch := make(chan *httptest.ResponseRecorder, 1)
-		go func() {
-			ch <- doReq(ctx, http.MethodGet, workerID, "pod-88", receipt.ConversationID, "after="+strconv.FormatInt(high, 10)+"&waitMs=120")
-		}()
-		time.Sleep(25 * time.Millisecond)
+		ch, _ := startParkedLongPoll(t, ctx, workerID, "pod-88", receipt.ConversationID, "after="+strconv.FormatInt(high, 10)+"&waitMs=120")
 		u, err := store.GetAccount(ctx, owner.ID)
 		if err != nil {
 			t.Fatal(err)
@@ -818,53 +815,75 @@ func TestPaseoConversationEventsLongPollAndPostParkRevocation(t *testing.T) {
 			u2.Revision++
 			_ = store.UpdateAccount(ctx, u2, rev)
 		})
-		w := <-ch
-		if w.Code != http.StatusForbidden {
-			t.Fatalf("after account disable: status=%d body=%s, want 403", w.Code, w.Body.String())
+		res := <-ch
+		if res.w.Code != http.StatusForbidden {
+			t.Fatalf("after account disable: status=%d body=%s, want 403", res.w.Code, res.w.Body.String())
 		}
 	})
 
 	t.Run("post-park secret revoke returns 403", func(t *testing.T) {
-		ch := make(chan *httptest.ResponseRecorder, 1)
-		go func() {
-			ch <- doReq(ctx, http.MethodGet, workerID, "pod-88", receipt.ConversationID, "after="+strconv.FormatInt(high, 10)+"&waitMs=120")
-		}()
-		time.Sleep(25 * time.Millisecond)
+		ch, _ := startParkedLongPoll(t, ctx, workerID, "pod-88", receipt.ConversationID, "after="+strconv.FormatInt(high, 10)+"&waitMs=120")
 		pods.setPodUID(workerID, "")
 		t.Cleanup(func() { pods.setPodUID(workerID, "pod-88") })
-		w := <-ch
-		if w.Code != http.StatusForbidden {
-			t.Fatalf("after secret revoke: status=%d body=%s, want 403", w.Code, w.Body.String())
+		res := <-ch
+		if res.w.Code != http.StatusForbidden {
+			t.Fatalf("after secret revoke: status=%d body=%s, want 403", res.w.Code, res.w.Body.String())
 		}
 	})
 
+	t.Run("post-park password secret replacement S1 to S2 returns 403 and fresh S2 admission reads history", func(t *testing.T) {
+		pods.setPasswordUID(workerID, "secret-uid-s1")
+		t.Cleanup(func() { pods.setPasswordUID(workerID, "") })
+		ch, before := startParkedLongPoll(t, ctx, workerID, "pod-88", receipt.ConversationID, "after="+strconv.FormatInt(high, 10)+"&waitMs=4000")
+		// Replace only the Secret UID generation (S1 -> S2); Worker, Pod, account, and DB revisions stay unchanged.
+		pods.setPasswordUID(workerID, "secret-uid-s2")
+		secretRun, err := runs.StartConversation(ctx, agentrun.Scope{Owner: owner.ID, WorkerID: workerID, PodUID: "pod-88"}, receipt.ConversationID, agentrun.ConversationInput{
+			MessageID: "m-secret-rotate", Input: "after-secret-rotation",
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		res := <-ch
+		if res.w.Code != http.StatusForbidden {
+			t.Fatalf("after secret S1->S2 replacement: status=%d body=%s, want 403", res.w.Code, res.w.Body.String())
+		}
+		if checks := pods.historyChecks.Load() - before; checks != 2 {
+			t.Fatalf("secret S1->S2 ran %d history checks, want 2 (initial S1 + post-wait S2 recheck)", checks)
+		}
+		// Fresh request admitted under S2 reads the newly committed event cleanly.
+		freshResp := doReq(ctx, http.MethodGet, workerID, "pod-88", receipt.ConversationID, "after="+strconv.FormatInt(high, 10))
+		if freshResp.Code != http.StatusOK {
+			t.Fatalf("fresh S2 history read: status=%d body=%s, want 200", freshResp.Code, freshResp.Body.String())
+		}
+		var freshPage agentrun.EventPage
+		if err := json.Unmarshal(freshResp.Body.Bytes(), &freshPage); err != nil || len(freshPage.Events) == 0 || freshPage.Cursor <= high {
+			t.Fatalf("fresh S2 page = %+v, err=%v", freshPage, err)
+		}
+		if err := store.RecordAgentRun(ctx, agentrun.Job{Run: agentrun.Run{Receipt: secretRun, Status: agentrun.Accepted}}, agentrun.Failed, "", "done"); err != nil {
+			t.Fatal(err)
+		}
+		snapAfterRotate, err := runs.Snapshot(ctx, agentrun.Scope{Owner: owner.ID, WorkerID: workerID, PodUID: "pod-88"}, receipt.ConversationID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		high = snapAfterRotate.SnapshotCursor
+	})
+
 	t.Run("post-park pod replacement returns 409", func(t *testing.T) {
-		ch := make(chan *httptest.ResponseRecorder, 1)
-		go func() {
-			ch <- doReq(ctx, http.MethodGet, workerID, "pod-88", receipt.ConversationID, "after="+strconv.FormatInt(high, 10)+"&waitMs=120")
-		}()
-		time.Sleep(25 * time.Millisecond)
+		ch, before := startParkedLongPoll(t, ctx, workerID, "pod-88", receipt.ConversationID, "after="+strconv.FormatInt(high, 10)+"&waitMs=120")
 		pods.setPodUID(workerID, "pod-88-replaced")
 		t.Cleanup(func() { pods.setPodUID(workerID, "pod-88") })
-		w := <-ch
-		if w.Code != http.StatusConflict {
-			t.Fatalf("after pod replacement: status=%d body=%s, want 409", w.Code, w.Body.String())
+		res := <-ch
+		if res.w.Code != http.StatusConflict {
+			t.Fatalf("after pod replacement: status=%d body=%s, want 409", res.w.Code, res.w.Body.String())
+		}
+		if checks := pods.historyChecks.Load() - before; checks != 2 {
+			t.Fatalf("pod replacement ran %d history checks, want 2", checks)
 		}
 	})
 
 	t.Run("post-park worker release wakes immediately and returns 409", func(t *testing.T) {
-		ch := make(chan struct {
-			w  *httptest.ResponseRecorder
-			at time.Time
-		}, 1)
-		go func() {
-			w := doReq(ctx, http.MethodGet, workerID, "pod-88", receipt.ConversationID, "after="+strconv.FormatInt(high, 10)+"&waitMs=4000")
-			ch <- struct {
-				w  *httptest.ResponseRecorder
-				at time.Time
-			}{w, time.Now()}
-		}()
-		time.Sleep(25 * time.Millisecond)
+		ch, _ := startParkedLongPoll(t, ctx, workerID, "pod-88", receipt.ConversationID, "after="+strconv.FormatInt(high, 10)+"&waitMs=4000")
 		if err := server.lifecycle.Release(ctx, workerID); err != nil {
 			t.Fatal(err)
 		}
@@ -890,18 +909,7 @@ func TestPaseoConversationEventsLongPollAndPostParkRevocation(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		ch := make(chan struct {
-			w  *httptest.ResponseRecorder
-			at time.Time
-		}, 1)
-		go func() {
-			w := doReq(ctx, http.MethodGet, workerDisable, "pod-89", recDisable.ConversationID, "after="+strconv.FormatInt(snapD.SnapshotCursor, 10)+"&waitMs=4000")
-			ch <- struct {
-				w  *httptest.ResponseRecorder
-				at time.Time
-			}{w, time.Now()}
-		}()
-		time.Sleep(25 * time.Millisecond)
+		ch, _ := startParkedLongPoll(t, ctx, workerDisable, "pod-89", recDisable.ConversationID, "after="+strconv.FormatInt(snapD.SnapshotCursor, 10)+"&waitMs=4000")
 		// Simulate accepted-only release where Scale 0 fails (no drain intent).
 		op.mu.Lock()
 		op.scaleErr = errors.New("scale unavailable")
@@ -944,17 +952,13 @@ func TestPaseoConversationEventsLongPollAndPostParkRevocation(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		ch := make(chan *httptest.ResponseRecorder, 1)
-		go func() {
-			ch <- doReq(ctx, http.MethodGet, workerRace, "pod-90", recRace.ConversationID, "after="+strconv.FormatInt(snapRace.SnapshotCursor, 10)+"&waitMs=120")
-		}()
-		time.Sleep(25 * time.Millisecond)
+		ch, _ := startParkedLongPoll(t, ctx, workerRace, "pod-90", recRace.ConversationID, "after="+strconv.FormatInt(snapRace.SnapshotCursor, 10)+"&waitMs=120")
 		if err := server.lifecycle.Release(ctx, workerRace); err != nil {
 			t.Fatal(err)
 		}
-		w := <-ch
-		if w.Code != http.StatusConflict {
-			t.Fatalf("post-release long-poll: status=%d body=%s, want 409", w.Code, w.Body.String())
+		res := <-ch
+		if res.w.Code != http.StatusConflict {
+			t.Fatalf("post-release long-poll: status=%d body=%s, want 409", res.w.Code, res.w.Body.String())
 		}
 		// Even directly invoking the final Events read with the pre-release AuthGuard
 		// after the release transaction committed MUST reject with ErrHistoryTargetChanged
@@ -1031,6 +1035,7 @@ func TestPaseoConversationEventsLongPollAndPostParkRevocation(t *testing.T) {
 type fixtureConversationPods struct {
 	mu              sync.Mutex
 	uids            map[string]string
+	passwordUIDs    map[string]string
 	commandsV2      bool
 	runtimeVersion  string
 	customMCP       bool
@@ -1041,6 +1046,19 @@ type fixtureConversationPods struct {
 	discoveries     [][]wire.MCPToolRef
 	historyChecks   atomic.Int32
 	historyHook     func(workerID string)
+}
+
+func (p *fixtureConversationPods) setPasswordUID(workerID, uid string) {
+	p.mu.Lock()
+	if uid == "" {
+		delete(p.passwordUIDs, workerID)
+	} else {
+		if p.passwordUIDs == nil {
+			p.passwordUIDs = make(map[string]string)
+		}
+		p.passwordUIDs[workerID] = uid
+	}
+	p.mu.Unlock()
 }
 
 func (p *fixtureConversationPods) setHistoryHook(fn func(workerID string)) {
@@ -1096,9 +1114,13 @@ func (p *fixtureConversationPods) DiscoverManagedMCP(ctx context.Context, scope 
 func (p *fixtureConversationPods) ReadPaseoPasswordGeneration(_ context.Context, id string) (string, string, error) {
 	p.mu.Lock()
 	uid := p.uids[id]
+	passwordUID := p.passwordUIDs[id]
 	p.mu.Unlock()
 	if uid == "" {
 		return "", "", environment.ErrObjectNotFound
+	}
+	if passwordUID != "" {
+		return "", passwordUID, nil
 	}
 	return "", "fixture-password-generation", nil
 }

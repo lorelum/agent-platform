@@ -37,12 +37,13 @@ type Scope struct {
 	AuthGuard               *ConversationAuthGuard
 }
 
-// ConversationAuthGuard pins the authorized account and Worker generation inside
-// the same SQLite read-only transaction that materializes conversation events.
+// ConversationAuthGuard pins the authorized account, password Secret generation,
+// and Worker generation across long-poll waits.
 type ConversationAuthGuard struct {
 	PaseoRevision   uint64
 	DesiredRevision int64
 	K8sRefsJSON     string
+	PasswordUID     string
 }
 
 var (

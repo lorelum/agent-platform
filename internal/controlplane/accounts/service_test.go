@@ -215,7 +215,7 @@ func TestNewWithMinCostForTestNotUsedInProduction(t *testing.T) {
 	fset := token.NewFileSet()
 	scanned := 0
 	foundDecl := false
-	for _, dir := range []string{"cmd", "internal"} {
+	for _, dir := range []string{"cmd", "internal", "contracts"} {
 		root := filepath.Join(repoRoot, dir)
 		err := filepath.WalkDir(root, func(path string, d fs.DirEntry, walkErr error) error {
 			if walkErr != nil {

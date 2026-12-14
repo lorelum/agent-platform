@@ -57,10 +57,12 @@ func (s *PaseoAdmission) AgentConversations(ctx context.Context, id, podUID stri
 		return nil, scope, err
 	}
 	scope = agentrun.Scope{Owner: owner, WorkerID: id, PodUID: podUID}
+	var credentialUID string
 	if readHistory {
 		// History is served from SQLite. Revalidate the current credential and
 		// published Pod, without probing the execution endpoint on every page.
-		_, credentialUID, credentialErr := s.credentials.ReadPaseoPasswordGeneration(ctx, id)
+		var credentialErr error
+		_, credentialUID, credentialErr = s.credentials.ReadPaseoPasswordGeneration(ctx, id)
 		if errors.Is(credentialErr, environment.ErrObjectNotFound) || errors.Is(credentialErr, environment.ErrSpecDrift) ||
 			errors.Is(credentialErr, environment.ErrConflict) || credentialErr == nil && credentialUID == "" {
 			return nil, scope, paseoFailure(PaseoRevoked)
@@ -97,6 +99,7 @@ func (s *PaseoAdmission) AgentConversations(ctx context.Context, id, podUID stri
 			PaseoRevision:   after.PaseoRevision,
 			DesiredRevision: after.DesiredRevision,
 			K8sRefsJSON:     after.K8sRefsJSON,
+			PasswordUID:     credentialUID,
 		}
 	}
 	return s.conversations, scope, ctx.Err()

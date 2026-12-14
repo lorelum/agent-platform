@@ -125,8 +125,14 @@ func paseoConversationRoutes(mux *http.ServeMux, admission *usecase.PaseoAdmissi
 		if err != nil {
 			return nil, err
 		}
+		if scope.AuthGuard == nil || recheckScope.AuthGuard == nil {
+			return nil, &usecase.PaseoAdmissionError{Code: usecase.PaseoTargetChanged}
+		}
+		if recheckScope.AuthGuard.PasswordUID != scope.AuthGuard.PasswordUID {
+			return nil, &usecase.PaseoAdmissionError{Code: usecase.PaseoRevoked}
+		}
 		if recheckScope.Owner != scope.Owner || recheckScope.WorkerID != scope.WorkerID || recheckScope.PodUID != scope.PodUID ||
-			scope.AuthGuard == nil || recheckScope.AuthGuard == nil || *recheckScope.AuthGuard != *scope.AuthGuard {
+			*recheckScope.AuthGuard != *scope.AuthGuard {
 			return nil, &usecase.PaseoAdmissionError{Code: usecase.PaseoTargetChanged}
 		}
 		return page, nil
