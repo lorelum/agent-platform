@@ -40,16 +40,6 @@ export async function updateGatewayProtocolConfig(
 }
 
 
-/**
- * 预置上游组与当前生效组（#146 / #156）：每组给别名 + baseURL + key 指纹
- * （中转站场景 baseURL 恒定、套餐差别只在 key，指纹是界面上区分与对账的依据）；
- * 凭据明文不出接口。
- */
-export async function gatewayUpstreams(): Promise<Schemas['GatewayUpstreamsView']> {
-  const res = await authedFetch('/v1/gateway/upstreams');
-  return readJson(res);
-}
-
 /** Create a preset without replacing an existing alias. */
 export async function createGatewayUpstreamGroup(
   alias: string,
@@ -73,22 +63,6 @@ export async function updateGatewayUpstreamGroup(
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(req),
   });
-  return readJson(res);
-}
-
-/** 协议生效槽（ADR 0021）：未配置的槽 upstreamBaseURL="" 且 apiKey.configured=false。 */
-export async function gatewayProtocolConfig(
-  protocol: GatewayProtocol,
-): Promise<Schemas['GatewayConfigView']> {
-  const res = await authedFetch(`/v1/gateway/protocols/${protocol}/config`);
-  return readJson(res);
-}
-
-/** 预置组列表 + 该协议槽的生效组（ADR 0021）；responses 与 gatewayUpstreams() 相同。 */
-export async function gatewayProtocolUpstreams(
-  protocol: GatewayProtocol,
-): Promise<Schemas['GatewayUpstreamsView']> {
-  const res = await authedFetch(`/v1/gateway/protocols/${protocol}/upstreams`);
   return readJson(res);
 }
 

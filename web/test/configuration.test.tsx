@@ -6,6 +6,8 @@ import { createPortal } from 'react-dom';
 import { createMemoryRouter, RouterProvider } from 'react-router-dom';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { AssemblyFeedback } from '@/app/AssemblyFeedback';
+import { ToastProvider } from '@/components/Feedback';
 import ContainerDetail from '@/features/environments/ContainerDetail';
 import { RuntimeUpdatePanel } from '@/features/environments/RuntimeUpdatePanel';
 import Gateway from '@/features/gateway/Gateway';
@@ -343,18 +345,25 @@ it('polls a creating worker from pending evidence through an observation error t
 }, 12000);
 
 describe('lifecycle & gateway draft safety', () => {
-  it('shows a rejected lifecycle action inline and keeps it actionable', async () => {
+  it('confirms restart before posting and surfaces rejection in the dialog while keeping restart actionable', async () => {
+    const fetchMock = vi.mocked(fetch);
     await mount(<ContainerDetail id="example" />);
     await click('重启', host);
+    const dialog = document.querySelector('[role="dialog"]');
+    expect(dialog).not.toBeNull();
+    expect(fetchMock.mock.calls.some(([path, init]) => path === '/v1/containers/example' && init?.method === 'POST')).toBe(false);
+
+    await click('确认重启', dialog!);
+    expect(dialog!.querySelector('[role="alert"]')).not.toBeNull();
+    await click('取消', dialog!);
     expect(document.querySelector('[role="dialog"]')).toBeNull();
-    expect(host.querySelector('[role="alert"]')).not.toBeNull();
     expect(button('重启', host).disabled).toBe(false);
   });
 
   it.each([
-    { action: 'release', before: 'running', after: 'released', label: '休眠', next: '唤醒' },
-    { action: 'wake', before: 'released', after: 'creating', label: '唤醒', next: '休眠' },
-  ])('shows $action acknowledgement and enables only valid actions before the detail read finishes', async ({ action, before, after, label, next }) => {
+    { action: 'release', before: 'running', after: 'released', label: '休眠', confirmLabel: '确认休眠', next: '唤醒' },
+    { action: 'wake', before: 'released', after: 'creating', label: '唤醒', confirmLabel: null, next: '休眠' },
+  ])('shows $action acknowledgement and enables only valid actions before the detail read finishes', async ({ action, before, after, label, confirmLabel, next }) => {
     const original = { id: 'example', name: 'Example', status: before, version: 1 };
     client.setQueryData(['environment', 'example'], original);
     const operation = Promise.withResolvers<Response>();
@@ -368,19 +377,27 @@ describe('lifecycle & gateway draft safety', () => {
     }));
     await mount(<ContainerDetail id="example" />);
     await click(label, host);
-    expect(document.querySelector('[role="dialog"]')).toBeNull();
+    if (confirmLabel) {
+      const dialog = document.querySelector('[role="dialog"]');
+      expect(dialog).not.toBeNull();
+      expect(post).not.toHaveBeenCalled();
+      await click(confirmLabel, dialog!);
+    } else {
+      expect(document.querySelector('[role="dialog"]')).toBeNull();
+    }
     expect(host.textContent).toContain(`正在提交${label}请求`);
     expect(host.textContent).not.toContain(`${label}已受理`);
     expect(button(`${label}中…`, host).disabled).toBe(true);
     expect(post).toHaveBeenCalledTimes(1);
     await act(async () => operation.resolve(Response.json({ containerId: 'example', status: after }, { status: 202 })));
     await act(async () => { await delay(15); });
+    expect(document.querySelector('[role="dialog"]')).toBeNull();
     expect(host.textContent).toContain(`${label}已受理`);
     expect(button(next, host).disabled).toBe(action === 'wake');
     if (action === 'wake') expect(host.textContent).toContain('启动中，自动刷新');
   });
 
-  it('reports a rejected release inline and leaves release available after refreshing the unchanged state', async () => {
+  it('reports a rejected release in the dialog and leaves release available after refreshing the unchanged state', async () => {
     const original = { id: 'example', name: 'Example', status: 'running', version: 1 };
     const existingFetch = fetch;
     vi.stubGlobal('fetch', vi.fn((path: string, init?: RequestInit) => {
@@ -392,9 +409,75 @@ describe('lifecycle & gateway draft safety', () => {
     }));
     await mount(<ContainerDetail id="example" />);
     await click('休眠', host);
-    expect(host.querySelector('[role="alert"]')?.textContent).toContain('Worker operation in progress');
+    const dialog = document.querySelector('[role="dialog"]')!;
+    await click('确认休眠', dialog);
+    expect(dialog.querySelector('[role="alert"]')?.textContent).toContain('Worker operation in progress');
     expect(host.textContent).not.toContain('休眠已受理');
+    await click('取消', dialog);
     expect(button('休眠', host).disabled).toBe(false);
+  });
+
+  it('requires confirmation in ConfirmDialog before permanently purging a released environment', async () => {
+    client.setQueryData(['environment', 'example'], { id: 'example', name: 'Example', status: 'released', version: 1 });
+    const deletes: string[] = [];
+    const existingFetch = fetch;
+    vi.stubGlobal('fetch', vi.fn((path: string, init?: RequestInit) => {
+      if (init?.method === 'DELETE') {
+        deletes.push(path);
+        return Promise.resolve(new Response(null, { status: 204 }));
+      }
+      if (path === '/v1/containers/example/runtime-update-status') {
+        return Promise.resolve(Response.json({ revision: 1, state: 'released', pods: [], readyPods: 0, desiredReplicas: 0, templateMatches: true, runtimeMatches: false }));
+      }
+      return existingFetch(path, init);
+    }));
+    const activeRouter = createMemoryRouter([
+      { path: '/environments/:id', element: <ContainerDetail id="example" /> },
+      { path: '/environments', element: <div>Environment list</div> },
+    ], { initialEntries: ['/environments/example'] });
+    router = activeRouter;
+    await act(async () => root.render(<QueryClientProvider client={client}><RouterProvider router={activeRouter} /></QueryClientProvider>));
+
+    await click('永久删除', host);
+    const dialog = document.querySelector('[role="dialog"]');
+    expect(dialog).not.toBeNull();
+    expect(dialog!.textContent).toContain('永久删除「Example」？');
+    expect(deletes).toEqual([]);
+
+    await click('取消', dialog!);
+    expect(document.querySelector('[role="dialog"]')).toBeNull();
+    expect(deletes).toEqual([]);
+
+    await click('永久删除', host);
+    await click('确认永久删除', document.querySelector('[role="dialog"]')!);
+    expect(deletes).toEqual(['/v1/containers/example?confirm=example']);
+  });
+
+  it('keeps the persistent lifecycleResultUnknown inline warning visible inside AssemblyFeedback and ToastProvider', async () => {
+    client.setQueryData(['environment', 'example'], { id: 'example', name: 'Example', status: 'released', version: 1 });
+    const existingFetch = fetch;
+    vi.stubGlobal('fetch', vi.fn((path: string, init?: RequestInit) => {
+      if (path === '/v1/containers/example/wake' && init?.method === 'POST') {
+        return Promise.resolve(Response.json({ error: { code: 'INTERNAL', message: 'gateway timeout' } }, { status: 503 }));
+      }
+      if (path === '/v1/containers/example') {
+        return Promise.resolve(Response.json({ id: 'example', name: 'Example', status: 'released', version: 1 }));
+      }
+      if (path === '/v1/containers/example/runtime-update-status') {
+        return Promise.resolve(Response.json({ revision: 1, state: 'released', pods: [], readyPods: 0, desiredReplicas: 0, templateMatches: true, runtimeMatches: false }));
+      }
+      return existingFetch(path, init);
+    }));
+    await mount(
+      <ToastProvider>
+        <AssemblyFeedback scope="owned" pageClient={client}>
+          <ContainerDetail id="example" />
+        </AssemblyFeedback>
+      </ToastProvider>,
+    );
+
+    await click('唤醒', host.querySelector('.env-identity-actions')!);
+    expect(host.querySelector('p[role="status"]')?.textContent).toContain('操作结果未确认，请核对刷新后的生命周期再决定是否重试');
   });
 
   it('loads the gateway routes tab with a single overview request', async () => {

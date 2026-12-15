@@ -424,7 +424,6 @@ export function HookInspectorDialog({
 
 export function HookTrustDialog({
   draft,
-  selectedHookName,
   review,
   reviewing,
   busy,
@@ -435,7 +434,6 @@ export function HookTrustDialog({
   onDismiss,
 }: {
   draft: HookChange;
-  selectedHookName?: string;
   review: NativeHookReview | null;
   reviewing: boolean;
   busy: boolean;
@@ -447,61 +445,57 @@ export function HookTrustDialog({
 }) {
   return (
     <Dialog
-      title={draft.request.action === 'trust' ? '审阅并信任 Hook' : '撤销 Hook 信任'}
+      title="审阅并信任 Hook"
       onDismiss={onDismiss}
       dismissDisabled={busy}
-      wide={draft.request.action === 'trust'}
+      wide
     >
       <div className="stack">
         <div className="row">
           <span className="chip">{AGENT_LABELS[draft.agent]}</span>
           <span className="chip">新会话生效</span>
         </div>
-        {draft.request.action === 'trust' ? (
-          reviewing ? (
-            <Loading />
-          ) : review ? (
-            <>
-              <div className="kv-grid">
-                <Field label="Plugin">{review.pluginId}</Field>
-                <Field label="源内容">{review.contentComplete ? '完整' : '不完整'}</Field>
-                <div style={{ gridColumn: '1 / -1' }}>
-                  <Field label="来源"><span className="mono">{review.sourcePath}</span></Field>
-                </div>
-                <div style={{ gridColumn: '1 / -1' }}>
-                  <Field label="执行权限">Worker 用户权限 · 非沙箱 · 非平台安全认证</Field>
-                </div>
-                <div style={{ gridColumn: '1 / -1' }}>
-                  <Field label="指纹范围">原生 key / currentHash · 不保证覆盖运行时产物</Field>
-                </div>
+        {reviewing ? (
+          <Loading />
+        ) : review ? (
+          <>
+            <div className="kv-grid">
+              <Field label="Plugin">{review.pluginId}</Field>
+              <Field label="源内容">{review.contentComplete ? '完整' : '不完整'}</Field>
+              <div style={{ gridColumn: '1 / -1' }}>
+                <Field label="来源"><span className="mono">{review.sourcePath}</span></Field>
               </div>
-              {review.command ? (
-                <Field label="命令">
-                  <pre className="code-block" style={{ width: '100%' }}>{review.command}</pre>
-                </Field>
-              ) : null}
-              {review.files.map((file, index) => (
-                <details className="card-subtle" key={`${file.path}:${index}`}>
-                  <summary className="mono small">{file.path}</summary>
-                  <pre className="code-block" style={{ marginTop: 'var(--space-2)' }}>{file.content}</pre>
-                </details>
-              ))}
-            </>
-          ) : null
-        ) : (
-          <Field label="对象">{selectedHookName ?? draft.request.key}</Field>
-        )}
+              <div style={{ gridColumn: '1 / -1' }}>
+                <Field label="执行权限">Worker 用户权限 · 非沙箱 · 非平台安全认证</Field>
+              </div>
+              <div style={{ gridColumn: '1 / -1' }}>
+                <Field label="指纹范围">原生 key / currentHash · 不保证覆盖运行时产物</Field>
+              </div>
+            </div>
+            {review.command ? (
+              <Field label="命令">
+                <pre className="code-block" style={{ width: '100%' }}>{review.command}</pre>
+              </Field>
+            ) : null}
+            {review.files.map((file, index) => (
+              <details className="card-subtle" key={`${file.path}:${index}`}>
+                <summary className="mono small">{file.path}</summary>
+                <pre className="code-block" style={{ marginTop: 'var(--space-2)' }}>{file.content}</pre>
+              </details>
+            ))}
+          </>
+        ) : null}
         <ErrorBanner error={error} />
         <PluginResultBanner value={result} />
         <div className="dialog-actions">
           <button type="button" className="btn" disabled={busy} onClick={onDismiss}>{result ? '关闭' : '取消'}</button>
           <button
             type="button"
-            className={draft.request.action === 'trust' ? 'btn btn-primary' : 'btn btn-danger'}
-            disabled={locked || !!result || (draft.request.action === 'trust' && !review)}
+            className="btn btn-primary"
+            disabled={locked || !!result || !review}
             onClick={onConfirm}
           >
-            {busy ? '处理中…' : draft.request.action === 'trust' ? '确认信任' : '确认'}
+            {busy ? '处理中…' : '确认信任'}
           </button>
         </div>
       </div>

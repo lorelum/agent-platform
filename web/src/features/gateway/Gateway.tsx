@@ -79,13 +79,11 @@ function tabFrom(value: string | null): Tab {
 
 function RoutesTab() {
   const overviewQuery = useGatewayOverview();
-  const [switchError, setSwitchError] = useState<unknown>(null);
   const overview = overviewQuery.data;
 
   return (
     <div className="stack">
       <ErrorBanner error={overviewQuery.error} />
-      <ErrorBanner error={switchError} />
       <div className="table-wrap">
         <table className="table">
           <thead>
@@ -109,7 +107,6 @@ function RoutesTab() {
                 isPending={overviewQuery.isPending}
                 isError={overviewQuery.isError}
                 onRetry={() => void overviewQuery.refetch()}
-                onError={setSwitchError}
               />
             ))}
           </tbody>
@@ -127,7 +124,6 @@ function ProtocolRow({
   isPending,
   isError,
   onRetry,
-  onError,
 }: {
   protocol: GatewayProtocol;
   slot?: GatewayProtocolOverview;
@@ -136,7 +132,6 @@ function ProtocolRow({
   isPending: boolean;
   isError: boolean;
   onRetry: () => void;
-  onError: (error: unknown) => void;
 }) {
   const toast = useToast();
   const [editing, setEditing] = useState(false);
@@ -278,7 +273,6 @@ function ProtocolRow({
           onClose={() => setEditing(false)}
           onSaved={() => {
             setEditing(false);
-            onError(null);
             toast.success(`已保存 ${label} 上游配置`);
           }}
         />
@@ -292,7 +286,6 @@ function ProtocolRow({
           onClose={() => setActivating(false)}
           onSaved={(alias) => {
             setActivating(false);
-            onError(null);
             toast.success(`已将 ${label} 切换至预设「${alias}」`);
           }}
         />

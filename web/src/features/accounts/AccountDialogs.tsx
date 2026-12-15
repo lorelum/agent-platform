@@ -5,7 +5,7 @@ import { apiSend } from '@/api/client';
 import type { Account } from '@/api/auth';
 import { statusLabel } from '@/components/Badge';
 import { CopyButton } from '@/components/Button';
-import { ErrorBanner, FeedbackBanner } from '@/components/Feedback';
+import { ErrorBanner, FeedbackBanner, useToast } from '@/components/Feedback';
 import { FormField } from '@/components/Form';
 import { Dialog } from '@/components/Overlay';
 
@@ -18,7 +18,10 @@ export function validPassword(password: string) {
 
 export type UserAction =
   | { mode: 'create' }
-  | { mode: 'issued'; user: Account; issued: Schemas['PasswordIssue'] }
+  | { mode: 'confirm-disable'; user: Account }
+  | { mode: 'confirm-enable'; user: Account }
+  | { mode: 'confirm-reset'; user: Account }
+  | { mode: 'issued'; user: Account; issued: Schemas['PasswordIssue']; created?: boolean }
   | { mode: 'effects'; user: Account; result: Schemas['UserEnabledResult'] };
 
 export function workerNeedsAttention(worker: Schemas['WorkerAccountEffect']) {
@@ -62,28 +65,85 @@ function scaleSummary(scale?: Schemas['WorkerAccountEffect']['scale']): string {
 
 export function UserDialog({
   action,
+  onTransition,
   onClose,
   onSaved,
 }: {
   action: UserAction;
+  onTransition: (next: UserAction) => void;
   onClose: () => void;
   onSaved: () => void;
 }) {
+  const toast = useToast();
   const [username, setUsername] = useState('');
-  const [issued, setIssued] = useState<Schemas['PasswordIssue'] | null>(
-    action.mode === 'issued' ? action.issued : null,
-  );
-  const effects = action.mode === 'effects' ? action.result : null;
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<unknown>(null);
+
+  const issued = action.mode === 'issued' ? action.issued : null;
+  const effects = action.mode === 'effects' ? action.result : null;
 
   const title =
     action.mode === 'create'
       ? '创建用户'
-      : action.mode === 'issued'
-        ? `重置密码 · ${action.user.username}`
-        : `${action.result.user.enabled ? '启用结果' : '禁用结果'} · ${action.user.username}`;
+      : action.mode === 'confirm-disable'
+        ? `禁用账号「${action.user.username}」？`
+        : action.mode === 'confirm-enable'
+          ? `启用账号「${action.user.username}」？`
+          : action.mode === 'confirm-reset'
+            ? `重置「${action.user.username}」的密码？`
+            : action.mode === 'issued'
+              ? action.created
+                ? '创建用户'
+                : `重置密码 · ${action.user.username}`
+              : `${action.result.user.enabled ? '启用结果' : '禁用结果'} · ${action.user.username}`;
   const exceptions = effects?.workers.filter(workerNeedsAttention) ?? [];
+
+  async function confirmAction() {
+    if (busy) return;
+    if (action.mode === 'confirm-reset') {
+      setBusy(true);
+      setError(null);
+      try {
+        const result = await apiSend<Schemas['PasswordIssue']>(
+          `/v1/users/${encodeURIComponent(action.user.id)}/password`,
+          'POST',
+          {},
+        );
+        onSaved();
+        onTransition({ mode: 'issued', user: action.user, issued: result });
+      } catch (err) {
+        setError(err);
+      } finally {
+        setBusy(false);
+      }
+      return;
+    }
+    if (action.mode === 'confirm-disable' || action.mode === 'confirm-enable') {
+      const enabled = action.mode === 'confirm-enable';
+      setBusy(true);
+      setError(null);
+      try {
+        const result = await apiSend<Schemas['UserEnabledResult']>(
+          `/v1/users/${encodeURIComponent(action.user.id)}`,
+          'PATCH',
+          { enabled } satisfies Schemas['SetUserEnabledRequest'],
+        );
+        onSaved();
+        if (result.error || result.workers.length > 0) {
+          onTransition({ mode: 'effects', user: action.user, result });
+        } else {
+          toast.success(
+            enabled ? `已启用账号「${action.user.username}」` : `已禁用账号「${action.user.username}」`,
+          );
+          onClose();
+        }
+      } catch (err) {
+        setError(err);
+      } finally {
+        setBusy(false);
+      }
+    }
+  }
 
   return (
     <Dialog
@@ -184,6 +244,40 @@ export function UserDialog({
             </button>
           </div>
         </div>
+      ) : action.mode === 'confirm-disable' || action.mode === 'confirm-enable' || action.mode === 'confirm-reset' ? (
+        <div className="stack">
+          <p className="muted">
+            {action.mode === 'confirm-disable'
+              ? '禁用后将立即吊销该用户的全部登录会话，并自动释放（休眠）其运行中的常驻环境。'
+              : action.mode === 'confirm-enable'
+                ? '启用后将重新允许该用户登录，并唤醒此前因账号禁用而休眠的环境。'
+                : '将立即吊销该用户现有全部登录会话，并生成一次性临时密码（首次登录后必须重新设置密码）。'}
+          </p>
+          {error ? <ErrorBanner error={error} /> : null}
+          <div className="dialog-actions">
+            <button type="button" className="btn" disabled={busy} onClick={onClose}>
+              取消
+            </button>
+            <button
+              type="button"
+              className={`btn ${action.mode === 'confirm-enable' ? 'btn-primary' : 'btn-danger'}`}
+              disabled={busy}
+              onClick={() => void confirmAction()}
+            >
+              {busy
+                ? action.mode === 'confirm-disable'
+                  ? '禁用中…'
+                  : action.mode === 'confirm-enable'
+                    ? '启用中…'
+                    : '重置中…'
+                : action.mode === 'confirm-disable'
+                  ? '确认禁用'
+                  : action.mode === 'confirm-enable'
+                    ? '确认启用'
+                    : '确认重置密码'}
+            </button>
+          </div>
+        </div>
       ) : (
         <form
           className="stack"
@@ -193,12 +287,11 @@ export function UserDialog({
             setBusy(true);
             setError(null);
             try {
-              setIssued(
-                await apiSend<Schemas['PasswordIssue']>('/v1/users', 'POST', {
-                  username,
-                } satisfies Schemas['RenameAccountRequest']),
-              );
+              const result = await apiSend<Schemas['PasswordIssue']>('/v1/users', 'POST', {
+                username,
+              } satisfies Schemas['RenameAccountRequest']);
               onSaved();
+              onTransition({ mode: 'issued', user: result.user, issued: result, created: true });
             } catch (err) {
               setError(err);
             } finally {

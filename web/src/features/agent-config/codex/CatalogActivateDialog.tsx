@@ -31,29 +31,24 @@ function profileModelSlugs(profile: CatalogProfile): string[] | null {
   return slugs.length > 0 ? slugs : null;
 }
 
-export function ActivateDialog(
-  props: {
-    profile: CatalogProfile;
-    activeAlias: string | null;
-  } & (
-    | { targetContainer: Schemas['ContainerDetail']; onAccepted: (operationId: string) => void; onCancel: () => void }
-    | { targetContainer?: undefined; onAccepted?: never; onCancel: () => void }
-  ),
-) {
-  const { profile, activeAlias, targetContainer, onAccepted, onCancel } = props;
-  const embedded = targetContainer !== undefined;
-  const [selected, setSelected] = useState(targetContainer?.id ?? '');
+export function ActivateDialog({
+  profile,
+  activeAlias,
+  onCancel,
+}: {
+  profile: CatalogProfile;
+  activeAlias: string | null;
+  onCancel: () => void;
+}) {
+  const [selected, setSelected] = useState('');
   const feedback = useAssemblyFeedback();
   const processing = feedback.pending(selected);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<unknown>(null);
   const boundAlias = profile.upstreamAlias ?? null;
 
-  const containersQuery = useQuery({
-    ...injectionTargets,
-    enabled: targetContainer === undefined,
-  });
-  const containers = targetContainer ? [targetContainer] : (containersQuery.data ?? []);
+  const containersQuery = useQuery(injectionTargets);
+  const containers = containersQuery.data ?? [];
 
   const slugs = profileModelSlugs(profile);
   const modelsQuery = useQuery({
@@ -80,8 +75,7 @@ export function ActivateDialog(
         workerName: target?.name ?? selected,
         operationId: receipt.operationId,
       });
-      if (embedded) onAccepted(receipt.operationId);
-      else onCancel();
+      onCancel();
     } catch (err) {
       setError(err);
     } finally {
@@ -95,25 +89,25 @@ export function ActivateDialog(
     target.agents?.includes('codex') === true &&
     !checkPending;
 
-  const content = (
-    <div className="stack">
-      <div className="row small muted">
-        {boundAlias !== null ? (
-          <>
-            <span>上游组</span>
-            <span className="chip mono">{boundAlias}</span>
-            {boundAlias === activeAlias ? (
-              <span className="chip chip-signal">生效中</span>
-            ) : activeAlias !== null ? (
-              <span>· 非当前生效组</span>
-            ) : null}
-          </>
-        ) : (
-          <span>未绑定平台供给</span>
-        )}
-      </div>
+  return (
+    <Dialog title={`应用模型目录 · ${profile.name}`} onDismiss={onCancel} dismissDisabled={busy}>
+      <div className="stack">
+        <div className="row small muted">
+          {boundAlias !== null ? (
+            <>
+              <span>上游组</span>
+              <span className="chip mono">{boundAlias}</span>
+              {boundAlias === activeAlias ? (
+                <span className="chip chip-signal">生效中</span>
+              ) : activeAlias !== null ? (
+                <span>· 非当前生效组</span>
+              ) : null}
+            </>
+          ) : (
+            <span>未绑定平台供给</span>
+          )}
+        </div>
 
-      {!targetContainer ? (
         <FormField label="目标环境">
           {containersQuery.isPending ? <Loading label="读取环境…" /> : null}
           {containersQuery.error ? (
@@ -163,64 +157,56 @@ export function ActivateDialog(
             />
           ) : null}
         </FormField>
-      ) : null}
 
-      {containersQuery.data !== undefined &&
-      !containers.some(
-        (container) =>
-          container.status === 'running' &&
-          container.agents?.includes('codex') === true &&
-          profile.framework === 'codex',
-      ) ? (
-        <p className="muted small">没有运行中的 Codex 环境。</p>
-      ) : null}
+        {containersQuery.data !== undefined &&
+        !containers.some(
+          (container) =>
+            container.status === 'running' &&
+            container.agents?.includes('codex') === true &&
+            profile.framework === 'codex',
+        ) ? (
+          <p className="muted small">没有运行中的 Codex 环境。</p>
+        ) : null}
 
-      {checkPending ? <p className="muted small">正在校验模型名单…</p> : null}
-      {unmatched.length > 0 ? (
-        <div className="banner banner-warning" role="status">
-          <Icon name="alert" size={16} />
-          <div className="banner-body">
-            <strong>{unmatched.length} 个模型不在当前名单</strong>
-            <div className="mono small">{unmatched.join('、')}</div>
+        {checkPending ? <p className="muted small">正在校验模型名单…</p> : null}
+        {unmatched.length > 0 ? (
+          <div className="banner banner-warning" role="status">
+            <Icon name="alert" size={16} />
+            <div className="banner-body">
+              <strong>{unmatched.length} 个模型不在当前名单</strong>
+              <div className="mono small">{unmatched.join('、')}</div>
+            </div>
           </div>
-        </div>
-      ) : null}
-      {modelsQuery.error ? (
-        <div className="banner banner-warning" role="status">
-          <Icon name="alert" size={16} />
-          <div className="banner-body">
-            <span>模型名单未核实</span>
-            <details className="error-details">
-              <summary>查看原因</summary>
-              <div>{modelsQuery.error instanceof Error ? modelsQuery.error.message : String(modelsQuery.error)}</div>
-            </details>
+        ) : null}
+        {modelsQuery.error ? (
+          <div className="banner banner-warning" role="status">
+            <Icon name="alert" size={16} />
+            <div className="banner-body">
+              <span>模型名单未核实</span>
+              <details className="error-details">
+                <summary>查看原因</summary>
+                <div>{modelsQuery.error instanceof Error ? modelsQuery.error.message : String(modelsQuery.error)}</div>
+              </details>
+            </div>
           </div>
-        </div>
-      ) : null}
+        ) : null}
 
-      <ErrorBanner error={error} />
-      <div className="dialog-actions">
-        <button type="button" className="btn" onClick={onCancel} disabled={busy}>
-          取消
-        </button>
-        <button
-          type="button"
-          className="btn btn-primary"
-          onClick={() => void onActivate()}
-          disabled={busy || processing || !canActivate}
-        >
-          <Icon name={busy ? 'refresh' : 'download'} size={14} className={busy ? 'spin' : undefined} />
-          {busy ? '提交中…' : processing ? '后台处理中' : '应用模型目录'}
-        </button>
+        <ErrorBanner error={error} />
+        <div className="dialog-actions">
+          <button type="button" className="btn" onClick={onCancel} disabled={busy}>
+            取消
+          </button>
+          <button
+            type="button"
+            className="btn btn-primary"
+            onClick={() => void onActivate()}
+            disabled={busy || processing || !canActivate}
+          >
+            <Icon name={busy ? 'refresh' : 'download'} size={14} className={busy ? 'spin' : undefined} />
+            {busy ? '提交中…' : processing ? '后台处理中' : '应用模型目录'}
+          </button>
+        </div>
       </div>
-    </div>
-  );
-
-  return props.targetContainer !== undefined ? (
-    content
-  ) : (
-    <Dialog title={`应用模型目录 · ${profile.name}`} onDismiss={props.onCancel} dismissDisabled={busy}>
-      {content}
     </Dialog>
   );
 }

@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useState } from 'react';
 import type { FormEvent } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { Link, useSearchParams } from 'react-router-dom';
@@ -10,7 +10,7 @@ import { ErrorBanner, useToast } from '@/components/Feedback';
 import { SearchInput } from '@/components/Form';
 import { Icon } from '@/components/Icon';
 import { EmptyState, Loading } from '@/components/Layout';
-import { Dialog } from '@/components/Overlay';
+import { ConfirmDialog, Dialog } from '@/components/Overlay';
 import { SelectMenu } from '@/components/SelectMenu';
 import { listMCPSources } from './api';
 import { injectionTargets } from '@/api/containers';
@@ -32,6 +32,8 @@ export default function MCP() {
   const [error, setError] = useState<unknown>(null);
   const [busy, setBusy] = useState(false);
   const [deletingId, setDeletingId] = useState<string | null>(null);
+  const [confirmDelete, setConfirmDelete] = useState<Source | null>(null);
+  const [deleteError, setDeleteError] = useState<unknown>(null);
   const [applying, setApplying] = useState<Source | null>(null);
   const dismiss = () => {
     if (busy) return;
@@ -96,15 +98,15 @@ export default function MCP() {
   async function remove(source: Source) {
     if (!source.id || busy || deletingId) return;
     setDeletingId(source.id);
-    setError(null);
+    setDeleteError(null);
     try {
       const response = await authedFetch(`/v1/mcp-sources/${source.id}?revision=${source.revision}`, { method: 'DELETE' });
       if (!response.ok) await readJson(response);
+      setConfirmDelete(null);
       toast.success('已删除 MCP 源');
       await sources.refetch();
     } catch (err) {
-      setError(err);
-      toast.error(err instanceof Error ? err.message : '删除 MCP 源失败');
+      setDeleteError(err);
     } finally {
       setDeletingId(null);
     }
@@ -196,7 +198,10 @@ export default function MCP() {
                         ariaLabel={`删除 MCP ${source.name}`}
                         busy={deletingId === source.id}
                         disabled={busy || deletingId !== null}
-                        onClick={() => remove(source)}
+                        onClick={() => {
+                          setDeleteError(null);
+                          setConfirmDelete(source);
+                        }}
                       />
                     </div>
                   </td>
@@ -228,6 +233,24 @@ export default function MCP() {
           onClose={() => setApplying(null)}
         />
       ) : null}
+      {confirmDelete ? (
+        <ConfirmDialog
+          title={`删除 MCP「${confirmDelete.name}」？`}
+          description="删除后无法恢复，已同步到环境的配置不会自动移除。"
+          confirmLabel="确认删除"
+          busyLabel="删除中…"
+          tone="danger"
+          busy={deletingId === confirmDelete.id}
+          error={deleteError}
+          onCancel={() => {
+            if (!deletingId) {
+              setConfirmDelete(null);
+              setDeleteError(null);
+            }
+          }}
+          onConfirm={() => void remove(confirmDelete)}
+        />
+      ) : null}
     </ResourceWorkspace>
   );
 }
@@ -246,44 +269,21 @@ function ApplyMCPDialog({ sourceId, name, enabled, onClose }: {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<unknown>(null);
   const [receipt, setReceipt] = useState<{ value: Schemas['PublicApplyResult']; startedAt: number } | null>(null);
-  const reportedKeyRef = useRef<string | null>(null);
   const targets = (environments.data ?? []).filter((item) => item.status === 'running' && item.agents?.some((value) => value === 'codex' || value === 'omp'));
   const targetWorker = targets.find((item) => item.id === worker);
   const agents = mcpAgents.filter((value) => targetWorker?.agents?.includes(value));
   const selected = agents.length === 1 ? agents : agents.filter((value) => checked.includes(value));
-  const outcome = useOperationStatus(worker, 'mcp', receipt?.value ?? null, receipt?.startedAt ?? 0);
-
-  useEffect(() => {
-    if (!feedback || !outcome || !worker) return;
-    const opId = outcome.id || `local-mcp-lib-${receipt?.startedAt ?? 0}`;
-    const pending = outcome.status === 'accepted' || outcome.status === 'dispatched';
-    const mapped =
-      outcome.status === 'completed'
-        ? 'succeeded'
-        : outcome.status === 'failed'
-          ? 'failed'
-          : outcome.status === 'partial'
-            ? 'partial'
-            : 'unknown';
-    const key = `${opId}:${pending ? 'pending' : mapped}`;
-    if (reportedKeyRef.current === key) return;
-    reportedKeyRef.current = key;
-    feedback.report({
-      kind: 'mcp',
-      workerId: worker,
-      workerName: targetWorker?.name ?? worker,
-      operationId: opId,
-      label: `应用 MCP「${name}」`,
-      outcome: pending
-        ? undefined
-        : {
-            status: mapped,
-            reason:
-              outcome.reason ||
-              (mapped === 'succeeded' ? `已同步 MCP「${name}」。` : 'MCP 应用结果待核实。'),
-          },
-    });
-  }, [feedback, name, outcome, receipt?.startedAt, targetWorker?.name, worker]);
+  const trackedByFeedback = Boolean(
+    feedback &&
+      receipt?.value.id &&
+      ['accepted', 'dispatched', 'unknown'].includes(receipt.value.status),
+  );
+  const outcome = useOperationStatus(
+    worker,
+    trackedByFeedback ? null : 'mcp',
+    receipt?.value ?? null,
+    receipt?.startedAt ?? 0,
+  );
 
   async function apply() {
     if (!selected.length || busy || receipt) return;
@@ -297,8 +297,39 @@ function ApplyMCPDialog({ sourceId, name, enabled, onClose }: {
       const { confirmation } = await readJson<Schemas['MCPPreview']>(await authedFetch(`${path}/preview`, post(request)));
       submitting = true;
       const value = await readJson<Schemas['MCPOperation']>(await authedFetch(path, post({ ...request, confirmation })));
-      setReceipt({ value, startedAt: Date.now() });
-      if (!feedback) {
+      const startedAt = Date.now();
+      setReceipt({ value, startedAt });
+      if (feedback) {
+        if (value.id && ['accepted', 'dispatched', 'unknown'].includes(value.status)) {
+          feedback.track({
+            kind: 'mcp',
+            workerId: worker,
+            workerName: targetWorker?.name ?? worker,
+            operationId: value.id,
+            label: `应用 MCP「${name}」`,
+          });
+        } else {
+          const mapped =
+            value.status === 'completed'
+              ? 'succeeded'
+              : value.status === 'partial'
+                ? 'partial'
+                : 'unknown';
+          feedback.report({
+            kind: 'mcp',
+            workerId: worker,
+            workerName: targetWorker?.name ?? worker,
+            operationId: value.id || `local-mcp-lib-${startedAt}`,
+            label: `应用 MCP「${name}」`,
+            outcome: {
+              status: mapped,
+              reason:
+                value.reason ||
+                (mapped === 'succeeded' ? `已同步 MCP「${name}」。` : 'MCP 应用结果待核实。'),
+            },
+          });
+        }
+      } else {
         if (value.status === 'completed') toast.success(`已应用 MCP「${name}」`);
         else if (value.status === 'partial' || value.status === 'unknown') toast.warning('MCP 应用结果待确认');
         else toast.info(`已提交 MCP「${name}」应用请求`);
@@ -306,8 +337,23 @@ function ApplyMCPDialog({ sourceId, name, enabled, onClose }: {
     } catch (err) {
       setError(err);
       if (submitting && !(err instanceof ApiError && err.status >= 400 && err.status < 500 && err.status !== 408)) {
-        setReceipt({ value: { status: 'unknown', reason: '提交结果未确认，请先查看环境状态' }, startedAt: Date.now() });
-        if (!feedback) toast.warning('提交结果未确认，请先查看环境状态');
+        const startedAt = Date.now();
+        setReceipt({ value: { status: 'unknown', reason: '提交结果未确认，请先查看环境状态' }, startedAt });
+        if (feedback) {
+          feedback.report({
+            kind: 'mcp',
+            workerId: worker,
+            workerName: targetWorker?.name ?? worker,
+            operationId: `local-mcp-lib-${startedAt}`,
+            label: `应用 MCP「${name}」`,
+            outcome: {
+              status: 'unknown',
+              reason: '提交结果未确认，请先查看环境状态',
+            },
+          });
+        } else {
+          toast.warning('提交结果未确认，请先查看环境状态');
+        }
       } else {
         if (!feedback) toast.error(err instanceof Error ? err.message : '应用 MCP 失败');
       }

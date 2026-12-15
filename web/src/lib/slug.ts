@@ -8,9 +8,10 @@ export function slugifyId(name: string, prefix: string): string {
     .toLowerCase()
     .replace(/[^a-z0-9]+/g, '-')
     .replace(/^-+|-+$/g, '')
-    .slice(0, 44);
+    .slice(0, 44)
+    .replace(/-+$/g, '');
   if (base.length >= 2) return base;
   const suffix = Math.random().toString(36).slice(2, 8);
-  const cleanPrefix = prefix.toLowerCase().replace(/[^a-z0-9]+/g, '-') || 'cfg';
+  const cleanPrefix = prefix.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '') || 'cfg';
   return `${cleanPrefix}-${base ? `${base}-` : ''}${suffix}`.slice(0, 48).replace(/-+$/g, '');
 }

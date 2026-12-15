@@ -1,10 +1,16 @@
 // @vitest-environment jsdom
-import { act } from 'react';
+import { act, StrictMode } from 'react';
+import { createRoot } from 'react-dom/client';
+import { createMemoryRouter, RouterProvider } from 'react-router-dom';
+import { QueryClientProvider, useQuery } from '@tanstack/react-query';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { getSession } from '@/api/auth';
 import { apiDelete, apiGet, apiSend, authedFetch, setAdminSession } from '@/api/client';
+import { queryKeys } from '@/api/queryKeys';
 import { useAssemblyFeedback } from '@/app/AssemblyFeedback';
 import { SessionGate } from '@/app/Shell';
 import Login from '@/features/auth/Login';
+import { slugifyId } from '@/lib/slug';
 import { clickElement, createTestQueryClient, findButton, flush, mountRoute } from './harness';
 
 let cleanup: (() => Promise<void>) | null = null;
@@ -206,7 +212,7 @@ it('isolates AssemblyFeedback sessionStorage across owned and management scope s
   expect(window.sessionStorage.getItem(ownedKey)).toContain('op-own-1');
   expect(window.sessionStorage.getItem(managementKey)).toContain('op-mgmt-1');
 
-  // Switch to management scope: AssemblyFeedback must remount and load managementKey without clobbering it
+  // Switch to management scope: AssemblyFeedback stays mounted and switches visible partition without clobbering either scope
   await act(async () => {
     await app.router.navigate('/environments?scope=management');
   });
@@ -216,6 +222,208 @@ it('isolates AssemblyFeedback sessionStorage across owned and management scope s
   expect(window.sessionStorage.getItem(managementKey)).not.toContain('op-own-1');
   expect(window.sessionStorage.getItem(ownedKey)).toContain('op-own-1');
   expect(app.host.querySelector('.activity-trigger')?.textContent).toContain('失败 1');
+});
+
+it('keeps background management Watch alive across scope switches without polluting owned UI or cache, and maps partial instructions accurately', async () => {
+  const ownedKey = 'ap-activity:u-admin:owned';
+  const managementKey = 'ap-activity:u-admin:management';
+  const fetchCalls: Array<{ path: string; context: string | null }> = [];
+  let resolvePoll: ((res: Response) => void) | null = null;
+  const pollStarted = new Promise<void>((resolve) => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
+        const path = new URL(typeof input === 'string' ? input : input.toString(), 'http://localhost').pathname;
+        const context = new Headers(init?.headers).get('X-AP-Context');
+        fetchCalls.push({ path, context });
+        if (path === '/v1/containers/env-mgmt/instructions') {
+          resolve();
+          return new Promise<Response>((res) => {
+            resolvePoll = res;
+          });
+        }
+        throw new Error(`Unexpected request: ${path}`);
+      }),
+    );
+  });
+
+  const ownedQuerySpy = vi.fn(async () => ({ items: [] }));
+
+  function TrackScopeProbe() {
+    const feedback = useAssemblyFeedback();
+    useQuery({
+      queryKey: queryKeys.resources.workerInstructions('env-mgmt'),
+      queryFn: ownedQuerySpy,
+      enabled: feedback.scope === 'owned',
+      staleTime: Infinity,
+    });
+    return (
+      <div>
+        <button
+          type="button"
+          onClick={() =>
+            feedback.track({
+              kind: 'instructions',
+              workerId: 'env-mgmt',
+              workerName: 'other-user-env',
+              operationId: 'op-mgmt-poll',
+              label: 'Codex 用户指令',
+            })
+          }
+        >
+          track-mgmt
+        </button>
+        <button
+          type="button"
+          onClick={() =>
+            feedback.track({
+              kind: 'instructions',
+              workerId: 'env-mgmt',
+              workerName: 'other-user-env',
+              operationId: '   ',
+              label: '空 ID 操作',
+            })
+          }
+        >
+          track-empty
+        </button>
+      </div>
+    );
+  }
+
+  const client = createTestQueryClient();
+  client.setQueryData(['session'], {
+    id: 'u-admin',
+    username: 'admin',
+    admin: true,
+    enabled: true,
+    mustChangePassword: false,
+  });
+
+  const app = await mountRoute(null, {
+    client,
+    initialEntries: ['/environments?scope=management'],
+    routes: [
+      {
+        element: <SessionGate />,
+        children: [{ path: '/environments', element: <TrackScopeProbe /> }],
+      },
+    ],
+  });
+  cleanup = app.unmount;
+
+  // Empty operationId must be ignored without mounting Watch
+  await clickElement(findButton('track-empty', app.host));
+  expect(app.host.querySelector('.assembly-notices')).toBeNull();
+  expect(fetchCalls).toHaveLength(0);
+
+  // Start tracked poll under management scope
+  await clickElement(findButton('track-mgmt', app.host));
+  await pollStarted;
+  expect(fetchCalls).toEqual([{ path: '/v1/containers/env-mgmt/instructions', context: 'management' }]);
+
+  // Navigate to owned scope while poll is still in-flight
+  await act(async () => {
+    await app.router.navigate('/environments');
+  });
+  await flush();
+  expect(ownedQuerySpy).toHaveBeenCalledTimes(1);
+  expect(app.host.querySelector('.assembly-notices')).toBeNull();
+
+  // Resolve in-flight management poll with partial status despite file === 'succeeded' (F3 + F7)
+  await act(async () => {
+    resolvePoll!(
+      Response.json({
+        items: [{ id: 'op-mgmt-poll', status: 'partial', file: 'succeeded', reload: false }],
+      }),
+    );
+  });
+  await vi.waitFor(() => {
+    expect(window.sessionStorage.getItem(managementKey)).toContain('"status":"partial"');
+  });
+
+  // Owned UI, owned storage, and owned pageClient query cache must remain clean
+  expect(app.host.querySelector('.assembly-notices')).toBeNull();
+  expect(window.sessionStorage.getItem(ownedKey)).toBeNull();
+  expect(ownedQuerySpy).toHaveBeenCalledTimes(1);
+
+  // Switch back to management scope: partial status & non-skills fallback copy are shown
+  await act(async () => {
+    await app.router.navigate('/environments?scope=management');
+  });
+  await flush();
+  expect(app.host.querySelector('.activity-trigger')?.textContent).toContain('待确认 1');
+  await clickElement(app.host.querySelector<HTMLButtonElement>('.activity-trigger')!);
+  const panelText = app.host.querySelector('.activity-panel')?.textContent ?? '';
+  expect(panelText).toContain('部分结果待核实');
+  expect(panelText).toContain('操作结果待核实。');
+  expect(panelText).not.toContain('目录写入结果未知。');
+});
+
+it('preserves pre-seeded session cache in Shell under React StrictMode without extra /v1/auth/session fetches', async () => {
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+  const fetchSpy = vi.fn(async () => Response.json({ error: 'unexpected fetch' }, { status: 500 }));
+  vi.stubGlobal('fetch', fetchSpy);
+
+  const user = {
+    id: 'u-strict',
+    username: 'strict-admin',
+    admin: true,
+    enabled: true,
+    mustChangePassword: false,
+  };
+
+  function SessionConsumer() {
+    const session = useQuery({
+      queryKey: queryKeys.session(),
+      queryFn: getSession,
+      staleTime: Infinity,
+    });
+    return <div data-testid="strict-user">{session.data?.username ?? 'missing'}</div>;
+  }
+
+  const host = document.createElement('div');
+  document.body.append(host);
+  const root = createRoot(host);
+  const client = createTestQueryClient();
+  client.setQueryData(['session'], user);
+  const router = createMemoryRouter(
+    [
+      {
+        element: <SessionGate />,
+        children: [{ path: '/environments', element: <SessionConsumer /> }],
+      },
+    ],
+    { initialEntries: ['/environments'] },
+  );
+
+  cleanup = async () => {
+    await act(async () => root.unmount());
+    router.dispose();
+    client.clear();
+    host.remove();
+  };
+
+  await act(async () => {
+    root.render(
+      <StrictMode>
+        <QueryClientProvider client={client}>
+          <RouterProvider router={router} />
+        </QueryClientProvider>
+      </StrictMode>,
+    );
+  });
+  await flush();
+
+  expect(host.querySelector('[data-testid="strict-user"]')?.textContent).toBe('strict-admin');
+  expect(fetchSpy).not.toHaveBeenCalled();
+});
+
+it('slugifyId never emits a trailing hyphen when slicing at 44 characters', () => {
+  const id = slugifyId(`${'a'.repeat(43)} b`, 'codex');
+  expect(id.endsWith('-')).toBe(false);
+  expect(id).toBe('a'.repeat(43));
+  expect(id).toMatch(/^[a-z0-9]([a-z0-9-]{0,47}[a-z0-9])?$/);
 });
 
 it('locks users with mustChangePassword onto /account in both SessionGate and Login', async () => {

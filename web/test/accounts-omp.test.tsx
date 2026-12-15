@@ -1,5 +1,4 @@
 // @vitest-environment jsdom
-import { act } from 'react';
 import { afterEach, expect, it, vi } from 'vitest';
 import { AccountSettings, Users } from '@/features/accounts/Accounts';
 import OmpConfigEditor from '@/features/agent-config/omp/OmpConfigEditor';
@@ -64,17 +63,20 @@ it('displays account ID openly and submits password update in AccountSettings', 
   expect(requests.some((r) => r.path === '/v1/account/password' && r.method === 'POST')).toBe(true);
 });
 
-it('lists users and toggles disable status directly without confirmation dialogs in Users', async () => {
-  const requests: Array<{ path: string; method?: string }> = [];
+it('confirms before disabling a user and transitions in-place to worker effects without stacking dialogs', async () => {
+  const requests: Array<{ path: string; method?: string; body?: unknown }> = [];
   const list = [
     { id: 'u-1', username: 'alex.chen', admin: true, enabled: true, mustChangePassword: false, createdAt: '2026-10-01T00:00:00Z' },
     { id: 'u-2', username: 'lin.wei', admin: false, enabled: true, mustChangePassword: false, createdAt: '2026-11-01T00:00:00Z' },
   ];
   vi.stubGlobal('fetch', vi.fn(async (path: string, init?: RequestInit) => {
-    requests.push({ path, method: init?.method });
+    requests.push({ path, method: init?.method, body: init?.body ? JSON.parse(String(init.body)) : undefined });
     if (path === '/v1/users' && !init?.method) return Response.json({ items: list });
     if (path === '/v1/users/u-2' && init?.method === 'PATCH') {
-      return Response.json({ user: { ...list[1], enabled: false }, workers: [] });
+      return Response.json({
+        user: { ...list[1], enabled: false },
+        workers: [{ id: 'w-lin-1', outcome: 'accepted', status: 'released', scale: 'requested', restorePending: true }],
+      });
     }
     throw new Error(`Unexpected request: ${path}`);
   }));
@@ -90,11 +92,64 @@ it('lists users and toggles disable status directly without confirmation dialogs
   await clickElement(findButton('禁用', linRow));
   await flush();
 
+  expect(document.querySelectorAll('[role="dialog"]')).toHaveLength(1);
+  expect(requests.some((r) => r.path === '/v1/users/u-2' && r.method === 'PATCH')).toBe(false);
+
+  await clickElement(findButton('取消', document.querySelector('[role="dialog"]')!));
+  await flush();
   expect(document.querySelector('[role="dialog"]')).toBeNull();
+  expect(requests.some((r) => r.path === '/v1/users/u-2' && r.method === 'PATCH')).toBe(false);
+
+  await clickElement(findButton('禁用', linRow));
+  await flush();
+  await clickElement(findButton('确认禁用', document.querySelector('[role="dialog"]')!));
+  await flush();
+
   expect(requests.some((r) => r.path === '/v1/users/u-2' && r.method === 'PATCH')).toBe(true);
+  expect(document.querySelectorAll('[role="dialog"]')).toHaveLength(1);
+  const dialog = document.querySelector('[role="dialog"]')!;
+  expect(dialog.textContent).toContain('账号已禁用');
+  expect(dialog.textContent).toContain('w-lin-1');
 });
 
-it('imports YAML file directly into draft without confirmation dialog and supports credentials reveal in OmpConfigEditor', async () => {
+it('confirms before resetting a user password and transitions in-place to the issued temporary password', async () => {
+  const requests: Array<{ path: string; method?: string }> = [];
+  const list = [
+    { id: 'u-1', username: 'alex.chen', admin: true, enabled: true, mustChangePassword: false, createdAt: '2026-10-01T00:00:00Z' },
+    { id: 'u-2', username: 'lin.wei', admin: false, enabled: true, mustChangePassword: false, createdAt: '2026-11-01T00:00:00Z' },
+  ];
+  vi.stubGlobal('fetch', vi.fn(async (path: string, init?: RequestInit) => {
+    requests.push({ path, method: init?.method });
+    if (path === '/v1/users' && !init?.method) return Response.json({ items: list });
+    if (path === '/v1/users/u-2/password' && init?.method === 'POST') {
+      return Response.json({ user: { ...list[1], mustChangePassword: true }, temporaryPassword: 'temp-pass-fixture-99' });
+    }
+    throw new Error(`Unexpected request: ${path}`);
+  }));
+
+  const client = createTestQueryClient();
+  client.setQueryData(['session'], list[0]);
+  const app = await mountRoute(<Users />, { client, withToast: true });
+  cleanup = app.unmount;
+  await flush();
+
+  const linRow = [...app.host.querySelectorAll('tbody tr')].find((row) => row.textContent?.includes('lin.wei'))!;
+  await clickElement(findButton('重置密码', linRow));
+  await flush();
+
+  expect(document.querySelectorAll('[role="dialog"]')).toHaveLength(1);
+  expect(requests.some((r) => r.path === '/v1/users/u-2/password' && r.method === 'POST')).toBe(false);
+
+  await clickElement(findButton('确认重置密码', document.querySelector('[role="dialog"]')!));
+  await flush();
+
+  expect(requests.some((r) => r.path === '/v1/users/u-2/password' && r.method === 'POST')).toBe(true);
+  expect(document.querySelectorAll('[role="dialog"]')).toHaveLength(1);
+  const tempInput = document.querySelector<HTMLInputElement>('input[aria-label="临时密码"]');
+  expect(tempInput?.value).toBe('temp-pass-fixture-99');
+});
+
+it('reveals and hides credentials in memory in OmpConfigEditor', async () => {
   const calls: string[] = [];
   vi.stubGlobal('fetch', vi.fn(async (path: string) => {
     calls.push(path);
@@ -123,26 +178,19 @@ it('imports YAML file directly into draft without confirmation dialog and suppor
   cleanup = app.unmount;
   await flush();
 
-  // Reveal credentials shows warning banner and plaintext in memory only
   await clickElement(findButton('显示凭据', app.host));
   await flush();
   expect(calls).toContain('/v1/omp-configs/omp-1?credentials=include');
   expect(app.host.textContent).toContain('凭据明文只在本页内存中');
 
-  // Switch to models.yml and verify plaintext loaded
   await clickElement(findButton('models.yml', app.host));
   const editor = app.host.querySelector<HTMLTextAreaElement>('textarea[aria-label="models.yml"]')!;
   expect(editor.value).toContain('plain-test-key');
 
-  // Import file replaces draft directly with zero confirmation modal
-  const fileInput = app.host.querySelector<HTMLInputElement>('input[type="file"]')!;
-  const imported = { text: async () => 'providers:\n  openai:\n    baseUrl: https://api.example/v1\n' } as unknown as File;
-  Object.defineProperty(fileInput, 'files', { value: [imported], configurable: true });
-  await act(async () => {
-    fileInput.dispatchEvent(new Event('change', { bubbles: true }));
-  });
+  await clickElement(findButton('隐藏凭据', app.host));
   await flush();
-
-  expect(document.querySelector('[role="dialog"]')).toBeNull();
-  expect(editor.value).toContain('https://api.example/v1');
+  expect(app.host.textContent).not.toContain('凭据明文只在本页内存中');
+  const maskedEditor = app.host.querySelector<HTMLTextAreaElement>('textarea[aria-label="models.yml"]')!;
+  expect(maskedEditor.value).toContain('***');
+  expect(maskedEditor.value).not.toContain('plain-test-key');
 });

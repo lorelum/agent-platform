@@ -141,7 +141,7 @@ it('scans a local directory, excludes unrelated files, and supports individual a
   } finally { await view.close(); }
 });
 
-it('imports selected GitHub skills using the resolved commit and requires confirmation for existing content updates', async () => {
+it('imports selected GitHub skills using the resolved commit and overwrites an existing skill in a single click inside the dialog', async () => {
   const requests: Array<{ path: string; body: unknown }> = [];
   const skill = { id: 'existing', name: 'review', directory: 'review', revision: 2, source: { kind: 'github' } };
   vi.stubGlobal('fetch', vi.fn(async (path: string, init?: RequestInit) => {
@@ -161,7 +161,8 @@ it('imports selected GitHub skills using the resolved commit and requires confir
       const target = view.host.querySelector<HTMLSelectElement>('select[aria-label="导入目标 review"]')!;
       target.value = 'existing'; target.dispatchEvent(new Event('change', { bubbles: true }));
     });
-    await view.click('更新 1 项');
+    const updateButton = await view.click('更新 1 项');
+    expect(updateButton.className).toContain('btn-primary');
     expect(requests).toHaveLength(2);
     expect(requests[1]).toMatchObject({ body: { repository: 'team/skills', ref: 'a'.repeat(40), selections: [{ path: 'repository/review', name: 'review', directory: 'review', id: 'existing', revision: 2 }] } });
   } finally { await view.close(); }
@@ -370,4 +371,95 @@ it('does not fetch private skills or templates when opened directly on ?view=sha
     host.remove();
     vi.unstubAllGlobals();
   }
+});
+
+it('requires confirming in ConfirmDialog before deleting a Skill or Skill template', async () => {
+  const deleted: string[] = [];
+  const stubFetch = () =>
+    vi.stubGlobal('fetch', vi.fn(async (path: string, init?: RequestInit) => {
+      if (init?.method === 'DELETE') {
+        deleted.push(path);
+        return new Response(null, { status: 204 });
+      }
+      if (path === '/v1/skills' || path === '/v1/skill-templates') return Response.json({ items: [] });
+      if (path === '/v1/public-resources?kind=skill') return Response.json({ items: [] });
+      if (path === '/v1/auth/session') return Response.json({ id: 'user', admin: false });
+      throw new Error(`Unexpected request: ${init?.method ?? 'GET'} ${path}`);
+    }));
+  const clickInDoc = async (label: string) => {
+    const btn = [...document.querySelectorAll<HTMLButtonElement>('button')].find((el) => el.textContent?.trim() === label);
+    if (!btn) throw new Error(`Missing button ${label}`);
+    await act(async () => { btn.click(); await delay(0); });
+  };
+
+  // Delete template requires ConfirmDialog
+  stubFetch();
+  const tplView = await mountSkills(
+    [{ id: 'review', name: '代码审查', directory: 'review', source: { kind: 'upload' } }],
+    [{ id: 'daily', name: '日常开发', revision: 1, members: ['review'] }],
+    'templates',
+  );
+  try {
+    await tplView.click('删除');
+    expect(deleted).toEqual([]);
+    expect(document.body.textContent).toContain('删除模板「日常开发」？');
+    await clickInDoc('取消');
+    expect(deleted).toEqual([]);
+    await tplView.click('删除');
+    await clickInDoc('确认删除');
+    expect(deleted).toEqual(['/v1/skill-templates/daily']);
+  } finally { await tplView.close(); }
+
+  // Delete skill requires ConfirmDialog
+  deleted.length = 0;
+  stubFetch();
+  const skillView = await mountSkills(
+    [{ id: 'review', name: '代码审查', directory: 'review', source: { kind: 'upload' } }],
+    [],
+    'content',
+  );
+  try {
+    await skillView.click('删除');
+    expect(deleted).toEqual([]);
+    expect(document.body.textContent).toContain('删除 Skill「代码审查」？');
+    await clickInDoc('确认删除');
+    expect(deleted).toEqual(['/v1/skills/review']);
+  } finally { await skillView.close(); }
+});
+
+it('does not render a broken 应用 button in Skills empty-state SharedRecommendations', async () => {
+  vi.stubGlobal('fetch', vi.fn(async (path: string) => {
+    if (path === '/v1/public-resources?kind=skill') {
+      return Response.json({
+        items: [{
+          id: 'pub-skill-1',
+          resourceId: 'res-skill-1',
+          kind: 'skill',
+          name: '团队代码审查',
+          authorId: 'author-1',
+          author: 'Alice',
+          version: 1,
+          sourceId: 'src-1',
+          sourceRevision: 1,
+          publishedAt: '2026-12-01T00:00:00Z',
+          withdrawn: false,
+          current: true,
+        }],
+      });
+    }
+    if (path === '/v1/auth/session') return Response.json({ id: 'user', admin: false });
+    throw new Error(`Unexpected request: ${path}`);
+  }));
+  const view = await mountSkills([], [], 'content');
+  try {
+    await vi.waitFor(async () => {
+      await act(async () => { await delay(10); });
+      expect(view.host.querySelector('[aria-label="团队共享推荐"]')).not.toBeNull();
+    });
+    const section = view.host.querySelector('[aria-label="团队共享推荐"]')!;
+    const labels = [...section.querySelectorAll('button')].map((b) => b.textContent?.trim());
+    expect(labels).toContain('复制');
+    expect(labels).toContain('查看');
+    expect(labels).not.toContain('应用');
+  } finally { await view.close(); }
 });

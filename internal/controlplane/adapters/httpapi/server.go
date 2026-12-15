@@ -559,11 +559,14 @@ func (s *Server) handleListContainers(w http.ResponseWriter, r *http.Request) {
 	for _, c := range page.Items {
 		views = append(views, s.containerViewOf(c))
 	}
-	s.populateOwnerUsernames(r, views)
+	if err := s.populateOwnerUsernames(r, views); err != nil {
+		writeAccountError(w, err)
+		return
+	}
 	writeJSON(w, http.StatusOK, containerListResponse{Items: views, NextPageToken: page.NextPageToken})
 }
 
-func (s *Server) populateOwnerUsernames(r *http.Request, views []ContainerView) {
+func (s *Server) populateOwnerUsernames(r *http.Request, views []ContainerView) error {
 	actor := currentAccount(r)
 	needLookup := false
 	for i := range views {
@@ -577,11 +580,11 @@ func (s *Server) populateOwnerUsernames(r *http.Request, views []ContainerView) 
 		}
 	}
 	if !needLookup || !actor.Admin || s.accounts == nil {
-		return
+		return nil
 	}
 	users, err := s.accounts.List(r.Context(), actor.ID)
 	if err != nil {
-		return
+		return err
 	}
 	byID := make(map[string]string, len(users))
 	for _, u := range users {
@@ -592,6 +595,7 @@ func (s *Server) populateOwnerUsernames(r *http.Request, views []ContainerView) 
 			views[i].OwnerUsername = byID[views[i].OwnerUserID]
 		}
 	}
+	return nil
 }
 
 func (s *Server) handleGetContainer(w http.ResponseWriter, r *http.Request) {
@@ -601,7 +605,10 @@ func (s *Server) handleGetContainer(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	views := [1]ContainerView{s.containerViewOf(c)}
-	s.populateOwnerUsernames(r, views[:])
+	if err := s.populateOwnerUsernames(r, views[:]); err != nil {
+		writeAccountError(w, err)
+		return
+	}
 	detail := ContainerDetailView{
 		ContainerView: views[0],
 		Version:       c.DesiredRevision,

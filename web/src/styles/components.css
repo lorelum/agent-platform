@@ -1028,9 +1028,11 @@
     bottom: 66px;
   }
 
-  body:has(.activity-panel) .toast-region {
-    bottom: 20px;
-    right: 458px;
+  @media (min-width: 900px) {
+    body:has(.activity-panel) .toast-region {
+      bottom: 20px;
+      right: 458px;
+    }
   }
 
   .toast {
@@ -1567,48 +1569,6 @@
 
   .yaml-editor-fill:focus-within {
     box-shadow: none;
-  }
-
-  .yaml-editor .cm-editor {
-    height: 100%;
-    font-family: var(--font-mono);
-    font-size: 13.5px;
-    line-height: 1.7;
-    background: var(--bg-card-inner);
-    color: var(--ink-primary);
-  }
-
-  .yaml-editor .cm-scroller {
-    overflow: auto;
-    scrollbar-width: none;
-    padding: 0;
-  }
-
-  .yaml-editor .cm-scroller::-webkit-scrollbar {
-    display: none;
-  }
-
-  .yaml-editor .cm-content {
-    padding: 12px 10px;
-  }
-
-  .yaml-editor .cm-gutters {
-    background: var(--bg-card-inner);
-    border-right: 1px solid var(--border-subtle);
-    color: var(--ink-muted);
-    min-width: 30px;
-  }
-
-  .yaml-editor .cm-lineNumbers .cm-gutterElement {
-    min-width: 28px;
-    padding: 0 8px 0 6px;
-    font-size: 12px;
-    opacity: 0.6;
-  }
-
-  .yaml-editor .cm-activeLine,
-  .yaml-editor .cm-activeLineGutter {
-    background: color-mix(in srgb, var(--bg-hover) 50%, transparent);
   }
 
   .yaml-editor .cm-focused {

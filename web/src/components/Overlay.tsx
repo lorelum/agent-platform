@@ -1,5 +1,6 @@
 import type { ReactNode } from 'react';
 import { Dialog as BaseDialog } from '@base-ui/react/dialog';
+import { ErrorBanner } from './Feedback';
 import { Icon } from './Icon';
 
 export function Dialog({
@@ -52,5 +53,54 @@ export function Dialog({
         </BaseDialog.Popup>
       </BaseDialog.Portal>
     </BaseDialog.Root>
+  );
+}
+
+export function ConfirmDialog({
+  title,
+  description,
+  confirmLabel = '确认',
+  busyLabel = '处理中…',
+  cancelLabel = '取消',
+  tone = 'danger',
+  busy = false,
+  error,
+  children,
+  onConfirm,
+  onCancel,
+}: {
+  title: string;
+  description?: ReactNode;
+  confirmLabel?: string;
+  busyLabel?: string;
+  cancelLabel?: string;
+  tone?: 'danger' | 'primary';
+  busy?: boolean;
+  error?: unknown;
+  children?: ReactNode;
+  onConfirm: () => void | Promise<void>;
+  onCancel: () => void;
+}) {
+  return (
+    <Dialog title={title} size="compact" onDismiss={onCancel} dismissDisabled={busy}>
+      <div className="stack">
+        {description ? <p className="muted">{description}</p> : null}
+        {children}
+        {error ? <ErrorBanner error={error} /> : null}
+        <div className="dialog-actions">
+          <button type="button" className="btn" disabled={busy} onClick={onCancel}>
+            {cancelLabel}
+          </button>
+          <button
+            type="button"
+            className={`btn ${tone === 'danger' ? 'btn-danger' : 'btn-primary'}`}
+            disabled={busy}
+            onClick={() => void onConfirm()}
+          >
+            {busy ? busyLabel : confirmLabel}
+          </button>
+        </div>
+      </div>
+    </Dialog>
   );
 }

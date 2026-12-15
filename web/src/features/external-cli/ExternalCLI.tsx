@@ -15,7 +15,7 @@ import { ErrorBanner, useToast } from '@/components/Feedback';
 import { FormField } from '@/components/Form';
 import { Icon } from '@/components/Icon';
 import { EmptyState, Field, Loading, PageHeader, PageShell } from '@/components/Layout';
-import { Dialog } from '@/components/Overlay';
+import { ConfirmDialog, Dialog } from '@/components/Overlay';
 import LarkCLI from './LarkCLI';
 
 const STATUS: Record<Schemas['GitHubAuthorization']['state'], string> = {
@@ -127,9 +127,28 @@ function GitHubCLI({ renderHeader }: { renderHeader: (action: ReactNode) => Reac
   const [editing, setEditing] = useState<Schemas['GitHubConfig'] | 'new' | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<unknown>(null);
+  const [confirmDelete, setConfirmDelete] = useState<Schemas['GitHubConfig'] | null>(null);
+  const [deleteError, setDeleteError] = useState<unknown>(null);
   const [deletingId, setDeletingId] = useState<string | null>(null);
   const toast = useToast();
   const empty = configs.isSuccess && configs.data.items.length === 0;
+
+  async function handleDelete(config: Schemas['GitHubConfig']) {
+    setDeletingId(config.id);
+    setBusy(true);
+    setDeleteError(null);
+    try {
+      await deleteGitHubConfig(config.id);
+      setConfirmDelete(null);
+      await configs.refetch();
+      toast.success(`已删除 GitHub 配置「${config.name}」`);
+    } catch (err) {
+      setDeleteError(err);
+    } finally {
+      setBusy(false);
+      setDeletingId(null);
+    }
+  }
 
   return (
     <>
@@ -210,20 +229,9 @@ function GitHubCLI({ renderHeader }: { renderHeader: (action: ReactNode) => Reac
                           ariaLabel={`删除 ${config.name}`}
                           disabled={busy || deletingId !== null || config.workers.length > 0}
                           busy={deletingId === config.id}
-                          onClick={async () => {
-                            setDeletingId(config.id);
-                            setBusy(true);
-                            setError(null);
-                            try {
-                              await deleteGitHubConfig(config.id);
-                              await configs.refetch();
-                              toast.success(`已删除 GitHub 配置「${config.name}」`);
-                            } catch (err) {
-                              setError(err);
-                            } finally {
-                              setBusy(false);
-                              setDeletingId(null);
-                            }
+                          onClick={() => {
+                            setDeleteError(null);
+                            setConfirmDelete(config);
                           }}
                         />
                       </div>
@@ -241,6 +249,24 @@ function GitHubCLI({ renderHeader }: { renderHeader: (action: ReactNode) => Reac
           onClose={() => {
             setEditing(null);
             void configs.refetch();
+          }}
+        />
+      ) : null}
+      {confirmDelete !== null ? (
+        <ConfirmDialog
+          title={`删除 GitHub 配置「${confirmDelete.name}」？`}
+          description="删除后该 GitHub 配置及关联的 OAuth Secret 将被移除，操作不可恢复。"
+          tone="danger"
+          confirmLabel="确认删除"
+          busyLabel="删除中…"
+          busy={deletingId === confirmDelete.id}
+          error={deleteError}
+          onConfirm={() => handleDelete(confirmDelete)}
+          onCancel={() => {
+            if (deletingId === null) {
+              setConfirmDelete(null);
+              setDeleteError(null);
+            }
           }}
         />
       ) : null}

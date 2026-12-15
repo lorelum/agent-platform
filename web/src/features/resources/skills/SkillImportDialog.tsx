@@ -1,7 +1,6 @@
 import { useRef, useState } from 'react';
 import type { Schemas } from '@/api/client';
 import { authedFetch, readJson } from '@/api/client';
-import { ActionButton } from '@/components/Button';
 import { ErrorBanner, useToast } from '@/components/Feedback';
 import { FormField, SegmentedControl } from '@/components/Form';
 import { Icon } from '@/components/Icon';
@@ -35,11 +34,10 @@ export function SkillImportDialog({
   const [added, setAdded] = useState<string[]>([]);
   const [error, setError] = useState<unknown>(null);
   const [busy, setBusy] = useState(false);
+  const [importingTarget, setImportingTarget] = useState<'all' | 'chosen' | string | null>(null);
   const input = useRef<HTMLInputElement>(null);
   const remaining = identified?.candidates.filter((item) => !added.includes(item.path)) ?? [];
   const chosen = remaining.filter((item) => selected.includes(item.path));
-  const remainingHasUpdates = remaining.some((item) => Boolean(targets[item.path]));
-  const chosenHasUpdates = chosen.some((item) => Boolean(targets[item.path]));
 
   function batchLabel(batch: Candidate[], fallback: string) {
     const updates = batch.filter((item) => targets[item.path]).length;
@@ -106,12 +104,14 @@ export function SkillImportDialog({
       setError(err);
     } finally {
       setBusy(false);
+      setImportingTarget(null);
     }
   }
 
-  async function importCandidates(candidates: Candidate[]) {
+  async function importCandidates(candidates: Candidate[], actionKey: 'all' | 'chosen' | string) {
     if (!identified) return;
     setBusy(true);
+    setImportingTarget(actionKey);
     setError(null);
     const selections: Selection[] = candidates.map((candidate) => {
       const existing = skills.find((skill) => skill.id === targets[candidate.path]);
@@ -141,6 +141,7 @@ export function SkillImportDialog({
       setError(err);
     } finally {
       setBusy(false);
+      setImportingTarget(null);
     }
   }
 
@@ -345,24 +346,21 @@ export function SkillImportDialog({
                           <Icon name="check" size={13} />
                           已添加
                         </span>
-                      ) : targets[candidate.path] ? (
-                        <ActionButton
-                          tone="primary"
-                          variant="default"
-                          size="small"
-                          label="更新"
-                          busyLabel="更新中…"
-                          disabled={busy}
-                          onClick={() => void importCandidates([candidate])}
-                        />
                       ) : (
                         <button
                           type="button"
                           className="btn btn-small"
                           disabled={busy}
-                          onClick={() => void importCandidates([candidate])}
+                          aria-busy={importingTarget === candidate.path}
+                          onClick={() => void importCandidates([candidate], candidate.path)}
                         >
-                          添加
+                          {importingTarget === candidate.path
+                            ? targets[candidate.path]
+                              ? '更新中…'
+                              : '添加中…'
+                            : targets[candidate.path]
+                              ? '更新'
+                              : '添加'}
                         </button>
                       )}
                     </div>
@@ -384,43 +382,31 @@ export function SkillImportDialog({
           <div className="row skill-actions">
             {identified && remaining.length ? (
               <>
-                {remainingHasUpdates ? (
-                  <ActionButton
-                    tone="primary"
-                    variant="default"
-                    size="default"
-                    label={batchLabel(remaining, '全部添加')}
-                    busyLabel="导入中…"
-                    disabled={busy}
-                    onClick={() => void importCandidates(remaining)}
+                <button
+                  type="button"
+                  className="btn"
+                  disabled={busy}
+                  aria-busy={importingTarget === 'all'}
+                  onClick={() => void importCandidates(remaining, 'all')}
+                >
+                  {importingTarget === 'all' ? '导入中…' : batchLabel(remaining, '全部添加')}
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-primary"
+                  disabled={busy || !chosen.length}
+                  aria-busy={importingTarget === 'chosen'}
+                  onClick={() => void importCandidates(chosen, 'chosen')}
+                >
+                  <Icon
+                    name={importingTarget === 'chosen' ? 'spinner' : 'plus'}
+                    size={14}
+                    className={importingTarget === 'chosen' ? 'spin' : undefined}
                   />
-                ) : (
-                  <button type="button" className="btn" disabled={busy} onClick={() => void importCandidates(remaining)}>
-                    {batchLabel(remaining, '全部添加')}
-                  </button>
-                )}
-                {chosenHasUpdates ? (
-                  <ActionButton
-                    tone="primary"
-                    variant="default"
-                    size="default"
-                    icon="plus"
-                    label={batchLabel(chosen, `添加所选${chosen.length ? ` (${chosen.length})` : ''}`)}
-                    busyLabel="导入中…"
-                    disabled={busy || !chosen.length}
-                    onClick={() => void importCandidates(chosen)}
-                  />
-                ) : (
-                  <button
-                    type="button"
-                    className="btn btn-primary"
-                    disabled={busy || !chosen.length}
-                    onClick={() => void importCandidates(chosen)}
-                  >
-                    <Icon name="plus" size={14} />
-                    {batchLabel(chosen, `添加所选${chosen.length ? ` (${chosen.length})` : ''}`)}
-                  </button>
-                )}
+                  {importingTarget === 'chosen'
+                    ? '导入中…'
+                    : batchLabel(chosen, `添加所选${chosen.length ? ` (${chosen.length})` : ''}`)}
+                </button>
               </>
             ) : null}
           </div>

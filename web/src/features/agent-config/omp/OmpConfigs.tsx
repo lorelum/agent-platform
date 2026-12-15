@@ -11,6 +11,7 @@ import { ErrorBanner, useToast } from '@/components/Feedback';
 import { SearchInput } from '@/components/Form';
 import { Icon } from '@/components/Icon';
 import { EmptyState, Loading, PageHeader, PageShell } from '@/components/Layout';
+import { ConfirmDialog } from '@/components/Overlay';
 import { AGENT_CONFIG_PATHS, AgentConfigTabs } from '@/features/agent-config/AgentConfigTabs';
 import OmpInjectDialog from './OmpInjectDialog';
 
@@ -21,6 +22,7 @@ export default function OmpConfigs() {
   const go = useNavigate();
   const toast = useToast();
   const [keyword, setKeyword] = useState('');
+  const [confirmDelete, setConfirmDelete] = useState<OmpConfigProfile | null>(null);
   const [deletingId, setDeletingId] = useState<string | null>(null);
   const [deleteError, setDeleteError] = useState<unknown>(null);
   const [injecting, setInjecting] = useState<OmpConfigProfile | null>(null);
@@ -44,6 +46,7 @@ export default function OmpConfigs() {
     setDeleteError(null);
     try {
       await withNetworkGuard(() => deleteOmpConfig(config.id));
+      setConfirmDelete(null);
       toast.success('已删除 OMP 配置');
       void queryClient.invalidateQueries({ queryKey: KEY.configs });
     } catch (err) {
@@ -84,15 +87,7 @@ export default function OmpConfigs() {
         </button>
       </div>
 
-      {inUse ? (
-        <div className="banner banner-warning" role="alert">
-          <Icon name="alert" size={16} />
-          <div className="banner-body">
-            该配置仍被容器（含已释放实例）应用。请先给这些实例应用其他配置。
-          </div>
-        </div>
-      ) : null}
-      <ErrorBanner error={deleteError ?? configsQuery.error} />
+      <ErrorBanner error={configsQuery.error} />
 
       {configsQuery.isPending ? (
         <Loading label="正在读取 OMP 配置…" />
@@ -170,7 +165,10 @@ export default function OmpConfigs() {
                         ariaLabel={`删除配置 ${config.id}`}
                         disabled={deletingId !== null}
                         busy={deletingId === config.id}
-                        onClick={() => handleDelete(config)}
+                        onClick={() => {
+                          setDeleteError(null);
+                          setConfirmDelete(config);
+                        }}
                       />
                     </div>
                   </td>
@@ -183,6 +181,33 @@ export default function OmpConfigs() {
 
       {injecting !== null ? (
         <OmpInjectDialog profile={injecting} onCancel={() => setInjecting(null)} />
+      ) : null}
+      {confirmDelete !== null ? (
+        <ConfirmDialog
+          title={`删除 OMP 配置「${confirmDelete.name}」？`}
+          description="删除后将永久移除该配置及保存的凭据，无法恢复；被容器（含已释放实例）应用的配置无法删除。"
+          tone="danger"
+          confirmLabel="确认删除"
+          busyLabel="删除中…"
+          busy={deletingId === confirmDelete.id}
+          error={inUse ? null : deleteError}
+          onConfirm={() => handleDelete(confirmDelete)}
+          onCancel={() => {
+            if (deletingId === null) {
+              setConfirmDelete(null);
+              setDeleteError(null);
+            }
+          }}
+        >
+          {inUse ? (
+            <div className="banner banner-warning" role="alert">
+              <Icon name="alert" size={16} />
+              <div className="banner-body">
+                该配置仍被容器（含已释放实例）应用。请先给这些实例应用其他配置。
+              </div>
+            </div>
+          ) : null}
+        </ConfirmDialog>
       ) : null}
     </PageShell>
   );

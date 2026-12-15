@@ -1,4 +1,4 @@
-import { createContext, use, useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
+import { createContext, use, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { type QueryClient, useQuery } from '@tanstack/react-query';
 import { Link } from 'react-router-dom';
 import { ApiError, authedFetch, readJson, type AuthenticatedRequest, type Schemas } from '@/api/client';
@@ -33,7 +33,7 @@ export type ReportInput = {
   workerName?: string;
   operationId: string;
   label?: string;
-  outcome?: AssemblyOutcome;
+  outcome: AssemblyOutcome;
   onReread?: () => void;
 };
 type Result = { status: 'pending' } | AssemblyOutcome;
@@ -42,13 +42,40 @@ type Entry = Tracked & {
   managedByCaller?: boolean;
   outcome?: AssemblyOutcome;
   toastDismissed?: boolean;
-  onReread?: () => void;
 };
 
+const SCOPES: readonly Scope[] = ['owned', 'management'];
 const MAX_ENTRIES = 15;
 const MAX_VISIBLE_TOASTS = 3;
 const STORAGE_PREFIX = 'ap-activity:';
 const MAX_STORAGE_AGE_MS = 30 * 60 * 1000;
+
+function entryKey(scope: Scope, operationId: string) {
+  return `${scope}:${operationId}`;
+}
+
+function storageBaseKey(storageKey: string | undefined): string | undefined {
+  if (!storageKey) return undefined;
+  return storageKey.replace(/:(owned|management)$/, '');
+}
+
+function scopedStorageKey(baseKey: string | undefined, scope: Scope): string | undefined {
+  return baseKey ? `${baseKey}:${scope}` : undefined;
+}
+
+function capScope(items: Entry[], targetScope: Scope): Entry[] {
+  const count = items.reduce((total, item) => total + (item.scope === targetScope ? 1 : 0), 0);
+  if (count <= MAX_ENTRIES) return items;
+  const dropCount = count - MAX_ENTRIES;
+  let dropped = 0;
+  return items.filter((item) => {
+    if (item.scope === targetScope && dropped < dropCount) {
+      dropped += 1;
+      return false;
+    }
+    return true;
+  });
+}
 
 export function clearStoredActivity() {
   try {
@@ -63,7 +90,7 @@ export function clearStoredActivity() {
   }
 }
 
-function loadStoredEntries(storageKey: string | undefined): Entry[] {
+function loadStoredScopeEntries(storageKey: string | undefined, expectedScope: Scope): Entry[] {
   if (!storageKey) return [];
   try {
     const raw = window.sessionStorage.getItem(storageKey);
@@ -72,17 +99,34 @@ function loadStoredEntries(storageKey: string | undefined): Entry[] {
     if (!Array.isArray(parsed)) return [];
     const cutoff = Date.now() - MAX_STORAGE_AGE_MS;
     return parsed
-      .filter((item): item is Entry => Boolean(item && typeof item.operationId === 'string' && typeof item.startedAt === 'number' && item.startedAt >= cutoff))
-      .filter((item) => Boolean(item.outcome) || !item.managedByCaller)
+      .filter(
+        (item): item is Entry =>
+          Boolean(
+            item &&
+              typeof item.operationId === 'string' &&
+              item.operationId.trim().length > 0 &&
+              typeof item.startedAt === 'number' &&
+              item.startedAt >= cutoff,
+          ),
+      )
+      .filter((item) => Boolean(item.outcome) || (!item.managedByCaller && !item.operationId.startsWith('local-')))
       .slice(-MAX_ENTRIES)
-      .map((item) => ({
-        ...item,
-        onReread: undefined,
-        toastDismissed: Boolean(item.outcome) ? true : Boolean(item.toastDismissed),
-      }));
+      .map((item) => {
+        const { onReread: _ignored, ...rest } = item as Entry & { onReread?: unknown };
+        return {
+          ...rest,
+          scope: expectedScope,
+          toastDismissed: Boolean(item.outcome) ? true : Boolean(item.toastDismissed),
+        };
+      });
   } catch {
     return [];
   }
+}
+
+function loadAllStoredEntries(baseKey: string | undefined): Entry[] {
+  if (!baseKey) return [];
+  return SCOPES.flatMap((s) => loadStoredScopeEntries(scopedStorageKey(baseKey, s), s));
 }
 
 function saveStoredEntries(storageKey: string | undefined, entries: Entry[]) {
@@ -92,8 +136,7 @@ function saveStoredEntries(storageKey: string | undefined, entries: Entry[]) {
       window.sessionStorage.removeItem(storageKey);
       return;
     }
-    const serializable = entries.map(({ onReread: _ignored, ...rest }) => rest);
-    window.sessionStorage.setItem(storageKey, JSON.stringify(serializable));
+    window.sessionStorage.setItem(storageKey, JSON.stringify(entries));
   } catch {
     // Ignore quota or storage unavailability
   }
@@ -154,53 +197,78 @@ export function AssemblyFeedback({
   storageKey?: string;
   children: ReactNode;
 }) {
-  const [entries, setEntries] = useState<Entry[]>(() => loadStoredEntries(storageKey));
+  const baseKey = storageBaseKey(storageKey);
+  const [entries, setEntries] = useState<Entry[]>(() => loadAllStoredEntries(baseKey));
   const [panelOpen, setPanelOpen] = useState(false);
   const dockRef = useRef<HTMLDivElement>(null);
   const rereadCallbacksRef = useRef<Map<string, () => void>>(new Map());
 
+  const scopedEntries = useMemo(() => entries.filter((item) => item.scope === scope), [entries, scope]);
+
   useEffect(() => {
-    saveStoredEntries(storageKey, entries);
-  }, [storageKey, entries]);
+    if (!baseKey) return;
+    for (const s of SCOPES) {
+      saveStoredEntries(
+        scopedStorageKey(baseKey, s),
+        entries.filter((entry) => entry.scope === s),
+      );
+    }
+  }, [baseKey, entries]);
 
-  const dismissEntry = useCallback((operationId: string) => {
-    rereadCallbacksRef.current.delete(operationId);
-    setEntries((items) => {
-      const next = items.filter((entry) => entry.operationId !== operationId);
-      if (next.length === 0) setPanelOpen(false);
-      return next;
-    });
-  }, []);
+  useEffect(() => {
+    if (scopedEntries.length === 0 && panelOpen) {
+      setPanelOpen(false);
+    }
+  }, [panelOpen, scopedEntries.length]);
 
-  const dismissToast = useCallback((operationId: string) => {
-    setEntries((items) =>
-      items.map((entry) => (entry.operationId === operationId ? { ...entry, toastDismissed: true } : entry)),
-    );
-  }, []);
+  useEffect(() => {
+    const activeKeys = new Set(entries.map((entry) => entryKey(entry.scope, entry.operationId)));
+    for (const key of rereadCallbacksRef.current.keys()) {
+      if (!activeKeys.has(key)) {
+        rereadCallbacksRef.current.delete(key);
+      }
+    }
+  }, [entries]);
+
+  const dismissEntry = useCallback(
+    (operationId: string) => {
+      rereadCallbacksRef.current.delete(entryKey(scope, operationId));
+      setEntries((items) => items.filter((entry) => !(entry.scope === scope && entry.operationId === operationId)));
+    },
+    [scope],
+  );
+
+  const dismissToast = useCallback(
+    (operationId: string) => {
+      setEntries((items) =>
+        items.map((entry) =>
+          entry.scope === scope && entry.operationId === operationId ? { ...entry, toastDismissed: true } : entry,
+        ),
+      );
+    },
+    [scope],
+  );
 
   const clearFinished = useCallback(() => {
-    setEntries((items) => {
-      for (const entry of items) {
-        if (entry.outcome) rereadCallbacksRef.current.delete(entry.operationId);
-      }
-      const remaining = items.filter((entry) => !entry.outcome);
-      if (remaining.length === 0) setPanelOpen(false);
-      return remaining;
-    });
-  }, []);
+    setEntries((items) => items.filter((entry) => entry.scope !== scope || !entry.outcome));
+  }, [scope]);
 
-  const reread = useCallback((operationId: string) => {
-    const hasCallback = rereadCallbacksRef.current.has(operationId);
-    const customReread = rereadCallbacksRef.current.get(operationId);
-    setEntries((items) =>
-      items.map((entry) => {
-        if (entry.operationId !== operationId) return entry;
-        if (entry.managedByCaller && !hasCallback) return entry;
-        return { ...entry, outcome: undefined, toastDismissed: false, startedAt: Date.now() };
-      }),
-    );
-    if (hasCallback) customReread?.();
-  }, []);
+  const reread = useCallback(
+    (operationId: string) => {
+      const key = entryKey(scope, operationId);
+      const customReread = rereadCallbacksRef.current.get(key);
+      const hasCallback = Boolean(customReread);
+      setEntries((items) =>
+        items.map((entry) => {
+          if (entry.scope !== scope || entry.operationId !== operationId) return entry;
+          if (entry.managedByCaller && !hasCallback) return entry;
+          return { ...entry, outcome: undefined, toastDismissed: false, startedAt: Date.now() };
+        }),
+      );
+      if (customReread) customReread();
+    },
+    [scope],
+  );
 
   const finish = useCallback(
     (ticket: Tracked, outcome: AssemblyOutcome) => {
@@ -240,7 +308,8 @@ export function AssemblyFeedback({
 
   const track = useCallback(
     (ticket: Ticket) => {
-      const opId = ticket.operationId || `${ticket.kind}-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+      const opId = ticket.operationId.trim();
+      if (!opId) return;
       const entry: Entry = {
         ...ticket,
         workerName: ticket.workerName || ticket.workerId,
@@ -250,8 +319,8 @@ export function AssemblyFeedback({
         toastDismissed: false,
       };
       setEntries((items) => {
-        const filtered = items.filter((item) => item.operationId !== opId);
-        return [...filtered, entry].slice(-MAX_ENTRIES);
+        const filtered = items.filter((item) => !(item.scope === scope && item.operationId === opId));
+        return capScope([...filtered, entry], scope);
       });
     },
     [scope],
@@ -259,11 +328,13 @@ export function AssemblyFeedback({
 
   const report = useCallback(
     (input: ReportInput) => {
-      const opId = input.operationId || `${input.kind}-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+      const opId =
+        input.operationId.trim() || `local-${input.kind}-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+      const key = entryKey(scope, opId);
       if (input.onReread) {
-        rereadCallbacksRef.current.set(opId, input.onReread);
+        rereadCallbacksRef.current.set(key, input.onReread);
       } else {
-        rereadCallbacksRef.current.delete(opId);
+        rereadCallbacksRef.current.delete(key);
       }
       const nextEntry: Entry = {
         kind: input.kind,
@@ -276,19 +347,31 @@ export function AssemblyFeedback({
         managedByCaller: true,
         outcome: input.outcome,
         toastDismissed: false,
-        onReread: input.onReread,
       };
       setEntries((items) => {
-        const existingIndex = items.findIndex((item) => item.operationId === opId);
+        const existingIndex = items.findIndex((item) => item.scope === scope && item.operationId === opId);
         if (existingIndex >= 0) {
           const copy = [...items];
           copy[existingIndex] = { ...copy[existingIndex]!, ...nextEntry };
           return copy;
         }
-        return [...items, nextEntry].slice(-MAX_ENTRIES);
+        return capScope([...items, nextEntry], scope);
       });
     },
     [scope],
+  );
+
+  const pending = useCallback(
+    (id: string, kind?: AssemblyKind) =>
+      entries.some(
+        (item) => !item.outcome && item.scope === scope && item.workerId === id && (!kind || item.kind === kind),
+      ),
+    [entries, scope],
+  );
+
+  const contextValue = useMemo<AssemblyFeedbackContextValue>(
+    () => ({ scope, track, report, pending }),
+    [scope, track, report, pending],
   );
 
   // Close Activity Panel on Escape or outside click
@@ -310,12 +393,12 @@ export function AssemblyFeedback({
     };
   }, [panelOpen]);
 
-  const activeCount = entries.filter((item) => !item.outcome).length;
-  const errorCount = entries.filter((item) => item.outcome?.status === 'failed').length;
-  const warnCount = entries.filter(
+  const activeCount = scopedEntries.filter((item) => !item.outcome).length;
+  const errorCount = scopedEntries.filter((item) => item.outcome?.status === 'failed').length;
+  const warnCount = scopedEntries.filter(
     (item) => item.outcome?.status === 'unknown' || item.outcome?.status === 'partial',
   ).length;
-  const finishedCount = entries.length - activeCount;
+  const finishedCount = scopedEntries.length - activeCount;
 
   const dockTone =
     activeCount > 0 ? 'running' : errorCount > 0 ? 'error' : warnCount > 0 ? 'warn' : 'ok';
@@ -323,45 +406,35 @@ export function AssemblyFeedback({
     activeCount > 0
       ? `处理中 ${activeCount}`
       : errorCount > 0
-        ? `失败 ${errorCount}${entries.length > errorCount ? ` / ${entries.length}` : ''}`
+        ? `失败 ${errorCount}${scopedEntries.length > errorCount ? ` / ${scopedEntries.length}` : ''}`
         : warnCount > 0
-          ? `待确认 ${warnCount}${entries.length > warnCount ? ` / ${entries.length}` : ''}`
-          : `已完成 ${entries.length}`;
+          ? `待确认 ${warnCount}${scopedEntries.length > warnCount ? ` / ${scopedEntries.length}` : ''}`
+          : `已完成 ${scopedEntries.length}`;
 
-  const allVisibleToasts = panelOpen ? [] : entries.filter((item) => !item.toastDismissed);
+  const allVisibleToasts = panelOpen ? [] : scopedEntries.filter((item) => !item.toastDismissed);
   const visibleToasts = allVisibleToasts.slice(-MAX_VISIBLE_TOASTS);
 
   return (
-    <Feedback
-      value={{
-        scope,
-        track,
-        report,
-        pending: (id, kind) =>
-          entries.some(
-            (item) => !item.outcome && item.scope === scope && item.workerId === id && (!kind || item.kind === kind),
-          ),
-      }}
-    >
-      {/* Background watchers stay mounted for poll-tracked entries */}
+    <Feedback value={contextValue}>
+      {/* Background watchers stay mounted across both scopes for poll-tracked entries */}
       {entries.map((item) =>
-        !item.outcome && !item.managedByCaller ? (
-          <Watch key={item.operationId} ticket={item} onFinish={finish} />
+        !item.outcome && !item.managedByCaller && item.operationId && !item.operationId.startsWith('local-') ? (
+          <Watch key={entryKey(item.scope, item.operationId)} ticket={item} onFinish={finish} />
         ) : null,
       )}
 
       {children}
 
-      {entries.length > 0 ? (
+      {scopedEntries.length > 0 ? (
         <div ref={dockRef} className="assembly-notices" aria-label="装配操作通知">
           {/* Layer 1: Minimalist Floating Toasts (stacked up to 3, hidden while Activity Panel is open) */}
           {visibleToasts.length > 0 ? (
             <div className="assembly-toast-stack">
               {visibleToasts.map((item) => (
                 <AssemblyToast
-                  key={item.operationId}
+                  key={entryKey(item.scope, item.operationId)}
                   item={item}
-                  canReread={!item.managedByCaller || rereadCallbacksRef.current.has(item.operationId)}
+                  canReread={!item.managedByCaller || rereadCallbacksRef.current.has(entryKey(item.scope, item.operationId))}
                   onOpenDetails={() => setPanelOpen(true)}
                   onReread={() => reread(item.operationId)}
                   onDismissToast={dismissToast}
@@ -376,7 +449,7 @@ export function AssemblyFeedback({
               <header className="activity-panel-head">
                 <div className="row" style={{ gap: 8 }}>
                   <strong>装配活动</strong>
-                  <span className="activity-count">{entries.length}</span>
+                  <span className="activity-count">{scopedEntries.length}</span>
                 </div>
                 <div className="row" style={{ gap: 4 }}>
                   {finishedCount > 0 ? (
@@ -396,14 +469,14 @@ export function AssemblyFeedback({
               </header>
 
               <div className="activity-panel-body">
-                {[...entries].reverse().map((item) => {
+                {[...scopedEntries].reverse().map((item) => {
                   const title = entryTitle(item);
                   const outcome = item.outcome;
                   const envHref = environmentLink(item);
                   const operation = outcome?.operation;
                   const showOpId = Boolean(item.operationId) && !item.operationId.startsWith('local-');
                   return (
-                    <article className="activity-item" key={item.operationId}>
+                    <article className="activity-item" key={entryKey(item.scope, item.operationId)}>
                       <div className="activity-item-head">
                         <div className="activity-item-title">
                           {!outcome ? (
@@ -467,7 +540,13 @@ export function AssemblyFeedback({
                               </ul>
                             ) : !outcome.reason ? (
                               <p className="activity-item-reason">
-                                {outcome.status === 'succeeded' ? '配置已同步完成。' : '目录写入结果未知。'}
+                                {outcome.status === 'succeeded'
+                                  ? '配置已同步完成。'
+                                  : item.kind === 'skills'
+                                    ? '目录写入结果未知。'
+                                    : outcome.status === 'failed'
+                                      ? '操作执行失败。'
+                                      : '操作结果待核实。'}
                               </p>
                             ) : null
                           ) : null}
@@ -493,7 +572,7 @@ export function AssemblyFeedback({
                         )}
                         <div className="row" style={{ gap: 4 }}>
                           {outcome?.status === 'unknown' &&
-                          (!item.managedByCaller || rereadCallbacksRef.current.has(item.operationId)) ? (
+                          (!item.managedByCaller || rereadCallbacksRef.current.has(entryKey(item.scope, item.operationId))) ? (
                             <button
                               type="button"
                               className="btn btn-ghost btn-small"
@@ -676,12 +755,20 @@ async function readStatus(ticket: Tracked, signal: AbortSignal): Promise<Result>
     const operation = items?.find((item) => item.id === operationId);
     if (!operation) return { status: 'unknown', reason: '未找到本次操作的结果。' };
     if (operation.status === 'accepted' || operation.status === 'dispatched') return { status: 'pending' };
-    const status =
-      operation.file === 'succeeded' || operation.status === 'completed'
+    const status: AssemblyOutcome['status'] =
+      operation.status === 'completed'
         ? 'succeeded'
-        : operation.file === 'failed' || operation.status === 'failed'
-          ? 'failed'
-          : 'unknown';
+        : operation.status === 'partial'
+          ? 'partial'
+          : operation.status === 'failed'
+            ? 'failed'
+            : !operation.status
+              ? operation.file === 'succeeded'
+                ? 'succeeded'
+                : operation.file === 'failed'
+                  ? 'failed'
+                  : 'unknown'
+              : 'unknown';
     return { status, reason: operation.reason, operation };
   }
   if (kind === 'mcp') {

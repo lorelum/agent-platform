@@ -11,7 +11,7 @@ import { ErrorBanner, InfoBanner, useToast } from '@/components/Feedback';
 import { FormField } from '@/components/Form';
 import { Icon } from '@/components/Icon';
 import { Disclosure, EmptyState, Loading, PageHeader, PageShell, SectionCard } from '@/components/Layout';
-import { Dialog } from '@/components/Overlay';
+import { ConfirmDialog, Dialog } from '@/components/Overlay';
 
 type Image = Schemas['FrameworkImage'];
 type RuntimeTab = 'resident' | 'execution';
@@ -68,19 +68,21 @@ export default function RuntimeAssets({ initialTab = 'resident' }: { initialTab?
   const legacyImages = images.data?.items.filter((image) => image.framework !== 'pi') ?? [];
   const [editingCandidate, setEditingCandidate] = useState(false);
   const [editingImage, setEditingImage] = useState<Image | 'new' | null>(null);
+  const [confirmDelete, setConfirmDelete] = useState<Image | null>(null);
   const [deletingFramework, setDeletingFramework] = useState<string | null>(null);
-  const [error, setError] = useState<unknown>(null);
+  const [deleteError, setDeleteError] = useState<unknown>(null);
   const [notice, setNotice] = useState('');
 
   async function handleDeleteImage(image: Image) {
     setDeletingFramework(image.framework);
-    setError(null);
+    setDeleteError(null);
     try {
       await apiDelete(`/v1/framework-images/${encodeURIComponent(image.framework)}`);
+      setConfirmDelete(null);
       toast.success(`已删除 ${image.framework} 镜像映射`);
       void client.invalidateQueries({ queryKey: ['framework-images'] });
     } catch (err) {
-      setError(err);
+      setDeleteError(err);
     } finally {
       setDeletingFramework(null);
     }
@@ -136,7 +138,6 @@ export default function RuntimeAssets({ initialTab = 'resident' }: { initialTab?
       <div role="tabpanel" id="runtime-assets-panel" aria-labelledby={`runtime-assets-tab-${tab}`}>
         {tab === 'resident' ? (
           <div className="stack">
-            <ErrorBanner error={error} />
             {notice ? <InfoBanner title={notice} /> : null}
 
             <SectionCard
@@ -264,8 +265,11 @@ export default function RuntimeAssets({ initialTab = 'resident' }: { initialTab?
                                   icon="trash"
                                   tone="danger"
                                   busy={deletingFramework === image.framework}
-                                  disabled={deletingFramework !== null && deletingFramework !== image.framework}
-                                  onClick={() => void handleDeleteImage(image)}
+                                  disabled={deletingFramework !== null}
+                                  onClick={() => {
+                                    setDeleteError(null);
+                                    setConfirmDelete(image);
+                                  }}
                                 />
                               </div>
                             </td>
@@ -319,6 +323,24 @@ export default function RuntimeAssets({ initialTab = 'resident' }: { initialTab?
                   setEditingImage(null);
                   setNotice('镜像已保存');
                   void client.invalidateQueries({ queryKey: ['framework-images'] });
+                }}
+              />
+            ) : null}
+            {confirmDelete !== null ? (
+              <ConfirmDialog
+                title={`删除 ${confirmDelete.framework} 镜像映射？`}
+                description="删除后将移除该框架的临时执行镜像映射，新建临时执行任务将无法使用此镜像，直至重新登记。"
+                tone="danger"
+                confirmLabel="确认删除"
+                busyLabel="删除中…"
+                busy={deletingFramework === confirmDelete.framework}
+                error={deleteError}
+                onConfirm={() => handleDeleteImage(confirmDelete)}
+                onCancel={() => {
+                  if (deletingFramework === null) {
+                    setConfirmDelete(null);
+                    setDeleteError(null);
+                  }
                 }}
               />
             ) : null}

@@ -10,7 +10,7 @@ import { ErrorBanner, useToast } from '@/components/Feedback';
 import { FormField, SearchInput } from '@/components/Form';
 import { Icon } from '@/components/Icon';
 import { EmptyState, Loading } from '@/components/Layout';
-import { Dialog } from '@/components/Overlay';
+import { ConfirmDialog, Dialog } from '@/components/Overlay';
 import { SelectMenu } from '@/components/SelectMenu';
 import { SkillsPanel } from './SkillsPanel';
 import { SkillImportDialog } from './SkillImportDialog';
@@ -32,6 +32,8 @@ export default function Skills() {
   const [editing, setEditing] = useState<Template | 'new' | null>(null);
   const [injecting, setInjecting] = useState<Template | null>(null);
   const [deletingId, setDeletingId] = useState<string | null>(null);
+  const [confirmDelete, setConfirmDelete] = useState<{ kind: 'skills' | 'skill-templates'; id: string; name: string } | null>(null);
+  const [deleteError, setDeleteError] = useState<unknown>(null);
   const [packingTemplate, setPackingTemplate] = useState(false);
   const [error, setError] = useState<unknown>(null);
   const toast = useToast();
@@ -60,13 +62,14 @@ export default function Skills() {
 
   async function remove(kind: 'skills' | 'skill-templates', id: string, name: string) {
     setDeletingId(id);
-    setError(null);
+    setDeleteError(null);
     try {
       await expectNoContent(await authedFetch(`/v1/${kind}/${id}`, { method: 'DELETE' }));
+      setConfirmDelete(null);
       refresh();
       toast.success(`已删除${kind === 'skills' ? ' Skill' : '模板'}「${name}」`);
     } catch (err) {
-      setError(err);
+      setDeleteError(err);
     } finally {
       setDeletingId(null);
     }
@@ -187,7 +190,10 @@ export default function Skills() {
                           ariaLabel={`删除 ${template.name}`}
                           disabled={deletingId !== null}
                           busy={deletingId === template.id}
-                          onClick={() => void remove('skill-templates', template.id, template.name)}
+                          onClick={() => {
+                            setDeleteError(null);
+                            setConfirmDelete({ kind: 'skill-templates', id: template.id, name: template.name });
+                          }}
                         />
                       </div>
                     </td>
@@ -249,7 +255,10 @@ export default function Skills() {
                     ariaLabel={`删除 ${skill.name}`}
                     disabled={deletingId !== null}
                     busy={deletingId === skill.id}
-                    onClick={() => void remove('skills', skill.id, skill.name)}
+                    onClick={() => {
+                      setDeleteError(null);
+                      setConfirmDelete({ kind: 'skills', id: skill.id, name: skill.name });
+                    }}
                   />
                 </div>
               </div>
@@ -310,6 +319,24 @@ export default function Skills() {
         />
       ) : null}
       {injecting ? <InjectDialog template={injecting} onClose={() => setInjecting(null)} /> : null}
+      {confirmDelete ? (
+        <ConfirmDialog
+          title={`删除${confirmDelete.kind === 'skills' ? ' Skill' : '模板'}「${confirmDelete.name}」？`}
+          description="删除后无法恢复。"
+          confirmLabel="确认删除"
+          busyLabel="删除中…"
+          tone="danger"
+          busy={deletingId === confirmDelete.id}
+          error={deleteError}
+          onCancel={() => {
+            if (!deletingId) {
+              setConfirmDelete(null);
+              setDeleteError(null);
+            }
+          }}
+          onConfirm={() => void remove(confirmDelete.kind, confirmDelete.id, confirmDelete.name)}
+        />
+      ) : null}
     </ResourceWorkspace>
   );
 }

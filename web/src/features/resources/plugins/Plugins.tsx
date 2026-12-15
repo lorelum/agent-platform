@@ -6,7 +6,7 @@ import { ErrorBanner, useToast } from '@/components/Feedback';
 import { SearchInput } from '@/components/Form';
 import { Icon } from '@/components/Icon';
 import { EmptyState, Loading } from '@/components/Layout';
-import { Dialog } from '@/components/Overlay';
+import { ConfirmDialog, Dialog } from '@/components/Overlay';
 import { SelectMenu } from '@/components/SelectMenu';
 import { addPluginSource, deletePluginEntry, listPluginSources } from './api';
 import type { Agent, PluginEntry, PluginSource } from './api';
@@ -32,6 +32,8 @@ export default function Plugins() {
   const [url, setURL] = useState('');
   const [detail, setDetail] = useState<{ source: PluginSource; plugin: PluginEntry } | null>(null);
   const [deletingKey, setDeletingKey] = useState<string | null>(null);
+  const [confirmDelete, setConfirmDelete] = useState<{ source: PluginSource; plugin: PluginEntry } | null>(null);
+  const [deleteError, setDeleteError] = useState<unknown>(null);
   const [applying, setApplying] = useState<{ source: PluginSource; plugin: PluginEntry } | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<unknown>(null);
@@ -74,14 +76,14 @@ export default function Plugins() {
     const key = `${source.id}:${plugin.id}`;
     writing.current = true;
     setDeletingKey(key);
-    setError(null);
+    setDeleteError(null);
     try {
       await deletePluginEntry(source, plugin);
+      setConfirmDelete(null);
       toast.success(`已删除 Plugin「${plugin.name}」`);
       await Promise.all(sources.map((query) => query.refetch()));
     } catch (err) {
-      setError(err);
-      toast.error(err instanceof Error ? err.message : '删除 Plugin 失败');
+      setDeleteError(err);
     } finally {
       writing.current = false;
       setDeletingKey(null);
@@ -204,7 +206,10 @@ export default function Plugins() {
                           ariaLabel={`删除 ${plugin.name}`}
                           busy={deletingKey === rowKey}
                           disabled={busy || deletingKey !== null}
-                          onClick={() => remove(source, plugin)}
+                          onClick={() => {
+                            setDeleteError(null);
+                            setConfirmDelete({ source, plugin });
+                          }}
                         />
                       </div>
                     </td>
@@ -276,6 +281,24 @@ export default function Plugins() {
         />
       ) : null}
       {applying ? <PluginApplyDialog source={applying.source} plugin={applying.plugin} onClose={() => setApplying(null)} /> : null}
+      {confirmDelete ? (
+        <ConfirmDialog
+          title={`删除 Plugin「${confirmDelete.plugin.name}」？`}
+          description="将从插件库中移除该条目，已安装到环境的插件不受影响。"
+          confirmLabel="确认删除"
+          busyLabel="删除中…"
+          tone="danger"
+          busy={deletingKey === `${confirmDelete.source.id}:${confirmDelete.plugin.id}`}
+          error={deleteError}
+          onCancel={() => {
+            if (!deletingKey) {
+              setConfirmDelete(null);
+              setDeleteError(null);
+            }
+          }}
+          onConfirm={() => void remove(confirmDelete.source, confirmDelete.plugin)}
+        />
+      ) : null}
     </ResourceWorkspace>
   );
 }

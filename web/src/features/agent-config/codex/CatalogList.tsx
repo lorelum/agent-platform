@@ -9,6 +9,7 @@ import { ErrorBanner, useToast } from '@/components/Feedback';
 import { SearchInput } from '@/components/Form';
 import { Icon } from '@/components/Icon';
 import { EmptyState, Loading, PageHeader, PageShell } from '@/components/Layout';
+import { ConfirmDialog } from '@/components/Overlay';
 import { AGENT_CONFIG_PATHS, AgentConfigTabs } from '@/features/agent-config/AgentConfigTabs';
 import { providedBindings as gatewayUpstreams } from '@/features/agent-config/provided-models';
 import { deleteProfile, listProfiles } from './api';
@@ -31,6 +32,7 @@ export default function CatalogList() {
   const go = useNavigate();
   const toast = useToast();
   const [keyword, setKeyword] = useState('');
+  const [confirmDelete, setConfirmDelete] = useState<CatalogProfile | null>(null);
   const [deletingId, setDeletingId] = useState<string | null>(null);
   const [deleteError, setDeleteError] = useState<unknown>(null);
   const [activating, setActivating] = useState<CatalogProfile | null>(null);
@@ -41,6 +43,7 @@ export default function CatalogList() {
     try {
       // 204 成功；被容器引用时 409（契约：引用时拒绝删除）——ErrorBanner 呈现后端 message
       await withNetworkGuard(() => deleteProfile(profile.id));
+      setConfirmDelete(null);
       toast.success('模型目录已删除');
       void queryClient.invalidateQueries({ queryKey: PROFILES_KEY });
     } catch (err) {
@@ -102,7 +105,6 @@ export default function CatalogList() {
       </div>
 
       <ErrorBanner error={profilesQuery.error} />
-      <ErrorBanner error={deleteError} />
 
       {profilesQuery.isPending ? (
         <Loading label="读取模型目录…" />
@@ -186,8 +188,11 @@ export default function CatalogList() {
                         title={`删除目录 ${profile.name}`}
                         ariaLabel={`删除目录 ${profile.name}`}
                         busy={deletingId === profile.id}
-                        disabled={deletingId !== null && deletingId !== profile.id}
-                        onClick={() => void handleDeleteProfile(profile)}
+                        disabled={deletingId !== null}
+                        onClick={() => {
+                          setDeleteError(null);
+                          setConfirmDelete(profile);
+                        }}
                       />
                     </div>
                   </td>
@@ -203,6 +208,24 @@ export default function CatalogList() {
           profile={activating}
           activeAlias={activeAlias}
           onCancel={() => setActivating(null)}
+        />
+      ) : null}
+      {confirmDelete !== null ? (
+        <ConfirmDialog
+          title={`删除模型目录「${confirmDelete.name}」？`}
+          description="删除后无法恢复；若仍有环境引用此模型目录，需先切换后再删除。"
+          tone="danger"
+          confirmLabel="确认删除"
+          busyLabel="删除中…"
+          busy={deletingId === confirmDelete.id}
+          error={deleteError}
+          onConfirm={() => handleDeleteProfile(confirmDelete)}
+          onCancel={() => {
+            if (deletingId === null) {
+              setConfirmDelete(null);
+              setDeleteError(null);
+            }
+          }}
         />
       ) : null}
     </PageShell>

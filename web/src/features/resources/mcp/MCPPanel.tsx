@@ -34,11 +34,17 @@ export function MCPPanel({
 }) {
   const toast = useToast();
   const feedback = useOptionalAssemblyFeedback();
+  const trackingGlobally = Boolean(feedback?.pending(id, 'mcp'));
   const sources = useQuery({ queryKey: ['mcp-sources'], queryFn: listMCPSources });
   const state = useQuery({
     queryKey: ['worker-mcp', id],
     queryFn: async ({ signal }) => readJson<Schemas['MCPState']>(await authedFetch(`/v1/containers/${encodeURIComponent(id)}/mcp`, { signal: AbortSignal.any([signal, AbortSignal.timeout(10_000)]) })),
-    refetchInterval: (query) => !query.state.error && ['accepted', 'dispatched'].includes(query.state.data?.operation.status ?? '') ? 2000 : false,
+    refetchInterval: (query) =>
+      !trackingGlobally &&
+      !query.state.error &&
+      ['accepted', 'dispatched'].includes(query.state.data?.operation.status ?? '')
+        ? 2000
+        : false,
   });
   const native = useQuery({
     queryKey: ['worker-mcp-native', id],
@@ -106,7 +112,7 @@ export function MCPPanel({
   const sourceName = (sourceId: string) => available.find((s) => s.id === sourceId)?.name ?? sourceId;
   const needle = keyword.trim().toLowerCase();
   const visible = available.filter((source) => `${source.name} ${source.id}`.toLowerCase().includes(needle));
-  const inFlight = state.data?.operation.status === 'accepted' || state.data?.operation.status === 'dispatched';
+  const inFlight = trackingGlobally || state.data?.operation.status === 'accepted' || state.data?.operation.status === 'dispatched';
   const readingReceipt = !!receipt && operation?.id !== receipt.id && state.isFetching;
   const disabled = busy || inFlight || readingReceipt || native.data?.busy || !running || !state.isSuccess || !sources.isSuccess;
   const currentOperation = receipt && (operation?.id === receipt.id ? operation : readingReceipt ? receipt : null);

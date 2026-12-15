@@ -6,12 +6,12 @@ import { ApiError, isRecord, withNetworkGuard } from '@/api/client';
 import { getSession } from '@/api/auth';
 import { getContainer } from '@/api/containers';
 import { queryKeys } from '@/api/queryKeys';
-import { useOptionalAssemblyFeedback } from '@/app/AssemblyFeedback';
 import { StatusBadge, statusLabel } from '@/components/Badge';
 import { ActionButton, CopyButton } from '@/components/Button';
 import { ErrorBanner, InfoBanner, useToast } from '@/components/Feedback';
 import { Icon } from '@/components/Icon';
 import { EmptyState, Field, Loading, PageShell, SectionCard } from '@/components/Layout';
+import { ConfirmDialog } from '@/components/Overlay';
 import { OmpApplyPanel } from '@/features/agent-config/omp/OmpApplyPanel';
 import { getWorkerLark } from '@/features/external-cli/lark-api';
 import { InstructionsPanel } from '@/features/resources/instructions/InstructionsPanel';
@@ -48,7 +48,6 @@ export default function ContainerDetail({ id }: { id: string }) {
   const queryClient = useQueryClient();
   const navigate = useNavigate();
   const toast = useToast();
-  const feedback = useOptionalAssemblyFeedback();
   const session = useQuery({ queryKey: queryKeys.session(), queryFn: getSession, staleTime: Infinity });
   const [searchParams, setSearchParams] = useSearchParams();
   const { state } = useLocation();
@@ -64,6 +63,8 @@ export default function ContainerDetail({ id }: { id: string }) {
   const busyRef = useRef(false);
   const [error, setError] = useState<unknown>(null);
   const [lifecycleResultUnknown, setLifecycleResultUnknown] = useState(false);
+  const [confirmAction, setConfirmAction] = useState<'restart' | 'release' | 'purge' | null>(null);
+  const [confirmError, setConfirmError] = useState<unknown>(null);
 
   const detailQuery = useQuery({
     queryKey: queryKeys.environments.detail(id),
@@ -90,17 +91,19 @@ export default function ContainerDetail({ id }: { id: string }) {
     title: string,
     note: (result: { status: string }) => string,
     toastMessage: string,
-  ) {
-    if (busyRef.current) return;
+    reportError: (err: unknown) => void = setError,
+  ): Promise<boolean> {
+    if (busyRef.current) return false;
     busyRef.current = true;
     const transition = action === 'wake' || action === 'release';
     setBusy(action);
     setError(null);
+    setConfirmError(null);
     setLifecycleResultUnknown(false);
     setAccepted(null);
     try {
       const result = await withNetworkGuard(request);
-      if (!feedback) setAccepted({ title, note: note(result) });
+      setAccepted({ title, note: note(result) });
       toast.success(toastMessage);
       const status = result.status;
       if (transition && (status === 'creating' || status === 'running' || status === 'released')) {
@@ -112,17 +115,19 @@ export default function ContainerDetail({ id }: { id: string }) {
       void queryClient.invalidateQueries({ queryKey: queryKeys.environments.detail(id) });
       void queryClient.invalidateQueries({ queryKey: queryKeys.environments.all() });
       void queryClient.invalidateQueries({ queryKey: queryKeys.environments.injectionTargets() });
+      return true;
     } catch (err) {
-      setError(err);
+      reportError(err);
       if (transition && err instanceof ApiError && (err.status === 0 || err.status === 409 || err.status >= 500)) {
         if (err.status !== 409) {
-          if (feedback) toast.warning('操作结果未确认，请核对刷新后的生命周期再决定是否重试');
-          else setLifecycleResultUnknown(true);
+          setLifecycleResultUnknown(true);
+          toast.warning('操作结果未确认，请核对刷新后的生命周期再决定是否重试');
         }
         void queryClient.invalidateQueries({ queryKey: queryKeys.environments.detail(id) });
         void queryClient.invalidateQueries({ queryKey: queryKeys.environments.all() });
         void queryClient.invalidateQueries({ queryKey: queryKeys.environments.injectionTargets() });
       }
+      return false;
     } finally {
       busyRef.current = false;
       setBusy(null);
@@ -140,23 +145,33 @@ export default function ContainerDetail({ id }: { id: string }) {
   }
 
   async function onRelease() {
-    await accept(
+    const ok = await accept(
       'release',
       () => releaseContainer(id),
       '休眠已受理',
       () => '正在停止实例，数据卷将保留。',
       '已发起休眠，算力释放中（数据卷已保留）',
+      setConfirmError,
     );
+    if (ok) {
+      setConfirmAction(null);
+      setConfirmError(null);
+    }
   }
 
   async function onRestart() {
-    await accept(
+    const ok = await accept(
       'restart',
       () => restartContainer(id),
       '重启已受理',
       () => '实例正在滚动重建中，请以运行状态与心跳变化确认。',
       '已发起重启，实例正在滚动重建',
+      setConfirmError,
     );
+    if (ok) {
+      setConfirmAction(null);
+      setConfirmError(null);
+    }
   }
 
   async function onPurge() {
@@ -164,15 +179,18 @@ export default function ContainerDetail({ id }: { id: string }) {
     busyRef.current = true;
     setBusy('purge');
     setError(null);
+    setConfirmError(null);
     try {
       await withNetworkGuard(() => purgeContainer(id));
+      setConfirmAction(null);
+      setConfirmError(null);
       toast.success('环境已永久删除');
       void queryClient.invalidateQueries({ queryKey: queryKeys.environments.all() });
       void queryClient.invalidateQueries({ queryKey: queryKeys.environments.injectionTargets() });
       queryClient.removeQueries({ queryKey: queryKeys.environments.detail(id) });
       navigate(management ? '/environments?scope=management' : '/environments', { replace: true });
     } catch (err) {
-      setError(err);
+      setConfirmError(err);
     } finally {
       busyRef.current = false;
       setBusy(null);
@@ -305,9 +323,18 @@ export default function ContainerDetail({ id }: { id: string }) {
             <Overview
               detail={detail}
               busy={busy}
-              onRestart={() => void onRestart()}
-              onRelease={() => void onRelease()}
-              onPurge={() => void onPurge()}
+              onRestart={() => {
+                setConfirmError(null);
+                setConfirmAction('restart');
+              }}
+              onRelease={() => {
+                setConfirmError(null);
+                setConfirmAction('release');
+              }}
+              onPurge={() => {
+                setConfirmError(null);
+                setConfirmAction('purge');
+              }}
             />
           ) : null}
           {tab === 'agents' ? <AgentsTab detail={detail} /> : null}
@@ -337,6 +364,61 @@ export default function ContainerDetail({ id }: { id: string }) {
           ) : null}
         </div>
       )}
+
+      {confirmAction !== null && detail !== undefined ? (
+        confirmAction === 'purge' ? (
+          <ConfirmDialog
+            title={`永久删除「${detail.name}」？`}
+            description="将永久销毁 Deployment、Service、ConfigMap、3 个持久化数据卷（PVC）及全部关联 Secret，操作不可恢复。"
+            tone="danger"
+            confirmLabel="确认永久删除"
+            busyLabel="删除中…"
+            busy={busy === 'purge'}
+            error={confirmError}
+            onConfirm={onPurge}
+            onCancel={() => {
+              if (busy === null) {
+                setConfirmAction(null);
+                setConfirmError(null);
+              }
+            }}
+          />
+        ) : confirmAction === 'release' ? (
+          <ConfirmDialog
+            title={`休眠「${detail.name}」？`}
+            description="将停止运行中的实例并释放算力，工作区与持久化数据卷会保留，后续可随时唤醒恢复。"
+            tone="danger"
+            confirmLabel="确认休眠"
+            busyLabel="休眠中…"
+            busy={busy === 'release'}
+            error={confirmError}
+            onConfirm={onRelease}
+            onCancel={() => {
+              if (busy === null) {
+                setConfirmAction(null);
+                setConfirmError(null);
+              }
+            }}
+          />
+        ) : (
+          <ConfirmDialog
+            title={`重启「${detail.name}」？`}
+            description="将滚动重建运行中的实例，当前运行中的进程或未保存会话会中断。"
+            tone="primary"
+            confirmLabel="确认重启"
+            busyLabel="重启中…"
+            busy={busy === 'restart'}
+            error={confirmError}
+            onConfirm={onRestart}
+            onCancel={() => {
+              if (busy === null) {
+                setConfirmAction(null);
+                setConfirmError(null);
+              }
+            }}
+          />
+        )
+      ) : null}
     </PageShell>
   );
 }

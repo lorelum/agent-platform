@@ -217,34 +217,79 @@ func (s *Server) handleApplyOMPConfig(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleOMPConfigStatus(w http.ResponseWriter, r *http.Request) {
-	obs, ok := observeActivation[omp.Activation](s, w, r, activationStatusSpec{
-		latest:          Catalog.LatestOMPActivation,
-		byOperation:     Catalog.LatestOMPActivationByOperation,
-		readErrMsg:      "read OMP application status failed",
-		acceptedAction:  "container.omp.accepted",
-		activatedAction: "container.omp.activated",
-		failedAction:    "container.omp.failed",
-		pendingStatus:   "applying",
-	})
-	if !ok {
+	if s.catalog == nil {
+		writeAPIError(w, http.StatusServiceUnavailable, "INTERNAL", "storage unavailable")
 		return
 	}
-	view := ompStatusView{
-		ContainerID:  obs.containerID,
-		Status:       obs.status,
-		OperationID:  obs.operationID,
-		At:           obs.at,
-		Result:       obs.result,
-		FailedReason: obs.failedReason,
+	containerID := r.PathValue("containerID")
+	operationID, ok := operationIDQuery(r)
+	if !ok {
+		writeAPIError(w, http.StatusBadRequest, "INVALID_ARGUMENT", "invalid operationId")
+		return
 	}
-	if obs.found {
-		var extra struct {
-			OMPConfigID string `json:"ompConfigId"`
-			Version     int64  `json:"version"`
+	if _, err := s.containers.GetContainer(r.Context(), containerID); err != nil {
+		writeMappedAPIError(w, err)
+		return
+	}
+	var (
+		record agentconfig.CatalogActivationRecord
+		found  bool
+		err    error
+	)
+	if operationID != "" {
+		record, found, err = s.catalog.LatestOMPActivationByOperation(r.Context(), containerID, operationID)
+		if err == nil && !found {
+			writeAPIError(w, http.StatusNotFound, "NOT_FOUND", "operation not found")
+			return
 		}
-		_ = json.Unmarshal([]byte(obs.detailJSON), &extra)
-		view.OMPConfigID = extra.OMPConfigID
-		view.Version = extra.Version
+	} else {
+		record, found, err = s.catalog.LatestOMPActivation(r.Context(), containerID)
+	}
+	if err != nil {
+		writeAPIError(w, http.StatusInternalServerError, "INTERNAL", "read OMP application status failed")
+		return
+	}
+	view := ompStatusView{ContainerID: containerID, Status: "none", OperationID: operationID}
+	if !found {
+		writeJSON(w, http.StatusOK, view)
+		return
+	}
+	view.At = record.CreatedAt
+	var detail struct {
+		OperationID string          `json:"operationId"`
+		OMPConfigID string          `json:"ompConfigId"`
+		Version     int64           `json:"version"`
+		Result      *omp.Activation `json:"result"`
+		Err         string          `json:"err"`
+		Unknown     bool            `json:"unknown"`
+	}
+	if json.Unmarshal([]byte(record.DetailJSON), &detail) != nil {
+		detail.Result = nil
+	}
+	if view.OperationID == "" {
+		view.OperationID = detail.OperationID
+	}
+	view.OMPConfigID = detail.OMPConfigID
+	view.Version = detail.Version
+	switch record.Action {
+	case "container.omp.accepted":
+		view.Status = "applying"
+		if activationObservationExpired(record.CreatedAt) {
+			view.Status = "unknown"
+			view.FailedReason = "application accepted but completion was not observed; the operation may still finish; no automatic replay"
+		}
+	case "container.omp.activated":
+		view.Status = "unknown"
+		if detail.Result != nil {
+			view.Result = detail.Result
+			view.Status = detail.Result.Status()
+		}
+	case "container.omp.failed":
+		view.Status = "failed"
+		if detail.Unknown {
+			view.Status = "unknown"
+		}
+		view.FailedReason = detail.Err
 	}
 	writeJSON(w, http.StatusOK, view)
 }

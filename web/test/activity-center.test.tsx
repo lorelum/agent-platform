@@ -1,10 +1,15 @@
 // @vitest-environment jsdom
-import { act, useState } from 'react';
+import { act } from 'react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { clearStoredActivity, useAssemblyFeedback, useOptionalAssemblyFeedback } from '@/app/AssemblyFeedback';
 import { useToast } from '@/components/Feedback';
+import Instructions from '@/features/resources/instructions/Instructions';
+import { InstructionsPanel } from '@/features/resources/instructions/InstructionsPanel';
+import MCP from '@/features/resources/mcp/MCP';
+import { MCPPanel } from '@/features/resources/mcp/MCPPanel';
 import { PluginPanel } from '@/features/resources/plugins/PluginPanel';
-import { clickElement, findButton, mountRoute } from './harness';
+import { ResourceWorkspace } from '@/features/resources/ResourceLibrary';
+import { clickElement, createTestQueryClient, findButton, mountRoute } from './harness';
 
 let cleanup: (() => Promise<void>) | null = null;
 
@@ -288,41 +293,11 @@ it('hides dead reread actions for restored caller-managed unknown entries and ke
   expect(remaining[0]).toContain('清除 OMP 用户指令');
 });
 
-it('tracks instructions and mcp operations in background after caller unmounts and clears stale onReread on re-report', async () => {
-  vi.stubGlobal(
-    'fetch',
-    vi.fn(async (input: RequestInfo | URL) => {
-      const path = new URL(typeof input === 'string' ? input : input.toString(), 'http://localhost').pathname;
-      if (path === '/v1/containers/env-1/instructions') {
-        return Response.json({
-          items: [{ id: 'op-ins-bg', status: 'completed', file: 'succeeded', reload: true, reloadStatus: 'reloaded' }],
-        });
-      }
-      if (path === '/v1/containers/env-1/mcp') {
-        return Response.json({
-          operation: { id: 'op-mcp-bg', status: 'completed' },
-        });
-      }
-      throw new Error(`Unexpected request: ${path}`);
-    }),
-  );
-
-  function TrackAndUnmount() {
-    const feedback = useAssemblyFeedback()!;
-    const [mounted, setMounted] = useState(true);
-    if (!mounted) return <div data-testid="unmounted" />;
+it('clears stale onReread callback when subsequent report omits it', async () => {
+  function StaleCallbackDriver() {
+    const feedback = useAssemblyFeedback();
     return (
       <div>
-        <button
-          type="button"
-          onClick={() => {
-            feedback.track({ kind: 'instructions', workerId: 'env-1', workerName: 'core-api', operationId: 'op-ins-bg', label: 'Codex 用户指令' });
-            feedback.track({ kind: 'mcp', workerId: 'env-1', workerName: 'core-api', operationId: 'op-mcp-bg', label: 'MCP 配置' });
-            setMounted(false);
-          }}
-        >
-          start-and-unmount
-        </button>
         <button
           type="button"
           onClick={() =>
@@ -356,21 +331,486 @@ it('tracks instructions and mcp operations in background after caller unmounts a
     );
   }
 
-  const app = await mountRoute(<TrackAndUnmount />, { withActivity: true, withToast: true });
+  const app = await mountRoute(<StaleCallbackDriver />, { withActivity: true, withToast: true });
   cleanup = app.unmount;
 
   await clickElement(findButton('report-with-cb', app.host));
+  expect([...app.host.querySelectorAll('button')].some((btn) => btn.textContent?.trim() === '回读状态')).toBe(true);
   await clickElement(findButton('report-without-cb', app.host));
-  // Stale onReread must be cleared when subsequent report omits it
   expect([...app.host.querySelectorAll('button')].some((btn) => btn.textContent?.trim() === '回读状态')).toBe(false);
+});
 
-  await clickElement(findButton('start-and-unmount', app.host));
-  await vi.waitFor(() => {
-    const trigger = app.host.querySelector('.activity-trigger');
-    expect(trigger?.textContent).toContain('待确认 1');
+it('F3: displays amber partial status for Instructions reload partial without auto-dismiss or skills copy', async () => {
+  vi.useFakeTimers();
+  const client = createTestQueryClient();
+  client.setQueryData(['instructions'], {
+    items: [{ id: 'ins-1', name: '代码规范', agent: 'codex', revision: 1, content: '# rules' }],
   });
+  client.setQueryData(['worker-instructions', 'env-1'], { items: [] });
+
+  let posted = false;
+  vi.stubGlobal(
+    'fetch',
+    vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const path = new URL(typeof input === 'string' ? input : input.toString(), 'http://localhost').pathname;
+      if (path === '/v1/containers/env-1/instructions/preview' && init?.method === 'POST') {
+        return Response.json({ agent: 'codex', clear: false, reload: true, path: '/root/.codex/AGENTS.md', confirmation: 'tok' });
+      }
+      if (path === '/v1/containers/env-1/instructions' && init?.method === 'POST') {
+        posted = true;
+        return Response.json({ id: 'op-ins-partial', status: 'accepted', reload: true }, { status: 202 });
+      }
+      if (path === '/v1/containers/env-1/instructions') {
+        return Response.json({
+          items: posted
+            ? [{ id: 'op-ins-partial', status: 'partial', file: 'succeeded', reload: true, reloadStatus: 'partial' }]
+            : [],
+        });
+      }
+      throw new Error(`Unexpected request: ${init?.method ?? 'GET'} ${path}`);
+    }),
+  );
+
+  const app = await mountRoute(
+    <InstructionsPanel id="env-1" workerName="core-api" running agents={['codex']} />,
+    { client, withActivity: true, withToast: true },
+  );
+  cleanup = app.unmount;
+
+  await clickElement(app.host.querySelector<HTMLButtonElement>('[aria-label="用户指令配置"]')!);
+  const option = [...document.querySelectorAll<HTMLElement>('[role="option"]')].find((el) =>
+    el.textContent?.includes('代码规范'),
+  )!;
+  await clickElement(option);
+  await clickElement(findButton('注入', app.host));
+
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(100);
+  });
+
+  const toast = app.host.querySelector('.assembly-toast');
+  expect(toast?.className).toContain('is-warn');
+  expect(toast?.textContent).toContain('部分结果待核实');
+  expect(app.host.querySelector('.activity-trigger')?.textContent).toContain('待确认 1');
+
+  // Partial warning toast must NOT auto-dismiss after 4s
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(4000);
+  });
+  expect(app.host.querySelectorAll('.assembly-toast')).toHaveLength(1);
+
+  // Opening Activity Center must not show Skills-only copy ('目录写入结果未知')
   await clickElement(app.host.querySelector<HTMLButtonElement>('.activity-trigger')!);
   const panelText = app.host.querySelector('.activity-panel')?.textContent ?? '';
-  expect(panelText).toContain('Codex 用户指令');
-  expect(panelText).toContain('托管 MCP 配置已应用');
+  expect(panelText).toContain('部分结果待核实');
+  expect(panelText).not.toContain('目录写入结果未知');
+});
+
+it('F4: tracks ApplyMCPDialog and ApplyPublic in background after dialog closes and clears pending on completion', async () => {
+  function PendingProbe({ workerId, kind }: { workerId: string; kind: 'mcp' | 'instructions' }) {
+    const feedback = useAssemblyFeedback();
+    return <span data-testid="pending-flag">{String(feedback.pending(workerId, kind))}</span>;
+  }
+
+  // 1) Real ApplyMCPDialog via MCP page
+  const mcpClient = createTestQueryClient();
+  mcpClient.setQueryData(['session'], { id: 'u1', admin: false });
+  mcpClient.setQueryData(['mcp-sources'], {
+    items: [{ id: 'mcp-1', name: 'Code Search', revision: 1, enabled: true, transport: 'http', url: 'https://mcp.example' }],
+  });
+  mcpClient.setQueryData(['containers', 'injection-targets'], [
+    { id: 'env-1', name: 'core-api', status: 'running', agents: ['codex'] },
+  ]);
+
+  const mcpPoll = Promise.withResolvers<Response>();
+  vi.stubGlobal(
+    'fetch',
+    vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const path = new URL(typeof input === 'string' ? input : input.toString(), 'http://localhost').pathname;
+      if (path === '/v1/containers/env-1/mcp/preview' && init?.method === 'POST') {
+        return Response.json({ confirmation: 'mcp-tok' });
+      }
+      if (path === '/v1/containers/env-1/mcp' && init?.method === 'POST') {
+        return Response.json(
+          {
+            id: 'op-mcp-bg',
+            status: 'accepted',
+            agents: ['codex'],
+            reload: true,
+            delivery: {},
+            connection: 'unknown',
+            registration: 'unknown',
+            adoption: 'unknown',
+          },
+          { status: 202 },
+        );
+      }
+      if (path === '/v1/containers/env-1/mcp') {
+        return mcpPoll.promise;
+      }
+      throw new Error(`Unexpected request: ${init?.method ?? 'GET'} ${path}`);
+    }),
+  );
+
+  const app = await mountRoute(
+    <>
+      <PendingProbe workerId="env-1" kind="mcp" />
+      <MCP />
+    </>,
+    { client: mcpClient, withActivity: true, withToast: true },
+  );
+  cleanup = app.unmount;
+
+  await clickElement(findButton('应用', app.host));
+  await clickElement(document.querySelector<HTMLButtonElement>('[aria-label="MCP 应用目标环境"]')!);
+  const envOpt = [...document.querySelectorAll<HTMLElement>('[role="option"]')].find(
+    (el) => el.textContent?.trim() === 'core-api',
+  )!;
+  await clickElement(envOpt);
+  await clickElement(findButton('确认应用', document));
+
+  await vi.waitFor(() => {
+    expect(app.host.querySelector('[data-testid="pending-flag"]')?.textContent).toBe('true');
+    expect(app.host.querySelector('.activity-trigger')?.textContent).toContain('处理中 1');
+  });
+
+  // Close the dialog while operation is still accepted
+  await clickElement(findButton('关闭', document));
+  expect(document.querySelector('[role="dialog"]')).toBeNull();
+
+  // Resolve background poll -> Activity Center completes and pending() clears
+  await act(async () => {
+    mcpPoll.resolve(Response.json({ operation: { id: 'op-mcp-bg', status: 'completed' } }));
+  });
+  await vi.waitFor(() => {
+    expect(app.host.querySelector('[data-testid="pending-flag"]')?.textContent).toBe('false');
+    expect(app.host.querySelector('.activity-trigger')?.textContent).toContain('已完成 1');
+  });
+  expect(app.host.querySelector('.assembly-toast')?.textContent).toContain('托管 MCP 配置已应用');
+
+  await app.unmount();
+  cleanup = null;
+
+  // 2) Real ApplyPublic via ResourceWorkspace
+  const pubClient = createTestQueryClient();
+  pubClient.setQueryData(['session'], { id: 'u1', admin: false });
+  pubClient.setQueryData(['containers', 'injection-targets'], [
+    { id: 'env-1', name: 'core-api', status: 'running', agents: ['codex'] },
+  ]);
+  const pubSummary = {
+    id: 'pub-mcp-1',
+    resourceId: 'res-mcp-1',
+    kind: 'mcp' as const,
+    name: 'Shared Search',
+    authorId: 'a1',
+    author: 'Alice',
+    version: 1,
+    sourceId: 's1',
+    sourceRevision: 1,
+    publishedAt: '2026-12-01T00:00:00Z',
+    withdrawn: false,
+    current: true,
+    transport: 'http' as const,
+    enabled: true,
+  };
+  const pubPoll = Promise.withResolvers<Response>();
+  vi.stubGlobal(
+    'fetch',
+    vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const path = new URL(typeof input === 'string' ? input : input.toString(), 'http://localhost').pathname;
+      if (path === '/v1/public-resources') return Response.json({ items: [pubSummary] });
+      if (path === '/v1/public-resources/pub-mcp-1') {
+        return Response.json({
+          ...pubSummary,
+          mcp: { id: 'pub-mcp-1', name: 'Shared Search', revision: 1, enabled: true, transport: 'http', url: 'https://shared.example' },
+        });
+      }
+      if (path === '/v1/containers/env-1/public-resources/pub-mcp-1/preview' && init?.method === 'POST') {
+        return Response.json({ confirmation: 'pub-tok' });
+      }
+      if (path === '/v1/containers/env-1/public-resources/pub-mcp-1/apply' && init?.method === 'POST') {
+        return Response.json({ id: 'op-pub-mcp', status: 'accepted' }, { status: 202 });
+      }
+      if (path === '/v1/containers/env-1/mcp') {
+        return pubPoll.promise;
+      }
+      throw new Error(`Unexpected request: ${init?.method ?? 'GET'} ${path}`);
+    }),
+  );
+
+  const pubApp = await mountRoute(
+    <>
+      <PendingProbe workerId="env-1" kind="mcp" />
+      <ResourceWorkspace kind="mcp" actions={null}>
+        {null}
+      </ResourceWorkspace>
+    </>,
+    {
+      client: pubClient,
+      initialEntries: ['/?view=shared&version=pub-mcp-1&action=apply'],
+      withActivity: true,
+      withToast: true,
+    },
+  );
+  cleanup = pubApp.unmount;
+
+  await vi.waitFor(() => {
+    expect(document.querySelector<HTMLButtonElement>('[aria-label="公共资源目标环境"]')?.disabled).toBe(false);
+  });
+  await clickElement(document.querySelector<HTMLButtonElement>('[aria-label="公共资源目标环境"]')!);
+  const pubEnvOpt = [...document.querySelectorAll<HTMLElement>('[role="option"]')].find(
+    (el) => el.textContent?.trim() === 'core-api',
+  )!;
+  await clickElement(pubEnvOpt);
+  await clickElement(findButton('确认应用', document));
+
+  await vi.waitFor(() => {
+    expect(pubApp.host.querySelector('[data-testid="pending-flag"]')?.textContent).toBe('true');
+    expect(pubApp.host.querySelector('.activity-trigger')?.textContent).toContain('处理中 1');
+  });
+
+  // Close public apply dialog
+  await clickElement(document.querySelector<HTMLButtonElement>('[aria-label="关闭"]')!);
+  expect(document.querySelector('[role="dialog"]')).toBeNull();
+
+  await act(async () => {
+    pubPoll.resolve(Response.json({ operation: { id: 'op-pub-mcp', status: 'completed' } }));
+  });
+  await vi.waitFor(() => {
+    expect(pubApp.host.querySelector('[data-testid="pending-flag"]')?.textContent).toBe('false');
+    expect(pubApp.host.querySelector('.activity-trigger')?.textContent).toContain('已完成 1');
+  });
+});
+
+it('F5: preserves server error message on InstructionsPanel 503 and closes Instructions inject dialog with workerName on 202', async () => {
+  // Part 1: 503 error message must not be overwritten by generic fallback
+  const client1 = createTestQueryClient();
+  client1.setQueryData(['instructions'], {
+    items: [{ id: 'ins-1', name: '代码规范', agent: 'codex', revision: 1, content: '# rules' }],
+  });
+  client1.setQueryData(['worker-instructions', 'env-1'], { items: [] });
+
+  vi.stubGlobal(
+    'fetch',
+    vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const path = new URL(typeof input === 'string' ? input : input.toString(), 'http://localhost').pathname;
+      if (path === '/v1/containers/env-1/instructions/preview' && init?.method === 'POST') {
+        return Response.json({ agent: 'codex', clear: false, reload: true, path: '/root/.codex/AGENTS.md', confirmation: 'tok' });
+      }
+      if (path === '/v1/containers/env-1/instructions' && init?.method === 'POST') {
+        return Response.json({ error: { code: 'WORKER_UNREACHABLE', message: 'Worker 通道暂不可达' } }, { status: 503 });
+      }
+      throw new Error(`Unexpected request: ${init?.method ?? 'GET'} ${path}`);
+    }),
+  );
+
+  const app1 = await mountRoute(
+    <InstructionsPanel id="env-1" workerName="core-api" running agents={['codex']} />,
+    { client: client1, withActivity: true, withToast: true },
+  );
+  cleanup = app1.unmount;
+
+  await clickElement(app1.host.querySelector<HTMLButtonElement>('[aria-label="用户指令配置"]')!);
+  const option = [...document.querySelectorAll<HTMLElement>('[role="option"]')].find((el) =>
+    el.textContent?.includes('代码规范'),
+  )!;
+  await clickElement(option);
+  await clickElement(findButton('注入', app1.host));
+
+  await vi.waitFor(() => {
+    expect(app1.host.querySelector('.assembly-toast')?.textContent).toContain('Worker 通道暂不可达');
+  });
+  expect(app1.host.querySelector('.assembly-toast')?.textContent).not.toContain('请回读核实，再决定是否重新应用');
+  await clickElement(app1.host.querySelector<HTMLButtonElement>('.activity-trigger')!);
+  expect(app1.host.querySelector('.activity-panel')?.textContent).toContain('Worker 通道暂不可达');
+  await app1.unmount();
+  cleanup = null;
+
+  // Part 2: Injecting from Instructions page closes dialog on 202 and displays real workerName
+  const client2 = createTestQueryClient();
+  client2.setQueryData(['session'], { id: 'u1', admin: false });
+  client2.setQueryData(['instructions'], {
+    items: [{ id: 'ins-1', name: '代码规范', agent: 'codex', revision: 1, content: '# rules' }],
+  });
+  client2.setQueryData(['containers', 'injection-targets'], [
+    { id: 'env-1', name: 'core-api', status: 'running', agents: ['codex'] },
+  ]);
+
+  vi.stubGlobal(
+    'fetch',
+    vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const path = new URL(typeof input === 'string' ? input : input.toString(), 'http://localhost').pathname;
+      if (path === '/v1/containers/env-1/instructions/preview' && init?.method === 'POST') {
+        return Response.json({ agent: 'codex', clear: false, reload: true, path: '/root/.codex/AGENTS.md', confirmation: 'tok' });
+      }
+      if (path === '/v1/containers/env-1/instructions' && init?.method === 'POST') {
+        return Response.json({ id: 'op-ins-dlg', status: 'accepted', reload: true }, { status: 202 });
+      }
+      if (path === '/v1/containers/env-1/instructions') {
+        return Response.json({ items: [{ id: 'op-ins-dlg', status: 'accepted', reload: true }] });
+      }
+      throw new Error(`Unexpected request: ${init?.method ?? 'GET'} ${path}`);
+    }),
+  );
+
+  const app2 = await mountRoute(<Instructions />, {
+    client: client2,
+    withActivity: true,
+    withToast: true,
+  });
+  cleanup = app2.unmount;
+
+  await clickElement(findButton('注入', app2.host));
+  expect(document.querySelector('[role="dialog"]')).not.toBeNull();
+  await clickElement(document.querySelector<HTMLButtonElement>('[aria-label="选择目标环境"]')!);
+  const envOption = [...document.querySelectorAll<HTMLElement>('[role="option"]')].find(
+    (el) => el.textContent?.trim() === 'core-api',
+  )!;
+  await clickElement(envOption);
+  const dialog = document.querySelector('[role="dialog"]')!;
+  await clickElement(findButton('注入', dialog));
+
+  await vi.waitFor(() => {
+    expect(document.querySelector('[role="dialog"]')).toBeNull();
+  });
+  expect(app2.host.querySelector('.assembly-toast')?.textContent).toContain('core-api · Codex 用户指令：处理中');
+  expect(app2.host.querySelector('.assembly-toast')?.textContent).not.toContain('env-1');
+});
+
+it('F6: avoids double polling on /instructions and /mcp when Activity Center Watch is tracking', async () => {
+  vi.useFakeTimers();
+
+  // 1) InstructionsPanel single-poller verification
+  let insPolls = 0;
+  let insAccepted = false;
+  const insClient = createTestQueryClient();
+  insClient.setQueryData(['instructions'], {
+    items: [{ id: 'ins-1', name: '代码规范', agent: 'codex', revision: 1, content: '# rules' }],
+  });
+  insClient.setQueryData(['worker-instructions', 'env-1'], { items: [] });
+
+  vi.stubGlobal(
+    'fetch',
+    vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const path = new URL(typeof input === 'string' ? input : input.toString(), 'http://localhost').pathname;
+      if (path === '/v1/containers/env-1/instructions/preview' && init?.method === 'POST') {
+        return Response.json({ agent: 'codex', clear: false, reload: true, path: '/root/.codex/AGENTS.md', confirmation: 'tok' });
+      }
+      if (path === '/v1/containers/env-1/instructions' && init?.method === 'POST') {
+        insAccepted = true;
+        return Response.json({ id: 'op-ins-poll', status: 'accepted', reload: true }, { status: 202 });
+      }
+      if (path === '/v1/containers/env-1/instructions') {
+        insPolls += 1;
+        return Response.json({
+          items: insAccepted ? [{ id: 'op-ins-poll', status: 'accepted', reload: true }] : [],
+        });
+      }
+      throw new Error(`Unexpected request: ${init?.method ?? 'GET'} ${path}`);
+    }),
+  );
+
+  const insApp = await mountRoute(
+    <InstructionsPanel id="env-1" workerName="core-api" running agents={['codex']} />,
+    { client: insClient, withActivity: true, withToast: true },
+  );
+  cleanup = insApp.unmount;
+
+  await clickElement(insApp.host.querySelector<HTMLButtonElement>('[aria-label="用户指令配置"]')!);
+  const insOpt = [...document.querySelectorAll<HTMLElement>('[role="option"]')].find((el) =>
+    el.textContent?.includes('代码规范'),
+  )!;
+  await clickElement(insOpt);
+  await clickElement(findButton('注入', insApp.host));
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(50);
+  });
+
+  // Reset count after initial submit & Watch boot fetch; advance 3s -> only Watch polls (1/sec = 3)
+  insPolls = 0;
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(1000);
+    await vi.advanceTimersByTimeAsync(1000);
+    await vi.advanceTimersByTimeAsync(1000);
+  });
+  expect(insPolls).toBe(3);
+
+  await insApp.unmount();
+  cleanup = null;
+
+  // 2) MCPPanel single-poller verification
+  let mcpPolls = 0;
+  let mcpAccepted = false;
+  const mcpClient = createTestQueryClient();
+  const source = { id: 'mcp-1', name: 'Code Search', revision: 1, enabled: true, transport: 'http', url: 'https://mcp.example' };
+  mcpClient.setQueryData(['mcp-sources'], { items: [source] });
+  mcpClient.setQueryData(['worker-mcp', 'env-1'], {
+    snapshot: { agents: { codex: [] } },
+    operation: { id: 'old', status: 'completed', agents: ['codex'], reload: true, delivery: {}, connection: 'unknown', registration: 'unknown', adoption: 'unknown' },
+  });
+  mcpClient.setQueryData(['worker-mcp-native', 'env-1'], {
+    busy: false,
+    agents: { codex: { status: 'current', entries: [] } },
+  });
+
+  vi.stubGlobal(
+    'fetch',
+    vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const path = new URL(typeof input === 'string' ? input : input.toString(), 'http://localhost').pathname;
+      if (path === '/v1/containers/env-1/mcp/preview' && init?.method === 'POST') {
+        return Response.json({ confirmation: 'mcp-tok' });
+      }
+      if (path === '/v1/containers/env-1/mcp' && init?.method === 'POST') {
+        mcpAccepted = true;
+        return Response.json(
+          {
+            id: 'op-mcp-poll',
+            status: 'accepted',
+            agents: ['codex'],
+            reload: true,
+            delivery: {},
+            connection: 'unknown',
+            registration: 'unknown',
+            adoption: 'unknown',
+          },
+          { status: 202 },
+        );
+      }
+      if (path === '/v1/containers/env-1/mcp') {
+        mcpPolls += 1;
+        return Response.json({
+          snapshot: { agents: { codex: [] } },
+          operation: mcpAccepted
+            ? { id: 'op-mcp-poll', status: 'accepted', agents: ['codex'], reload: true, delivery: {}, connection: 'unknown', registration: 'unknown', adoption: 'unknown' }
+            : { id: 'old', status: 'completed', agents: ['codex'], reload: true, delivery: {}, connection: 'unknown', registration: 'unknown', adoption: 'unknown' },
+        });
+      }
+      if (path === '/v1/containers/env-1/mcp/native') {
+        return Response.json({ busy: false, agents: { codex: { status: 'current', entries: [] } } });
+      }
+      throw new Error(`Unexpected request: ${init?.method ?? 'GET'} ${path}`);
+    }),
+  );
+
+  const mcpApp = await mountRoute(
+    <MCPPanel id="env-1" workerName="core-api" running agents={['codex']} />,
+    { client: mcpClient, withActivity: true, withToast: true },
+  );
+  cleanup = mcpApp.unmount;
+
+  await clickElement(mcpApp.host.querySelector<HTMLButtonElement>('[aria-label="选择 MCP"] [aria-label="Code Search"]')!);
+  await clickElement(findButton('应用 MCP', mcpApp.host));
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(50);
+  });
+
+  // Reset count after initial submit & Watch boot fetch; advance 4s -> only Watch polls (1/sec = 4, NOT 6)
+  mcpPolls = 0;
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(1000);
+    await vi.advanceTimersByTimeAsync(1000);
+    await vi.advanceTimersByTimeAsync(1000);
+    await vi.advanceTimersByTimeAsync(1000);
+  });
+  expect(mcpPolls).toBe(4);
 });

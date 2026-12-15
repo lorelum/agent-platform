@@ -7,7 +7,7 @@ import { ErrorBanner, FeedbackBanner, useToast } from '@/components/Feedback';
 import { FormField, PasswordInput } from '@/components/Form';
 import { Icon } from '@/components/Icon';
 import { EmptyState, Field, Loading, SectionCard } from '@/components/Layout';
-import { Dialog } from '@/components/Overlay';
+import { ConfirmDialog, Dialog } from '@/components/Overlay';
 import { SelectMenu } from '@/components/SelectMenu';
 import { deleteLarkConfig, getWorkerLark, injectWorkerLark, listLarkConfigs, saveLarkConfig } from './lark-api';
 import { injectionTargets } from '@/api/containers';
@@ -29,15 +29,33 @@ function deliveryBadge(status: 'succeeded' | 'failed' | 'unknown') {
 export default function LarkCLI({ renderHeader }: { renderHeader: (action: ReactNode) => ReactNode }) {
   const configs = useQuery({ queryKey: ['lark-configs'], queryFn: listLarkConfigs });
   const [editing, setEditing] = useState<Schemas['LarkConfig'] | 'new' | null>(null);
+  const [confirmDelete, setConfirmDelete] = useState<Schemas['LarkConfig'] | null>(null);
+  const [deleteError, setDeleteError] = useState<unknown>(null);
   const [deletingId, setDeletingId] = useState<string | null>(null);
   const [injecting, setInjecting] = useState<Schemas['LarkConfig'] | null>(null);
   const [authorizing, setAuthorizing] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<unknown>(null);
   const [delivery, setDelivery] = useState<Schemas['LarkConfig'] | null>(null);
   const toast = useToast();
   const empty = configs.isSuccess && configs.data.items.length === 0;
   const authorization = configs.data?.items.find((config) => config.id === authorizing);
+
+  async function handleDelete(config: Schemas['LarkConfig']) {
+    setDeletingId(config.id);
+    setBusy(true);
+    setDeleteError(null);
+    try {
+      await deleteLarkConfig(config.id);
+      setConfirmDelete(null);
+      await configs.refetch();
+      toast.success(`已删除 Lark 配置「${config.name}」`);
+    } catch (err) {
+      setDeleteError(err);
+    } finally {
+      setBusy(false);
+      setDeletingId(null);
+    }
+  }
 
   return (
     <>
@@ -50,7 +68,7 @@ export default function LarkCLI({ renderHeader }: { renderHeader: (action: React
         ) : null,
       )}
       <section className="stack" aria-label="Lark CLI">
-        <ErrorBanner error={error ?? configs.error} />
+        <ErrorBanner error={configs.error} />
         {delivery?.deliveries?.length ? (
           <SectionCard title={`${delivery.name} · 凭据交付结果`} compact>
             <div className="table-wrap" aria-label="Lark 轮换结果">
@@ -147,20 +165,9 @@ export default function LarkCLI({ renderHeader }: { renderHeader: (action: React
                           ariaLabel={`删除 ${config.name}`}
                           disabled={busy || deletingId !== null || config.workers.length > 0}
                           busy={deletingId === config.id}
-                          onClick={async () => {
-                            setDeletingId(config.id);
-                            setBusy(true);
-                            setError(null);
-                            try {
-                              await deleteLarkConfig(config.id);
-                              await configs.refetch();
-                              toast.success(`已删除 Lark 配置「${config.name}」`);
-                            } catch (err) {
-                              setError(err);
-                            } finally {
-                              setBusy(false);
-                              setDeletingId(null);
-                            }
+                          onClick={() => {
+                            setDeleteError(null);
+                            setConfirmDelete(config);
                           }}
                         />
                       </div>
@@ -184,6 +191,24 @@ export default function LarkCLI({ renderHeader }: { renderHeader: (action: React
       ) : null}
       {injecting ? <InjectDialog config={injecting} onClose={() => setInjecting(null)} /> : null}
       {authorization ? <LarkAuthorizationDialog config={authorization} onClose={() => setAuthorizing(null)} /> : null}
+      {confirmDelete !== null ? (
+        <ConfirmDialog
+          title={`删除 Lark 应用配置「${confirmDelete.name}」？`}
+          description="删除后该 Lark 应用配置及保存的 App Secret 将被移除，操作不可恢复。"
+          tone="danger"
+          confirmLabel="确认删除"
+          busyLabel="删除中…"
+          busy={deletingId === confirmDelete.id}
+          error={deleteError}
+          onConfirm={() => handleDelete(confirmDelete)}
+          onCancel={() => {
+            if (deletingId === null) {
+              setConfirmDelete(null);
+              setDeleteError(null);
+            }
+          }}
+        />
+      ) : null}
     </>
   );
 }

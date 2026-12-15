@@ -3,10 +3,12 @@ package httpapi
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"testing"
 
+	"github.com/lorelum/agent-platform/internal/controlplane/accounts"
 	"github.com/lorelum/agent-platform/internal/controlplane/adapters/workerops"
 	"github.com/lorelum/agent-platform/internal/controlplane/environment"
 )
@@ -237,5 +239,66 @@ func TestContainerOwnerUsernameInSelfAndAdminViews(t *testing.T) {
 	}
 	if mgmtDetail.OwnerUsername != alice.Username {
 		t.Fatalf("admin mgmt detail ownerUsername = %q, want %q", mgmtDetail.OwnerUsername, alice.Username)
+	}
+}
+
+type failingListAccountsStore struct {
+	accounts.Store
+	err error
+}
+
+func (f failingListAccountsStore) ListAccounts(context.Context) ([]accounts.User, error) {
+	return nil, f.err
+}
+
+func TestContainerOwnerUsernameLookupFailureReturnsError(t *testing.T) {
+	cases := []struct {
+		name       string
+		listErr    error
+		wantStatus int
+		wantCode   string
+	}{
+		{name: "storage error", listErr: errors.New("accounts storage failed"), wantStatus: http.StatusInternalServerError, wantCode: "INTERNAL"},
+		{name: "forbidden", listErr: accounts.ErrForbidden, wantStatus: http.StatusForbidden, wantCode: "FORBIDDEN"},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			s := newTestServer(t, "test-token")
+			store := fixtureStore(s)
+			ctx := context.Background()
+			admin, err := s.accounts.Administrator(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			alice := createSessionFixtureUser(t, s, ctx, "alice-owner")
+			adminCookie := authenticatedFixtureCookie(t, s, admin)
+
+			if err := store.RegisterEnvironment(ctx, &environment.Container{
+				ID: "ctr-alice-own", Name: "alice-worker", Framework: "omp", Status: "running", OwnerUserID: alice.ID,
+			}); err != nil {
+				t.Fatal(err)
+			}
+
+			failingAccounts, err := accounts.NewWithMinCostForTest(failingListAccountsStore{Store: store, err: tc.listErr})
+			if err != nil {
+				t.Fatal(err)
+			}
+			s.accounts = failingAccounts
+
+			for _, path := range []string{"/v1/containers", "/v1/containers/ctr-alice-own"} {
+				req := httptest.NewRequest(http.MethodGet, path, nil)
+				req.AddCookie(adminCookie)
+				req.Header.Set("X-AP-Context", "management")
+				rec := httptest.NewRecorder()
+				s.Handler().ServeHTTP(rec, req)
+				if rec.Code != tc.wantStatus {
+					t.Fatalf("GET %s = %d %s, want %d", path, rec.Code, rec.Body.String(), tc.wantStatus)
+				}
+				if gotCode := decodeError(t, rec).Error.Code; gotCode != tc.wantCode {
+					t.Fatalf("GET %s error code = %q, want %q", path, gotCode, tc.wantCode)
+				}
+			}
+		})
 	}
 }

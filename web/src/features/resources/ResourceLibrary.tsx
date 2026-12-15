@@ -10,7 +10,7 @@ import { ErrorBanner, FeedbackBanner, useToast } from '@/components/Feedback';
 import { PasswordInput, SearchInput } from '@/components/Form';
 import { Icon } from '@/components/Icon';
 import { EmptyState, Field, Loading, PageHeader, PageShell } from '@/components/Layout';
-import { Dialog } from '@/components/Overlay';
+import { ConfirmDialog, Dialog } from '@/components/Overlay';
 import { SelectMenu } from '@/components/SelectMenu';
 import type { IconName } from '@/components/Icon';
 import { injectionTargets } from '@/api/containers';
@@ -157,13 +157,23 @@ export function SharedRecommendations({ kind }: { kind: PublicKind }) {
               >
                 复制
               </button>
-              <button
-                type="button"
-                className="btn btn-small"
-                onClick={() => openShared(item.id, 'apply')}
-              >
-                应用
-              </button>
+              {kind === 'skill' ? (
+                <button
+                  type="button"
+                  className="btn btn-small"
+                  onClick={() => openShared(item.id, 'view')}
+                >
+                  查看
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  className="btn btn-small"
+                  onClick={() => openShared(item.id, 'apply')}
+                >
+                  应用
+                </button>
+              )}
             </div>
           </article>
         ))}
@@ -252,6 +262,7 @@ function SharedResources({ kind, canManage }: { kind: PublicKind; canManage: boo
   const [params, setParams] = useSearchParams();
   const [keyword, setKeyword] = useState('');
   const [withdrawingId, setWithdrawingId] = useState<string | null>(null);
+  const [confirmWithdraw, setConfirmWithdraw] = useState<PublicVersionSummary | null>(null);
   const [withdrawError, setWithdrawError] = useState<unknown>(null);
   const id = params.get('version');
   const action = params.get('action');
@@ -282,11 +293,11 @@ function SharedResources({ kind, canManage }: { kind: PublicKind; canManage: boo
           body: '{}',
         }),
       );
+      setConfirmWithdraw(null);
       toast.success(`已下架「${version.name}」`);
       await client.invalidateQueries({ queryKey: ['public-resources'] });
     } catch (err) {
       setWithdrawError(err);
-      toast.error(err instanceof Error ? err.message : '下架失败');
     } finally {
       setWithdrawingId(null);
     }
@@ -300,7 +311,10 @@ function SharedResources({ kind, canManage }: { kind: PublicKind; canManage: boo
         maintain={canManage}
         withdrawingId={withdrawingId}
         onAction={show}
-        onWithdraw={withdraw}
+        onWithdraw={(target) => {
+          setWithdrawError(null);
+          setConfirmWithdraw(target);
+        }}
       />
     );
   }
@@ -327,7 +341,7 @@ function SharedResources({ kind, canManage }: { kind: PublicKind; canManage: boo
           <Icon name="refresh" size={14} className={versions.isFetching ? 'spin' : undefined} />
         </button>
       </div>
-      <ErrorBanner error={versions.error ?? withdrawError} />
+      <ErrorBanner error={versions.error ?? (!confirmWithdraw ? withdrawError : null)} />
       {versions.isPending ? (
         <Loading />
       ) : versions.isError && !versions.data ? null : !items.length ? (
@@ -364,7 +378,7 @@ function SharedResources({ kind, canManage }: { kind: PublicKind; canManage: boo
           </table>
         </div>
       )}
-      {id ? (
+      {id && !confirmWithdraw ? (
         <PublicVersionDialog
           key={`${id}:${mode}`}
           id={id}
@@ -377,6 +391,24 @@ function SharedResources({ kind, canManage }: { kind: PublicKind; canManage: boo
               return next;
             })
           }
+        />
+      ) : null}
+      {confirmWithdraw ? (
+        <ConfirmDialog
+          title={`下架「${confirmWithdraw.name}」？`}
+          description="下架后团队成员将无法再复制或新选用此资源，已复制的私人副本不受影响。"
+          confirmLabel="确认下架"
+          busyLabel="下架中…"
+          tone="danger"
+          busy={withdrawingId === confirmWithdraw.id}
+          error={withdrawError}
+          onCancel={() => {
+            if (!withdrawingId) {
+              setConfirmWithdraw(null);
+              setWithdrawError(null);
+            }
+          }}
+          onConfirm={() => void withdraw(confirmWithdraw)}
         />
       ) : null}
     </div>
@@ -861,6 +893,13 @@ function CopyPublic({ version, onBusy }: { version: PublicVersion; onBusy: (busy
   );
 }
 
+const publicAssemblyKind: Record<PublicKind, AssemblyKind> = {
+  skill: 'skills',
+  instruction: 'instructions',
+  mcp: 'mcp',
+  plugin: 'plugins',
+};
+
 function ApplyPublic({
   version,
   onBusy,
@@ -879,7 +918,6 @@ function ApplyPublic({
   const [error, setError] = useState<unknown>(null);
   const [busy, setBusy] = useState(false);
   const writing = useRef(false);
-  const reportedKeyRef = useRef<string | null>(null);
   const client = useQueryClient();
   const plugin = version.plugin;
   const pluginInventoryKey = ['native-plugins', selected, plugin?.agent];
@@ -897,46 +935,19 @@ function ApplyPublic({
   const availableAgents = mcpAgents.filter((value) => target?.agents?.includes(value));
   const agents = availableAgents.length === 1 ? availableAgents : availableAgents.filter((value) => checked.includes(value));
   const canApply = !!target && (!version.mcp || agents.length > 0) && bindingComplete(version, binding);
-  const result = useOperationStatus(selected, version.mcp ? 'mcp' : version.instruction ? 'instructions' : null, receipt?.value ?? null, receipt?.startedAt ?? 0);
+  const trackedByFeedback = Boolean(
+    feedback &&
+      (version.mcp || version.instruction) &&
+      receipt?.value.id &&
+      ['accepted', 'dispatched', 'unknown'].includes(receipt.value.status),
+  );
+  const result = useOperationStatus(
+    selected,
+    trackedByFeedback ? null : version.mcp ? 'mcp' : version.instruction ? 'instructions' : null,
+    receipt?.value ?? null,
+    receipt?.startedAt ?? 0,
+  );
   const request: Schemas['PublicApplyRequest'] = version.mcp ? { agents, reload: true, binding } : { agent: fixedAgent, ...(version.instruction ? { reload: true } : {}) };
-
-  useEffect(() => {
-    if (!feedback || !result || !selected) return;
-    const kindMap: Record<PublicKind, AssemblyKind> = {
-      skill: 'skills',
-      instruction: 'instructions',
-      mcp: 'mcp',
-      plugin: 'plugins',
-    };
-    const opId = result.id || `local-pub-${version.kind}-${receipt?.startedAt ?? 0}`;
-    const pending = result.status === 'accepted' || result.status === 'dispatched';
-    const mapped =
-      result.status === 'completed'
-        ? 'succeeded'
-        : result.status === 'failed'
-          ? 'failed'
-          : result.status === 'partial'
-            ? 'partial'
-            : 'unknown';
-    const key = `${opId}:${pending ? 'pending' : mapped}`;
-    if (reportedKeyRef.current === key) return;
-    reportedKeyRef.current = key;
-    feedback.report({
-      kind: kindMap[version.kind],
-      workerId: selected,
-      workerName: target?.name ?? selected,
-      operationId: opId,
-      label: `应用${publicLabels[version.kind]}「${version.name}」`,
-      outcome: pending
-        ? undefined
-        : {
-            status: mapped,
-            reason:
-              result.reason ||
-              (mapped === 'succeeded' ? `已应用「${version.name}」。` : '应用结果待确认。'),
-          },
-    });
-  }, [feedback, receipt?.startedAt, result, selected, target?.name, version.kind, version.name]);
 
   async function apply() {
     if (writing.current || !canApply || receipt) return;
@@ -949,9 +960,47 @@ function ApplyPublic({
       const { confirmation } = await previewPublicVersion(selected, version.id, request);
       submitting = true;
       const value = await applyPublicVersion(selected, version.id, { ...request, confirmation });
-      setReceipt({ value, startedAt: Date.now() });
+      const startedAt = Date.now();
+      setReceipt({ value, startedAt });
       setBinding({});
-      if (!feedback) {
+      if (feedback) {
+        const label = `应用${publicLabels[version.kind]}「${version.name}」`;
+        const shouldTrack =
+          Boolean(version.mcp || version.instruction) &&
+          Boolean(value.id) &&
+          ['accepted', 'dispatched', 'unknown'].includes(value.status);
+        if (shouldTrack) {
+          feedback.track({
+            kind: publicAssemblyKind[version.kind],
+            workerId: selected,
+            workerName: target?.name ?? selected,
+            operationId: value.id!,
+            label,
+          });
+        } else {
+          const mapped =
+            value.status === 'completed'
+              ? 'succeeded'
+              : value.status === 'failed'
+                ? 'failed'
+                : value.status === 'partial'
+                  ? 'partial'
+                  : 'unknown';
+          feedback.report({
+            kind: publicAssemblyKind[version.kind],
+            workerId: selected,
+            workerName: target?.name ?? selected,
+            operationId: value.id || `local-pub-${version.kind}-${startedAt}`,
+            label,
+            outcome: {
+              status: mapped,
+              reason:
+                value.reason ||
+                (mapped === 'succeeded' ? `已应用「${version.name}」。` : '应用结果待确认。'),
+            },
+          });
+        }
+      } else {
         if (value.status === 'completed') toast.success(`已应用「${version.name}」`);
         else if (value.status === 'failed') toast.error(value.reason || `应用「${version.name}」失败`);
         else if (value.status === 'partial' || value.status === 'unknown') toast.warning(value.reason || '应用结果待确认');
@@ -968,9 +1017,24 @@ function ApplyPublic({
       setError(err);
       if (submitting && !(err instanceof ApiError && err.status >= 400 && err.status < 500 && err.status !== 408)) {
         if (plugin) void client.invalidateQueries({ queryKey: pluginInventoryKey, exact: true });
-        setReceipt({ value: { status: 'unknown', reason: '提交结果未确认，请先查看环境状态' }, startedAt: Date.now() });
+        const startedAt = Date.now();
+        setReceipt({ value: { status: 'unknown', reason: '提交结果未确认，请先查看环境状态' }, startedAt });
         setBinding({});
-        if (!feedback) toast.warning('提交结果未确认，请先查看环境状态');
+        if (feedback) {
+          feedback.report({
+            kind: publicAssemblyKind[version.kind],
+            workerId: selected,
+            workerName: target?.name ?? selected,
+            operationId: `local-pub-${version.kind}-${startedAt}`,
+            label: `应用${publicLabels[version.kind]}「${version.name}」`,
+            outcome: {
+              status: 'unknown',
+              reason: '提交结果未确认，请先查看环境状态',
+            },
+          });
+        } else {
+          toast.warning('提交结果未确认，请先查看环境状态');
+        }
       } else {
         if (!feedback) toast.error(err instanceof Error ? err.message : '应用失败');
       }

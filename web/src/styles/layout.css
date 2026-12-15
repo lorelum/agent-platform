@@ -23,11 +23,6 @@
     z-index: var(--z-sidebar);
   }
 
-  .sidebar-collapsed .sidebar {
-    width: 66px;
-    padding-inline: 10px;
-  }
-
   .sidebar-brand {
     display: flex;
     align-items: center;
@@ -70,26 +65,6 @@
   .sidebar-toggle {
     margin-left: auto;
     color: var(--ink-muted);
-  }
-
-  .sidebar-collapsed .sidebar-label,
-  .sidebar-collapsed .brand-name,
-  .sidebar-collapsed .nav-group,
-  .sidebar-collapsed .sidebar-user-meta {
-    display: none;
-  }
-
-  .sidebar-collapsed .sidebar-brand {
-    justify-content: center;
-    padding: 0;
-  }
-
-  .sidebar-collapsed .brand-mark {
-    display: none;
-  }
-
-  .sidebar-collapsed .sidebar-toggle {
-    margin-left: 0;
   }
 
   .sidebar-nav {
@@ -150,11 +125,6 @@
 
   .nav-link.active .icon {
     color: var(--signal);
-  }
-
-  .sidebar-collapsed .nav-link {
-    justify-content: center;
-    padding: 0;
   }
 
   .sidebar-footer {
@@ -232,20 +202,52 @@
     flex-shrink: 0;
   }
 
-  .sidebar-collapsed .sidebar-footer-bar {
-    flex-direction: column;
-    gap: 6px;
-  }
+  @media (min-width: 1025px) {
+    .sidebar-collapsed .sidebar {
+      width: 66px;
+      padding-inline: 10px;
+    }
 
-  .sidebar-collapsed .sidebar-user {
-    flex: none;
-    justify-content: center;
-    padding: 4px;
-  }
+    .sidebar-collapsed .sidebar-label,
+    .sidebar-collapsed .brand-name,
+    .sidebar-collapsed .nav-group,
+    .sidebar-collapsed .sidebar-user-meta {
+      display: none;
+    }
 
-  .sidebar-collapsed .sidebar-footer-actions {
-    flex-direction: column;
-    gap: 4px;
+    .sidebar-collapsed .sidebar-brand {
+      justify-content: center;
+      padding: 0;
+    }
+
+    .sidebar-collapsed .brand-mark {
+      display: none;
+    }
+
+    .sidebar-collapsed .sidebar-toggle {
+      margin-left: 0;
+    }
+
+    .sidebar-collapsed .nav-link {
+      justify-content: center;
+      padding: 0;
+    }
+
+    .sidebar-collapsed .sidebar-footer-bar {
+      flex-direction: column;
+      gap: 6px;
+    }
+
+    .sidebar-collapsed .sidebar-user {
+      flex: none;
+      justify-content: center;
+      padding: 4px;
+    }
+
+    .sidebar-collapsed .sidebar-footer-actions {
+      flex-direction: column;
+      gap: 4px;
+    }
   }
 
   .mobile-header,

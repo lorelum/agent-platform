@@ -20,6 +20,7 @@ export function InstructionsPanel({
   agents,
   lockedInstruction,
   onBusyChange,
+  onAccepted,
   onCancel,
 }: {
   id: string;
@@ -28,6 +29,7 @@ export function InstructionsPanel({
   agents: string[];
   lockedInstruction?: Schemas['Instruction'];
   onBusyChange?: (busy: boolean) => void;
+  onAccepted?: () => void;
   onCancel?: () => void;
 }) {
   const profiles = useQuery({ queryKey: ['instructions'], queryFn: listInstructions, enabled: !lockedInstruction });
@@ -44,6 +46,7 @@ export function InstructionsPanel({
   const localOpIdRef = useRef<string>('');
   const progress = useInjectionProgress(id, { busy, uncertain, onBusyChange });
   const path = `/v1/containers/${encodeURIComponent(id)}/instructions`;
+  const trackingGlobally = Boolean(useGlobalActivity && feedback?.pending(id, 'instructions'));
   const current = useQuery({
     queryKey: ['worker-instructions', id],
     queryFn: async ({ signal }) =>
@@ -52,11 +55,12 @@ export function InstructionsPanel({
       ),
     enabled: !lockedInstruction && !progress.tracking,
     refetchInterval: (query) =>
-      !query.state.error && query.state.data?.items.some((item) => ['accepted', 'dispatched'].includes(item.status))
+      !trackingGlobally &&
+      !query.state.error &&
+      query.state.data?.items.some((item) => ['accepted', 'dispatched'].includes(item.status))
         ? 1000
         : false,
   });
-  const trackingGlobally = Boolean(useGlobalActivity && feedback?.pending(id, 'instructions'));
   const blocked =
     !running ||
     busy ||
@@ -100,6 +104,7 @@ export function InstructionsPanel({
             operationId: operation.id,
             label: actionLabel,
           });
+          if (['accepted', 'dispatched'].includes(operation.status)) onAccepted?.();
           if (!lockedInstruction) void current.refetch();
         } else {
           progress.start(operation);
@@ -110,6 +115,8 @@ export function InstructionsPanel({
         const isUncertain = !(err instanceof ApiError && err.status >= 400 && err.status < 500 && err.status !== 408);
         setUncertain(isUncertain);
         if (useGlobalActivity && feedback) {
+          const status = isUncertain ? 'unknown' : 'failed';
+          reportedKeyRef.current = `${localOpIdRef.current}:${status}`;
           const agentTitle = agent === 'omp' ? 'OMP' : 'Codex';
           feedback.report({
             kind: 'instructions',
@@ -118,7 +125,7 @@ export function InstructionsPanel({
             operationId: localOpIdRef.current,
             label: request.clear ? `清除 ${agentTitle} 用户指令` : `${agentTitle} 用户指令`,
             outcome: {
-              status: isUncertain ? 'unknown' : 'failed',
+              status,
               reason: err instanceof Error ? err.message : isUncertain ? '结果未知，请回读核实。' : '用户指令操作失败。',
             },
           });
@@ -147,6 +154,7 @@ export function InstructionsPanel({
 
   useEffect(() => {
     if (!progress.operation && progress.state !== 'unknown') return;
+    if (useGlobalActivity && !progress.operation) return;
     const opId = progress.operation?.id || localOpIdRef.current || `local-ins-${Date.now()}`;
     const agentTag = (clearAgent ?? activeAgent) === 'omp' ? 'OMP' : (clearAgent ?? activeAgent) === 'codex' ? 'Codex' : '';
     const actionLabel = clearAgent
@@ -156,27 +164,15 @@ export function InstructionsPanel({
         : '用户指令';
 
     if (useGlobalActivity && feedback) {
-      if (progress.tracking) {
-        const pendingKey = `${opId}:pending`;
-        if (reportedKeyRef.current === pendingKey) return;
-        reportedKeyRef.current = pendingKey;
-        feedback.report({
-          kind: 'instructions',
-          workerId: id,
-          workerName,
-          operationId: opId,
-          label: actionLabel,
-          outcome: undefined,
-        });
-        return;
-      }
       if (progress.pending) return;
       const status =
-        progress.fileStatus === 'succeeded'
-          ? 'succeeded'
-          : progress.fileStatus === 'failed' || progress.operation?.status === 'failed'
-            ? 'failed'
-            : 'unknown';
+        progress.operation?.status === 'partial'
+          ? 'partial'
+          : progress.fileStatus === 'succeeded'
+            ? 'succeeded'
+            : progress.fileStatus === 'failed' || progress.operation?.status === 'failed'
+              ? 'failed'
+              : 'unknown';
       const doneKey = `${opId}:${status}:${progress.operation?.reason ?? ''}`;
       if (reportedKeyRef.current === doneKey) return;
       reportedKeyRef.current = doneKey;

@@ -14,7 +14,7 @@ import { ErrorBanner, useToast } from '@/components/Feedback';
 import { FormField, SearchInput } from '@/components/Form';
 import { Icon } from '@/components/Icon';
 import { EmptyState, Loading } from '@/components/Layout';
-import { Dialog } from '@/components/Overlay';
+import { ConfirmDialog, Dialog } from '@/components/Overlay';
 import { SelectMenu } from '@/components/SelectMenu';
 
 export default function Instructions() {
@@ -28,6 +28,8 @@ export default function Instructions() {
   const [keyword, setKeyword] = useState('');
   const [editing, setEditing] = useState<(Schemas['InstructionWrite'] & { id?: string }) | null>(null);
   const [deletingId, setDeletingId] = useState<string | null>(null);
+  const [confirmDelete, setConfirmDelete] = useState<Schemas['Instruction'] | null>(null);
+  const [deleteError, setDeleteError] = useState<unknown>(null);
   const [injecting, setInjecting] = useState<Schemas['Instruction'] | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<unknown>(null);
@@ -73,14 +75,15 @@ export default function Instructions() {
 
   async function remove(item: Schemas['Instruction']) {
     setDeletingId(item.id);
-    setError(null);
+    setDeleteError(null);
     try {
       const response = await authedFetch(`/v1/instructions/${item.id}`, { method: 'DELETE' });
       if (!response.ok) await readJson(response);
+      setConfirmDelete(null);
       await query.refetch();
       toast.success(`已删除用户指令「${item.name}」`);
     } catch (err) {
-      setError(err);
+      setDeleteError(err);
     } finally {
       setDeletingId(null);
     }
@@ -191,7 +194,10 @@ export default function Instructions() {
                         ariaLabel={`删除用户指令 ${item.name}`}
                         disabled={deletingId !== null}
                         busy={deletingId === item.id}
-                        onClick={() => void remove(item)}
+                        onClick={() => {
+                          setDeleteError(null);
+                          setConfirmDelete(item);
+                        }}
                       />
                     </div>
                   </td>
@@ -210,6 +216,24 @@ export default function Instructions() {
           onClose={dismiss}
           busy={busy}
           error={error}
+        />
+      ) : null}
+      {confirmDelete ? (
+        <ConfirmDialog
+          title={`删除用户指令「${confirmDelete.name}」？`}
+          description="删除后无法恢复，已注入环境的副本不受影响。"
+          confirmLabel="确认删除"
+          busyLabel="删除中…"
+          tone="danger"
+          busy={deletingId === confirmDelete.id}
+          error={deleteError}
+          onCancel={() => {
+            if (!deletingId) {
+              setConfirmDelete(null);
+              setDeleteError(null);
+            }
+          }}
+          onConfirm={() => void remove(confirmDelete)}
         />
       ) : null}
     </ResourceWorkspace>
@@ -253,10 +277,12 @@ function InjectDialog({ instruction, onClose }: { instruction: Schemas['Instruct
         <InstructionsPanel
           key={selected}
           id={selected}
+          workerName={target?.name}
           running={!!target}
           agents={target?.agents ?? []}
           lockedInstruction={instruction}
           onBusyChange={setBusy}
+          onAccepted={onClose}
           onCancel={onClose}
         />
       </div>

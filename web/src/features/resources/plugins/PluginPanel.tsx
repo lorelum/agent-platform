@@ -516,7 +516,6 @@ function NativeCards({
       {draft ? (
         <HookTrustDialog
           draft={draft}
-          selectedHookName={selectedHooks?.name}
           review={review}
           reviewing={reviewing}
           busy={busy}

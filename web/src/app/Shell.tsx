@@ -1,4 +1,4 @@
-import { Suspense, useEffect, useLayoutEffect, useMemo, useState } from 'react';
+import { Suspense, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { QueryClient, QueryClientProvider, useQuery, useQueryClient } from '@tanstack/react-query';
 import { NavLink, Navigate, Outlet, useLocation } from 'react-router-dom';
 import { getSession, logout } from '@/api/auth';
@@ -91,11 +91,7 @@ function Shell({ user }: { user: Account }) {
   const management = user.admin && new URLSearchParams(location.search).get('scope') === 'management';
   const target = management ? location.pathname : '';
 
-  setAdminSession(user.admin);
   useLayoutEffect(() => {
-    setAdminSession(user.admin);
-  }, [user.admin]);
-  useEffect(() => {
     setAdminSession(user.admin);
     return () => setAdminSession(false);
   }, [user.admin]);
@@ -108,7 +104,14 @@ function Shell({ user }: { user: Account }) {
     return { client: scoped, key: ++resourceScopeKey };
   }, [user, management, target]);
 
-  useEffect(() => () => resources.client.clear(), [resources.client]);
+  const previousClientRef = useRef<QueryClient | null>(null);
+  useEffect(() => {
+    const prev = previousClientRef.current;
+    if (prev && prev !== resources.client) {
+      prev.clear();
+    }
+    previousClientRef.current = resources.client;
+  }, [resources.client]);
 
   const [collapsed, setCollapsed] = useState(() => localStorage.getItem('ap-sidebar') === 'collapsed');
   const [theme, setTheme] = useState(() => localStorage.getItem('ap-theme') ?? 'system');
@@ -281,9 +284,9 @@ function Shell({ user }: { user: Account }) {
       <main id="main-content" className="main" tabIndex={-1}>
         <ErrorBanner error={logoutError} />
         <AssemblyFeedback
-          key={`${user.id}:${user.admin}:${user.mustChangePassword}:${management}`}
+          key={`${user.id}:${user.admin}:${user.mustChangePassword}`}
           scope={management ? 'management' : 'owned'}
-          storageKey={`ap-activity:${user.id}:${management ? 'management' : 'owned'}`}
+          storageKey={`ap-activity:${user.id}`}
           pageClient={resources.client}
         >
           <Suspense fallback={<Loading />}>

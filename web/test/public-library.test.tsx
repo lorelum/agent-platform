@@ -37,6 +37,7 @@ async function mountLibrary(admin = true, kind: PublicVersionSummary['kind'] = '
     if (path === '/v1/containers/fixture/public-resources/public-v2/preview') return Response.json({ confirmation: 'fixture-token' });
     if (path === '/v1/containers/fixture/public-resources/public-v2/apply') return Response.json({ status: 'completed' });
     if (path === '/v1/containers/fixture/plugins/codex') return Response.json({ plugins: [{ id: 'fixture-plugin', version: '1.2.3' }] });
+    if (path === '/v1/public-resources/public-v2/withdraw' && init?.method === 'POST') return new Response(null, { status: 204 });
     throw new Error(`Unexpected request: ${path}`);
   }));
   const client = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: Infinity } } });
@@ -390,4 +391,27 @@ it('shows clear fallback message and refreshes list when lazy public copy check 
     await act(async () => root.unmount());
     router.dispose(); client.clear(); host.remove(); vi.unstubAllGlobals();
   }
+});
+
+it('requires confirming in ConfirmDialog before withdrawing a shared resource', async () => {
+  const view = await mountLibrary(true, 'instruction');
+  try {
+    const clickDoc = async (label: string) => {
+      const btn = [...document.querySelectorAll<HTMLButtonElement>('button')].find((el) => el.textContent?.trim() === label);
+      if (!btn) throw new Error(`Missing button ${label}`);
+      await act(async () => { btn.click(); await delay(10); });
+    };
+    await view.click('下架');
+    expect(view.requests.filter((r) => r.method === 'POST')).toEqual([]);
+    expect(document.body.textContent).toContain('下架「Shared fixture」？');
+
+    await clickDoc('取消');
+    expect(view.requests.filter((r) => r.method === 'POST')).toEqual([]);
+
+    await view.click('下架');
+    await clickDoc('确认下架');
+    expect(view.requests.filter((r) => r.method === 'POST')).toEqual([
+      { path: '/v1/public-resources/public-v2/withdraw', method: 'POST', body: {} },
+    ]);
+  } finally { await view.close(); }
 });

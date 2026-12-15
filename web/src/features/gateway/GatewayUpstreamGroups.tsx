@@ -15,7 +15,7 @@ import { ErrorBanner, FeedbackBanner, useToast } from '@/components/Feedback';
 import { FormField, PasswordInput } from '@/components/Form';
 import { Icon } from '@/components/Icon';
 import { EmptyState, Field, Loading } from '@/components/Layout';
-import { Dialog } from '@/components/Overlay';
+import { ConfirmDialog, Dialog } from '@/components/Overlay';
 import { SelectMenu } from '@/components/SelectMenu';
 import type { GatewayGroup } from './gateway-helpers';
 import { PROTOCOLS, PROTOCOL_LABEL, useGatewayOverview, validateOrigin } from './gateway-helpers';
@@ -33,6 +33,7 @@ export function GatewayUpstreamsTab() {
   const [creating, setCreating] = useState(false);
   const [editing, setEditing] = useState<GatewayGroup | null>(null);
   const [probing, setProbing] = useState<GatewayGroup | null>(null);
+  const [confirmDelete, setConfirmDelete] = useState<GatewayGroup | null>(null);
   const [deletingAlias, setDeletingAlias] = useState<string | null>(null);
   const [deleteError, setDeleteError] = useState<unknown>(null);
   const [notice, setNotice] = useState<Notice | null>(null);
@@ -66,16 +67,12 @@ export function GatewayUpstreamsTab() {
     setDeletingAlias(group.alias);
     try {
       const result = await withNetworkGuard(() => deleteGatewayUpstreamGroup(group.alias));
+      setConfirmDelete(null);
       void queryClient.invalidateQueries({ queryKey: ['gateway'] });
       void queryClient.invalidateQueries({ queryKey: ['provided'] });
       toast.success(result.existed ? `已删除上游预设「${group.alias}」` : `上游预设「${group.alias}」已不存在`);
     } catch (err) {
       setDeleteError(err);
-      if (err instanceof ApiError && err.status === 409) {
-        toast.error(`仍有模型配置引用「${group.alias}」，请先改绑后再删除`);
-      } else {
-        toast.error(err instanceof Error ? err.message : `删除上游预设「${group.alias}」失败`);
-      }
     } finally {
       setDeletingAlias(null);
     }
@@ -114,15 +111,6 @@ export function GatewayUpstreamsTab() {
 
       {notice !== null ? <NoticeBanner notice={notice} onDismiss={() => setNotice(null)} /> : null}
       <ErrorBanner error={groupsQuery.error} />
-      {deleteError instanceof ApiError && deleteError.status === 409 ? (
-        <FeedbackBanner tone="danger" title="仍有模型配置引用该预设，请先改绑后再删除。">
-          <span className="muted small" style={{ overflowWrap: 'anywhere' }}>
-            {deleteError.message}
-          </span>
-        </FeedbackBanner>
-      ) : (
-        <ErrorBanner error={deleteError} />
-      )}
 
       {groupsQuery.isPending && groupsQuery.data === undefined ? (
         <Loading label="正在读取上游预设" />
@@ -193,8 +181,11 @@ export function GatewayUpstreamsTab() {
                         icon="trash"
                         tone="danger"
                         busy={deletingAlias === group.alias}
-                        disabled={deletingAlias !== null && deletingAlias !== group.alias}
-                        onClick={() => void handleDelete(group)}
+                        disabled={deletingAlias !== null}
+                        onClick={() => {
+                          setDeleteError(null);
+                          setConfirmDelete(group);
+                        }}
                       />
                     </div>
                   </td>
@@ -218,6 +209,32 @@ export function GatewayUpstreamsTab() {
         />
       ) : null}
       {probing !== null ? <ProbeDialog group={probing} onClose={() => setProbing(null)} /> : null}
+      {confirmDelete !== null ? (
+        <ConfirmDialog
+          title={`删除上游组「${confirmDelete.alias}」？`}
+          description="删除后该上游组的配置与 API Key 凭据将无法恢复；若仍有模型配置引用，需先改绑后再删除。"
+          tone="danger"
+          confirmLabel="确认删除"
+          busyLabel="删除中…"
+          busy={deletingAlias === confirmDelete.alias}
+          error={deleteError instanceof ApiError && deleteError.status === 409 ? null : deleteError}
+          onConfirm={() => handleDelete(confirmDelete)}
+          onCancel={() => {
+            if (deletingAlias === null) {
+              setConfirmDelete(null);
+              setDeleteError(null);
+            }
+          }}
+        >
+          {deleteError instanceof ApiError && deleteError.status === 409 ? (
+            <FeedbackBanner tone="danger" title="仍有模型配置引用该预设，请先改绑后再删除。">
+              <span className="muted small" style={{ overflowWrap: 'anywhere' }}>
+                {deleteError.message}
+              </span>
+            </FeedbackBanner>
+          ) : null}
+        </ConfirmDialog>
+      ) : null}
     </div>
   );
 }
