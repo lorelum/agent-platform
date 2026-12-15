@@ -127,6 +127,8 @@ it.each(['codex', 'omp'] as const)('uninstalls only the selected %s copy of a pl
   const dialog = document.querySelector('[role="dialog"]')!;
   expect(dialog.querySelector('[role="switch"], [role="combobox"]')).toBeNull();
   await click('卸载', dialog);
+  expect(calls).toEqual([]);
+  await click('确认卸载', dialog);
   const path = `/v1/containers/example/plugins/${agent}`;
   expect(calls).toEqual([[path, { action: 'uninstall', target: 'shared-id', confirmed: true }], [path, null]]);
   await vi.waitFor(() => expect(dialog.textContent).toContain('未安装'));
