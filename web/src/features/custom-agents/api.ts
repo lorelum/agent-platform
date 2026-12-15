@@ -1,6 +1,6 @@
 import { queryOptions, useMutation, useQueryClient } from '@tanstack/react-query';
-import type { Schemas } from '../../api/client';
-import { authedFetch, expectNoContent, readJson, withNetworkGuard } from '../../api/client';
+import type { Schemas } from '@/api/client';
+import { authedFetch, expectNoContent, readJson, withNetworkGuard } from '@/api/client';
 
 export type Profile = Schemas['CustomAgentProfile'];
 export type Assignment = Schemas['CustomAgentAssignment'];
@@ -36,7 +36,6 @@ export const versions = (id: string) => query<Profile[]>(`${profile(id)}/version
 export const profileWorkers = (id: string) => query<Assignment[]>(`${profile(id)}/workers`);
 export const profileDeletionImpact = (id: string) => query<Schemas['CustomAgentProfileDeletionImpact']>(`${profile(id)}/deletion-impact`);
 export const workerProfiles = (id: string) => query<Assignment[]>(`${container(id)}/custom-agent-profiles`);
-export const workerRuntime = (id: string) => query<Runtime>(runtime(id), 'custom-runtime');
 export const catalog = (workerId?: string) => query<Catalog>(workerId ? `${runtime(workerId)}/capabilities` : '/v1/custom-agent-runtime/catalog', 'custom-runtime');
 
 function save<T>(path: string, body: unknown) {

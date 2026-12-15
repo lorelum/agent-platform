@@ -1,6 +1,7 @@
 package httpapi
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"net/http"
@@ -27,6 +28,24 @@ func (s *Server) publicReady(w http.ResponseWriter) bool {
 	}
 	writeAPIError(w, 503, "INTERNAL", "Public resource library unavailable")
 	return false
+}
+
+func (s *Server) listPublicCopyStatuses(ctx context.Context, kind string, count int) (map[string]usecase.PublicCopyStatus, error) {
+	if s.publicLibrary == nil || count == 0 {
+		return nil, nil
+	}
+	return s.publicLibrary.ListPublicCopyStatuses(ctx, kind)
+}
+
+func publicCopyStatusPtr(statuses map[string]usecase.PublicCopyStatus, id string) *usecase.PublicCopyStatus {
+	if statuses == nil {
+		return nil
+	}
+	st, ok := statuses[id]
+	if !ok {
+		return nil
+	}
+	return &st
 }
 
 func decodePublicJSON(w http.ResponseWriter, r *http.Request, dst any, limit int64) bool {

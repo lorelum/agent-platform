@@ -5,8 +5,8 @@ import { createRoot } from 'react-dom/client';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { createMemoryRouter, RouterProvider } from 'react-router-dom';
 import { expect, it, vi } from 'vitest';
-import RunHistory from '../src/features/custom-agents/RunHistory';
-import type { Schemas } from '../src/api/client';
+import RunHistory from '@/features/custom-agents/RunHistory';
+import type { Schemas } from '@/api/client';
 
 it('opens a direct Run URL, pages historical results and finds another Run by its full ID', async () => {
   const newer = '00000000-0000-0000-0000-000000000001';

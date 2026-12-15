@@ -14,6 +14,8 @@ import (
 	"github.com/lorelum/agent-platform/internal/controlplane/adapters/kubernetes/k8stest"
 	"github.com/lorelum/agent-platform/internal/controlplane/assembly/instructions"
 	"github.com/lorelum/agent-platform/internal/controlplane/assembly/mcp"
+	"github.com/lorelum/agent-platform/internal/controlplane/assembly/plugins"
+	"github.com/lorelum/agent-platform/internal/controlplane/assembly/skills"
 	"github.com/lorelum/agent-platform/internal/controlplane/environment"
 	"github.com/lorelum/agent-platform/internal/controlplane/usecase"
 	"github.com/lorelum/agent-platform/internal/workercontract/mcpprojection"
@@ -235,18 +237,32 @@ func TestPublicMCPCopyUpdateKeepsAcceptedWorkerSnapshot(t *testing.T) {
 	listed := serveSession(s, "GET", "/v1/mcp-sources", cookie, "")
 	var result struct {
 		Items []struct {
-			ID         string
-			PublicCopy bool
+			ID               string                    `json:"id"`
+			CopyOf           string                    `json:"copyOf"`
+			PublicCopy       bool                      `json:"publicCopy"`
+			PublicCopyStatus *usecase.PublicCopyStatus `json:"publicCopyStatus"`
 		}
 	}
 	if listed.Code != http.StatusOK || json.Unmarshal(listed.Body.Bytes(), &result) != nil || len(result.Items) != 2 {
 		t.Fatalf("owner list: %d %s", listed.Code, listed.Body)
 	}
 	marks := map[string]bool{}
+	statuses := map[string]*usecase.PublicCopyStatus{}
 	for _, item := range result.Items {
+		if item.CopyOf != "" {
+			t.Fatalf("top-level copyOf should not be projected on Source: %s", listed.Body)
+		}
 		marks[item.ID] = item.PublicCopy
+		statuses[item.ID] = item.PublicCopyStatus
 	}
-	if !marks[copy.ID] || marks[ordinary.ID] || marks[source.ID] || strings.Contains(listed.Body.String(), v1.ID) {
+	wantStatus := usecase.PublicCopyStatus{
+		CopyOf:          v1.ID,
+		AppliedVersion:  1,
+		UpdateAvailable: true,
+		LatestVersionID: v2.ID,
+		LatestVersion:   2,
+	}
+	if !marks[copy.ID] || marks[ordinary.ID] || marks[source.ID] || statuses[ordinary.ID] != nil || statuses[copy.ID] == nil || *statuses[copy.ID] != wantStatus {
 		t.Fatalf("incorrect copy projection: %s", listed.Body)
 	}
 	for _, invalid := range []map[string]any{
@@ -281,5 +297,186 @@ func TestPublicMCPCopyUpdateKeepsAcceptedWorkerSnapshot(t *testing.T) {
 	after, err := store.GetMCPState(memberCtx, worker.ID)
 	if err != nil || !reflect.DeepEqual(after, accepted) {
 		t.Fatal("updating the copy changed the worker's accepted state")
+	}
+}
+
+type countingPublicLibrary struct {
+	usecase.PublicLibrary
+	listStatusCalls int
+	checkCalls      int
+}
+
+func (c *countingPublicLibrary) ListPublicCopyStatuses(ctx context.Context, kind string) (map[string]usecase.PublicCopyStatus, error) {
+	c.listStatusCalls++
+	return c.PublicLibrary.ListPublicCopyStatuses(ctx, kind)
+}
+
+func (c *countingPublicLibrary) CheckPublicCopy(ctx context.Context, kind, id string) (usecase.PublicCopy, error) {
+	c.checkCalls++
+	return c.PublicLibrary.CheckPublicCopy(ctx, kind, id)
+}
+
+func TestListEndpointsInlinePublicCopyStatus(t *testing.T) {
+	s := newTestServer(t, "test-token")
+	store := fixtureStore(s)
+	counter := &countingPublicLibrary{PublicLibrary: store}
+	s.publicLibrary = counter
+
+	secrets := k8stest.NewMCPSecrets(t)
+	mcpSvc := mcp.New(store, secrets, nil, nil)
+	s.mcp = mcpSvc
+
+	pluginSvc := plugins.New(nil, nil)
+	pluginSvc.ConfigureLibrary(store, nil)
+	s.plugins = pluginSvc
+
+	ctx := context.Background()
+	admin, err := s.accounts.Administrator(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	member := createSessionFixtureUser(t, s, ctx, "list-copy-member")
+	memberCookie := authenticatedFixtureCookie(t, s, member)
+	adminCtx := accounts.WithAccess(ctx, accounts.Access{ActorID: admin.ID, OwnerID: admin.ID})
+	memberCtx := accounts.WithAccess(ctx, accounts.Access{ActorID: member.ID, OwnerID: member.ID})
+
+	// 1. Skill: v1 copied by member, then v2 published by admin; member also has a private non-copy skill.
+	skillFiles1, _ := json.Marshal([]skills.File{{Path: "SKILL.md", Mode: 0644, Data: []byte("# v1")}})
+	adminSkill := skills.Skill{ID: "admin-skill", Name: "Shared Skill", Directory: "shared-skill", Source: json.RawMessage(`{"kind":"upload"}`), Digest: skills.Hash(skillFiles1), Content: skillFiles1}
+	if _, err := store.SaveSkills(adminCtx, []skills.Skill{adminSkill}); err != nil {
+		t.Fatal(err)
+	}
+	pubSkillV1, err := store.PublishResource(adminCtx, usecase.PublishResource{Kind: "skill", SourceID: adminSkill.ID, Revision: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	copiedSkillID, err := store.CopyPublicVersion(memberCtx, pubSkillV1.ID, "Copied Skill")
+	if err != nil {
+		t.Fatal(err)
+	}
+	skillFiles2, _ := json.Marshal([]skills.File{{Path: "SKILL.md", Mode: 0644, Data: []byte("# v2")}})
+	adminSkill.Revision = 1
+	adminSkill.Content = skillFiles2
+	adminSkill.Digest = skills.Hash(skillFiles2)
+	if _, err := store.SaveSkills(adminCtx, []skills.Skill{adminSkill}); err != nil {
+		t.Fatal(err)
+	}
+	pubSkillV2, err := store.PublishResource(adminCtx, usecase.PublishResource{Kind: "skill", SourceID: adminSkill.ID, Revision: 2})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.SaveSkills(memberCtx, []skills.Skill{{ID: "member-skill", Name: "Own Skill", Directory: "own-skill", Source: json.RawMessage(`{"kind":"upload"}`), Digest: skills.Hash(skillFiles1), Content: skillFiles1}}); err != nil {
+		t.Fatal(err)
+	}
+
+	// 2. Instruction: v1 copied by member (up to date) + non-copy instruction.
+	adminInst, err := store.SaveInstruction(adminCtx, instructions.Instruction{ID: "admin-inst", Name: "Shared Inst", Agent: "codex", Content: "v1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	pubInstV1, err := store.PublishResource(adminCtx, usecase.PublishResource{Kind: "instruction", SourceID: adminInst.ID, Revision: adminInst.Revision})
+	if err != nil {
+		t.Fatal(err)
+	}
+	copiedInstID, err := store.CopyPublicVersion(memberCtx, pubInstV1.ID, "Copied Inst")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.SaveInstruction(memberCtx, instructions.Instruction{ID: "member-inst", Name: "Own Inst", Agent: "codex", Content: "own"}); err != nil {
+		t.Fatal(err)
+	}
+
+	// 3. Plugin: v1 copied by member, v2 published by admin + non-copy plugin source.
+	adminPlugin, err := pluginSvc.AddSource(adminCtx, "omp", "npm:@ap/test-plugin@1.0.0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	pubPluginV1, err := store.PublishResource(adminCtx, usecase.PublishResource{Kind: "plugin", SourceID: adminPlugin.ID, Revision: adminPlugin.Revision, Plugin: "@ap/test-plugin"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	copiedPluginID, err := store.CopyPublicVersion(memberCtx, pubPluginV1.ID, "Copied Plugin")
+	if err != nil {
+		t.Fatal(err)
+	}
+	adminPluginV2, err := pluginSvc.AddSource(adminCtx, "omp", "npm:@ap/test-plugin@2.0.0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	pubPluginV2, err := store.PublishResource(adminCtx, usecase.PublishResource{Kind: "plugin", SourceID: adminPluginV2.ID, Revision: adminPluginV2.Revision, Plugin: "@ap/test-plugin"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ownPlugin, err := pluginSvc.AddSource(memberCtx, "omp", "npm:@ap/own-plugin@1.0.0")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// 4. MCP: v1 copied by member (up to date) + non-copy MCP source.
+	adminMCP, err := mcpSvc.Save(adminCtx, mcpprojection.Source{Name: "Shared MCP", Transport: "http", Enabled: true, URL: "https://example.invalid/mcp"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	pubMCPV1, err := store.PublishResource(adminCtx, usecase.PublishResource{Kind: "mcp", SourceID: adminMCP.ID, Revision: adminMCP.Revision})
+	if err != nil {
+		t.Fatal(err)
+	}
+	copiedMCP, err := mcpSvc.Save(memberCtx, mcpprojection.Source{Name: "Copied MCP", Transport: "http", Enabled: true, URL: "https://example.invalid/mcp", CopyOf: pubMCPV1.ID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ownMCP, err := mcpSvc.Save(memberCtx, mcpprojection.Source{Name: "Own MCP", Transport: "http", Enabled: true, URL: "https://example.invalid/own"})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	decodeStatuses := func(path string) map[string]*usecase.PublicCopyStatus {
+		t.Helper()
+		rec := serveSession(s, "GET", path, memberCookie, "")
+		if rec.Code != http.StatusOK {
+			t.Fatalf("GET %s: %d %s", path, rec.Code, rec.Body.String())
+		}
+		var payload struct {
+			Items []struct {
+				ID               string                    `json:"id"`
+				PublicCopyStatus *usecase.PublicCopyStatus `json:"publicCopyStatus"`
+			} `json:"items"`
+		}
+		if err := json.Unmarshal(rec.Body.Bytes(), &payload); err != nil {
+			t.Fatalf("decode %s: %v", path, err)
+		}
+		out := make(map[string]*usecase.PublicCopyStatus, len(payload.Items))
+		for _, item := range payload.Items {
+			out[item.ID] = item.PublicCopyStatus
+		}
+		return out
+	}
+
+	skillStatuses := decodeStatuses("/v1/skills")
+	wantSkill := usecase.PublicCopyStatus{CopyOf: pubSkillV1.ID, AppliedVersion: 1, UpdateAvailable: true, LatestVersionID: pubSkillV2.ID, LatestVersion: 2}
+	if skillStatuses["member-skill"] != nil || skillStatuses[copiedSkillID] == nil || *skillStatuses[copiedSkillID] != wantSkill {
+		t.Fatalf("skills statuses = %+v, want %+v", skillStatuses, wantSkill)
+	}
+
+	instStatuses := decodeStatuses("/v1/instructions")
+	wantInst := usecase.PublicCopyStatus{CopyOf: pubInstV1.ID, AppliedVersion: 1, UpdateAvailable: false}
+	if instStatuses["member-inst"] != nil || instStatuses[copiedInstID] == nil || *instStatuses[copiedInstID] != wantInst {
+		t.Fatalf("instructions statuses = %+v, want %+v", instStatuses, wantInst)
+	}
+
+	pluginStatuses := decodeStatuses("/v1/plugin-sources?agent=omp")
+	wantPlugin := usecase.PublicCopyStatus{CopyOf: pubPluginV1.ID, AppliedVersion: 1, UpdateAvailable: true, LatestVersionID: pubPluginV2.ID, LatestVersion: 2}
+	if pluginStatuses[ownPlugin.ID] != nil || pluginStatuses[copiedPluginID] == nil || *pluginStatuses[copiedPluginID] != wantPlugin {
+		t.Fatalf("plugin statuses = %+v, want %+v", pluginStatuses, wantPlugin)
+	}
+
+	mcpStatuses := decodeStatuses("/v1/mcp-sources")
+	wantMCP := usecase.PublicCopyStatus{CopyOf: pubMCPV1.ID, AppliedVersion: 1, UpdateAvailable: false}
+	if mcpStatuses[ownMCP.ID] != nil || mcpStatuses[copiedMCP.ID] == nil || *mcpStatuses[copiedMCP.ID] != wantMCP {
+		t.Fatalf("mcp statuses = %+v, want %+v", mcpStatuses, wantMCP)
+	}
+
+	if counter.listStatusCalls != 4 || counter.checkCalls != 0 {
+		t.Fatalf("expected 4 batch status calls and 0 per-item checks, got list=%d check=%d", counter.listStatusCalls, counter.checkCalls)
 	}
 }

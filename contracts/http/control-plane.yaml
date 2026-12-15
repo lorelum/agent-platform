@@ -208,7 +208,7 @@ paths:
     get:
       tags: [agent-runs]
       operationId: getCustomAgentCapabilities
-      description: Worker-specific capability evidence, without testing a side-effecting tool call.
+      description: Worker-specific capability evidence plus live runtime state, without testing a side-effecting tool call.
       responses:
         '200':
           description: Profile or runtime data scoped to the account.
@@ -549,12 +549,7 @@ paths:
           description: An owner's page of receipts or reasons why intake did not start a Run.
           content:
             application/json:
-              schema:
-                type: object
-                required: [triggers]
-                properties:
-                  triggers: { type: array, maxItems: 32, items: { $ref: '#/components/schemas/AgentTrigger' } }
-                  nextCursor: { type: integer, format: int64 }
+              schema: { $ref: '#/components/schemas/AgentTriggerPage' }
         '404': { $ref: '#/components/responses/NotFound' }
   /v1/public-resources:
     get:
@@ -754,11 +749,7 @@ paths:
           description: Reusable stable application metadata and saved Secret facts only.
           content:
             application/json:
-              schema:
-                type: object
-                required: [items]
-                properties:
-                  items: { type: array, items: { $ref: '#/components/schemas/LarkConfig' } }
+              schema: { $ref: '#/components/schemas/LarkConfigList' }
         default: { $ref: '#/components/responses/Internal' }
     post:
       operationId: createLarkConfig
@@ -895,11 +886,7 @@ paths:
           description: Saved native marketplace metadata, independent of worker installation.
           content:
             application/json:
-              schema:
-                type: object
-                required: [items]
-                properties:
-                  items: { type: array, items: { $ref: '#/components/schemas/PluginSource' } }
+              schema: { $ref: '#/components/schemas/PluginSourceList' }
         default: { $ref: '#/components/responses/Internal' }
     post:
       operationId: createPluginSource
@@ -1013,7 +1000,7 @@ paths:
           description: Masked shared sources; saving never applies to workers.
           content:
             application/json:
-              schema: { type: object, required: [items], properties: { items: { type: array, items: { $ref: '#/components/schemas/MCPSourceListItem' } } } }
+              schema: { $ref: '#/components/schemas/MCPSourceList' }
         default: { $ref: '#/components/responses/Internal' }
     post:
       operationId: createMCPSource
@@ -1129,7 +1116,7 @@ paths:
           description: 当前内容
           content:
             application/json:
-              schema: { type: object, required: [items], properties: { items: { type: array, items: { $ref: '#/components/schemas/Instruction' } } } }
+              schema: { $ref: '#/components/schemas/InstructionList' }
         default: { $ref: '#/components/responses/Internal' }
     post:
       operationId: createInstruction
@@ -1380,12 +1367,7 @@ paths:
           description: 当前完整文件；不提供历史版本
           content:
             application/json:
-              schema:
-                type: object
-                required: [skill, files]
-                properties:
-                  skill: { $ref: '#/components/schemas/Skill' }
-                  files: { type: array, items: { $ref: '#/components/schemas/SkillFile' } }
+              schema: { $ref: '#/components/schemas/SkillDetailResponse' }
         default: { $ref: '#/components/responses/Internal' }
     delete:
       operationId: deleteSkill
@@ -1431,11 +1413,7 @@ paths:
           description: 模板不是 worker 实时绑定
           content:
             application/json:
-              schema:
-                type: object
-                required: [items]
-                properties:
-                  items: { type: array, items: { $ref: '#/components/schemas/SkillTemplate' } }
+              schema: { $ref: '#/components/schemas/SkillTemplateList' }
         default: { $ref: '#/components/responses/Internal' }
     post:
       operationId: createSkillTemplate
@@ -1523,7 +1501,7 @@ paths:
           description: 实际已有 Skill 名称
           content:
             application/json:
-              schema: { type: object, required: [items], properties: { items: { type: array, items: { type: string } } } }
+              schema: { $ref: '#/components/schemas/WorkerSkillInventory' }
         default: { $ref: '#/components/responses/Internal' }
   /v1/containers/{containerId}/skills:
     parameters:
@@ -2064,6 +2042,33 @@ paths:
           $ref: '#/components/responses/GatewayConfigWriteRejected'
         '504':
           $ref: '#/components/responses/GatewayConfigWriteUnknown'
+  /v1/gateway/overview:
+    get:
+      tags: [gateway]
+      operationId: getGatewayOverview
+      summary: 一次获取 Gateway 共享预置上游组与全部协议槽视图
+      description: >-
+        并发读取 responses、chat、messages 三个协议槽的配置与生效组，仅返回一份共享预置组列表与按协议索引的生效视图。
+        任一网关读取失败即返回映射错误，不返回不完整视图。
+      responses:
+        '200':
+          description: Gateway 预置上游组与三个协议槽的当前配置和生效别名
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/GatewayOverview'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '405':
+          $ref: '#/components/responses/MethodNotAllowed'
+        '502':
+          $ref: '#/components/responses/Internal'
+        '503':
+          $ref: '#/components/responses/Internal'
+        '504':
+          $ref: '#/components/responses/Internal'
   /v1/gateway/protocols/{protocol}/config:
     parameters:
       - $ref: '#/components/parameters/GatewayProtocol'
@@ -4008,6 +4013,7 @@ components:
       required: [capabilities]
       properties:
         capabilities: { type: array, items: { $ref: '#/components/schemas/CustomAgentCapability' } }
+        runtime: { $ref: '#/components/schemas/CustomAgentRuntime' }
     CustomAgentAssignment:
       type: object
       required: [workerId, workerName, profileId, name, source, revision]
@@ -4210,6 +4216,12 @@ components:
             Neither outcome creates a Run.
         conversationId: { type: string, format: uuid }
         runId: { type: string, format: uuid }
+    AgentTriggerPage:
+      type: object
+      required: [triggers]
+      properties:
+        triggers: { type: array, maxItems: 32, items: { $ref: '#/components/schemas/AgentTrigger' } }
+        nextCursor: { type: integer, format: int64 }
     ProvidedBindings:
       type: object
       required: [groups, activeAlias]
@@ -4334,6 +4346,11 @@ components:
           type: array
           description: Per-worker delivery evidence after shared Secret rotation. Failures do not undo the source save.
           items: { $ref: '#/components/schemas/LarkDelivery' }
+    LarkConfigList:
+      type: object
+      required: [items]
+      properties:
+        items: { type: array, items: { $ref: '#/components/schemas/LarkConfig' } }
     LarkDelivery:
       type: object
       required: [workerId, configId, delivery, adoption]
@@ -4419,6 +4436,15 @@ components:
         revision: { type: integer }
         appliedVersion: { type: integer }
         update: { $ref: '#/components/schemas/PublicVersion' }
+    PublicCopyStatus:
+      type: object
+      required: [copyOf, updateAvailable]
+      properties:
+        copyOf: { type: string }
+        appliedVersion: { type: integer, format: int64 }
+        updateAvailable: { type: boolean }
+        latestVersionId: { type: string }
+        latestVersion: { type: integer, format: int64 }
     PublicVersionList:
       type: object
       required: [items]
@@ -4511,6 +4537,12 @@ components:
         revision: { type: integer, format: int64, minimum: 1 }
         updatedAt: { type: string, format: date-time }
         plugins: { type: array, items: { $ref: '#/components/schemas/PluginEntry' } }
+        publicCopyStatus: { $ref: '#/components/schemas/PublicCopyStatus' }
+    PluginSourceList:
+      type: object
+      required: [items]
+      properties:
+        items: { type: array, items: { $ref: '#/components/schemas/PluginSource' } }
     NativePluginRequest:
       type: object
       additionalProperties: false
@@ -4657,7 +4689,13 @@ components:
         - type: object
           properties:
             publicCopy: { type: boolean, readOnly: true, description: This private source is tracked as a copy of a public resource. Omitted for ordinary sources. }
+            publicCopyStatus: { $ref: '#/components/schemas/PublicCopyStatus', readOnly: true }
       unevaluatedProperties: false
+    MCPSourceList:
+      type: object
+      required: [items]
+      properties:
+        items: { type: array, items: { $ref: '#/components/schemas/MCPSourceListItem' } }
     MCPApplyRequest:
       type: object
       additionalProperties: false
@@ -4824,6 +4862,12 @@ components:
           properties:
             id: { type: string }
             revision: { type: integer }
+            publicCopyStatus: { $ref: '#/components/schemas/PublicCopyStatus' }
+    InstructionList:
+      type: object
+      required: [items]
+      properties:
+        items: { type: array, items: { $ref: '#/components/schemas/Instruction' } }
     InstructionWrite:
       type: object
       required: [name, agent, content]
@@ -4943,11 +4987,18 @@ components:
         revision: { type: integer }
         digest: { type: string }
         source: { $ref: '#/components/schemas/SkillSource' }
+        publicCopyStatus: { $ref: '#/components/schemas/PublicCopyStatus' }
     SkillList:
       type: object
       required: [items]
       properties:
         items: { type: array, items: { $ref: '#/components/schemas/Skill' } }
+    SkillDetailResponse:
+      type: object
+      required: [skill, files]
+      properties:
+        skill: { $ref: '#/components/schemas/Skill' }
+        files: { type: array, items: { $ref: '#/components/schemas/SkillFile' } }
     SkillImportRequest:
       type: object
       additionalProperties: false
@@ -5002,6 +5053,16 @@ components:
         name: { type: string, minLength: 1, maxLength: 256 }
         revision: { type: integer }
         members: { type: array, items: { type: string }, uniqueItems: true }
+    SkillTemplateList:
+      type: object
+      required: [items]
+      properties:
+        items: { type: array, items: { $ref: '#/components/schemas/SkillTemplate' } }
+    WorkerSkillInventory:
+      type: object
+      required: [items]
+      properties:
+        items: { type: array, items: { type: string } }
     SkillsPreview:
       type: object
       required: [replace, confirmation]
@@ -5095,6 +5156,13 @@ components:
             - GATEWAY_CONFIG_WRITE_UNKNOWN
             - GATEWAY_CONFIG_PUBLISH_FAILED
             - GATEWAY_CONFIG_APPLY_TIMEOUT
+            - INVALID
+            - UNAVAILABLE
+            - PUBLIC_RESOURCE_UNCHANGED
+            - WORKER_UNAVAILABLE
+            - ARTIFACT_UNAVAILABLE
+            - WEBHOOK_UNAVAILABLE
+            - worker_tool_policy_overrides_unavailable
         message:
           type: string
         status:
@@ -5173,6 +5241,34 @@ components:
           type:
             - string
             - 'null'
+    GatewayProtocolOverview:
+      type: object
+      required: [config, activeAlias]
+      properties:
+        config:
+          $ref: '#/components/schemas/GatewayConfigView'
+        activeAlias:
+          type:
+            - string
+            - 'null'
+    GatewayOverview:
+      type: object
+      required: [groups, protocols]
+      properties:
+        groups:
+          type: array
+          items:
+            $ref: '#/components/schemas/GatewayUpstreamGroup'
+        protocols:
+          type: object
+          required: [responses, chat, messages]
+          properties:
+            responses:
+              $ref: '#/components/schemas/GatewayProtocolOverview'
+            chat:
+              $ref: '#/components/schemas/GatewayProtocolOverview'
+            messages:
+              $ref: '#/components/schemas/GatewayProtocolOverview'
     GatewayUpstreamsView:
       type: object
       required: [groups, activeAlias]
@@ -5288,6 +5384,7 @@ components:
       properties:
         customEnabled: { type: boolean, description: Desired Custom enablement; not an observation of live runtime availability. }
         ownerUserId: { type: string }
+        ownerUsername: { type: string }
         restorePending: { type: boolean, description: Outstanding disable release attribution; not proof of completed wake. }
         id:
           type: string

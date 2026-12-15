@@ -1,4 +1,4 @@
-import type { Schemas } from '../../api/client';
+import type { Schemas } from '@/api/client';
 
 export const activeRun: Record<Schemas['AgentRun']['status'], boolean> = {
   accepted: true, dispatching: true, running: true, succeeded: false, failed: false, unknown: false, cancelled: false,
@@ -13,6 +13,7 @@ export function triggerLabel(source: Schemas['AgentRun']['source'], kind?: Schem
     case 'continuation': return '会话';
     case 'api': return 'API';
     case 'trigger': return kind === 'schedule' ? '定时' : kind === 'event' ? '事件' : '自动触发';
+    default: return kind === 'schedule' ? '定时' : kind === 'event' ? '事件' : '自动触发';
   }
 }
 const reasons: Record<string, string> = {

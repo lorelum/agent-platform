@@ -181,7 +181,7 @@ export interface paths {
             };
             cookie?: never;
         };
-        /** @description Worker-specific capability evidence, without testing a side-effecting tool call. */
+        /** @description Worker-specific capability evidence plus live runtime state, without testing a side-effecting tool call. */
         get: operations["getCustomAgentCapabilities"];
         put?: never;
         post?: never;
@@ -1449,6 +1449,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/gateway/overview": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * 一次获取 Gateway 共享预置上游组与全部协议槽视图
+         * @description 并发读取 responses、chat、messages 三个协议槽的配置与生效组，仅返回一份共享预置组列表与按协议索引的生效视图。 任一网关读取失败即返回映射错误，不返回不完整视图。
+         */
+        get: operations["getGatewayOverview"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/gateway/protocols/{protocol}/config": {
         parameters: {
             query?: never;
@@ -2211,6 +2231,7 @@ export interface components {
         };
         CustomAgentCatalog: {
             capabilities: components["schemas"]["CustomAgentCapability"][];
+            runtime?: components["schemas"]["CustomAgentRuntime"];
         };
         CustomAgentAssignment: {
             workerId: string;
@@ -2401,6 +2422,11 @@ export interface components {
             /** Format: uuid */
             runId?: string;
         };
+        AgentTriggerPage: {
+            triggers: components["schemas"]["AgentTrigger"][];
+            /** Format: int64 */
+            nextCursor?: number;
+        };
         ProvidedBindings: {
             activeAlias: string | null;
             groups: {
@@ -2480,6 +2506,9 @@ export interface components {
             workers: string[];
             /** @description Per-worker delivery evidence after shared Secret rotation. Failures do not undo the source save. */
             deliveries?: components["schemas"]["LarkDelivery"][];
+        };
+        LarkConfigList: {
+            items: components["schemas"]["LarkConfig"][];
         };
         LarkDelivery: {
             workerId: string;
@@ -2582,6 +2611,15 @@ export interface components {
             appliedVersion?: number;
             update?: components["schemas"]["PublicVersion"];
         };
+        PublicCopyStatus: {
+            copyOf: string;
+            /** Format: int64 */
+            appliedVersion?: number;
+            updateAvailable: boolean;
+            latestVersionId?: string;
+            /** Format: int64 */
+            latestVersion?: number;
+        };
         PublicVersionList: {
             items: components["schemas"]["PublicVersionSummary"][];
         };
@@ -2669,6 +2707,10 @@ export interface components {
             /** Format: date-time */
             updatedAt: string;
             plugins: components["schemas"]["PluginEntry"][];
+            publicCopyStatus?: components["schemas"]["PublicCopyStatus"];
+        };
+        PluginSourceList: {
+            items: components["schemas"]["PluginSource"][];
         };
         /** @description Explicit native lifecycle or independent Codex Hook state. update is OMP-only with an installed plugin ID; update-marketplace is Codex-only with one configured Git marketplace name. Plugin/marketplace actions require target and no Hook key/hash. Hook actions require exact key/currentHash without target; managed hooks are read-only. All operations require confirmed=true. */
         NativePluginRequest: {
@@ -2808,6 +2850,10 @@ export interface components {
         MCPSourceListItem: components["schemas"]["MCPSourceFields"] & {
             /** @description This private source is tracked as a copy of a public resource. Omitted for ordinary sources. */
             readonly publicCopy?: boolean;
+            readonly publicCopyStatus?: components["schemas"]["PublicCopyStatus"];
+        };
+        MCPSourceList: {
+            items: components["schemas"]["MCPSourceListItem"][];
         };
         MCPApplyRequest: {
             agents: ("codex" | "omp")[];
@@ -2965,6 +3011,10 @@ export interface components {
         Instruction: components["schemas"]["InstructionWrite"] & {
             id: string;
             revision: number;
+            publicCopyStatus?: components["schemas"]["PublicCopyStatus"];
+        };
+        InstructionList: {
+            items: components["schemas"]["Instruction"][];
         };
         InstructionWrite: {
             name: string;
@@ -3083,9 +3133,14 @@ export interface components {
             revision: number;
             digest: string;
             source: components["schemas"]["SkillSource"];
+            publicCopyStatus?: components["schemas"]["PublicCopyStatus"];
         };
         SkillList: {
             items: components["schemas"]["Skill"][];
+        };
+        SkillDetailResponse: {
+            skill: components["schemas"]["Skill"];
+            files: components["schemas"]["SkillFile"][];
         };
         SkillImportRequest: {
             files?: components["schemas"]["SkillFile"][];
@@ -3128,6 +3183,12 @@ export interface components {
             revision: number;
             members: string[];
         };
+        SkillTemplateList: {
+            items: components["schemas"]["SkillTemplate"][];
+        };
+        WorkerSkillInventory: {
+            items: string[];
+        };
         SkillsPreview: {
             replace: string[];
             confirmation: string;
@@ -3153,7 +3214,7 @@ export interface components {
              * @description control-plane 当前实际发射的错误码；不声明未来能力占位。
              * @enum {string}
              */
-            code: "INVALID_ARGUMENT" | "UNAUTHORIZED" | "RATE_LIMITED" | "FORBIDDEN" | "NOT_FOUND" | "CONFLICT" | "INVALID_STATE" | "MODEL_UNAVAILABLE" | "ENVIRONMENT_REGISTRY_DENIED" | "ENVIRONMENT_PLATFORM_UNSUPPORTED" | "ENVIRONMENT_RUNTIME_INCOMPATIBLE" | "ENVIRONMENT_PI_UNAVAILABLE" | "ENVIRONMENT_BASH_UNAVAILABLE" | "ENVIRONMENT_ADMISSION_FAILED" | "ENVIRONMENT_REGISTRY_UNAVAILABLE" | "ENVIRONMENT_ADMISSION_UNAVAILABLE" | "ENVIRONMENT_ADMISSION_TIMEOUT" | "ENVIRONMENT_NOT_ADMITTED" | "EXECUTION_UNAVAILABLE" | "EXECUTION_IDEMPOTENCY_CONFLICT" | "EXECUTION_CONCURRENCY_FULL" | "EXECUTION_STORAGE_FULL" | "EXECUTION_PROTOCOL_NOT_ALLOWED" | "EXECUTION_MODEL_NOT_ALLOWED" | "EXECUTION_REQUEST_LIMIT_EXCEEDED" | "EXECUTION_CONCURRENCY_LIMIT_EXCEEDED" | "EXECUTION_INPUT_INVALID" | "EXECUTION_INPUT_PATH_INVALID" | "EXECUTION_INPUT_TOO_MANY_ENTRIES" | "EXECUTION_INPUT_TOO_LARGE" | "EXECUTION_ARTIFACT_NOT_READY" | "EXECUTION_ARTIFACT_UNAVAILABLE" | "EXECUTION_ARTIFACT_EXPIRED" | "SKILLS_LIMIT_EXCEEDED" | "CONFIG_INVALID" | "CONFIG_IN_USE" | "CREDENTIALS_UNAVAILABLE" | "RUNTIME_OBSERVATION_UNAVAILABLE" | "INTERNAL" | "CONFIRM_REQUIRED" | "UPSTREAM_ALIAS_NOT_FOUND" | "UPSTREAM_NOT_CONFIGURED" | "UPSTREAM_AUTH_FAILED" | "UPSTREAM_ENDPOINT_UNSUPPORTED" | "UPSTREAM_TIMEOUT" | "UPSTREAM_UNREACHABLE" | "GATEWAY_CONFIG_WRITE_REJECTED" | "GATEWAY_CONFIG_WRITE_UNKNOWN" | "GATEWAY_CONFIG_PUBLISH_FAILED" | "GATEWAY_CONFIG_APPLY_TIMEOUT";
+            code: "INVALID_ARGUMENT" | "UNAUTHORIZED" | "RATE_LIMITED" | "FORBIDDEN" | "NOT_FOUND" | "CONFLICT" | "INVALID_STATE" | "MODEL_UNAVAILABLE" | "ENVIRONMENT_REGISTRY_DENIED" | "ENVIRONMENT_PLATFORM_UNSUPPORTED" | "ENVIRONMENT_RUNTIME_INCOMPATIBLE" | "ENVIRONMENT_PI_UNAVAILABLE" | "ENVIRONMENT_BASH_UNAVAILABLE" | "ENVIRONMENT_ADMISSION_FAILED" | "ENVIRONMENT_REGISTRY_UNAVAILABLE" | "ENVIRONMENT_ADMISSION_UNAVAILABLE" | "ENVIRONMENT_ADMISSION_TIMEOUT" | "ENVIRONMENT_NOT_ADMITTED" | "EXECUTION_UNAVAILABLE" | "EXECUTION_IDEMPOTENCY_CONFLICT" | "EXECUTION_CONCURRENCY_FULL" | "EXECUTION_STORAGE_FULL" | "EXECUTION_PROTOCOL_NOT_ALLOWED" | "EXECUTION_MODEL_NOT_ALLOWED" | "EXECUTION_REQUEST_LIMIT_EXCEEDED" | "EXECUTION_CONCURRENCY_LIMIT_EXCEEDED" | "EXECUTION_INPUT_INVALID" | "EXECUTION_INPUT_PATH_INVALID" | "EXECUTION_INPUT_TOO_MANY_ENTRIES" | "EXECUTION_INPUT_TOO_LARGE" | "EXECUTION_ARTIFACT_NOT_READY" | "EXECUTION_ARTIFACT_UNAVAILABLE" | "EXECUTION_ARTIFACT_EXPIRED" | "SKILLS_LIMIT_EXCEEDED" | "CONFIG_INVALID" | "CONFIG_IN_USE" | "CREDENTIALS_UNAVAILABLE" | "RUNTIME_OBSERVATION_UNAVAILABLE" | "INTERNAL" | "CONFIRM_REQUIRED" | "UPSTREAM_ALIAS_NOT_FOUND" | "UPSTREAM_NOT_CONFIGURED" | "UPSTREAM_AUTH_FAILED" | "UPSTREAM_ENDPOINT_UNSUPPORTED" | "UPSTREAM_TIMEOUT" | "UPSTREAM_UNREACHABLE" | "GATEWAY_CONFIG_WRITE_REJECTED" | "GATEWAY_CONFIG_WRITE_UNKNOWN" | "GATEWAY_CONFIG_PUBLISH_FAILED" | "GATEWAY_CONFIG_APPLY_TIMEOUT" | "INVALID" | "UNAVAILABLE" | "PUBLIC_RESOURCE_UNCHANGED" | "WORKER_UNAVAILABLE" | "ARTIFACT_UNAVAILABLE" | "WEBHOOK_UNAVAILABLE" | "worker_tool_policy_overrides_unavailable";
             message: string;
             status: number;
             traceId: string;
@@ -3191,6 +3252,18 @@ export interface components {
         GatewayConfigUpdate: {
             upstreamBaseURL?: string | null;
             apiKey?: string | null;
+        };
+        GatewayProtocolOverview: {
+            config: components["schemas"]["GatewayConfigView"];
+            activeAlias: string | null;
+        };
+        GatewayOverview: {
+            groups: components["schemas"]["GatewayUpstreamGroup"][];
+            protocols: {
+                responses: components["schemas"]["GatewayProtocolOverview"];
+                chat: components["schemas"]["GatewayProtocolOverview"];
+                messages: components["schemas"]["GatewayProtocolOverview"];
+            };
         };
         GatewayUpstreamsView: {
             /** @description 网关筛选的完整合法预置上游组（按别名升序）。每组给规范 origin 与非可逆的 key 指纹——中转站场景 baseURL 恒定、套餐差别只在 key，指纹是界面上 区分与对账的唯一依据；凭据明文不出接口。 */
@@ -3241,6 +3314,7 @@ export interface components {
             /** @description Desired Custom enablement; not an observation of live runtime availability. */
             customEnabled?: boolean;
             ownerUserId: string;
+            ownerUsername?: string;
             /** @description Outstanding disable release attribution; not proof of completed wake. */
             restorePending: boolean;
             id: string;
@@ -4795,11 +4869,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        triggers: components["schemas"]["AgentTrigger"][];
-                        /** Format: int64 */
-                        nextCursor?: number;
-                    };
+                    "application/json": components["schemas"]["AgentTriggerPage"];
                 };
             };
             404: components["responses"]["NotFound"];
@@ -5119,9 +5189,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        items: components["schemas"]["LarkConfig"][];
-                    };
+                    "application/json": components["schemas"]["LarkConfigList"];
                 };
             };
             default: components["responses"]["Internal"];
@@ -5371,9 +5439,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        items: components["schemas"]["PluginSource"][];
-                    };
+                    "application/json": components["schemas"]["PluginSourceList"];
                 };
             };
             default: components["responses"]["Internal"];
@@ -5561,9 +5627,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        items: components["schemas"]["MCPSourceListItem"][];
-                    };
+                    "application/json": components["schemas"]["MCPSourceList"];
                 };
             };
             default: components["responses"]["Internal"];
@@ -5784,9 +5848,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        items: components["schemas"]["Instruction"][];
-                    };
+                    "application/json": components["schemas"]["InstructionList"];
                 };
             };
             default: components["responses"]["Internal"];
@@ -6180,10 +6242,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        skill: components["schemas"]["Skill"];
-                        files: components["schemas"]["SkillFile"][];
-                    };
+                    "application/json": components["schemas"]["SkillDetailResponse"];
                 };
             };
             default: components["responses"]["Internal"];
@@ -6261,9 +6320,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        items: components["schemas"]["SkillTemplate"][];
-                    };
+                    "application/json": components["schemas"]["SkillTemplateList"];
                 };
             };
             default: components["responses"]["Internal"];
@@ -6427,9 +6484,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        items: string[];
-                    };
+                    "application/json": components["schemas"]["WorkerSkillInventory"];
                 };
             };
             default: components["responses"]["Internal"];
@@ -7000,6 +7055,32 @@ export interface operations {
             502: components["responses"]["Internal"];
             503: components["responses"]["GatewayConfigWriteRejected"];
             504: components["responses"]["GatewayConfigWriteUnknown"];
+        };
+    };
+    getGatewayOverview: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Gateway 预置上游组与三个协议槽的当前配置和生效别名 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["GatewayOverview"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            405: components["responses"]["MethodNotAllowed"];
+            502: components["responses"]["Internal"];
+            503: components["responses"]["Internal"];
+            504: components["responses"]["Internal"];
         };
     };
     getGatewayProtocolConfig: {

@@ -1,5 +1,5 @@
-import type { Schemas } from '../../api/client';
-import { authedFetch, readJson, readText } from '../../api/client';
+import type { Schemas } from '@/api/client';
+import { authedFetch, readJson, readText } from '@/api/client';
 
 // ---- containers ----
 
@@ -17,30 +17,6 @@ export async function createContainer(
   const res = await authedFetch('/v1/containers', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', 'Idempotency-Key': idempotencyKey },
-    body: JSON.stringify(req),
-  });
-  return readJson(res);
-}
-
-/** 容器期望配置 + revision（未设置过时 config=null；version 恒返回）。 */
-export async function getContainerConfig(id: string): Promise<Schemas['ContainerConfig']> {
-  const res = await authedFetch(`/v1/containers/${encodeURIComponent(id)}/config`);
-  return readJson(res);
-}
-
-/**
- * 以版本号更新期望配置（乐观并发）。409 = version 过期（他处已更新）→ 调用方须
- * 重新拉取 version/config 后重试。注意：只写期望态，**不触发生效**（codex 的
- * config/catalog 是 startup-only，需下次激活链才进容器——激活以 pod 内进程
- * 重启生效、pod 不重建，#174）。
- */
-export async function updateContainerConfig(
-  id: string,
-  req: Schemas['ConfigUpdateRequest'],
-): Promise<Schemas['ConfigUpdateResponse']> {
-  const res = await authedFetch(`/v1/containers/${encodeURIComponent(id)}/config`, {
-    method: 'PUT',
-    headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(req),
   });
   return readJson(res);

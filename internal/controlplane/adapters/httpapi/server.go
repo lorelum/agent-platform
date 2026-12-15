@@ -236,6 +236,7 @@ func (s *Server) routes() {
 	s.mux.Handle("/v1/containers/{containerID}/omp-config", s.requireBusiness(methodHandlers(map[string]http.HandlerFunc{http.MethodPost: s.handleApplyOMPConfig, http.MethodGet: s.handleOMPConfigStatus})))
 
 	s.mux.Handle("/v1/gateway/config", s.requireAuth(methodHandler(http.MethodGet, s.handleGatewayConfig)))
+	s.mux.Handle("/v1/gateway/overview", s.requireAuth(methodHandler(http.MethodGet, s.handleGatewayOverview)))
 	s.mux.Handle("/v1/gateway/protocols/{protocol}/config", s.requireAuth(methodHandlers(map[string]http.HandlerFunc{http.MethodGet: s.handleGatewayProtocolConfig, http.MethodPut: s.handleGatewayProtocolConfigUpdate})))
 	s.mux.Handle("/v1/gateway/protocols/{protocol}/upstreams", s.requireAuth(methodHandler("GET", s.handleGatewayProtocolUpstreams)))
 	s.mux.Handle("/v1/gateway/protocols/{protocol}/upstreams/{alias}/activate", s.requireAuth(methodHandler("POST", s.handleGatewayProtocolUpstreamActivate)))
@@ -324,6 +325,7 @@ func constantTimeEq(a, b string) bool {
 type ContainerView struct {
 	ID             string `json:"id"`
 	OwnerUserID    string `json:"ownerUserId"`
+	OwnerUsername  string `json:"ownerUsername,omitempty"`
 	RestorePending bool   `json:"restorePending"`
 	CustomEnabled  bool   `json:"customEnabled"`
 	Name           string `json:"name"`
@@ -497,6 +499,15 @@ func hashCreateRequest(req createContainerRequest) (string, error) {
 	if req.CatalogProfileID != "" {
 		value["catalogProfileId"] = req.CatalogProfileID
 	}
+	if req.SkillTemplateID != "" {
+		value["skillTemplateId"] = req.SkillTemplateID
+	}
+	if req.SkillConfirmation != "" {
+		value["skillConfirmation"] = req.SkillConfirmation
+	}
+	if len(req.Instructions) > 0 {
+		value["instructions"] = req.Instructions
+	}
 	canonical, err := json.Marshal(value)
 	if err != nil {
 		return "", err
@@ -548,7 +559,43 @@ func (s *Server) handleListContainers(w http.ResponseWriter, r *http.Request) {
 	for _, c := range page.Items {
 		views = append(views, s.containerViewOf(c))
 	}
+	if err := s.populateOwnerUsernames(r, views); err != nil {
+		writeAccountError(w, err)
+		return
+	}
 	writeJSON(w, http.StatusOK, containerListResponse{Items: views, NextPageToken: page.NextPageToken})
+}
+
+func (s *Server) populateOwnerUsernames(r *http.Request, views []ContainerView) error {
+	actor := currentAccount(r)
+	needLookup := false
+	for i := range views {
+		if views[i].OwnerUserID == "" {
+			continue
+		}
+		if views[i].OwnerUserID == actor.ID {
+			views[i].OwnerUsername = actor.Username
+		} else {
+			needLookup = true
+		}
+	}
+	if !needLookup || !actor.Admin || s.accounts == nil {
+		return nil
+	}
+	users, err := s.accounts.List(r.Context(), actor.ID)
+	if err != nil {
+		return err
+	}
+	byID := make(map[string]string, len(users))
+	for _, u := range users {
+		byID[u.ID] = u.Username
+	}
+	for i := range views {
+		if views[i].OwnerUsername == "" && views[i].OwnerUserID != "" {
+			views[i].OwnerUsername = byID[views[i].OwnerUserID]
+		}
+	}
+	return nil
 }
 
 func (s *Server) handleGetContainer(w http.ResponseWriter, r *http.Request) {
@@ -557,8 +604,13 @@ func (s *Server) handleGetContainer(w http.ResponseWriter, r *http.Request) {
 		writeMappedAPIError(w, err)
 		return
 	}
+	views := [1]ContainerView{s.containerViewOf(c)}
+	if err := s.populateOwnerUsernames(r, views[:]); err != nil {
+		writeAccountError(w, err)
+		return
+	}
 	detail := ContainerDetailView{
-		ContainerView: s.containerViewOf(c),
+		ContainerView: views[0],
 		Version:       c.DesiredRevision,
 		PaseoURL:      s.containerPaseoURL(c.ID),
 	}

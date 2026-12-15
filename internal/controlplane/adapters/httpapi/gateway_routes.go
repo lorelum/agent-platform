@@ -6,14 +6,101 @@ package httpapi
 // 越过 1000 行，按职责边界（网关面 vs 容器面）切开，便于单独阅读与测试。
 
 import (
+	"context"
 	"github.com/lorelum/agent-platform/internal/controlplane/adapters/gatewayclient"
 	"github.com/lorelum/agent-platform/internal/controlplane/assembly/agentconfig"
 	"net/http"
 	"net/url"
 	"strings"
+	"sync"
 )
 
 // ---- Gateway ----
+
+type GatewayProtocolOverview struct {
+	Config      gatewayclient.ConfigView `json:"config"`
+	ActiveAlias *string                  `json:"activeAlias"`
+}
+
+type GatewayOverview struct {
+	Groups    []gatewayclient.UpstreamGroupView  `json:"groups"`
+	Protocols map[string]GatewayProtocolOverview `json:"protocols"`
+}
+
+var gatewayOverviewProtocols = [3]string{"responses", "chat", "messages"}
+
+func (s *Server) handleGatewayOverview(w http.ResponseWriter, r *http.Request) {
+	gw, ok := s.gatewayClientOrError(w)
+	if !ok {
+		return
+	}
+	ctx, cancel := context.WithCancel(r.Context())
+	defer cancel()
+
+	var (
+		configs   [3]gatewayclient.ConfigView
+		upstreams [3]gatewayclient.UpstreamsView
+		firstErr  error
+		firstOp   string
+		isReadErr bool
+		errOnce   sync.Once
+		wg        sync.WaitGroup
+	)
+	recordErr := func(op string, upstreamRead bool, err error) {
+		errOnce.Do(func() {
+			firstErr = err
+			firstOp = op
+			isReadErr = upstreamRead
+			cancel()
+		})
+	}
+	for i, proto := range gatewayOverviewProtocols {
+		wg.Add(2)
+		go func(idx int, protocol string) {
+			defer wg.Done()
+			view, err := gw.GetProtocolConfig(ctx, protocol)
+			if err != nil {
+				recordErr("get gateway overview config", false, err)
+				return
+			}
+			configs[idx] = view
+		}(i, proto)
+		go func(idx int, protocol string) {
+			defer wg.Done()
+			view, err := gw.ListProtocolUpstreams(ctx, protocol)
+			if err != nil {
+				recordErr("list gateway overview upstreams", true, err)
+				return
+			}
+			upstreams[idx] = view
+		}(i, proto)
+	}
+	wg.Wait()
+	if firstErr != nil {
+		if isReadErr {
+			s.logUpstreamReadError(firstOp, firstErr)
+		} else {
+			s.logGatewayError(firstOp, firstErr)
+		}
+		writeMappedAPIError(w, firstErr)
+		return
+	}
+	groups := upstreams[0].Groups
+	if groups == nil {
+		groups = []gatewayclient.UpstreamGroupView{}
+	}
+	protocols := make(map[string]GatewayProtocolOverview, len(gatewayOverviewProtocols))
+	for i, proto := range gatewayOverviewProtocols {
+		protocols[proto] = GatewayProtocolOverview{
+			Config:      configs[i],
+			ActiveAlias: upstreams[i].ActiveAlias,
+		}
+	}
+	writeJSON(w, http.StatusOK, GatewayOverview{
+		Groups:    groups,
+		Protocols: protocols,
+	})
+}
 
 func (s *Server) gatewayClientOrError(w http.ResponseWriter) (gatewayclient.Client, bool) {
 	if s.gateway == nil {

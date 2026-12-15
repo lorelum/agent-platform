@@ -1,31 +1,34 @@
 // @vitest-environment jsdom
 import { act, type ReactNode } from 'react';
-import { createRoot, type Root } from 'react-dom/client';
-import { createMemoryRouter, RouterProvider } from 'react-router-dom';
-import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { type QueryClient } from '@tanstack/react-query';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import { AssemblyFeedback } from '../src/features/assembly/AssemblyFeedback';
-import { CatalogProfileEditor } from '../src/features/assembly/Catalog';
-import ContainerDetail from '../src/features/environments/ContainerDetail';
-import Gateway from '../src/features/gateway/Gateway';
-import { gatewayKeys, PROTOCOLS } from '../src/features/gateway/gateway-helpers';
+import { CatalogProfileEditor } from '@/features/agent-config/codex/Catalog';
+import ContainerDetail from '@/features/environments/ContainerDetail';
+import Gateway from '@/features/gateway/Gateway';
+import { gatewayKeys, PROTOCOLS } from '@/features/gateway/gateway-helpers';
+import { clickElement, createTestQueryClient, findButton, flush, mountRoute, setInputValue, type MountedApp } from './harness';
 
 let host: HTMLDivElement;
-let root: Root;
 let client: QueryClient;
-let router: ReturnType<typeof createMemoryRouter>;
-const slot = { upstreamBaseURL: 'https://upstream.example', generation: 1,
-  apiKey: { configured: true, fingerprint: 'fixture' } };
+let app: MountedApp | null = null;
+const slot: { upstreamBaseURL: string; generation: number; apiKey: { configured: boolean; fingerprint: string | null } } = {
+  upstreamBaseURL: 'https://upstream.example',
+  generation: 1,
+  apiKey: { configured: true, fingerprint: 'fixture' },
+};
+const makeOverview = (overrides?: Partial<Record<'responses' | 'chat' | 'messages', typeof slot>>) => ({
+  groups: [],
+  protocols: {
+    responses: { config: overrides?.responses ?? slot, activeAlias: null },
+    chat: { config: overrides?.chat ?? slot, activeAlias: null },
+    messages: { config: overrides?.messages ?? slot, activeAlias: null },
+  },
+});
 
 beforeEach(() => {
-  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
-  host = document.createElement('div'); document.body.append(host); root = createRoot(host);
-  client = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: Infinity } } });
-  client.setQueryData(['gateway', 'config'], slot);
-  client.setQueryData(['gateway', 'upstreams'], { groups: [], activeAlias: null });
+  client = createTestQueryClient();
+  client.setQueryData(gatewayKeys.overview, makeOverview());
   for (const protocol of PROTOCOLS) {
-    client.setQueryData(gatewayKeys.config(protocol), slot);
-    client.setQueryData(gatewayKeys.upstreams(protocol), { groups: [], activeAlias: null });
     client.setQueryData(['provided', 'bindings', protocol], { groups: [], activeAlias: null });
   }
   vi.stubGlobal('fetch', vi.fn(async (path: string) => {
@@ -34,25 +37,17 @@ beforeEach(() => {
   }));
 });
 afterEach(async () => {
-  await act(async () => root.unmount()); router?.dispose(); client.clear(); host.remove();
+  if (app) { await app.unmount(); app = null; }
+  else client.clear();
   vi.restoreAllMocks(); vi.unstubAllGlobals();
 });
 async function mount(page: ReactNode) {
-  router = createMemoryRouter([{ path: '/', element: <AssemblyFeedback scope="owned" pageClient={client}>{page}</AssemblyFeedback> }]);
-  await act(async () => root.render(<QueryClientProvider client={client}><RouterProvider router={router} /></QueryClientProvider>));
+  app = await mountRoute(page, { client, withActivity: true });
+  host = app.host;
 }
-async function click(element: HTMLElement) { await act(async () => element.click()); }
-function button(text: string) {
-  const item = [...document.querySelectorAll<HTMLButtonElement>('button')].find(x => x.textContent?.trim() === text);
-  if (!item) throw Error(`Missing button: ${text}`); return item;
-}
-async function input(element: HTMLInputElement, value: string) {
-  await act(async () => {
-    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(element, value);
-    element.dispatchEvent(new Event('input', { bubbles: true }));
-  });
-}
-async function flush() { await act(async () => { await new Promise(resolve => setTimeout(resolve, 15)); }); }
+const click = clickElement;
+const button = (text: string) => findButton(text);
+const input = setInputValue;
 
 it.each([false, true])('imports into only an untouched blank mapping (edited=%s)', async (edited) => {
   await mount(<CatalogProfileEditor id="new" />);
@@ -120,11 +115,9 @@ it('locks Codex application to the current environment and waits for operation-s
   await click(button('Agents')); await flush();
   expect(document.querySelector('[aria-label="选择目标环境"]')).toBeNull();
   expect(document.querySelector('[role="dialog"]')).toBeNull();
+  await click([...host.querySelectorAll<HTMLElement>('button')].find(x => x.textContent?.includes('查看应用详情'))!);
   expect(host.querySelector('.env-apply-result')?.textContent).toContain('previous-agent');
   expect(vi.mocked(fetch).mock.calls.some(([path]) => String(path).startsWith('/v1/provided-models'))).toBe(false);
-  await click(button('开始应用模型目录')); await flush();
-  expect(vi.mocked(fetch).mock.calls.filter(([path]) => String(path).startsWith('/v1/provided-models'))).toHaveLength(1);
-  await click(host.querySelector<HTMLInputElement>('.confirm-check input[type="checkbox"]')!);
   await click(button('应用模型目录')); await flush();
   expect(writes).toEqual([{ path: '/v1/containers/example/catalog-profile', body: { profileId: 'catalog-a' } }]);
   expect(reads).toEqual([
@@ -163,7 +156,8 @@ it('follows the associated upstream and clears old model results before loading 
 });
 
 it('shows per-protocol discovery results without calling retired diagnostics or an unconfigured slot', async () => {
-  client.setQueryData(gatewayKeys.config('chat'), { ...slot, upstreamBaseURL: '', apiKey: { configured: false } });
+  const unconfiguredChat = { ...slot, upstreamBaseURL: '', apiKey: { configured: false, fingerprint: null } };
+  client.setQueryData(gatewayKeys.overview, makeOverview({ chat: unconfiguredChat }));
   const fetchMock = vi.fn(async (path: string) => path.includes('protocol=messages')
     ? Response.json({ error: { code: 'UPSTREAM_UNREACHABLE', message: 'unreachable' } }, {status: 502})
     : Response.json({ models: [{id: 'one'}] }));
@@ -182,7 +176,7 @@ it('shows per-protocol discovery results without calling retired diagnostics or 
     '/v1/catalog/upstream-models?protocol=messages', '/v1/catalog/upstream-models?protocol=responses',
   ]);
   fetchMock.mockImplementation(async () => Response.json({error: {code: 'UPSTREAM_UNREACHABLE', message: 'unreachable'}}, {status: 502}));
-  await act(async () => client.setQueryData(gatewayKeys.config('responses'), {...slot, generation: 2})); await flush(); await flush();
+  await act(async () => client.setQueryData(gatewayKeys.overview, makeOverview({ chat: unconfiguredChat, responses: { ...slot, generation: 2 } }))); await flush(); await flush();
   expect(row('Responses').textContent).toContain('待探测');
   expect(fetchMock.mock.calls.filter(([path]) => path.startsWith('/v1/catalog/upstream-models'))).toHaveLength(2);
   await click(probe('Responses')); await flush();

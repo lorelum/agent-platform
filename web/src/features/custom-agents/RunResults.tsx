@@ -1,12 +1,13 @@
 import { useEffect, useRef, useState } from 'react';
 import { skipToken, useQuery, useQueryClient } from '@tanstack/react-query';
-import { ApiError, authedFetch, parseErrorResponse, readJson, type Schemas } from '../../api/client';
-import type { operations } from '../../api/types';
-import { Dialog, ErrorBanner, Icon, Loading } from '../../shared/ui';
+import { ApiError, authedFetch, parseErrorResponse, readJson, type Schemas } from '@/api/client';
+import { ErrorBanner, FeedbackBanner } from '@/components/Feedback';
+import { Icon } from '@/components/Icon';
+import { Loading } from '@/components/Layout';
+import { Dialog } from '@/components/Overlay';
 import { activeRun, runStatus, triggerLabel, triggerReason } from './run-status';
-import './run-results.css';
 
-type TriggerPage = operations['listAgentTriggers']['responses'][200]['content']['application/json'];
+type TriggerPage = Schemas['AgentTriggerPage'];
 type Trigger = Schemas['AgentTrigger'];
 type Run = Schemas['AgentRun'];
 
@@ -18,27 +19,35 @@ const timeOptions: Intl.DateTimeFormatOptions = { year: 'numeric', month: '2-dig
 const localTime = new Intl.DateTimeFormat('zh-CN', timeOptions);
 
 export function ResultTime({ value, timezone }: { value: string; timezone?: string }) {
+  const parsed = value ? new Date(value) : null;
+  if (!parsed || Number.isNaN(parsed.getTime())) return <span className="muted">—</span>;
   const formatter = timezone ? new Intl.DateTimeFormat('zh-CN', { ...timeOptions, timeZone: timezone }) : localTime;
-  const text = formatter.format(new Date(value));
+  const text = formatter.format(parsed);
   return <time dateTime={value} title={timezone}>{text}</time>;
 }
 
 export function ReceiptOutcome({ trigger, run }: { trigger: Trigger; run?: Run }) {
-  const outcome = trigger.status === 'not_dispatched' ? `未派发：${triggerReason(trigger.reason)}`
-    : !run ? '已受理' : runStatus[run.status] + (missingOriginal(trigger, run) ? ' · 缺少原件' : '');
-  return <div className="run-receipt-outcome">
-    <span className="run-receipt-time"><ResultTime value={trigger.scheduledAt ?? trigger.recordedAt} timezone={trigger.timezone} />
-      {trigger.missedUntil && <> 至 <ResultTime value={trigger.missedUntil} timezone={trigger.timezone} /> 前</>}
-    </span>
-    <span>{outcome}</span>
-  </div>;
+  const outcome = trigger.status === 'not_dispatched'
+    ? `未派发：${triggerReason(trigger.reason)}`
+    : !run
+      ? '已受理'
+      : runStatus[run.status] + (missingOriginal(trigger, run) ? ' · 缺少原件' : '');
+  return (
+    <div className="row small">
+      <span className="muted">
+        <ResultTime value={trigger.scheduledAt ?? trigger.recordedAt} timezone={trigger.timezone} />
+        {trigger.missedUntil ? <> 至 <ResultTime value={trigger.missedUntil} timezone={trigger.timezone} /> 前</> : null}
+      </span>
+      <span className="chip">{outcome}</span>
+    </div>
+  );
 }
 
 export function useRun(id: string | undefined) {
   return useQuery({
     queryKey: ['agent-run', id],
     queryFn: id ? async ({ signal }) => readJson<Schemas['AgentRun']>(await authedFetch(`/v1/agent-runs/${encodeURIComponent(id)}`, { signal, scope: 'owned' })) : skipToken,
-    refetchInterval: q => q.state.data && activeRun[q.state.data.status] ? 2000 : false,
+    refetchInterval: (q) => q.state.data && activeRun[q.state.data.status] ? 2000 : false,
   });
 }
 
@@ -57,12 +66,24 @@ export function useTriggerHistory(source: string, cursor: number | null, live = 
 export function RunResultsDialog({ source, initialReceipt, onClose }: { source: string; initialReceipt?: Trigger; onClose: () => void }) {
   const [receipt, setReceipt] = useState(initialReceipt);
   const [cursor, setCursor] = useState<number | null>(null);
-  return <Dialog title={receipt?.runId ? '运行结果' : '触发记录'} className="run-results-dialog" onDismiss={onClose}>
-    {receipt?.runId ? <>
-      {!initialReceipt && <button type="button" className="btn btn-ghost btn-small run-history-back" onClick={() => setReceipt(undefined)}><Icon name="arrow-left" size={14} />返回触发记录</button>}
-      <RunDetail key={receipt.runId} id={receipt.runId} receipt={receipt} />
-    </> : <TriggerHistory source={source} cursor={cursor} setCursor={setCursor} openRun={setReceipt} />}
-  </Dialog>;
+  return (
+    <Dialog title={receipt?.runId ? '运行结果' : '触发记录'} wide onDismiss={onClose}>
+      {receipt?.runId ? (
+        <div className="stack">
+          {!initialReceipt ? (
+            <div>
+              <button type="button" className="btn btn-ghost btn-small" onClick={() => setReceipt(undefined)}>
+                <Icon name="arrow-left" size={14} />返回触发记录
+              </button>
+            </div>
+          ) : null}
+          <RunDetail key={receipt.runId} id={receipt.runId} receipt={receipt} />
+        </div>
+      ) : (
+        <TriggerHistory source={source} cursor={cursor} setCursor={setCursor} openRun={setReceipt} />
+      )}
+    </Dialog>
+  );
 }
 
 function TriggerHistory({ source, cursor, setCursor, openRun }: {
@@ -71,21 +92,33 @@ function TriggerHistory({ source, cursor, setCursor, openRun }: {
   const history = useTriggerHistory(source, cursor);
   const client = useQueryClient();
   const next = history.data?.nextCursor;
-  return <div className="stack">
-    <ErrorBanner error={history.error} />
-    {history.isPending && <Loading />}
-    {history.data?.triggers.length === 0 && <p>暂无触发记录。</p>}
-    {history.data && history.data.triggers.length > 0 && <ul className="run-receipt-list">
-      {history.data.triggers.map(trigger => <li key={trigger.id}>
-        <ReceiptOutcome trigger={trigger} run={trigger.runId ? client.getQueryData<Run>(['agent-run', trigger.runId]) : undefined} />
-        {trigger.runId && <button type="button" className="btn btn-ghost btn-small" onClick={() => openRun(trigger)}>查看结果</button>}
-      </li>)}
-    </ul>}
-    {(cursor !== null || next != null) && <div className="row">
-      {cursor !== null && <button className="btn" onClick={() => setCursor(null)}>返回最新记录</button>}
-      {next != null && <button className="btn" onClick={() => setCursor(next)}>更早记录</button>}
-    </div>}
-  </div>;
+  return (
+    <div className="stack">
+      <ErrorBanner error={history.error} />
+      {history.isPending ? <Loading /> : null}
+      {history.data?.triggers.length === 0 ? <p className="muted small">暂无触发记录。</p> : null}
+      {history.data && history.data.triggers.length > 0 ? (
+        <ul className="resource-list">
+          {history.data.triggers.map((trigger) => (
+            <li className="resource-row" key={trigger.id}>
+              <ReceiptOutcome trigger={trigger} run={trigger.runId ? client.getQueryData<Run>(['agent-run', trigger.runId]) : undefined} />
+              {trigger.runId ? (
+                <button type="button" className="btn btn-ghost btn-small" onClick={() => openRun(trigger)}>
+                  查看结果
+                </button>
+              ) : null}
+            </li>
+          ))}
+        </ul>
+      ) : null}
+      {cursor !== null || next != null ? (
+        <div className="row" style={{ justifyContent: 'flex-end' }}>
+          {cursor !== null ? <button type="button" className="btn btn-small" onClick={() => setCursor(null)}>返回最新记录</button> : null}
+          {next != null ? <button type="button" className="btn btn-small" onClick={() => setCursor(next)}>更早记录</button> : null}
+        </div>
+      ) : null}
+    </div>
+  );
 }
 
 export function RunDetail({ id, receipt, workerId }: { id: string; receipt?: Trigger; workerId?: string }) {
@@ -140,38 +173,75 @@ export function RunDetail({ id, receipt, workerId }: { id: string; receipt?: Tri
   if (workerId && data && data.workerId !== workerId) return <p className="muted">此 Run 不属于当前环境。</p>;
   const trigger = receipt ?? data?.trigger;
   return (
-    <div className="run-delivery">
+    <div className="stack">
       <ErrorBanner error={run.error} />
       {run.isPending ? <Loading /> : null}
-      {data && <>
-        {data.report ? <p className="run-report" aria-label="文本汇报" tabIndex={data.artifacts.length ? 0 : undefined}>{data.report}</p>
-          : !data.artifacts.length && <p className="muted">{activeRun[data.status] ? '等待报告' : '暂无文本汇报'}</p>}
-        {data.artifacts.length > 0 && <ul className="run-files" aria-label="原件">
-          {data.artifacts.map(file => <li key={file.artifactId}>
-            <button type="button" className="btn btn-small" disabled={working} aria-label={`下载 ${file.name}`} onClick={() => void useOriginal(file)}>
-              <Icon name="download" size={15} /><span>{file.name}</span>
-            </button>
-          </li>)}
-        </ul>}
-        <ErrorBanner error={error} />
-        {feedback && <p className="muted" role="status">{feedback}</p>}
-        {receipt ? <div className="run-delivery-meta"><ResultTime value={receipt.scheduledAt ?? receipt.recordedAt} timezone={receipt.timezone} /> · {runStatus[data.status]}</div>
-          : <div className="run-delivery-meta">
-            <p>{triggerLabel(data.source, trigger?.ruleId ? 'event' : trigger?.scheduleId ? 'schedule' : undefined)} · {runStatus[data.status]}</p>
-            <p>受理时间：<ResultTime value={data.acceptedAt} />{data.dispatchAt && <> · 派发时间：<ResultTime value={data.dispatchAt} /></>}</p>
-            <p>{data.profileId ? 'Profile' : 'Agent 定义'}：<code>{data.profileId ?? data.definitionId}</code> · Worker：<code>{data.workerId}</code></p>
-            <p>会话：<code>{data.conversationId}</code></p>
-          </div>}
-        {trigger && missingOriginal(trigger, data) && <p className="run-delivery-warning">未登记要求的原件。{data.revision !== undefined && '可在交付详情中刷新索引。'}</p>}
-        {(data.revision !== undefined || data.failure) && <details className="run-delivery-details">
-          <summary>交付详情</summary>
-          {data.revision !== undefined && <p>执行的配置版本：r{data.revision}</p>}
-          {data.requiredRuntimeVersion && data.requiredRuntimeVersion !== data.observedRuntimeVersion &&
-            <p>要求的运行环境：{data.requiredRuntimeVersion} · Worker 实测：{data.observedRuntimeVersion || '未确认'}</p>}
-          {data.failure && <p>运行原因：{data.failure}</p>}
-          {data.revision !== undefined && <button type="button" className="btn btn-small" disabled={working} onClick={() => void useOriginal()}>刷新原件索引</button>}
-        </details>}
-      </>}
+      {data ? (
+        <>
+          {data.report ? (
+            <p className="run-report-body" aria-label="文本汇报" tabIndex={(data.artifacts ?? []).length ? 0 : undefined}>
+              {data.report}
+            </p>
+          ) : !(data.artifacts ?? []).length ? (
+            <p className="muted small">{activeRun[data.status] ? '等待报告' : '暂无文本汇报'}</p>
+          ) : null}
+          {(data.artifacts ?? []).length > 0 ? (
+            <ul className="row" style={{ listStyle: 'none', padding: 0 }} aria-label="原件">
+              {(data.artifacts ?? []).map((file) => (
+                <li key={file.artifactId}>
+                  <button
+                    type="button"
+                    className="btn btn-small"
+                    disabled={working}
+                    aria-label={`下载 ${file.name}`}
+                    onClick={() => void useOriginal(file)}
+                  >
+                    <Icon name="download" size={14} /><span>{file.name}</span>
+                  </button>
+                </li>
+              ))}
+            </ul>
+          ) : null}
+          <ErrorBanner error={error} />
+          {feedback ? <p className="muted small" role="status">{feedback}</p> : null}
+          {receipt ? (
+            <div className="muted small">
+              <ResultTime value={receipt.scheduledAt ?? receipt.recordedAt} timezone={receipt.timezone} /> · {runStatus[data.status]}
+            </div>
+          ) : (
+            <div className="card-subtle stack-sm small muted">
+              <p>{triggerLabel(data.source, trigger?.ruleId ? 'event' : trigger?.scheduleId ? 'schedule' : undefined)} · {runStatus[data.status]}</p>
+              <p>受理时间：<ResultTime value={data.acceptedAt} />{data.dispatchAt ? <> · 派发时间：<ResultTime value={data.dispatchAt} /></> : null}</p>
+              <p>{data.profileId ? 'Profile' : 'Agent 定义'}：<code className="mono">{data.profileId ?? data.definitionId}</code> · Worker：<code className="mono">{data.workerId}</code></p>
+              <p>会话：<code className="mono">{data.conversationId}</code></p>
+            </div>
+          )}
+          {trigger && missingOriginal(trigger, data) ? (
+            <FeedbackBanner tone="warning">
+              未登记要求的原件。{data.revision !== undefined ? '可在交付详情中刷新索引。' : null}
+            </FeedbackBanner>
+          ) : null}
+          {data.revision !== undefined || data.failure ? (
+            <details className="card-subtle">
+              <summary className="small" style={{ fontWeight: 'var(--weight-medium)' }}>交付详情</summary>
+              <div className="stack-sm small" style={{ marginTop: 'var(--space-2)' }}>
+                {data.revision !== undefined ? <p>执行的配置版本：r{data.revision}</p> : null}
+                {data.requiredRuntimeVersion && data.requiredRuntimeVersion !== data.observedRuntimeVersion ? (
+                  <p>要求的运行环境：{data.requiredRuntimeVersion} · Worker 实测：{data.observedRuntimeVersion || '未确认'}</p>
+                ) : null}
+                {data.failure ? <p>运行原因：{data.failure}</p> : null}
+                {data.revision !== undefined ? (
+                  <div>
+                    <button type="button" className="btn btn-small" disabled={working} onClick={() => void useOriginal()}>
+                      刷新原件索引
+                    </button>
+                  </div>
+                ) : null}
+              </div>
+            </details>
+          ) : null}
+        </>
+      ) : null}
     </div>
   );
 }

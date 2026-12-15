@@ -1,26 +1,29 @@
 import { useEffect, useState } from 'react';
-import { Link, useSearchParams } from 'react-router-dom';
-import { keepPreviousData, useQuery } from '@tanstack/react-query';
-import type { Schemas } from '../../api/client';
-import { withNetworkGuard } from '../../api/client';
-import {
-  CopyButton,
-  EmptyState,
-  ErrorBanner,
-  Icon,
-  Loading,
-  SelectMenu,
-  StatusBadge,
-  statusLabel,
-} from '../../shared/ui';
-import { listContainers } from '../../api/containers';
-import { getSession } from '../../shared/auth';
-import { OwnerBadge, useOwnerNames } from './OwnerBadge';
-import '../../shared/apply-panels.css';
-import './environments.css';
+import { Link, useNavigate, useSearchParams } from 'react-router-dom';
+import { keepPreviousData, useQuery, useQueryClient } from '@tanstack/react-query';
+import type { Schemas } from '@/api/client';
+import { authedFetch, readJson, withNetworkGuard } from '@/api/client';
+import { queryKeys } from '@/api/queryKeys';
+import { StatusBadge, statusLabel } from '@/components/Badge';
+import { CopyButton } from '@/components/Button';
+import { ErrorBanner, useToast } from '@/components/Feedback';
+import { SearchInput, SegmentedControl } from '@/components/Form';
+import { Icon } from '@/components/Icon';
+import { EmptyState, Loading, PageHeader, PageShell } from '@/components/Layout';
+import { SelectMenu } from '@/components/SelectMenu';
+import { listContainers } from '@/api/containers';
+import { getSession } from '@/api/auth';
+import { createDefaultCodexCatalog, listProfiles } from '@/features/agent-config/codex/api';
+import { listOmpConfigs } from '@/features/agent-config/omp/api';
+import { providedBindings } from '@/features/agent-config/provided-models';
+import { listGitHubConfigs } from '@/features/external-cli/api';
+import { GitHubAuthorizationDialog } from '@/features/external-cli/ExternalCLI';
+import { wakeContainer } from './api';
+import { formatPaseoConnectionUrl } from './native-login';
+import { OwnerBadge } from './OwnerBadge';
 
 const STATUS_OPTIONS = [
-  { value: '', label: '全部生命周期' },
+  { value: '', label: '全部状态' },
   ...['creating', 'running', 'released', 'deleting', 'failed'].map((value) => ({
     value,
     label: statusLabel(value),
@@ -34,9 +37,8 @@ const AGENT_OPTIONS = [
 export default function Containers() {
   const [searchParams, setSearchParams] = useSearchParams();
   const q = searchParams.get('q') ?? '';
-  const session = useQuery({ queryKey: ['session'], queryFn: getSession });
+  const session = useQuery({ queryKey: queryKeys.session(), queryFn: getSession, staleTime: Infinity });
   const management = searchParams.get('scope') === 'management';
-  const ownerNames = useOwnerNames(management);
   const status = searchParams.get('status') ?? '';
   const agent = searchParams.get('agent') ?? '';
   const [queryInput, setQueryInput] = useState(q);
@@ -72,6 +74,9 @@ export default function Containers() {
     queryFn: () => withNetworkGuard(() => listContainers({ q, status, agent, pageToken, pageSize: 25 })),
     placeholderData: keepPreviousData,
     retry: false,
+    refetchInterval: (query) =>
+      query.state.data?.items.some((item) => item.status === 'creating' || item.status === 'deleting') ? 3000 : false,
+    refetchIntervalInBackground: false,
   });
   const items = pageQuery.data?.items ?? [];
   const hasFilters = q.trim() !== '' || status !== '' || agent !== '';
@@ -123,85 +128,75 @@ export default function Containers() {
   }
 
   return (
-    <div className="page">
-      <div className="page-head">
-        <div className="env-page-heading">
-          <h2>常驻环境</h2>
-          {session.data?.admin ? <div className="env-view-switch" role="group" aria-label="环境视图">
-            {(['personal', 'management'] as const).map((view) => <button
-              key={view}
-              type="button"
-              className="btn btn-small"
-              aria-pressed={management === (view === 'management')}
-              onClick={() => {
+    <PageShell>
+      <PageHeader
+        title="常驻环境"
+        badge={
+          session.data?.admin ? (
+            <SegmentedControl
+              ariaLabel="环境视图"
+              value={management ? 'management' : 'personal'}
+              onChange={(view) => {
                 const next = new URLSearchParams(searchParams);
                 next.delete('ownerId');
                 if (view === 'management') next.set('scope', view);
                 else next.delete('scope');
                 setSearchParams(next);
               }}
-            >{view === 'personal' ? '我的环境' : '全部环境（管理）'}</button>)}
-          </div> : null}
-        </div>
-        <div className="row">
-          <button
-            type="button"
-            className="btn btn-ghost btn-icon-only btn-refresh"
-            aria-label="刷新环境"
-            onClick={() => void pageQuery.refetch()}
-            disabled={pageQuery.isFetching}
-            title="刷新当前页"
-          >
-            <Icon name="refresh" size={14} className={pageQuery.isFetching ? 'spin' : undefined} />
-          </button>
-          {!management && (items.length > 0 || hasFilters || !pageQuery.isSuccess) ? (
-            <Link className="btn btn-primary" to="/environments/new">
-              <Icon name="plus" size={14} /> 新建环境
-            </Link>
-          ) : null}
-        </div>
-      </div>
-
-      <div className="env-toolbar" role="search">
-        <label className="env-search">
-          <Icon name="search" size={16} />
-          <input
-            aria-label="按名称或 ID 搜索环境"
-            value={queryInput}
-            onChange={(event) => setQueryInput(event.target.value)}
-            placeholder="搜索名称或 ID"
-          />
-          {queryInput !== '' ? (
+              options={[
+                { value: 'personal', label: '我的环境' },
+                { value: 'management', label: '全部环境（管理）' },
+              ]}
+            />
+          ) : null
+        }
+        actions={
+          <>
             <button
               type="button"
-              className="btn btn-ghost btn-small"
-              onClick={() => setQueryInput('')}
-              title="清空搜索"
-              aria-label="清空搜索"
+              className="btn btn-ghost btn-icon-only btn-refresh"
+              aria-label="刷新环境"
+              onClick={() => void pageQuery.refetch()}
+              disabled={pageQuery.isFetching}
+              title="刷新当前页"
             >
-              <Icon name="x" size={14} />
+              <Icon name="refresh" size={14} className={pageQuery.isFetching ? 'spin' : undefined} />
             </button>
-          ) : null}
-        </label>
-        <SelectMenu
-          ariaLabel="按生命周期筛选"
-          value={status}
-          onChange={(value) => setFilter('status', value)}
-          options={STATUS_OPTIONS}
-        />
-        <SelectMenu
-          ariaLabel="按实际 Agent 筛选"
-          value={agent}
-          onChange={(value) => setFilter('agent', value)}
-          options={AGENT_OPTIONS}
-        />
-        <div className="env-toolbar-tail">
-          {hasFilters ? (
-            <button type="button" className="btn btn-ghost btn-small" onClick={clearFilters}>
-              <Icon name="x" size={14} /> 清空
-            </button>
-          ) : null}
+            {!management && (items.length > 0 || hasFilters || !pageQuery.isSuccess) ? (
+              <Link className="btn btn-primary" to="/environments/new">
+                <Icon name="plus" size={14} /> 新建环境
+              </Link>
+            ) : null}
+          </>
+        }
+      />
+
+      <div className="page-toolbar" role="search">
+        <div className="toolbar-group">
+          <SearchInput
+            value={queryInput}
+            onChange={setQueryInput}
+            placeholder="搜索名称或 ID"
+            ariaLabel="按名称或 ID 搜索环境"
+          />
+          <SelectMenu
+            ariaLabel="按状态筛选"
+            value={status}
+            onChange={(value) => setFilter('status', value)}
+            options={STATUS_OPTIONS}
+          />
+          <SelectMenu
+            ariaLabel="按实际 Agent 筛选"
+            value={agent}
+            onChange={(value) => setFilter('agent', value)}
+            options={AGENT_OPTIONS}
+          />
         </div>
+        {hasFilters ? (
+          <button type="button" className="btn btn-ghost btn-small" onClick={clearFilters}>
+            <Icon name="x" size={14} /> 清空
+          </button>
+        ) : null}
       </div>
 
       <ErrorBanner error={pageQuery.error} />
@@ -210,107 +205,173 @@ export default function Containers() {
         <Loading label="正在读取环境…" />
       ) : pageQuery.error && !pageQuery.data ? (
         <EmptyState icon="alert">
-          <strong>暂时无法读取环境</strong>
+          <h3>暂时无法读取环境</h3>
           <p>请检查连接，或稍后重试。</p>
-          <button className="btn" onClick={() => void pageQuery.refetch()}>
+          <button type="button" className="btn" onClick={() => void pageQuery.refetch()}>
             重试
           </button>
         </EmptyState>
       ) : items.length === 0 ? (
-        <EmptyState icon={hasFilters ? 'search' : 'server'}>
-          <strong>{cursorStack.length ? '本页已没有环境' : hasFilters ? '没有匹配的环境' : '还没有环境'}</strong>
-          {cursorStack.length ? <button type="button" className="btn" onClick={previousPage}>上一页</button> : hasFilters ? (
-            <button type="button" className="btn btn-small" onClick={clearFilters}>
-              清空筛选
-            </button>
-          ) : (
-            <Link className="btn btn-primary" to="/environments/new">
-              <Icon name="plus" /> 新建环境
-            </Link>
-          )}
-        </EmptyState>
+        !management && !hasFilters && cursorStack.length === 0 ? (
+          <EnvironmentLaunchpad isAdmin={session.data?.admin === true} />
+        ) : (
+          <EmptyState icon={hasFilters ? 'search' : 'server'}>
+            <h3>{cursorStack.length ? '本页已没有环境' : hasFilters ? '没有匹配的环境' : '还没有环境'}</h3>
+            {cursorStack.length ? (
+              <button type="button" className="btn" onClick={previousPage}>
+                上一页
+              </button>
+            ) : hasFilters ? (
+              <button type="button" className="btn btn-small" onClick={clearFilters}>
+                清空筛选
+              </button>
+            ) : null}
+          </EmptyState>
+        )
       ) : (
         <>
-          <div className="table-scroll">
-            <table className="table env-table">
+          <div className="table-wrap">
+            <table className="table">
               <thead>
                 <tr>
                   <th>环境</th>
-                  {management ? <th className="env-owner-column">所有者</th> : null}
-                  <th className="env-col-secondary">Agent</th>
-                  <th>生命周期</th>
-                  <th className="env-col-secondary">运维连接</th>
-                  <th aria-label="打开" />
+                  {management ? <th>所有者</th> : null}
+                  <th>Agent</th>
+                  <th>状态</th>
+                  <th>运维连接</th>
+                  <th className="col-actions" aria-label="打开" />
                 </tr>
               </thead>
               <tbody>
                 {items.map((environment) => (
-                  <EnvironmentRow key={environment.id} environment={environment} management={management} ownerNames={ownerNames} />
+                  <EnvironmentRow
+                    key={environment.id}
+                    environment={environment}
+                    management={management}
+                  />
                 ))}
               </tbody>
             </table>
           </div>
-          {(cursorStack.length > 0 || pageQuery.data?.next_page_token) && <div className="env-pager">
-            <span className="muted">
-              本页 {items.length} 个环境 · 第 {pageNumber} 页{pageQuery.isFetching ? ' · 更新中…' : ''}
-            </span>
-            <div className="env-pager-actions">
-              <button
-                type="button"
-                className="btn btn-ghost btn-small"
-                onClick={previousPage}
-                disabled={cursorStack.length === 0 || pageQuery.isFetching}
-              >
-                <Icon name="arrow-left" size={14} /> 上一页
-              </button>
-              <button
-                type="button"
-                className="btn btn-ghost btn-small"
-                onClick={nextPage}
-                disabled={!pageQuery.data?.next_page_token || pageQuery.isFetching}
-              >
-                下一页 <Icon name="arrow-right" size={14} />
-              </button>
+          {(cursorStack.length > 0 || pageQuery.data?.next_page_token) && (
+            <div className="row-between">
+              <span className="muted small">
+                本页 {items.length} 个环境 · 第 {pageNumber} 页{pageQuery.isFetching ? ' · 更新中…' : ''}
+              </span>
+              <div className="row">
+                <button
+                  type="button"
+                  className="btn btn-ghost btn-small"
+                  onClick={previousPage}
+                  disabled={cursorStack.length === 0 || pageQuery.isFetching}
+                >
+                  <Icon name="arrow-left" size={14} /> 上一页
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-ghost btn-small"
+                  onClick={nextPage}
+                  disabled={!pageQuery.data?.next_page_token || pageQuery.isFetching}
+                >
+                  下一页 <Icon name="arrow-right" size={14} />
+                </button>
+              </div>
             </div>
-          </div>}
+          )}
         </>
       )}
-    </div>
+    </PageShell>
   );
 }
 
-function EnvironmentRow({ environment, management, ownerNames }: { environment: Schemas['ContainerSummary']; management: boolean; ownerNames: ReadonlyMap<string, string> }) {
+function EnvironmentRow({
+  environment,
+  management,
+}: {
+  environment: Schemas['ContainerSummary'];
+  management: boolean;
+}) {
+  const navigate = useNavigate();
+  const queryClient = useQueryClient();
+  const toast = useToast();
+  const [copying, setCopying] = useState(false);
+  const [waking, setWaking] = useState(false);
   const agents = environment.agents ?? [];
   const lifecycleNote = environment.failureReason ? statusLabel(environment.failureReason) : null;
+  const mutedRow = environment.status === 'deleting' || environment.status === 'failed';
+  const detailPath = `/environments/${encodeURIComponent(environment.id)}${management ? '?scope=management' : ''}`;
+
+  async function copyConnectionUrl() {
+    if (copying) return;
+    setCopying(true);
+    try {
+      const conn = await readJson<Schemas['ContainerConnection']>(
+        await authedFetch(`/v1/containers/${encodeURIComponent(environment.id)}/connection`),
+      );
+      const tcpUrl = formatPaseoConnectionUrl(conn.url, conn.password);
+      if (!tcpUrl) {
+        toast.warning('该环境暂未配置外部连接入口');
+        return;
+      }
+      await navigator.clipboard.writeText(tcpUrl);
+      toast.success(`已复制「${environment.name}」的 Paseo 链接`);
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : '复制 Paseo 链接失败');
+    } finally {
+      setCopying(false);
+    }
+  }
+
+  async function onQuickWake() {
+    if (waking) return;
+    setWaking(true);
+    try {
+      await withNetworkGuard(() => wakeContainer(environment.id));
+      toast.success(`已发起唤醒「${environment.name}」`);
+      void queryClient.invalidateQueries({ queryKey: queryKeys.environments.all() });
+      void queryClient.invalidateQueries({ queryKey: queryKeys.environments.injectionTargets() });
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : '唤醒失败');
+    } finally {
+      setWaking(false);
+    }
+  }
+
   return (
     <tr
-      className={
-        environment.status === 'deleting' || environment.status === 'failed' ? 'env-row-muted' : undefined
-      }
+      className="env-list-row is-clickable"
+      style={mutedRow ? { opacity: 0.72 } : undefined}
+      onClick={(event) => {
+        if (event.defaultPrevented) return;
+        const target = event.target instanceof Element ? event.target : null;
+        if (target?.closest('button, a, input, [role="button"]')) return;
+        if (window.getSelection()?.toString()) return;
+        navigate(detailPath);
+      }}
     >
       <td>
-        <div className="env-name-cell">
-          <Link className="env-name-link" to={`/environments/${encodeURIComponent(environment.id)}${management ? '?scope=management' : ''}`}>
+        <div className="stack-sm" style={{ gap: 2, minWidth: 180 }}>
+          <Link to={detailPath} style={{ fontWeight: 'var(--weight-medium)', overflowWrap: 'anywhere' }}>
             {environment.name}
           </Link>
-          <span className="env-id">
-            <span className="mono">{environment.id}</span>
+          <span className="row muted small" style={{ gap: 4, flexWrap: 'nowrap' }}>
+            <span className="mono" style={{ overflow: 'hidden', textOverflow: 'ellipsis' }}>
+              {environment.id}
+            </span>
             <CopyButton value={environment.id} label="复制环境 ID" />
-          </span>
-          <span className="env-mobile-meta">
-            <span>{agents.length > 0 ? agents.join(' + ') : 'Agents 未知'}</span>
-            <span>IPC {environment.runtime ? statusLabel(environment.runtime.state) : '未上报'}</span>
           </span>
         </div>
       </td>
-      {management ? <td className="env-owner-column">
-        <OwnerBadge ownerId={environment.ownerUserId} names={ownerNames} />
-      </td> : null}
-      <td className="env-col-secondary">
+      {management ? (
+        <td>
+          <OwnerBadge ownerUserId={environment.ownerUserId} username={environment.ownerUsername} />
+        </td>
+      ) : null}
+      <td>
         {agents.length > 0 ? (
-          <span className="env-agent-list">
+          <span className="row" style={{ gap: 6 }}>
             {agents.map((name) => (
-              <span key={name} className="env-agent">
+              <span key={name} className="chip">
                 {name}
               </span>
             ))}
@@ -320,25 +381,246 @@ function EnvironmentRow({ environment, management, ownerNames }: { environment: 
         )}
       </td>
       <td>
-        <StatusBadge value={environment.status} />
-        {lifecycleNote ? <div className="env-lifecycle-note">{lifecycleNote}</div> : null}
+        <div className="stack-sm" style={{ gap: 3, alignItems: 'flex-start' }}>
+          <StatusBadge value={environment.status} />
+          {lifecycleNote ? <span className="muted small">{lifecycleNote}</span> : null}
+        </div>
       </td>
-      <td className="env-col-secondary">
-        {environment.runtime ? (
-          <StatusBadge value={environment.runtime.state} />
-        ) : (
-          <span className="muted">—</span>
-        )}
+      <td>
+        {environment.runtime ? <StatusBadge value={environment.runtime.state} /> : <span className="muted">—</span>}
       </td>
-      <td className="table-actions">
-        <Link
-          className="btn btn-ghost btn-small"
-          to={`/environments/${encodeURIComponent(environment.id)}${management ? '?scope=management' : ''}`}
-          aria-label={`打开 ${environment.name}`}
-        >
-          <Icon name="arrow-right" size={15} />
-        </Link>
+      <td className="col-actions">
+        <div className="table-actions">
+          {environment.status === 'running' ? (
+            <button
+              type="button"
+              className="btn btn-small env-quick-action"
+              disabled={copying}
+              title="复制 Paseo 连接 URL（tcp://...）"
+              onClick={(event) => {
+                event.stopPropagation();
+                void copyConnectionUrl();
+              }}
+            >
+              <Icon name={copying ? 'spinner' : 'copy'} size={13} className={copying ? 'spin' : undefined} />
+              {copying ? '复制中…' : '复制 Paseo 链接'}
+            </button>
+          ) : environment.status === 'released' ? (
+            <button
+              type="button"
+              className="btn btn-small env-quick-action"
+              disabled={waking}
+              onClick={(event) => {
+                event.stopPropagation();
+                void onQuickWake();
+              }}
+            >
+              <Icon name={waking ? 'spinner' : 'power'} size={13} className={waking ? 'spin' : undefined} />
+              {waking ? '唤醒中…' : '唤醒'}
+            </button>
+          ) : null}
+        </div>
       </td>
     </tr>
+  );
+}
+
+function EnvironmentLaunchpad({ isAdmin }: { isAdmin: boolean }) {
+  const queryClient = useQueryClient();
+  const toast = useToast();
+  const [authorizingGitHub, setAuthorizingGitHub] = useState(false);
+  const [creatingCatalog, setCreatingCatalog] = useState(false);
+
+  const githubQuery = useQuery({ queryKey: ['github-configs'], queryFn: listGitHubConfigs, retry: false });
+  const bindingsQuery = useQuery({
+    queryKey: queryKeys.agentConfig.providedBindings('responses'),
+    queryFn: () => providedBindings('responses'),
+    retry: false,
+  });
+  const profilesQuery = useQuery({
+    queryKey: queryKeys.agentConfig.catalogProfiles('codex'),
+    queryFn: async () => (await listProfiles()).items,
+    retry: false,
+  });
+  const ompQuery = useQuery({
+    queryKey: queryKeys.agentConfig.ompConfigs(),
+    queryFn: async () => (await listOmpConfigs()).items,
+    retry: false,
+  });
+
+  const authorizedGitHub = (githubQuery.data?.items ?? []).find((item) => item.credentialAvailable);
+  const activeAlias = bindingsQuery.data?.activeAlias ?? null;
+  const matchedCodex = (profilesQuery.data ?? []).find(
+    (item) => item.framework === 'codex' && activeAlias && item.upstreamAlias === activeAlias,
+  );
+  const firstOmp = (ompQuery.data ?? [])[0];
+  const step1Done = Boolean(authorizedGitHub);
+  const step2Done = Boolean(matchedCodex || firstOmp);
+  const completedSteps = (step1Done ? 1 : 0) + (step2Done ? 1 : 0);
+  const readyToCreate = step1Done && step2Done;
+
+  async function onCreateDefaultCatalog() {
+    if (!activeAlias || creatingCatalog) return;
+    setCreatingCatalog(true);
+    try {
+      const created = await createDefaultCodexCatalog(activeAlias);
+      await queryClient.invalidateQueries({ queryKey: queryKeys.agentConfig.catalogProfiles('codex') });
+      toast.success(`已生成默认模型目录「${created.name}」`);
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : '生成配置失败');
+    } finally {
+      setCreatingCatalog(false);
+    }
+  }
+
+  return (
+    <section className="card launchpad-card stack" aria-label="快速开始">
+      <div className="launchpad-hero">
+        <div className="launchpad-hero-copy">
+          <span className="launchpad-eyebrow">
+            <Icon name="server" size={13} />
+            快速开始
+          </span>
+          <h3>3 步启动你的第一个常驻环境</h3>
+          <p className="muted small">完成账号授权与模型配置后，即可创建并连接专属工作空间。</p>
+        </div>
+        <div className="launchpad-progress" aria-label={`前置准备进度 ${completedSteps}/2`}>
+          <div className="launchpad-progress-meta">
+            <span className="muted small">前置准备</span>
+            <strong className="small">{completedSteps} / 2</strong>
+          </div>
+          <div className="launchpad-progress-track">
+            <span className="launchpad-progress-fill" style={{ width: `${(completedSteps / 2) * 100}%` }} />
+          </div>
+        </div>
+      </div>
+
+      <ol className="launchpad-steps">
+        <li className={`launchpad-step${step1Done ? ' is-done' : ' is-active'}`}>
+          <div className="launchpad-step-top">
+            <span className="launchpad-step-index" aria-hidden="true">
+              {step1Done ? <Icon name="check" size={13} /> : '1'}
+            </span>
+            {step1Done ? (
+              <span className="badge badge-ok">已完成</span>
+            ) : (
+              <span className="badge badge-info">待完成</span>
+            )}
+          </div>
+          <div className="launchpad-step-body">
+            <strong>授权 GitHub 账号</strong>
+            <p className="muted small">
+              {authorizedGitHub ? (
+                <>已连接 <code className="mono">@{authorizedGitHub.login}</code>，容器内可直接操作仓库与 PR。</>
+              ) : (
+                '用于容器内克隆代码仓库、推送分支与提交 PR。'
+              )}
+            </p>
+          </div>
+          <div className="launchpad-step-foot">
+            {step1Done ? (
+              <Link className="btn btn-ghost btn-small" to="/external-cli">
+                管理授权
+              </Link>
+            ) : (
+              <button
+                type="button"
+                className="btn btn-primary btn-small"
+                onClick={() => setAuthorizingGitHub(true)}
+              >
+                立即授权
+              </button>
+            )}
+          </div>
+        </li>
+
+        <li className={`launchpad-step${step2Done ? ' is-done' : step1Done ? ' is-active' : ''}`}>
+          <div className="launchpad-step-top">
+            <span className="launchpad-step-index" aria-hidden="true">
+              {step2Done ? <Icon name="check" size={13} /> : '2'}
+            </span>
+            {step2Done ? (
+              <span className="badge badge-ok">已完成</span>
+            ) : !activeAlias && bindingsQuery.isSuccess ? (
+              <span className="badge badge-warn">{isAdmin ? '未配置上游' : '待管理员配置'}</span>
+            ) : (
+              <span className="badge badge-neutral">待准备</span>
+            )}
+          </div>
+          <div className="launchpad-step-body">
+            <strong>准备 Agent 模型配置</strong>
+            <p className="muted small">
+              {matchedCodex ? (
+                <>Codex 目录已就绪：<strong style={{ color: 'var(--ink-primary)' }}>{matchedCodex.name}</strong></>
+              ) : firstOmp ? (
+                <>OMP 配置已就绪：<strong style={{ color: 'var(--ink-primary)' }}>{firstOmp.name}</strong></>
+              ) : activeAlias ? (
+                <>已检测到网关上游 <code className="mono">{activeAlias}</code>，可直接一键生成默认配置。</>
+              ) : isAdmin ? (
+                '尚未在「模型网关」启用 Responses 上游，配置完成后即可一键生成。'
+              ) : (
+                '当前尚未配置模型网关，请联系管理员在「模型网关」启用上游；也可先导入本地 OMP 配置。'
+              )}
+            </p>
+          </div>
+          <div className="launchpad-step-foot">
+            {step2Done ? (
+              <Link className="btn btn-ghost btn-small" to={matchedCodex ? '/agent-config/codex' : '/agent-config/omp'}>
+                查看配置
+              </Link>
+            ) : activeAlias ? (
+              <button
+                type="button"
+                className={`btn btn-small${step1Done ? ' btn-primary' : ''}`}
+                disabled={creatingCatalog}
+                onClick={() => void onCreateDefaultCatalog()}
+              >
+                {creatingCatalog ? <Icon name="spinner" size={13} className="spin" /> : null}
+                {creatingCatalog ? '生成中…' : '一键生成配置'}
+              </button>
+            ) : isAdmin ? (
+              <Link className="btn btn-primary btn-small" to="/gateway">
+                前往模型网关
+              </Link>
+            ) : (
+              <Link className="btn btn-small" to="/agent-config/omp/new">
+                导入 OMP 配置
+              </Link>
+            )}
+          </div>
+        </li>
+
+        <li className={`launchpad-step${readyToCreate ? ' is-active' : ''}`}>
+          <div className="launchpad-step-top">
+            <span className="launchpad-step-index" aria-hidden="true">3</span>
+            {readyToCreate ? (
+              <span className="badge badge-ok">已就绪</span>
+            ) : (
+              <span className="badge badge-neutral">最后一步</span>
+            )}
+          </div>
+          <div className="launchpad-step-body">
+            <strong>创建并连接环境</strong>
+            <p className="muted small">创建完成后即可在列表一键复制 Paseo 链接，直接进入开发会话。</p>
+          </div>
+          <div className="launchpad-step-foot">
+            <Link className={`btn btn-small${readyToCreate ? ' btn-primary' : ''}`} to="/environments/new">
+              新建常驻环境
+            </Link>
+          </div>
+        </li>
+      </ol>
+
+      {authorizingGitHub ? (
+        <GitHubAuthorizationDialog
+          target="new"
+          defaultName="默认 GitHub"
+          onClose={() => {
+            setAuthorizingGitHub(false);
+            void queryClient.invalidateQueries({ queryKey: ['github-configs'] });
+          }}
+        />
+      ) : null}
+    </section>
   );
 }

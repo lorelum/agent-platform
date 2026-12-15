@@ -5,10 +5,11 @@ import { createMemoryRouter, RouterProvider, type RouterProviderProps } from 're
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { setTimeout as delay } from 'node:timers/promises';
-import ProfileEditor from '../src/features/custom-agents/ProfileEditor';
-import Catalog from '../src/features/custom-agents/Catalog';
-import { WorkerAgents } from '../src/features/custom-agents/Assignments';
-import { profileDetail, type Profile } from '../src/features/custom-agents/api';
+import ProfileEditor from '@/features/custom-agents/ProfileEditor';
+import Catalog from '@/features/custom-agents/Catalog';
+import { WorkerAgents } from '@/features/custom-agents/Assignments';
+import RunHistory from '@/features/custom-agents/RunHistory';
+import { profileDetail, type Profile } from '@/features/custom-agents/api';
 
 const base = '/v1/custom-agent-profiles';
 const initial: Profile = { id: 'daily', name: '日报', source: 'mine', model: 'example/model', systemInstructions: '整理日报。', revision: 1, workerCount: 0 };
@@ -28,7 +29,6 @@ beforeEach(() => {
     if (path === `${base}/${profile.id}/workers` || path === '/v1/agent-schedules' || path === '/v1/agent-event-rules') return Response.json([]);
     if (path === '/v1/custom-agent-runtime/catalog') return Response.json({ capabilities: [] });
     if (path === '/v1/containers?page_size=100') return Response.json({ items: [] });
-    if (path === '/v1/custom-agent-runtime/catalog') return Response.json({ capabilities: [] });
     throw Error(`Unexpected GET ${path}`);
   }));
 });
@@ -39,6 +39,7 @@ async function mount(path: string) {
     { path: '/custom-agents/new', element: <ProfileEditor /> }, { path: '/custom-agents/p/:id', element: <ProfileEditor /> },
     { path: '/custom-agents', element: <Catalog /> },
     { path: '/worker', element: <WorkerAgents workerId="A" /> },
+    { path: '/runs', element: <RunHistory workerId="A" /> },
   ], { initialEntries: [path] });
   await act(async () => root.render(<QueryClientProvider client={client}><RouterProvider router={router} /></QueryClientProvider>)); await flush();
 }
@@ -241,11 +242,13 @@ it('separates actual Worker evidence from unconfirmed declarations, without offe
   let configured = false;
   const weekly = { ...initial, id: 'weekly', name: '周报' };
   request = (path) => {
-    if (path === '/v1/containers/A/custom-agent-runtime') return Response.json({ enabled: true, state: 'ready', observedVersion: 'runner-v1' });
-    if (path === '/v1/containers/A/custom-agent-runtime/capabilities') return Response.json({ capabilities: [
-      { kind: 'tool', name: 'save_report', version: 'v1', status: 'installed', policy: 'allow' },
-      { kind: 'mcp', name: 'lookup', version: configured ? '2025-03-26' : 'undetermined-protocol', status: configured ? 'configured' : 'unconfigured', policy: 'allow' },
-    ] });
+    if (path === '/v1/containers/A/custom-agent-runtime/capabilities') return Response.json({
+      runtime: { enabled: true, state: 'ready', observedVersion: 'runner-v1' },
+      capabilities: [
+        { kind: 'tool', name: 'save_report', version: 'v1', status: 'installed', policy: 'allow' },
+        { kind: 'mcp', name: 'lookup', version: configured ? '2025-03-26' : 'undetermined-protocol', status: configured ? 'configured' : 'unconfigured', policy: 'allow' },
+      ],
+    });
     if (path === '/v1/containers/A/custom-agent-profiles') return Response.json([{ workerId: 'A', workerName: 'A', profileId: initial.id, name: initial.name, source: initial.source, revision: 1 }]);
     if (path === `${base}?source=all`) return Response.json([weekly, initial]);
   };
@@ -255,6 +258,10 @@ it('separates actual Worker evidence from unconfirmed declarations, without offe
     const choices = [...host.querySelectorAll('ul[aria-label="此 Worker 的助手"] button')];
     expect(choices.map(el => [el.getAttribute('aria-label'), el.getAttribute('aria-pressed')])).toEqual([['移除 日报', 'true'], ['添加 周报', 'false']]);
   });
+  const initialRuntimeCalls = vi.mocked(fetch).mock.calls
+    .map(([path]) => String(path))
+    .filter(path => path.includes('/custom-agent-runtime'));
+  expect(initialRuntimeCalls).toEqual(['/v1/containers/A/custom-agent-runtime/capabilities']);
   const observed = host.querySelector('[aria-label="Worker 实测能力"]')!;
   expect(observed.querySelector('[aria-label="自定义工具"]')?.textContent).toContain('save_report');
   expect(observed.querySelector('[aria-label="MCP"]')).toBeNull();
@@ -280,27 +287,35 @@ it('keeps the official resource rail available across catalog filters and suppor
     ] });
   };
   await mount('/custom-agents');
-  const rail = () => host.querySelector('aside:not([inert]) [aria-label="Custom 资源"]');
-  expect(rail()?.querySelector('[aria-label="Skill"]')?.textContent).toContain('v1');
+  const layout = () => host.querySelector('.ca-catalog-layout');
+  const rail = () => host.querySelector('[aria-label="Custom 资源"]');
   expect(host.querySelector('a[href="/custom-agents/p/daily"]')).not.toBeNull();
-  await click('收起 Custom 资源'); expect(rail()).toBeNull();
-  await click('展开 Custom 资源'); expect(rail()?.querySelector('[aria-label="自定义工具"]')?.textContent).toContain('save_report');
-  await click('官方'); expect(rail()?.querySelector('[aria-label="MCP"]')?.textContent).toContain('协议 2025-03-26');
+  expect(layout()?.getAttribute('data-rail')).toBe('open');
+  expect(rail()?.querySelector('[aria-label="Skill"]')?.textContent).toContain('v1');
+  expect(rail()?.querySelector('[aria-label="自定义工具"]')?.textContent).toContain('save_report');
+  expect(rail()?.querySelector('[aria-label="MCP"]')?.textContent).toContain('协议 2025-03-26');
   skillVersion = 'v2'; await click('刷新 Custom 资源');
   expect(rail()?.querySelector('[aria-label="Skill"]')?.textContent).toContain('v2');
   expect(rail()?.textContent).not.toMatch(/已安装|已配置|允许/);
+  await click('收起可用能力'); expect(layout()?.getAttribute('data-rail')).toBe('closed');
+  await click('官方');
   expect(host.querySelector('a[href="/custom-agents/p/daily"]')).toBeNull();
+  await click('可用能力');
+  expect(layout()?.getAttribute('data-rail')).toBe('open');
+  expect(rail()?.querySelector('[aria-label="Skill"]')?.textContent).toContain('v2');
 });
 
 it.each(['disabled', 'failed assignment read'] as const)('never offers additions on a %s Worker view', async mode => {
   const enabled = mode !== 'disabled';
   request = path => {
-    if (path === '/v1/containers/A/custom-agent-runtime') return Response.json({ enabled, state: enabled ? 'ready' : 'disabled' });
     if (path === '/v1/containers/A/custom-agent-profiles') return enabled
       ? Response.json({ error: { message: '无法读取分配' } }, { status: 503 })
       : Response.json([{ profileId: initial.id, name: initial.name, workerId: 'A', source: 'mine', revision: 1 }]);
     if (path === `${base}?source=all`) return Response.json([initial]);
-    if (path === '/v1/containers/A/custom-agent-runtime/capabilities') return Response.json({ capabilities: [] });
+    if (path === '/v1/containers/A/custom-agent-runtime/capabilities') return Response.json({
+      runtime: { enabled, state: enabled ? 'ready' : 'disabled' },
+      capabilities: [],
+    });
   };
   await mount('/worker');
   expect(host.querySelector('button[aria-label^="添加 "]')).toBeNull();
@@ -384,4 +399,23 @@ it('refreshes a stale deletion confirmation and leaves the editor only after suc
   await click('确认删除', document);
   expect(attempts).toEqual([`${base}/daily?baseRevision=1`, `${base}/daily?baseRevision=2`]);
   expect(router.state.location.pathname).toBe('/custom-agents');
+});
+
+it('blocks Enter-key form submission in RunHistory when lookup is not a valid UUID', async () => {
+  request = (path) => {
+    if (path === '/v1/agent-runs?workerId=A') return Response.json({ items: [] });
+  };
+  await mount('/runs?tab=runs');
+  const lookup = host.querySelector<HTMLInputElement>('#run-lookup')!;
+  const form = lookup.closest('form')!;
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(lookup, 'not-a-uuid');
+    lookup.dispatchEvent(new Event('input', { bubbles: true }));
+  });
+  expect(host.querySelector<HTMLButtonElement>('button[type="submit"]')!.disabled).toBe(true);
+  await act(async () => {
+    form.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+    await delay(10);
+  });
+  expect(router.state.location.search).toBe('?tab=runs');
 });

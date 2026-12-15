@@ -2,16 +2,16 @@
 import { setTimeout as delay } from 'node:timers/promises';
 import { act } from 'react';
 import type { ReactNode } from 'react';
-import type * as UI from '../src/shared/ui';
+import type * as OverlayMod from '@/components/Overlay';
 import { createRoot } from 'react-dom/client';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { createMemoryRouter, RouterProvider } from 'react-router-dom';
 import { expect, it, vi } from 'vitest';
-import { RuntimeUpdatePanel } from '../src/features/environments/RuntimeUpdatePanel';
-import RuntimeAssets from '../src/features/runtime-assets/RuntimeAssets';
+import { RuntimeUpdatePanel } from '@/features/environments/RuntimeUpdatePanel';
+import RuntimeAssets from '@/features/runtime-assets/RuntimeAssets';
 
-vi.mock('../src/shared/ui', async (importOriginal) => ({
-  ...await importOriginal<typeof UI>(),
+vi.mock('@/components/Overlay', async (importOriginal) => ({
+  ...await importOriginal<typeof OverlayMod>(),
   Dialog: ({ title, children, onDismiss }: { title: string; children: ReactNode; onDismiss: () => void }) =>
     <section role="dialog" aria-label={title}>{children}<button onClick={onDismiss}>关闭更新对话框</button></section>,
 }));
@@ -63,22 +63,12 @@ it('retries an accepted runtime update with the original key and request after l
     expect(checks).toBe(0);
     await click('检查更新');
     await click('更新到登记候选');
-    const confirmation = host.querySelector<HTMLInputElement>('[role="dialog"] input[type="checkbox"]');
-    if (!confirmation) throw new Error('Update confirmation not found');
-    await act(async () => confirmation.click());
-    await click('确认更新');
     expect(version).toBe(8);
-    await click('关闭更新对话框');
     await click('重试原更新');
-    const retryConfirmation = host.querySelector<HTMLInputElement>('[role="dialog"] input[type="checkbox"]');
-    if (!retryConfirmation) throw new Error('Retry confirmation not found');
-    await act(async () => retryConfirmation.click());
-    await click('确认更新');
     expect(requests).toEqual([accepted, accepted]);
     expect(JSON.parse(requests[1].body)).toEqual({ revision: 7, target });
     expect(checks).toBe(1);
     expect(updates).toBe(1);
-    expect(host.querySelector('[role="dialog"]')).toBeNull();
   } finally {
     await act(async () => root.unmount());
     client.clear();

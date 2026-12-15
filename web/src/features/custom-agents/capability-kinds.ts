@@ -1,4 +1,4 @@
-import type { IconName } from '../../shared/ui';
+import type { IconName } from '@/components/Icon';
 import type { Catalog } from './api';
 
 export type Capability = Catalog['capabilities'][number];

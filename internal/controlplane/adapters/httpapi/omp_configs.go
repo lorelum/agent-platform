@@ -217,6 +217,10 @@ func (s *Server) handleApplyOMPConfig(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleOMPConfigStatus(w http.ResponseWriter, r *http.Request) {
+	if s.catalog == nil {
+		writeAPIError(w, http.StatusServiceUnavailable, "INTERNAL", "storage unavailable")
+		return
+	}
 	containerID := r.PathValue("containerID")
 	operationID, ok := operationIDQuery(r)
 	if !ok {

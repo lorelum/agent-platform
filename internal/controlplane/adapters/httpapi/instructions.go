@@ -3,6 +3,7 @@ package httpapi
 import (
 	"crypto/rand"
 	"github.com/lorelum/agent-platform/internal/controlplane/assembly/instructions"
+	"github.com/lorelum/agent-platform/internal/controlplane/usecase"
 	"net/http"
 )
 
@@ -13,7 +14,20 @@ func (s *Server) handleInstructions(w http.ResponseWriter, r *http.Request) {
 			writeMappedAPIError(w, err)
 			return
 		}
-		writeJSON(w, 200, map[string]any{"items": items})
+		statuses, err := s.listPublicCopyStatuses(r.Context(), "instruction", len(items))
+		if err != nil {
+			writeMappedAPIError(w, err)
+			return
+		}
+		type listItem struct {
+			instructions.Instruction
+			PublicCopyStatus *usecase.PublicCopyStatus `json:"publicCopyStatus,omitempty"`
+		}
+		views := make([]listItem, len(items))
+		for i, item := range items {
+			views[i] = listItem{Instruction: item, PublicCopyStatus: publicCopyStatusPtr(statuses, item.ID)}
+		}
+		writeJSON(w, 200, map[string]any{"items": views})
 		return
 	}
 	s.saveInstruction(w, r, "")

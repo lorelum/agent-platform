@@ -5,14 +5,14 @@ import { createRoot } from 'react-dom/client';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { createMemoryRouter, RouterProvider } from 'react-router-dom';
 import { expect, it, vi } from 'vitest';
-import type * as UI from '../src/shared/ui';
-import Instructions from '../src/features/assembly/Instructions';
-import { MCPPanel } from '../src/features/assembly/MCPPanel';
-import { ResourceWorkspace } from '../src/features/assembly/ResourceLibrary';
-import type { PublicVersionSummary } from '../src/features/assembly/public-resources-api';
+import type * as OverlayMod from '@/components/Overlay';
+import Instructions from '@/features/resources/instructions/Instructions';
+import { MCPPanel } from '@/features/resources/mcp/MCPPanel';
+import { ResourceWorkspace } from '@/features/resources/ResourceLibrary';
+import type { PublicVersionSummary } from '@/features/resources/public-resources-api';
 
-vi.mock('../src/shared/ui', async (original) => ({
-  ...await original<typeof UI>(),
+vi.mock('@/components/Overlay', async (original) => ({
+  ...await original<typeof OverlayMod>(),
   Dialog: ({ title, children, onDismiss }: { title: string; children: ReactNode; onDismiss: () => void }) => <section role="dialog" aria-label={title}><button onClick={onDismiss}>关闭</button>{children}</section>,
 }));
 
@@ -37,6 +37,7 @@ async function mountLibrary(admin = true, kind: PublicVersionSummary['kind'] = '
     if (path === '/v1/containers/fixture/public-resources/public-v2/preview') return Response.json({ confirmation: 'fixture-token' });
     if (path === '/v1/containers/fixture/public-resources/public-v2/apply') return Response.json({ status: 'completed' });
     if (path === '/v1/containers/fixture/plugins/codex') return Response.json({ plugins: [{ id: 'fixture-plugin', version: '1.2.3' }] });
+    if (path === '/v1/public-resources/public-v2/withdraw' && init?.method === 'POST') return new Response(null, { status: 204 });
     throw new Error(`Unexpected request: ${path}`);
   }));
   const client = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: Infinity } } });
@@ -203,11 +204,214 @@ it('keeps a public MCP selected for its Agent and confirms clear with zero match
       await vi.waitFor(() => {
         const outcome = host.querySelector('[aria-label="本次应用结果"]');
         expect(outcome?.textContent).toContain('没有匹配的会话');
-        expect(outcome?.textContent).toContain('原生采用 结果未知');
+        expect(outcome?.textContent).toContain('原生采用 状态待确认');
       });
     });
   } finally {
     await act(async () => root.unmount());
     router.dispose(); client.clear(); host.remove(); vi.unstubAllGlobals();
   }
+});
+
+it('renders update button from inline publicCopyStatus with zero eager public-copy requests and lazily fetches on click', async () => {
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+  let updated = false;
+  const requests: Array<{ path: string; method: string; body?: unknown }> = [];
+  vi.stubGlobal('fetch', vi.fn(async (path: string, init?: RequestInit) => {
+    const method = init?.method ?? 'GET';
+    requests.push({ path, method, ...(init?.body ? { body: JSON.parse(String(init.body)) } : {}) });
+    if (path === '/v1/instructions') {
+      return Response.json({
+        items: [
+          {
+            id: 'ins-outdated',
+            name: '团队规范副本',
+            agent: 'codex',
+            content: 'old content',
+            revision: updated ? 2 : 1,
+            publicCopyStatus: {
+              copyOf: 'pub-res-1',
+              appliedVersion: updated ? 2 : 1,
+              updateAvailable: !updated,
+              latestVersionId: 'public-v2',
+              latestVersion: 2,
+            },
+          },
+          {
+            id: 'copy-current',
+            name: '已最新副本',
+            agent: 'codex',
+            content: 'latest content',
+            revision: 2,
+            publicCopyStatus: {
+              copyOf: 'pub-res-2',
+              appliedVersion: 2,
+              updateAvailable: false,
+              latestVersionId: 'public-v2',
+              latestVersion: 2,
+            },
+          },
+        ],
+      });
+    }
+    if (path === '/v1/public-copies/instruction/ins-outdated' && method === 'GET') {
+      return Response.json({
+        revision: updated ? 2 : 1,
+        appliedVersion: updated ? 2 : 1,
+        ...(updated
+          ? {}
+          : {
+              update: {
+                id: 'public-v2',
+                resourceId: 'pub-res-1',
+                kind: 'instruction',
+                name: '团队规范',
+                authorId: 'author',
+                author: 'Author',
+                version: 2,
+                sourceId: 'src',
+                sourceRevision: 2,
+                publishedAt: '2026-12-01T00:00:00Z',
+                withdrawn: false,
+                current: true,
+                instruction: { id: 'public-v2', name: '团队规范', agent: 'codex', revision: 2, content: 'new content' },
+              },
+            }),
+      });
+    }
+    if (path === '/v1/public-copies/instruction/ins-outdated' && method === 'POST') {
+      updated = true;
+      return new Response(null, { status: 204 });
+    }
+    throw new Error(`Unexpected request: ${method} ${path}`);
+  }));
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  client.setQueryData(['session'], { id: 'user-1', admin: false });
+  const router = createMemoryRouter([{ path: '/instructions', element: <Instructions /> }], {
+    initialEntries: ['/instructions'],
+  });
+  const host = document.createElement('div');
+  document.body.append(host);
+  const root = createRoot(host);
+  try {
+    await act(async () => root.render(<QueryClientProvider client={client}><RouterProvider router={router} /></QueryClientProvider>));
+    await vi.waitFor(async () => {
+      await act(async () => { await delay(10); });
+      expect(host.textContent).toContain('团队规范副本');
+    });
+    // Zero eager GET /v1/public-copies/... requests on mount!
+    expect(requests.filter((r) => r.path.startsWith('/v1/public-copies/'))).toEqual([]);
+    const updateButtons = [...host.querySelectorAll<HTMLButtonElement>('button')].filter((b) => b.textContent?.trim() === '更新');
+    expect(updateButtons).toHaveLength(1);
+    expect(updateButtons[0].getAttribute('aria-label')).toBe('更新 · 团队规范副本');
+
+    // Clicking 更新 lazily fetches GET /v1/public-copies/instruction/ins-outdated
+    await act(async () => updateButtons[0].click());
+    await vi.waitFor(async () => {
+      await act(async () => { await delay(10); });
+      expect(host.querySelector('[role="dialog"]')?.textContent).toContain('new content');
+    });
+    expect(requests.filter((r) => r.method === 'GET' && r.path.startsWith('/v1/public-copies/'))).toEqual([
+      { path: '/v1/public-copies/instruction/ins-outdated', method: 'GET' },
+    ]);
+
+    // Confirming submits POST and invalidates ['instructions'] so publicCopyStatus refreshes
+    const confirmButton = [...host.querySelectorAll<HTMLButtonElement>('[role="dialog"] button')].find(
+      (b) => b.textContent?.trim() === '确认覆盖并更新',
+    )!;
+    await act(async () => confirmButton.click());
+    await vi.waitFor(async () => {
+      await act(async () => { await delay(10); });
+      expect(host.querySelector('[role="dialog"]')?.textContent).toContain('私人副本已更新');
+    });
+    expect(requests.filter((r) => r.method === 'POST')).toEqual([
+      {
+        path: '/v1/public-copies/instruction/ins-outdated',
+        method: 'POST',
+        body: { revision: 1, versionId: 'public-v2', confirmed: true, binding: {} },
+      },
+    ]);
+    // Parent list query was invalidated and refetched, with NO redundant post-update GET /v1/public-copies/...
+    expect(requests.filter((r) => r.method === 'GET' && r.path === '/v1/instructions').length).toBeGreaterThanOrEqual(2);
+    expect(requests.filter((r) => r.method === 'GET' && r.path.startsWith('/v1/public-copies/'))).toHaveLength(1);
+    // Update button is gone once refreshed publicCopyStatus has updateAvailable: false
+    expect([...host.querySelectorAll<HTMLButtonElement>('button')].filter((b) => b.textContent?.trim() === '更新')).toHaveLength(0);
+  } finally {
+    await act(async () => root.unmount());
+    router.dispose(); client.clear(); host.remove(); vi.unstubAllGlobals();
+  }
+});
+
+it('shows clear fallback message and refreshes list when lazy public copy check finds update withdrawn', async () => {
+  let listCalls = 0;
+  vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => {
+    const path = new URL(typeof input === 'string' ? input : input.toString(), 'http://localhost').pathname;
+    if (path === '/v1/instructions') {
+      listCalls += 1;
+      return Response.json({
+        items: [
+          {
+            id: 'ins-withdrawn',
+            name: '已下架新版副本',
+            agent: 'codex',
+            revision: 1,
+            content: 'old',
+            publicCopyStatus: { copyOf: 'public-v1', appliedVersion: 1, updateAvailable: listCalls === 1 },
+          },
+        ],
+      });
+    }
+    if (path === '/v1/public-copies/instruction/ins-withdrawn') {
+      return Response.json({ revision: 1, appliedVersion: 1 });
+    }
+    throw new Error(`Unexpected request: ${path}`);
+  }));
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  client.setQueryData(['session'], { id: 'user-1', admin: false });
+  const router = createMemoryRouter([{ path: '/instructions', element: <Instructions /> }], {
+    initialEntries: ['/instructions'],
+  });
+  const host = document.createElement('div');
+  document.body.append(host);
+  const root = createRoot(host);
+  try {
+    await act(async () => root.render(<QueryClientProvider client={client}><RouterProvider router={router} /></QueryClientProvider>));
+    await vi.waitFor(async () => {
+      await act(async () => { await delay(10); });
+      expect(host.textContent).toContain('已下架新版副本');
+    });
+    const updateBtn = [...host.querySelectorAll<HTMLButtonElement>('button')].find((b) => b.textContent?.trim() === '更新')!;
+    await act(async () => updateBtn.click());
+    await vi.waitFor(async () => {
+      await act(async () => { await delay(10); });
+      expect(host.querySelector('[role="dialog"]')?.textContent).toContain('当前已是最新版本，或新版公共资源已下架');
+    });
+    expect(listCalls).toBeGreaterThanOrEqual(2);
+  } finally {
+    await act(async () => root.unmount());
+    router.dispose(); client.clear(); host.remove(); vi.unstubAllGlobals();
+  }
+});
+
+it('requires confirming in ConfirmDialog before withdrawing a shared resource', async () => {
+  const view = await mountLibrary(true, 'instruction');
+  try {
+    const clickDoc = async (label: string) => {
+      const btn = [...document.querySelectorAll<HTMLButtonElement>('button')].find((el) => el.textContent?.trim() === label);
+      if (!btn) throw new Error(`Missing button ${label}`);
+      await act(async () => { btn.click(); await delay(10); });
+    };
+    await view.click('下架');
+    expect(view.requests.filter((r) => r.method === 'POST')).toEqual([]);
+    expect(document.body.textContent).toContain('下架「Shared fixture」？');
+
+    await clickDoc('取消');
+    expect(view.requests.filter((r) => r.method === 'POST')).toEqual([]);
+
+    await view.click('下架');
+    await clickDoc('确认下架');
+    expect(view.requests.filter((r) => r.method === 'POST')).toEqual([
+      { path: '/v1/public-resources/public-v2/withdraw', method: 'POST', body: {} },
+    ]);
+  } finally { await view.close(); }
 });

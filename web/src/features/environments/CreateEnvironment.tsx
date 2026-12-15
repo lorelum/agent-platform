@@ -1,50 +1,71 @@
-import { useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
-import { useQueryClient, useQuery } from '@tanstack/react-query';
-import type { Schemas } from '../../api/client';
-import { ApiError, authedFetch, readJson, isRecord, withNetworkGuard } from '../../api/client';
-import { getContainer } from '../../api/containers';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
+import type { Agent, Schemas } from '@/api/client';
+import { ApiError, authedFetch, isRecord, readJson, withNetworkGuard } from '@/api/client';
+import { getContainer } from '@/api/containers';
+import { queryKeys } from '@/api/queryKeys';
 import { createContainer } from './api';
-import { getResidentCandidate } from '../runtime-assets/api';
-import { listGitHubConfigs } from '../assembly/connections/api';
-import { listLarkConfigs } from '../assembly/lark-api';
-import { listOmpConfigs } from '../assembly/agentconfig/api';
-import { listProfiles } from '../assembly/catalog/api';
-import { listSkillTemplates } from '../assembly/skills-api';
-import { snapshotInitialInstruction } from '../assembly/instructions-api';
-import { providedBindings as gatewayUpstreams } from '../assembly/provided-models';
-import { ErrorBanner, Icon, SelectMenu, YamlEditor, useUnsavedChanges } from '../../shared/ui';
-import { parseYaml } from '../../shared/yaml';
-import './environments.css';
-import { InitialInstructions } from '../assembly/InstructionsPanel';
+import { getResidentCandidateOptional } from '@/features/runtime-assets/api';
+import { listGitHubConfigs } from '@/features/external-cli/api';
+import { listLarkConfigs } from '@/features/external-cli/lark-api';
+import { listOmpConfigs } from '@/features/agent-config/omp/api';
+import { listProfiles } from '@/features/agent-config/codex/api';
+import { listSkillTemplates } from '@/features/resources/skills/api';
+import { snapshotInitialInstruction } from '@/features/resources/instructions/api';
+import { providedBindings as gatewayUpstreams } from '@/features/agent-config/provided-models';
+import { ErrorBanner, FeedbackBanner } from '@/components/Feedback';
+import { FormField } from '@/components/Form';
+import { Icon } from '@/components/Icon';
+import { Disclosure, Field, PageHeader, PageShell } from '@/components/Layout';
+import { SelectMenu } from '@/components/SelectMenu';
+import { InitialInstructions } from '@/features/resources/instructions/InstructionsPanel';
 
-/** 与后端常驻环境默认资源一致；只作为可编辑模板。 */
-const RESOURCES_TEMPLATE = `requests:
-  cpu: 250m
-  memory: 512Mi
-limits:
-  cpu: "2"
-  memory: 4Gi
-`;
+type ResourceSpec = { reqCpu: string; reqMem: string; limCpu: string; limMem: string };
 
-type AgentName = 'codex' | 'omp';
+/** 常用计算资源预设；标准预设与后端常驻环境默认资源一致。 */
+const RESOURCE_PRESETS: ReadonlyArray<{ id: string; title: string; spec: string; values: ResourceSpec }> = [
+  {
+    id: 'light',
+    title: '轻量',
+    spec: '1 核 / 2 GiB',
+    values: { reqCpu: '250m', reqMem: '512Mi', limCpu: '1', limMem: '2Gi' },
+  },
+  {
+    id: 'standard',
+    title: '标准（推荐）',
+    spec: '2 核 / 4 GiB',
+    values: { reqCpu: '250m', reqMem: '512Mi', limCpu: '2', limMem: '4Gi' },
+  },
+  {
+    id: 'high',
+    title: '高性能',
+    spec: '4 核 / 8 GiB',
+    values: { reqCpu: '500m', reqMem: '1Gi', limCpu: '4', limMem: '8Gi' },
+  },
+];
+
+const DEFAULT_RESOURCES: ResourceSpec = RESOURCE_PRESETS[1].values;
 
 export default function CreateEnvironment() {
   const queryClient = useQueryClient();
   const navigate = useNavigate();
   const [name, setName] = useState('');
-  const [agents, setAgents] = useState<AgentName[]>(['codex']);
+  const [agents, setAgents] = useState<Agent[]>(['codex']);
   const [showMore, setShowMore] = useState(false);
   const [ompConfigId, setOmpConfigId] = useState('');
   const [customEnabled, setCustomEnabled] = useState(false);
   const githubConfigs = useQuery({ queryKey: ['github-configs'], queryFn: listGitHubConfigs });
   const [larkConfigId, setLarkConfigId] = useState('');
-  const larkConfigs = useQuery({ queryKey: ['lark-configs'], queryFn: listLarkConfigs, enabled: showMore || !!larkConfigId });
+  const larkConfigs = useQuery({
+    queryKey: ['lark-configs'],
+    queryFn: listLarkConfigs,
+    enabled: showMore || !!larkConfigId,
+  });
   const [profileId, setProfileId] = useState('');
   const needsOmp = agents.includes('omp');
   const hasCodex = agents.includes('codex');
-  const [resourcesText, setResourcesText] = useState(RESOURCES_TEMPLATE);
-  const [configText, setConfigText] = useState('');
+  const [resourceSpec, setResourceSpec] = useState<ResourceSpec>(DEFAULT_RESOURCES);
   const [skillTemplateId, setSkillTemplateId] = useState('');
   const [instructions, setInstructions] = useState<Partial<Record<string, string>>>({});
   const skillTemplates = useQuery({ queryKey: ['skill-templates'], queryFn: listSkillTemplates, enabled: showMore });
@@ -52,28 +73,34 @@ export default function CreateEnvironment() {
   const [error, setError] = useState<unknown>(null);
   const [retryRequest, setRetryRequest] = useState<Schemas['CreateContainerRequest'] | null>(null);
   const [busy, setBusy] = useState(false);
-  const [touched, setTouched] = useState(false);
   const busyRef = useRef(false);
+  const profileManuallyChanged = useRef(false);
+  const ompManuallyChanged = useRef(false);
   // 一次表单实例一个键：提交失败/超时后重试复用同一键，202 重放不会双建。
   const [idempotencyKey] = useState(() => crypto.randomUUID());
 
   const candidateQuery = useQuery({
-    queryKey: ['resident-candidate'],
-    queryFn: getResidentCandidate,
+    queryKey: queryKeys.runtimeAssets.resident(),
+    queryFn: getResidentCandidateOptional,
   });
+  const candidate = candidateQuery.data;
   const ompQuery = useQuery({
-    queryKey: ['omp', 'configs'],
+    queryKey: queryKeys.agentConfig.ompConfigs(),
     enabled: needsOmp,
     queryFn: async () => (await withNetworkGuard(listOmpConfigs)).items,
     retry: false,
   });
   const profilesQuery = useQuery({
-    queryKey: ['catalog', 'profiles', 'codex'],
+    queryKey: queryKeys.agentConfig.catalogProfiles('codex'),
     enabled: hasCodex,
     queryFn: async () => (await withNetworkGuard(listProfiles)).items,
     retry: false,
   });
-  const upstreamsQuery = useQuery({ queryKey: ['provided', 'bindings', 'responses'], queryFn: () => gatewayUpstreams(), enabled: hasCodex });
+  const upstreamsQuery = useQuery({
+    queryKey: queryKeys.agentConfig.providedBindings('responses'),
+    queryFn: () => gatewayUpstreams(),
+    enabled: hasCodex,
+  });
   const activeAlias = upstreamsQuery.data?.activeAlias;
   const ompConfigs = ompQuery.data ?? [];
   const profiles = (profilesQuery.data ?? []).filter(
@@ -84,21 +111,44 @@ export default function CreateEnvironment() {
   const githubConfigId = githubOptions[0]?.id ?? '';
   const validGitHub = githubOptions.length === 1;
   const larkOptions = (larkConfigs.data?.items ?? []).filter((config) => config.secretSaved);
+  const activePreset =
+    RESOURCE_PRESETS.find(
+      (preset) =>
+        preset.values.reqCpu === resourceSpec.reqCpu.trim() &&
+        preset.values.reqMem === resourceSpec.reqMem.trim() &&
+        preset.values.limCpu === resourceSpec.limCpu.trim() &&
+        preset.values.limMem === resourceSpec.limMem.trim(),
+    )?.id ?? null;
 
-  const unsavedChanges = useUnsavedChanges(touched && !busy);
+  const singleProfileId = hasCodex && profiles.length === 1 ? profiles[0].id : '';
+  useEffect(() => {
+    if (!profileManuallyChanged.current && singleProfileId && profileId === '') {
+      setProfileId(singleProfileId);
+    }
+  }, [singleProfileId, profileId]);
 
-  function toggleAgent(agent: AgentName, checked: boolean) {
-    setTouched(true);
+  const singleOmpConfigId = needsOmp && ompConfigs.length === 1 ? ompConfigs[0].id : '';
+  useEffect(() => {
+    if (!ompManuallyChanged.current && singleOmpConfigId && ompConfigId === '') {
+      setOmpConfigId(singleOmpConfigId);
+    }
+  }, [singleOmpConfigId, ompConfigId]);
+
+  function toggleAgent(agent: Agent, checked: boolean) {
     setFormError(null);
     setInstructions({});
     setAgents((current) =>
       checked ? [...new Set([...current, agent])] : current.filter((value) => value !== agent),
     );
     if (!checked && agent === 'omp') {
+      ompManuallyChanged.current = false;
       setOmpConfigId('');
       setCustomEnabled(false);
     }
-    if (!checked && agent === 'codex') setProfileId('');
+    if (!checked && agent === 'codex') {
+      profileManuallyChanged.current = false;
+      setProfileId('');
+    }
   }
 
   function submit() {
@@ -116,28 +166,24 @@ export default function CreateEnvironment() {
     if (needsOmp && ompConfigId === '') return setFormError('选择 OMP 时必须指定一份 OMP 配置。');
     if (hasCodex && (!validProfile || upstreamsQuery.isError || profilesQuery.isError))
       return setFormError('请选择当前 Responses 上游对应的 Codex 模型目录。');
-    if (!validGitHub || githubConfigs.isError || candidateQuery.data?.ghVersion !== '2.97.0')
+    if (!validGitHub || githubConfigs.isError || candidate?.ghVersion !== '2.97.0')
       return setFormError('请选择已完成授权的 GitHub 配置，并使用支持 gh 的运行组合。');
-    if (larkConfigId && (larkConfigs.isError || !larkOptions.some((config) => config.id === larkConfigId) || candidateQuery.data?.larkVersion !== '1.0.99'))
+    if (
+      larkConfigId &&
+      (larkConfigs.isError ||
+        !larkOptions.some((config) => config.id === larkConfigId) ||
+        candidate?.larkVersion !== '1.0.99')
+    )
       return setFormError('请选择已保存凭据的 Lark 配置，并使用支持 Lark 的运行组合。');
-    if (!candidateQuery.data || agents.some((agent) => !candidateQuery.data.agents[agent]))
+    if (!candidate || agents.some((agent) => !candidate.agents[agent]))
       return setFormError('当前运行组合未包含所选 Agent。');
 
-    const resourcesParsed = parseYaml(resourcesText);
-    if (resourcesParsed.error !== null) return setFormError(`resources：${resourcesParsed.error}`);
-    const resources: unknown = resourcesParsed.doc.toJS();
-    if (!isRecord(resources)) return setFormError('资源配置必须是映射。');
+    const resources: Record<string, unknown> = {
+      requests: { cpu: resourceSpec.reqCpu.trim(), memory: resourceSpec.reqMem.trim() },
+      limits: { cpu: resourceSpec.limCpu.trim(), memory: resourceSpec.limMem.trim() },
+    };
     const missing = missingResourceFields(resources);
-    if (missing.length > 0) return setFormError(`resources 缺少：${missing.join('、')}。`);
-
-    let config: Record<string, unknown> | undefined;
-    if (configText.trim() !== '') {
-      const configParsed = parseYaml(configText);
-      if (configParsed.error !== null) return setFormError(`config：${configParsed.error}`);
-      const parsed: unknown = configParsed.doc.toJS();
-      if (!isRecord(parsed)) return setFormError('初始配置必须是映射。');
-      config = parsed;
-    }
+    if (missing.length > 0) return setFormError(`计算资源缺少：${missing.join('、')}。`);
 
     const request: Schemas['CreateContainerRequest'] = {
       name: cleanName,
@@ -149,12 +195,14 @@ export default function CreateEnvironment() {
     if (needsOmp) request.ompConfigId = ompConfigId;
     if (needsOmp && customEnabled) request.customEnabled = true;
     if (hasCodex && profileId !== '') request.catalogProfileId = profileId;
-    if (config !== undefined) request.config = config;
     const instructionIds = agents.flatMap((agent) => instructions[agent] || []);
     void send(request, { instructionIds, skillTemplateId });
   }
 
-  async function send(request: Schemas['CreateContainerRequest'], initial?: { instructionIds: string[]; skillTemplateId: string }) {
+  async function send(
+    request: Schemas['CreateContainerRequest'],
+    initial?: { instructionIds: string[]; skillTemplateId: string },
+  ) {
     busyRef.current = true;
     setBusy(true);
     try {
@@ -162,7 +210,13 @@ export default function CreateEnvironment() {
         try {
           const [instructionSnapshots, skillSnapshot] = await Promise.all([
             Promise.all(initial.instructionIds.map(snapshotInitialInstruction)),
-            initial.skillTemplateId ? readJson<Schemas['SkillsPreview']>(await authedFetch(`/v1/skill-templates/${encodeURIComponent(initial.skillTemplateId)}/preview`, { method: 'POST' })) : undefined,
+            initial.skillTemplateId
+              ? readJson<Schemas['SkillsPreview']>(
+                  await authedFetch(`/v1/skill-templates/${encodeURIComponent(initial.skillTemplateId)}/preview`, {
+                    method: 'POST',
+                  }),
+                )
+              : undefined,
           ]);
           if (instructionSnapshots.length) request.instructions = instructionSnapshots;
           if (skillSnapshot) {
@@ -175,10 +229,10 @@ export default function CreateEnvironment() {
         }
       }
       const result = await withNetworkGuard(() => createContainer(request, idempotencyKey));
-      setTouched(false);
-      void queryClient.invalidateQueries({ queryKey: ['environments'] });
+      void queryClient.invalidateQueries({ queryKey: queryKeys.environments.all() });
+      void queryClient.invalidateQueries({ queryKey: queryKeys.environments.injectionTargets() });
       void queryClient.prefetchQuery({
-        queryKey: ['environment', result.containerId],
+        queryKey: queryKeys.environments.detail(result.containerId),
         queryFn: () => withNetworkGuard(() => getContainer(result.containerId)),
         retry: false,
       });
@@ -196,213 +250,398 @@ export default function CreateEnvironment() {
   }
 
   return (
-    <div className="page env-create">
-      {unsavedChanges}
-      <div className="page-head">
-        <div>
-          <Link className="back-link" to="/environments">
-            <Icon name="arrow-left" size={14} /> 环境
-          </Link>
-          <h2>新建环境</h2>
-        </div>
-      </div>
+    <PageShell width="narrow" className="env-create">
+      <PageHeader title="新建环境" backTo="/environments" backLabel="环境" />
 
       <ErrorBanner error={error} />
-      {candidateQuery.error instanceof ApiError && candidateQuery.error.status === 404 ? (
-        <p>
-          尚未登记运行组合。
-          <Link className="back-link" to="/runtime-assets">
-            前往运行资产
-          </Link>
-        </p>
+      {candidateQuery.isSuccess && candidate === null ? (
+        <FeedbackBanner tone="warning">
+          <span>
+            尚未登记运行组合。{' '}
+            <Link to="/runtime-assets" style={{ textDecoration: 'underline', fontWeight: 'var(--weight-medium)' }}>
+              前往运行资产
+            </Link>
+          </span>
+        </FeedbackBanner>
       ) : (
         <ErrorBanner error={candidateQuery.error} />
       )}
       {retryRequest ? (
-        <div className="banner banner-warning" role="status">
-          <Icon name="alert" /><span>上次提交结果未知，将使用原内容和操作键重试。</span>
-        </div>
+        <FeedbackBanner tone="warning">上次提交结果未知，将使用原内容和操作键重试。</FeedbackBanner>
       ) : null}
 
-      <section className="card">
-        {retryRequest ? <div className="env-facts" aria-label="原创建请求">
-          <div><span className="resource-meta">环境名称</span><h3>{retryRequest.name}</h3></div>
-          <div><span className="resource-meta">Agent</span><p>{[...(retryRequest.agents ?? []), ...(retryRequest.customEnabled ? ['Custom'] : [])].join(' · ')}</p></div>
-        </div> : <fieldset className="form-fields stack" disabled={busy}>
-        <label className="form-field">
-          <span>名称 <span className="required-mark" aria-hidden="true">*</span></span>
-          <input
-            value={name}
-            onChange={(event) => {
-              setName(event.target.value);
-              setTouched(true);
-              setFormError(null);
-            }}
-            autoComplete="off"
-            maxLength={256}
-            required
-          />
-        </label>
-
-        <div className="form-field">
-          <span>Agent <span className="required-mark" aria-hidden="true">*</span></span>
-          <div className="env-agent-picker">
-            {(['codex', 'omp'] as const).map((agent) => (
-              <label key={agent} className={`env-agent-option${agents.includes(agent) ? ' selected' : ''}`}>
-                <input
-                  type="checkbox"
-                  checked={agents.includes(agent)}
-                  disabled={busy}
-                  onChange={(event) => toggleAgent(agent, event.target.checked)}
-                />
-                {agent === 'codex' ? 'Codex' : 'OMP'}
-              </label>
-            ))}
-            <label className={`env-agent-option${needsOmp && customEnabled ? ' selected' : ''}`} title={!needsOmp ? '需要先选择 OMP' : undefined}>
-              <input type="checkbox" checked={needsOmp && customEnabled} disabled={!needsOmp || busy || !!retryRequest}
-                onChange={event => { setCustomEnabled(event.target.checked); setTouched(true); }} />
-              Custom
-            </label>
+      <section className="card stack">
+        {retryRequest ? (
+          <div className="kv-grid" aria-label="原创建请求">
+            <Field label="环境名称">
+              <strong>{retryRequest.name}</strong>
+            </Field>
+            <Field label="Agent">
+              <span>
+                {[...(retryRequest.agents ?? []), ...(retryRequest.customEnabled ? ['Custom'] : [])].join(' · ')}
+              </span>
+            </Field>
           </div>
-          {candidateQuery.data && agents.some(a => !candidateQuery.data.agents[a]) && <p className="env-form-error">当前运行组合未包含 {agents.filter(a => !candidateQuery.data.agents[a]).join('、')}。</p>}
-        </div>
+        ) : (
+          <fieldset className="stack" style={{ border: 0, padding: 0, margin: 0, minWidth: 0 }} disabled={busy}>
+            <FormField
+              label={
+                <>
+                  名称 <span className="required-mark" aria-hidden="true">*</span>
+                </>
+              }
+              htmlFor="env-create-name"
+            >
+              <input
+                id="env-create-name"
+                value={name}
+                placeholder="例如 dev-workspace"
+                onChange={(event) => {
+                  setName(event.target.value);
+                  setFormError(null);
+                }}
+                autoComplete="off"
+                maxLength={256}
+                required
+              />
+            </FormField>
 
-        {needsOmp ? (
-          <div className="form-field">
-            <div className="section-head">
-              <span>OMP 配置 <span className="required-mark" aria-hidden="true">*</span></span>
-              <Link className="btn btn-small" to="/agent-config/omp">管理配置</Link>
-            </div>
-            <SelectMenu
-              ariaLabel="选择 OMP 配置"
-              popupClassName="env-create-picker"
-              value={ompConfigId}
-              onChange={(value) => {
-                setOmpConfigId(value);
-                setTouched(true);
-                setFormError(null);
-              }}
-              disabled={busy || !ompConfigs.length}
-              placeholder={ompQuery.isPending ? '读取中…' : ompQuery.isError ? '读取失败' : ompConfigs.length ? '选择配置' : '暂无配置'}
-              options={ompConfigs.map((config) => ({
-                value: config.id,
-                label: config.name,
-                note: `v${config.version}`,
-              }))}
-            />
-            <ErrorBanner error={ompQuery.error} />
-          </div>
-        ) : null}
-
-        {hasCodex ? (
-          <div className="form-field">
-            <div className="section-head">
-              <span>Codex 模型目录 <span className="required-mark" aria-hidden="true">*</span></span>
-              <Link className="btn btn-small" to="/agent-config/codex">管理配置</Link>
-            </div>
-            <SelectMenu
-              ariaLabel="Codex 模型目录"
-              popupClassName="env-create-picker"
-              value={profileId}
-              onChange={(value) => {
-                setProfileId(value);
-                setTouched(true);
-              }}
-              disabled={busy || profilesQuery.isPending || profilesQuery.isError || upstreamsQuery.isPending || upstreamsQuery.isError || !activeAlias}
-              placeholder={profilesQuery.isPending || upstreamsQuery.isPending ? '读取中…' : '选择模型目录'}
-              options={profiles.map((profile) => ({
-                value: profile.id,
-                label: profile.name,
-              }))}
-            />
-            <ErrorBanner error={profilesQuery.error ?? upstreamsQuery.error} />
-            {upstreamsQuery.isSuccess && !activeAlias ? <p className="env-form-error" role="alert">请先配置唯一的 Responses 生效上游。</p> : null}
-            {activeAlias && profilesQuery.isSuccess && !profiles.length && <p className="env-form-error">没有与上游「{activeAlias}」匹配的 Codex 模型目录。</p>}
-          </div>
-        ) : null}
-
-        <div className="form-field">
-          <div className="section-head">
-            <span>GitHub 授权 <span className="required-mark" aria-hidden="true">*</span></span>
-            <Link className="btn btn-small" to="/external-cli">管理配置</Link>
-          </div>
-          {githubOptions[0] ? <div className="row">
-            <span className="resource-name" title="GitHub 配置名称">{githubOptions[0].name}</span>
-            <span className="muted" aria-hidden="true">·</span>
-            <span className="badge mono" title="GitHub 账号">@{githubOptions[0].login}</span>
-          </div> : githubConfigs.isPending ? (
-            <span className="muted" role="status">正在读取 GitHub 授权…</span>
-          ) : githubConfigs.isSuccess ? (
-            <div className="banner banner-warning" role="status"><Icon name="alert" /><span>请先到外部 CLI 授权 GitHub 账号。</span></div>
-          ) : null}
-          <ErrorBanner error={githubConfigs.error} />
-          {candidateQuery.isSuccess && candidateQuery.data.ghVersion !== '2.97.0' ? <p className="env-form-error" role="alert">当前运行组合不支持 GitHub 授权。</p> : null}
-        </div>
-        <button
-          type="button"
-          className="btn btn-ghost btn-small"
-          onClick={() => setShowMore((value) => !value)}
-          aria-expanded={showMore}
-        >
-          <Icon name="chevron-down" size={14} /> {showMore ? '收起资源与配置' : '资源与高级配置'}
-        </button>
-        {showMore ? (
-          <div className="stack">
             <div className="form-field">
-              <div className="section-head">
-                <span>Lark 应用</span>
-                <Link className="btn btn-small" to="/external-cli">管理配置</Link>
+              <div className="form-label-row">
+                <span>
+                  Agent <span className="required-mark" aria-hidden="true">*</span>
+                </span>
               </div>
-              <SelectMenu ariaLabel="Lark 应用" value={larkConfigId} onChange={(value) => { setLarkConfigId(value); setTouched(true); }}
-                popupClassName="env-create-picker env-create-picker-optional"
-                disabled={busy}
-                options={[{ value: '', label: '不注入', triggerLabel: larkConfigs.isPending ? '读取中…' : undefined }, ...larkOptions.map((config) => ({ value: config.id, label: config.name, note: config.appId }))]} />
-              {larkConfigs.isError ? <div className="row"><ErrorBanner error={larkConfigs.error} /><button type="button" className="btn btn-small" onClick={() => void larkConfigs.refetch()}>重试</button></div> : null}
-              {larkConfigId && candidateQuery.isSuccess && candidateQuery.data.larkVersion !== '1.0.99' ? <p className="env-form-error" role="alert">当前运行组合不支持 Lark。</p> : null}
+              <div className="agent-option-grid">
+                {(['codex', 'omp'] as const).map((agent) => {
+                  const selected = agents.includes(agent);
+                  return (
+                    <label
+                      key={agent}
+                      className={`selection-card env-agent-option${selected ? ' selected' : ''}${busy ? ' disabled' : ''}`}
+                      style={{ alignItems: 'center' }}
+                    >
+                      <input
+                        type="checkbox"
+                        checked={selected}
+                        disabled={busy}
+                        onChange={(event) => toggleAgent(agent, event.target.checked)}
+                      />
+                      {agent === 'codex' ? 'Codex' : 'OMP'}
+                    </label>
+                  );
+                })}
+                <label
+                  className={`selection-card env-agent-option${needsOmp && customEnabled ? ' selected' : ''}${!needsOmp || busy || !!retryRequest ? ' disabled' : ''}`}
+                  style={{ alignItems: 'center' }}
+                  title={!needsOmp ? '需要先选择 OMP' : undefined}
+                >
+                  <input
+                    type="checkbox"
+                    checked={needsOmp && customEnabled}
+                    disabled={!needsOmp || busy || !!retryRequest}
+                    onChange={(event) => {
+                      setCustomEnabled(event.target.checked);
+                    }}
+                  />
+                  Custom
+                </label>
+              </div>
+              {candidate && agents.some((a) => !candidate.agents[a]) ? (
+                <span className="form-error">
+                  当前运行组合未包含 {agents.filter((a) => !candidate.agents[a]).join('、')}。
+                </span>
+              ) : null}
             </div>
-            <div className="form-field">
-              <span>Skill 模板</span>
-              <SelectMenu ariaLabel="Skill 模板" value={skillTemplateId} onChange={(value) => { setSkillTemplateId(value); setTouched(true); }}
-                popupClassName="env-create-picker env-create-picker-optional"
-                disabled={busy || skillTemplates.isPending || skillTemplates.isError}
-                options={[{ value: '', label: '不注入', triggerLabel: skillTemplates.isPending ? '读取中…' : undefined }, ...(skillTemplates.data?.items ?? []).map((template) => ({ value: template.id, label: template.name }))]} />
+
+            {needsOmp ? (
+              <FormField
+                label={
+                  <>
+                    OMP 配置 <span className="required-mark" aria-hidden="true">*</span>
+                  </>
+                }
+                action={
+                  <Link className="btn btn-ghost btn-small" to="/agent-config/omp">
+                    管理配置
+                  </Link>
+                }
+              >
+                <SelectMenu
+                  ariaLabel="选择 OMP 配置"
+                  value={ompConfigId}
+                  onChange={(value) => {
+                    ompManuallyChanged.current = true;
+                    setOmpConfigId(value);
+                    setFormError(null);
+                  }}
+                  disabled={busy || !ompConfigs.length}
+                  placeholder={
+                    ompQuery.isPending ? '读取中…' : ompQuery.isError ? '读取失败' : ompConfigs.length ? '选择配置' : '暂无配置'
+                  }
+                  options={ompConfigs.map((config) => ({
+                    value: config.id,
+                    label: config.name,
+                    note: `v${config.version}`,
+                  }))}
+                />
+                <ErrorBanner error={ompQuery.error} />
+              </FormField>
+            ) : null}
+
+            {hasCodex ? (
+              <FormField
+                label={
+                  <>
+                    Codex 模型目录 <span className="required-mark" aria-hidden="true">*</span>
+                  </>
+                }
+                action={
+                  <Link className="btn btn-ghost btn-small" to="/agent-config/codex">
+                    管理配置
+                  </Link>
+                }
+              >
+                <SelectMenu
+                  ariaLabel="Codex 模型目录"
+                  value={profileId}
+                  onChange={(value) => {
+                    profileManuallyChanged.current = true;
+                    setProfileId(value);
+                  }}
+                  disabled={
+                    busy ||
+                    profilesQuery.isPending ||
+                    profilesQuery.isError ||
+                    upstreamsQuery.isPending ||
+                    upstreamsQuery.isError ||
+                    !activeAlias
+                  }
+                  placeholder={profilesQuery.isPending || upstreamsQuery.isPending ? '读取中…' : '选择模型目录'}
+                  options={profiles.map((profile) => ({
+                    value: profile.id,
+                    label: profile.name,
+                  }))}
+                />
+                <ErrorBanner error={profilesQuery.error ?? upstreamsQuery.error} />
+                {upstreamsQuery.isSuccess && !activeAlias ? (
+                  <span className="form-error" role="alert">
+                    请先配置唯一的 Responses 生效上游。
+                  </span>
+                ) : null}
+                {activeAlias && profilesQuery.isSuccess && !profiles.length ? (
+                  <span className="form-error">没有与上游「{activeAlias}」匹配的 Codex 模型目录。</span>
+                ) : null}
+              </FormField>
+            ) : null}
+
+            <FormField
+              label={
+                <>
+                  GitHub 授权 <span className="required-mark" aria-hidden="true">*</span>
+                </>
+              }
+              action={
+                <Link className="btn btn-ghost btn-small" to="/external-cli">
+                  管理配置
+                </Link>
+              }
+            >
+              {githubOptions[0] ? (
+                <div className="row">
+                  <strong style={{ fontWeight: 'var(--weight-medium)' }} title="GitHub 配置名称">
+                    {githubOptions[0].name}
+                  </strong>
+                  <span className="muted" aria-hidden="true">
+                    ·
+                  </span>
+                  <span className="badge mono" title="GitHub 账号">
+                    @{githubOptions[0].login}
+                  </span>
+                </div>
+              ) : githubConfigs.isPending ? (
+                <span className="muted small" role="status">
+                  正在读取 GitHub 授权…
+                </span>
+              ) : githubConfigs.isSuccess ? (
+                <FeedbackBanner tone="warning">请先到外部 CLI 授权 GitHub 账号。</FeedbackBanner>
+              ) : null}
+              <ErrorBanner error={githubConfigs.error} />
+              {candidate && candidate.ghVersion !== '2.97.0' ? (
+                <span className="form-error" role="alert">
+                  当前运行组合不支持 GitHub 授权。
+                </span>
+              ) : null}
+            </FormField>
+
+            <div className="disclosure" data-open={showMore ? 'true' : 'false'}>
+              <button
+                type="button"
+                className="disclosure-trigger"
+                onClick={() => setShowMore((value) => !value)}
+                aria-expanded={showMore}
+              >
+                <span>{showMore ? '收起资源与配置' : '资源与高级配置'}</span>
+                <Icon name="chevron-down" size={14} className="disclosure-chevron" />
+              </button>
+              {showMore ? (
+                <div className="disclosure-content stack">
+                  <FormField
+                    label="Lark 应用"
+                    action={
+                      <Link className="btn btn-ghost btn-small" to="/external-cli">
+                        管理配置
+                      </Link>
+                    }
+                  >
+                    <SelectMenu
+                      ariaLabel="Lark 应用"
+                      value={larkConfigId}
+                      onChange={(value) => {
+                        setLarkConfigId(value);
+                      }}
+                      disabled={busy}
+                      options={[
+                        { value: '', label: '不注入', triggerLabel: larkConfigs.isPending ? '读取中…' : undefined },
+                        ...larkOptions.map((config) => ({ value: config.id, label: config.name, note: config.appId })),
+                      ]}
+                    />
+                    {larkConfigs.isError ? (
+                      <div className="row">
+                        <ErrorBanner error={larkConfigs.error} />
+                        <button type="button" className="btn btn-small" onClick={() => void larkConfigs.refetch()}>
+                          重试
+                        </button>
+                      </div>
+                    ) : null}
+                    {larkConfigId && candidate && candidate.larkVersion !== '1.0.99' ? (
+                      <span className="form-error" role="alert">
+                        当前运行组合不支持 Lark。
+                      </span>
+                    ) : null}
+                  </FormField>
+
+                  <FormField label="Skill 模板">
+                    <SelectMenu
+                      ariaLabel="Skill 模板"
+                      value={skillTemplateId}
+                      onChange={(value) => {
+                        setSkillTemplateId(value);
+                      }}
+                      disabled={busy || skillTemplates.isPending || skillTemplates.isError}
+                      options={[
+                        {
+                          value: '',
+                          label: '不注入',
+                          triggerLabel: skillTemplates.isPending ? '读取中…' : undefined,
+                        },
+                        ...(skillTemplates.data?.items ?? []).map((template) => ({
+                          value: template.id,
+                          label: template.name,
+                        })),
+                      ]}
+                    />
+                    <ErrorBanner error={skillTemplates.error} />
+                  </FormField>
+
+                  <InitialInstructions
+                    agents={agents}
+                    value={instructions}
+                    disabled={busy}
+                    onChange={(agent, id) => {
+                      setInstructions((current) => ({ ...current, [agent]: id }));
+                    }}
+                  />
+
+                  <FormField
+                    label={
+                      <>
+                        计算资源 <span className="required-mark" aria-hidden="true">*</span>
+                      </>
+                    }
+                  >
+                    <div className="preset-grid" role="group" aria-label="计算资源预设">
+                      {RESOURCE_PRESETS.map((preset) => {
+                        const selected = activePreset === preset.id;
+                        return (
+                          <button
+                            key={preset.id}
+                            type="button"
+                            className={`preset-card${selected ? ' active' : ''}`}
+                            aria-pressed={selected}
+                            disabled={busy}
+                            onClick={() => {
+                              setResourceSpec(preset.values);
+                              setFormError(null);
+                            }}
+                          >
+                            <strong>{preset.title}</strong>
+                            <span>{preset.spec}</span>
+                          </button>
+                        );
+                      })}
+                    </div>
+                    <Disclosure variant="inline" title="自定义 CPU 与内存">
+                      <div className="env-two-col">
+                        <FormField label="CPU 预留">
+                          <input
+                            className="input mono"
+                            aria-label="CPU 预留"
+                            placeholder="250m"
+                            value={resourceSpec.reqCpu}
+                            onChange={(event) => {
+                              setResourceSpec((current) => ({ ...current, reqCpu: event.target.value }));
+                              setFormError(null);
+                            }}
+                          />
+                        </FormField>
+                        <FormField label="内存预留">
+                          <input
+                            className="input mono"
+                            aria-label="内存预留"
+                            placeholder="512Mi"
+                            value={resourceSpec.reqMem}
+                            onChange={(event) => {
+                              setResourceSpec((current) => ({ ...current, reqMem: event.target.value }));
+                              setFormError(null);
+                            }}
+                          />
+                        </FormField>
+                        <FormField label="CPU 上限">
+                          <input
+                            className="input mono"
+                            aria-label="CPU 上限"
+                            placeholder="2"
+                            value={resourceSpec.limCpu}
+                            onChange={(event) => {
+                              setResourceSpec((current) => ({ ...current, limCpu: event.target.value }));
+                              setFormError(null);
+                            }}
+                          />
+                        </FormField>
+                        <FormField label="内存上限">
+                          <input
+                            className="input mono"
+                            aria-label="内存上限"
+                            placeholder="4Gi"
+                            value={resourceSpec.limMem}
+                            onChange={(event) => {
+                              setResourceSpec((current) => ({ ...current, limMem: event.target.value }));
+                              setFormError(null);
+                            }}
+                          />
+                        </FormField>
+                      </div>
+                    </Disclosure>
+                  </FormField>
+                </div>
+              ) : null}
             </div>
-            <ErrorBanner error={skillTemplates.error} />
-            <InitialInstructions agents={agents} value={instructions} disabled={busy} onChange={(agent, id) => {
-              setInstructions((current) => ({ ...current, [agent]: id })); setTouched(true);
-            }} />
-            <label className="form-field">
-              <span>CPU 与内存资源 <span className="required-mark" aria-hidden="true">*</span></span>
-              <YamlEditor
-                value={resourcesText}
-                onChange={(value) => {
-                  setResourcesText(value);
-                  setTouched(true);
-                  setFormError(null);
-                }}
-                ariaLabel="resources YAML"
-                compact
-              />
-            </label>
-            <div className="form-field">
-              <span>附加配置</span>
-              <YamlEditor
-                value={configText}
-                onChange={(value) => {
-                  setConfigText(value);
-                  setTouched(true);
-                  setFormError(null);
-                }}
-                ariaLabel="初始附加配置 YAML"
-                compact
-              />
-            </div>
-          </div>
-        ) : null}
-        </fieldset>}
+          </fieldset>
+        )}
 
         {formError !== null ? (
-          <div className="env-form-error" role="alert">
+          <div className="form-error" role="alert">
             {formError}
           </div>
         ) : null}
@@ -413,26 +652,34 @@ export default function CreateEnvironment() {
             className="btn btn-primary"
             onClick={submit}
             disabled={
-              busy || (!retryRequest && (
-                !name.trim() ||
-                !candidateQuery.data ||
-                candidateQuery.data.ghVersion !== '2.97.0' ||
-                !validGitHub || githubConfigs.isError ||
-                (Boolean(larkConfigId) && (larkConfigs.isError || !larkOptions.some((config) => config.id === larkConfigId) || candidateQuery.data.larkVersion !== '1.0.99')) ||
-                (hasCodex && (!validProfile || upstreamsQuery.isError || profilesQuery.isError)) ||
-                !agents.length ||
-                agents.some((agent) => !candidateQuery.data.agents[agent]) ||
-                (needsOmp && !ompConfigId)
-              ))
+              busy ||
+              (!retryRequest &&
+                (!name.trim() ||
+                  !candidate ||
+                  candidate.ghVersion !== '2.97.0' ||
+                  !validGitHub ||
+                  githubConfigs.isError ||
+                  (Boolean(larkConfigId) &&
+                    (larkConfigs.isError ||
+                      !larkOptions.some((config) => config.id === larkConfigId) ||
+                      candidate.larkVersion !== '1.0.99')) ||
+                  (hasCodex && (!validProfile || upstreamsQuery.isError || profilesQuery.isError)) ||
+                  !agents.length ||
+                  agents.some((agent) => !candidate.agents[agent]) ||
+                  (needsOmp && !ompConfigId)))
             }
           >
             <Icon name={busy ? 'refresh' : 'plus'} size={14} className={busy ? 'spin' : undefined} />
             {busy ? '提交中…' : retryRequest ? '重试同一请求' : '创建环境'}
           </button>
-          {busy ? <span className="muted" role="status">等待控制面受理；受理后将打开环境详情。</span> : null}
+          {busy ? (
+            <span className="muted small" role="status">
+              等待控制面受理；受理后将打开环境详情。
+            </span>
+          ) : null}
         </div>
       </section>
-    </div>
+    </PageShell>
   );
 }
 

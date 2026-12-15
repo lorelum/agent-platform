@@ -536,3 +536,121 @@ func TestPublicPluginRejectsRuntimeChangeBeforeLock(t *testing.T) {
 		t.Fatalf("private reinstall retained public attribution: %+v %v", inventory, err)
 	}
 }
+
+func TestListPublicCopyStatuses(t *testing.T) {
+	s := openTestStore(t)
+	a, b := publicOwners(t, s)
+
+	if _, err := s.ListPublicCopyStatuses(b, "unknown"); !errors.Is(err, apperr.ErrInvalid) {
+		t.Fatalf("invalid kind: got %v, want ErrInvalid", err)
+	}
+
+	// Author creates 3 private instructions and publishes v1 for each.
+	upToDateSrc, err := s.SaveInstruction(a, instructions.Instruction{ID: "src-uptodate", Name: "UpToDate", Agent: "codex", Content: "v1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	outdatedSrc, err := s.SaveInstruction(a, instructions.Instruction{ID: "src-outdated", Name: "Outdated", Agent: "codex", Content: "v1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	withdrawnSrc, err := s.SaveInstruction(a, instructions.Instruction{ID: "src-withdrawn", Name: "Withdrawn", Agent: "codex", Content: "v1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	pubUpToDate, err := s.PublishResource(a, usecase.PublishResource{Kind: "instruction", SourceID: upToDateSrc.ID, Revision: upToDateSrc.Revision})
+	if err != nil {
+		t.Fatal(err)
+	}
+	pubOutdatedV1, err := s.PublishResource(a, usecase.PublishResource{Kind: "instruction", SourceID: outdatedSrc.ID, Revision: outdatedSrc.Revision})
+	if err != nil {
+		t.Fatal(err)
+	}
+	pubWithdrawnV1, err := s.PublishResource(a, usecase.PublishResource{Kind: "instruction", SourceID: withdrawnSrc.ID, Revision: withdrawnSrc.Revision})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Consumer copies all 3 plus creates an ordinary non-copy instruction.
+	copyUpToDate, err := s.CopyPublicVersion(b, pubUpToDate.ID, "Copy UpToDate")
+	if err != nil {
+		t.Fatal(err)
+	}
+	copyOutdated, err := s.CopyPublicVersion(b, pubOutdatedV1.ID, "Copy Outdated")
+	if err != nil {
+		t.Fatal(err)
+	}
+	copyWithdrawn, err := s.CopyPublicVersion(b, pubWithdrawnV1.ID, "Copy Withdrawn")
+	if err != nil {
+		t.Fatal(err)
+	}
+	privateNonCopy, err := s.SaveInstruction(b, instructions.Instruction{ID: "consumer-private", Name: "Private", Agent: "codex", Content: "private"})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Author also copies upToDate into author's own private resources to verify cross-owner isolation.
+	authorCopy, err := s.CopyPublicVersion(a, pubUpToDate.ID, "Author Copy")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Author publishes v2 for outdatedSrc (active) and v2 for withdrawnSrc (then withdraws v2).
+	outdatedSrc.Content = "v2"
+	outdatedSrc, err = s.SaveInstruction(a, outdatedSrc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pubOutdatedV2, err := s.PublishResource(a, usecase.PublishResource{Kind: "instruction", SourceID: outdatedSrc.ID, Revision: outdatedSrc.Revision})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	withdrawnSrc.Content = "v2-withdrawn"
+	withdrawnSrc, err = s.SaveInstruction(a, withdrawnSrc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pubWithdrawnV2, err := s.PublishResource(a, usecase.PublishResource{Kind: "instruction", SourceID: withdrawnSrc.ID, Revision: withdrawnSrc.Revision})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.WithdrawPublicVersion(a, pubWithdrawnV2.ID); err != nil {
+		t.Fatal(err)
+	}
+
+	gotB, err := s.ListPublicCopyStatuses(b, "instruction")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(gotB) != 3 {
+		t.Fatalf("expected 3 copied statuses for consumer, got %+v", gotB)
+	}
+	if _, exists := gotB[privateNonCopy.ID]; exists {
+		t.Fatalf("private non-copy must be omitted: %+v", gotB)
+	}
+	if _, exists := gotB[authorCopy]; exists {
+		t.Fatalf("cross-owner copy leaked into consumer result: %+v", gotB)
+	}
+	wantUpToDate := usecase.PublicCopyStatus{CopyOf: pubUpToDate.ID, AppliedVersion: 1, UpdateAvailable: false}
+	if gotB[copyUpToDate] != wantUpToDate {
+		t.Fatalf("up-to-date copy = %+v, want %+v", gotB[copyUpToDate], wantUpToDate)
+	}
+	wantOutdated := usecase.PublicCopyStatus{CopyOf: pubOutdatedV1.ID, AppliedVersion: 1, UpdateAvailable: true, LatestVersionID: pubOutdatedV2.ID, LatestVersion: 2}
+	if gotB[copyOutdated] != wantOutdated {
+		t.Fatalf("outdated copy = %+v, want %+v", gotB[copyOutdated], wantOutdated)
+	}
+	wantWithdrawn := usecase.PublicCopyStatus{CopyOf: pubWithdrawnV1.ID, AppliedVersion: 1, UpdateAvailable: false}
+	if gotB[copyWithdrawn] != wantWithdrawn {
+		t.Fatalf("withdrawn newer version copy = %+v, want %+v", gotB[copyWithdrawn], wantWithdrawn)
+	}
+
+	gotA, err := s.ListPublicCopyStatuses(a, "instruction")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(gotA) != 1 || gotA[authorCopy] != wantUpToDate {
+		t.Fatalf("author statuses = %+v, want only %s", gotA, authorCopy)
+	}
+}

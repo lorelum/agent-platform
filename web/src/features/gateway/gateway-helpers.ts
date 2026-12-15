@@ -1,38 +1,27 @@
 import { useQuery } from '@tanstack/react-query';
-import type { GatewayProtocol, Schemas } from '../../api/client';
-import { ApiError, withNetworkGuard } from '../../api/client';
-import { gatewayProtocolConfig, gatewayProtocolUpstreams, gatewayUpstreams } from './api';
+import type { GatewayProtocol, Schemas } from '@/api/client';
+import { ApiError } from '@/api/client';
+import { queryKeys } from '@/api/queryKeys';
+import { getGatewayOverview } from './api';
 
 export type GatewayConfigView = Schemas['GatewayConfigView'];
 export type GatewayGroup = Schemas['GatewayUpstreamGroup'];
+export type GatewayProtocolOverview = Schemas['GatewayProtocolOverview'];
 
-export { PROTOCOLS, PROTOCOL_LABEL } from '../../shared/protocols';
+export { PROTOCOLS, PROTOCOL_LABEL } from '@/lib/protocols';
 
 export const gatewayKeys = {
-  groups: ['gateway', 'upstreams'] as const,
-  config: (protocol: GatewayProtocol) => ['gateway', 'protocol-config', protocol] as const,
-  upstreams: (protocol: GatewayProtocol) => ['gateway', 'upstreams', protocol] as const,
+  overview: queryKeys.gateway.overview(),
+  groups: queryKeys.gateway.upstreams(),
+  config: (protocol: GatewayProtocol) => queryKeys.gateway.config(protocol),
+  upstreams: (protocol: GatewayProtocol) => queryKeys.gateway.upstreams(protocol),
 };
 
-/** 组列表（responses 视图与全局视图同源）。 */
-export function useGatewayGroups() {
+/** 一次获取全部协议槽与共享预置上游组。 */
+export function useGatewayOverview() {
   return useQuery({
-    queryKey: gatewayKeys.groups,
-    queryFn: () => withNetworkGuard(gatewayUpstreams),
-  });
-}
-
-export function useProtocolConfig(protocol: GatewayProtocol) {
-  return useQuery({
-    queryKey: gatewayKeys.config(protocol),
-    queryFn: () => withNetworkGuard(() => gatewayProtocolConfig(protocol)),
-  });
-}
-
-export function useProtocolUpstreams(protocol: GatewayProtocol) {
-  return useQuery({
-    queryKey: gatewayKeys.upstreams(protocol),
-    queryFn: () => withNetworkGuard(() => gatewayProtocolUpstreams(protocol)),
+    queryKey: gatewayKeys.overview,
+    queryFn: getGatewayOverview,
   });
 }
 
