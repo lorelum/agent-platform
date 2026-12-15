@@ -178,7 +178,7 @@ export function ResourceWorkspace({ kind, actions, children }: { kind: PublicKin
   const templates = kind === 'skill' && !shared && params.get('tab') !== 'content';
   const [publishing, setPublishing] = useState(false);
   const client = useQueryClient();
-  const session = useQuery({ queryKey: ['session'], queryFn: getSession });
+  const session = useQuery({ queryKey: ['session'], queryFn: getSession, staleTime: Infinity });
   const canManage = session.data?.admin === true;
 
   function change(view: 'mine' | 'shared' | 'templates') {

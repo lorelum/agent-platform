@@ -8,6 +8,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import ProfileEditor from '@/features/custom-agents/ProfileEditor';
 import Catalog from '@/features/custom-agents/Catalog';
 import { WorkerAgents } from '@/features/custom-agents/Assignments';
+import RunHistory from '@/features/custom-agents/RunHistory';
 import { profileDetail, type Profile } from '@/features/custom-agents/api';
 
 const base = '/v1/custom-agent-profiles';
@@ -28,7 +29,6 @@ beforeEach(() => {
     if (path === `${base}/${profile.id}/workers` || path === '/v1/agent-schedules' || path === '/v1/agent-event-rules') return Response.json([]);
     if (path === '/v1/custom-agent-runtime/catalog') return Response.json({ capabilities: [] });
     if (path === '/v1/containers?page_size=100') return Response.json({ items: [] });
-    if (path === '/v1/custom-agent-runtime/catalog') return Response.json({ capabilities: [] });
     throw Error(`Unexpected GET ${path}`);
   }));
 });
@@ -39,6 +39,7 @@ async function mount(path: string) {
     { path: '/custom-agents/new', element: <ProfileEditor /> }, { path: '/custom-agents/p/:id', element: <ProfileEditor /> },
     { path: '/custom-agents', element: <Catalog /> },
     { path: '/worker', element: <WorkerAgents workerId="A" /> },
+    { path: '/runs', element: <RunHistory workerId="A" /> },
   ], { initialEntries: [path] });
   await act(async () => root.render(<QueryClientProvider client={client}><RouterProvider router={router} /></QueryClientProvider>)); await flush();
 }
@@ -390,4 +391,23 @@ it('refreshes a stale deletion confirmation and leaves the editor only after suc
   await click('确认删除', document);
   expect(attempts).toEqual([`${base}/daily?baseRevision=1`, `${base}/daily?baseRevision=2`]);
   expect(router.state.location.pathname).toBe('/custom-agents');
+});
+
+it('blocks Enter-key form submission in RunHistory when lookup is not a valid UUID', async () => {
+  request = (path) => {
+    if (path === '/v1/agent-runs?workerId=A') return Response.json({ items: [] });
+  };
+  await mount('/runs?tab=runs');
+  const lookup = host.querySelector<HTMLInputElement>('#run-lookup')!;
+  const form = lookup.closest('form')!;
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(lookup, 'not-a-uuid');
+    lookup.dispatchEvent(new Event('input', { bubbles: true }));
+  });
+  expect(host.querySelector<HTMLButtonElement>('button[type="submit"]')!.disabled).toBe(true);
+  await act(async () => {
+    form.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+    await delay(10);
+  });
+  expect(router.state.location.search).toBe('?tab=runs');
 });

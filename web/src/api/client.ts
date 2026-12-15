@@ -54,19 +54,31 @@ function errorFromBody(res: Response, body: unknown): ApiError {
 
 export type AuthenticatedRequest = RequestInit & { scope?: 'owned' | 'management' };
 
+let adminSession = false;
+
+/** Synchronizes whether the active signed-in session has admin privileges for implicit management scope. */
+export function setAdminSession(isAdmin: boolean) {
+  adminSession = isAdmin;
+}
+
 /** Cookie authentication stays same-origin; background reads keep their original access scope. */
 export async function authedFetch(path: string, { scope, ...init }: AuthenticatedRequest = {}): Promise<Response> {
   const route = window.location.hash.slice(1);
   const queryAt = route.indexOf('?');
   const routeQuery = new URLSearchParams(queryAt < 0 ? '' : route.slice(queryAt + 1));
   const headers = new Headers(init.headers);
-  if ((scope ?? routeQuery.get('scope')) === 'management') {
+  const management =
+    scope === 'management' ||
+    (scope === undefined && adminSession && routeQuery.get('scope') === 'management');
+  if (management) {
     headers.set('X-AP-Context', 'management');
     const worker = /^\/environments\/([^/?]+)$/.exec(route.split('?')[0]);
-    if (worker && !path.startsWith('/v1/containers/') && (init.method ?? 'GET') === 'GET') {
+    if (worker && (init.method ?? 'GET').toUpperCase() === 'GET') {
       const url = new URL(path, window.location.origin);
-      url.searchParams.set('workerId', decodeURIComponent(worker[1]));
-      path = url.pathname + url.search;
+      if (url.pathname !== '/v1/containers' && !url.pathname.startsWith('/v1/containers/')) {
+        url.searchParams.set('workerId', decodeURIComponent(worker[1]));
+        path = url.pathname + url.search;
+      }
     }
   }
   const res = await fetch(path, { cache: 'no-store', credentials: 'same-origin', ...init, headers });
@@ -102,4 +114,39 @@ export async function withNetworkGuard<T>(fn: () => Promise<T>): Promise<T> {
     if (err instanceof ApiError) throw err;
     throw new ApiError(0, null, `网络请求失败：${err instanceof Error ? err.message : String(err)}`, null);
   }
+}
+
+/** GET JSON helper wrapped with authedFetch, readJson, and network error normalization. */
+export function apiGet<T>(path: string, init?: AuthenticatedRequest): Promise<T> {
+  return withNetworkGuard(async () => readJson<T>(await authedFetch(path, init)));
+}
+
+/** JSON mutation helper wrapped with authedFetch, Content-Type, 204/JSON handling, and network error normalization. */
+export function apiSend<T = void>(
+  path: string,
+  method: string,
+  body?: unknown,
+  init: AuthenticatedRequest = {},
+): Promise<T> {
+  return withNetworkGuard(async () => {
+    const headers = new Headers(init.headers);
+    if (body !== undefined && !headers.has('Content-Type')) {
+      headers.set('Content-Type', 'application/json');
+    }
+    const res = await authedFetch(path, {
+      ...init,
+      method,
+      headers,
+      body: body !== undefined ? JSON.stringify(body) : init.body,
+    });
+    if (res.status === 204) return undefined as T;
+    return readJson<T>(res);
+  });
+}
+
+/** DELETE 204 helper wrapped with authedFetch, expectNoContent, and network error normalization. */
+export function apiDelete(path: string, init: AuthenticatedRequest = {}): Promise<void> {
+  return withNetworkGuard(async () => {
+    await expectNoContent(await authedFetch(path, { ...init, method: 'DELETE' }));
+  });
 }

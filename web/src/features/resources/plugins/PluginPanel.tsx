@@ -198,9 +198,6 @@ function NativeCards({
           operationId: `local-hook-${change.request.action}-${Date.now()}`,
           label: `${AGENT_LABELS[change.agent]} · ${actionLabel}`,
           outcome: pluginOutcome(value, `已${actionLabel}，新会话生效。`),
-          onReread: () => {
-            void inventories[installed.indexOf(change.agent)].refetch();
-          },
         });
       } else {
         if (value.status === 'completed') toast.success(`已${actionLabel}`);
@@ -224,9 +221,6 @@ function NativeCards({
           operationId: `local-hook-${change.request.action}-err-${Date.now()}`,
           label: `${AGENT_LABELS[change.agent]} · ${actionLabel}`,
           outcome: pluginOutcome(uncertainValue),
-          onReread: () => {
-            void inventories[installed.indexOf(change.agent)].refetch();
-          },
         });
       } else {
         toast.error(err instanceof Error ? err.message : '操作失败');
@@ -262,9 +256,6 @@ function NativeCards({
           operationId: `local-plugin-uninstall-${Date.now()}`,
           label: `卸载 ${AGENT_LABELS[agent]} 插件「${plugin.name}」`,
           outcome: pluginOutcome(value, `已卸载 ${AGENT_LABELS[agent]} 插件「${plugin.name}」，新会话生效。`),
-          onReread: () => {
-            void inventories[installed.indexOf(agent)].refetch();
-          },
         });
       } else {
         if (value.status === 'completed') toast.success(`已卸载 ${AGENT_LABELS[agent]} 插件「${plugin.name}」`);
@@ -282,9 +273,6 @@ function NativeCards({
           operationId: `local-plugin-uninstall-err-${Date.now()}`,
           label: `卸载 ${AGENT_LABELS[agent]} 插件「${plugin.name}」`,
           outcome: pluginOutcome(uncertainValue),
-          onReread: () => {
-            void inventories[installed.indexOf(agent)].refetch();
-          },
         });
       } else {
         toast.error(err instanceof Error ? err.message : `卸载插件「${plugin.name}」失败`);

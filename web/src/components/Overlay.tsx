@@ -54,18 +54,3 @@ export function Dialog({
     </BaseDialog.Root>
   );
 }
-
-export function useUnsavedChanges(_dirty: boolean) {
-  return null;
-}
-
-export function useEditorDismiss(_dirty: boolean, busy: boolean, onClose: () => void) {
-  function dismiss() {
-    if (busy) return;
-    onClose();
-  }
-  return {
-    dismiss,
-    protection: null,
-  };
-}

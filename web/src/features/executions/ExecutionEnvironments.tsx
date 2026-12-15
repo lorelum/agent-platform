@@ -9,7 +9,7 @@ import { ErrorBanner, InfoBanner, useToast } from '@/components/Feedback';
 import { FormField, SearchInput } from '@/components/Form';
 import { Icon } from '@/components/Icon';
 import { Disclosure, EmptyState, Loading, PageHeader, PageShell, SectionCard } from '@/components/Layout';
-import { Dialog, useEditorDismiss } from '@/components/Overlay';
+import { Dialog } from '@/components/Overlay';
 
 export default function ExecutionEnvironments({ embedded = false }: { embedded?: boolean } = {}) {
   const client = useQueryClient();
@@ -79,10 +79,13 @@ export default function ExecutionEnvironments({ embedded = false }: { embedded?:
             className="btn btn-ghost btn-icon-only btn-refresh"
             aria-label="刷新任务环境"
             title="刷新任务环境"
-            onClick={() => void environments.refetch()}
-            disabled={environments.isFetching}
+            onClick={() => {
+              void environments.refetch();
+              void client.invalidateQueries({ queryKey: ['execution-environment'] });
+            }}
+            disabled={environments.isFetching || detail.isFetching}
           >
-            <Icon name="refresh" size={14} className={environments.isFetching ? 'spin' : undefined} />
+            <Icon name="refresh" size={14} className={environments.isFetching || detail.isFetching ? 'spin' : undefined} />
           </button>
         </div>
         {embedded && registerButton ? (
@@ -286,6 +289,7 @@ export default function ExecutionEnvironments({ embedded = false }: { embedded?:
             setFeedback({ name: view.name, message: '环境已登记并通过准入' });
             client.setQueryData(['execution-environment', view.name], view);
             void client.invalidateQueries({ queryKey: ['execution-environments'] });
+            void client.invalidateQueries({ queryKey: ['execution-environment'] });
           }}
         />
       ) : null}
@@ -318,20 +322,12 @@ function EnvironmentEditor({
   const [dependencies, setDependencies] = useState(initial?.dependencies ?? []);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<unknown>(null);
-  const originalDependencies = initial?.dependencies ?? [];
-  const dirty =
-    name !== (initial?.name ?? '') ||
-    image !== (initial?.image ?? '') ||
-    dependencies.length !== originalDependencies.length ||
-    dependencies.some(
-      (item, index) =>
-        item.from !== originalDependencies[index]?.from || item.to !== originalDependencies[index]?.to,
-    );
-  const { dismiss, protection } = useEditorDismiss(dirty, busy, onClose);
+  const dismiss = () => {
+    if (!busy) onClose();
+  };
 
   return (
     <Dialog title={initial ? '编辑任务环境' : '登记任务环境'} onDismiss={dismiss} dismissDisabled={busy} wide>
-      {protection}
       <form
         className="stack"
         onSubmit={async (event) => {

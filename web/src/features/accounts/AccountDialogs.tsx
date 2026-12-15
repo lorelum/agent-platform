@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import { Link } from 'react-router-dom';
 import type { Schemas } from '@/api/client';
-import { authedFetch, readJson } from '@/api/client';
+import { apiSend } from '@/api/client';
 import type { Account } from '@/api/auth';
 import { statusLabel } from '@/components/Badge';
 import { CopyButton } from '@/components/Button';
@@ -14,14 +14,6 @@ export const usernamePattern = '[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}';
 export function validPassword(password: string) {
   const bytes = new TextEncoder().encode(password).length;
   return bytes >= 12 && bytes <= 72;
-}
-
-export async function send(path: string, method: string, body: unknown) {
-  return authedFetch(path, {
-    method,
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(body),
-  });
 }
 
 export type UserAction =
@@ -202,9 +194,9 @@ export function UserDialog({
             setError(null);
             try {
               setIssued(
-                await readJson<Schemas['PasswordIssue']>(
-                  await send('/v1/users', 'POST', { username } satisfies Schemas['RenameAccountRequest']),
-                ),
+                await apiSend<Schemas['PasswordIssue']>('/v1/users', 'POST', {
+                  username,
+                } satisfies Schemas['RenameAccountRequest']),
               );
               onSaved();
             } catch (err) {

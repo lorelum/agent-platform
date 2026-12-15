@@ -16,7 +16,7 @@ import { ErrorBanner, FeedbackBanner, useToast } from '@/components/Feedback';
 import { FormField, PasswordInput } from '@/components/Form';
 import { Icon } from '@/components/Icon';
 import { Field, PageHeader, PageShell } from '@/components/Layout';
-import { Dialog, useEditorDismiss } from '@/components/Overlay';
+import { Dialog } from '@/components/Overlay';
 import { SelectMenu } from '@/components/SelectMenu';
 import { GatewayUpstreamsTab } from './GatewayUpstreamGroups';
 import type { GatewayConfigView, GatewayGroup } from './gateway-helpers';
@@ -338,7 +338,9 @@ function SlotEditDialog({
       onSaved();
     },
   });
-  const { dismiss, protection } = useEditorDismiss(dirty, mutation.isPending, onClose);
+  const dismiss = () => {
+    if (!mutation.isPending) onClose();
+  };
 
   function submit() {
     if (mutation.isPending) return;
@@ -391,7 +393,6 @@ function SlotEditDialog({
 
   return (
     <Dialog title={`手动覆盖 ${label} 上游`} onDismiss={dismiss} dismissDisabled={mutation.isPending}>
-      {protection}
       <fieldset
         className="stack"
         disabled={mutation.isPending}

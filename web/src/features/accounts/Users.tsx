@@ -1,20 +1,20 @@
 import { useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import type { Schemas } from '@/api/client';
-import { authedFetch, readJson } from '@/api/client';
+import { apiGet, apiSend } from '@/api/client';
 import type { Account } from '@/api/auth';
 import { ActionButton } from '@/components/Button';
 import { ErrorBanner, useToast } from '@/components/Feedback';
 import { Icon } from '@/components/Icon';
 import { EmptyState, Loading, PageHeader, PageShell } from '@/components/Layout';
-import { send, UserDialog, workerNeedsAttention, type UserAction } from './AccountDialogs';
+import { UserDialog, workerNeedsAttention, type UserAction } from './AccountDialogs';
 
 export function Users() {
   const client = useQueryClient();
   const toast = useToast();
   const users = useQuery({
     queryKey: ['users'],
-    queryFn: async () => readJson<Schemas['AccountList']>(await authedFetch('/v1/users')),
+    queryFn: () => apiGet<Schemas['AccountList']>('/v1/users'),
   });
   const [action, setAction] = useState<UserAction | null>(null);
   const [busyUser, setBusyUser] = useState<{ id: string; op: 'reset' | 'enable' | 'disable' } | null>(null);
@@ -24,8 +24,10 @@ export function Users() {
     setBusyUser({ id: user.id, op: 'reset' });
     setActionError(null);
     try {
-      const issued = await readJson<Schemas['PasswordIssue']>(
-        await send(`/v1/users/${encodeURIComponent(user.id)}/password`, 'POST', {}),
+      const issued = await apiSend<Schemas['PasswordIssue']>(
+        `/v1/users/${encodeURIComponent(user.id)}/password`,
+        'POST',
+        {},
       );
       void client.invalidateQueries({ queryKey: ['users'] });
       setAction({ mode: 'issued', user, issued });
@@ -41,10 +43,10 @@ export function Users() {
     setBusyUser({ id: user.id, op: 'enable' });
     setActionError(null);
     try {
-      const result = await readJson<Schemas['UserEnabledResult']>(
-        await send(`/v1/users/${encodeURIComponent(user.id)}`, 'PATCH', {
-          enabled: true,
-        } satisfies Schemas['SetUserEnabledRequest']),
+      const result = await apiSend<Schemas['UserEnabledResult']>(
+        `/v1/users/${encodeURIComponent(user.id)}`,
+        'PATCH',
+        { enabled: true } satisfies Schemas['SetUserEnabledRequest'],
       );
       void client.invalidateQueries({ queryKey: ['users'] });
       if (result.error || result.workers.some(workerNeedsAttention)) {
@@ -68,10 +70,10 @@ export function Users() {
     setBusyUser({ id: user.id, op: 'disable' });
     setActionError(null);
     try {
-      const result = await readJson<Schemas['UserEnabledResult']>(
-        await send(`/v1/users/${encodeURIComponent(user.id)}`, 'PATCH', {
-          enabled: false,
-        } satisfies Schemas['SetUserEnabledRequest']),
+      const result = await apiSend<Schemas['UserEnabledResult']>(
+        `/v1/users/${encodeURIComponent(user.id)}`,
+        'PATCH',
+        { enabled: false } satisfies Schemas['SetUserEnabledRequest'],
       );
       void client.invalidateQueries({ queryKey: ['users'] });
       if (result.error || result.workers.some(workerNeedsAttention)) {

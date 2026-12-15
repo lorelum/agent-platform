@@ -1,7 +1,7 @@
 import type { FormEvent, ReactNode } from 'react';
 import type { Schemas } from '@/api/client';
 import { ErrorBanner } from '@/components/Feedback';
-import { ToggleSwitch } from '@/components/Form';
+import { ToggleSwitch } from '@/components/Switch';
 import { Icon } from '@/components/Icon';
 import { Disclosure, Field } from '@/components/Layout';
 import { Dialog } from '@/components/Overlay';
@@ -52,14 +52,13 @@ export function MCPAgentChoices({ agents, selected, onChange, disabled }: {
   );
 }
 
-export function InstructionDialog({ value, onChange, onSubmit, onClose, busy = false, error, protection }: {
+export function InstructionDialog({ value, onChange, onSubmit, onClose, busy = false, error }: {
   value: InstructionValue;
   onChange?: (value: InstructionValue) => void;
   onSubmit?: (event: FormEvent<HTMLFormElement>) => void;
   onClose: () => void;
   busy?: boolean;
   error?: unknown;
-  protection?: ReactNode;
 }) {
   if (!onSubmit) {
     return (
@@ -106,7 +105,6 @@ export function InstructionDialog({ value, onChange, onSubmit, onClose, busy = f
   );
   return (
     <Dialog title={value.id ? '编辑用户指令' : '新建用户指令'} onDismiss={onClose} dismissDisabled={busy} wide>
-      {protection}
       <form className="stack" onSubmit={onSubmit}>{fields}</form>
     </Dialog>
   );
@@ -163,7 +161,7 @@ function Values({ label, value, onChange }: { label: string; value: ValuePair[];
   );
 }
 
-export function MCPSourceDialog({ source, env, headers, onChange, onEnvChange, onHeadersChange, onSubmit, onClose, busy = false, error, protection }: {
+export function MCPSourceDialog({ source, env, headers, onChange, onEnvChange, onHeadersChange, onSubmit, onClose, busy = false, error }: {
   source: MCPSource;
   env?: ValuePair[];
   headers?: ValuePair[];
@@ -174,7 +172,6 @@ export function MCPSourceDialog({ source, env, headers, onChange, onEnvChange, o
   onClose: () => void;
   busy?: boolean;
   error?: unknown;
-  protection?: ReactNode;
 }) {
   const readOnly = !onSubmit;
   const fields = (
@@ -269,7 +266,6 @@ export function MCPSourceDialog({ source, env, headers, onChange, onEnvChange, o
   );
   return (
     <Dialog title={readOnly ? source.name : source.id ? '编辑 MCP' : '新建 MCP'} onDismiss={onClose} dismissDisabled={busy} wide>
-      {protection}
       {onSubmit ? <form className="stack" onSubmit={onSubmit}>{fields}</form> : <div className="stack">{fields}</div>}
     </Dialog>
   );

@@ -1,8 +1,9 @@
-import { Suspense, useEffect, useMemo, useState } from 'react';
+import { Suspense, useEffect, useLayoutEffect, useMemo, useState } from 'react';
 import { QueryClient, QueryClientProvider, useQuery, useQueryClient } from '@tanstack/react-query';
 import { NavLink, Navigate, Outlet, useLocation } from 'react-router-dom';
 import { getSession, logout } from '@/api/auth';
 import type { Account } from '@/api/auth';
+import { setAdminSession } from '@/api/client';
 import type { IconName } from '@/components/Icon';
 import { ErrorBanner } from '@/components/Feedback';
 import { BrandMark, Icon } from '@/components/Icon';
@@ -12,6 +13,7 @@ import { AssemblyFeedback, clearStoredActivity } from './AssemblyFeedback';
 let resourceScopeKey = 0;
 
 export async function clearSession(client: QueryClient) {
+  setAdminSession(false);
   clearStoredActivity();
   await client.cancelQueries();
   client.setQueryData(['session'], null);
@@ -89,6 +91,15 @@ function Shell({ user }: { user: Account }) {
   const management = user.admin && new URLSearchParams(location.search).get('scope') === 'management';
   const target = management ? location.pathname : '';
 
+  setAdminSession(user.admin);
+  useLayoutEffect(() => {
+    setAdminSession(user.admin);
+  }, [user.admin]);
+  useEffect(() => {
+    setAdminSession(user.admin);
+    return () => setAdminSession(false);
+  }, [user.admin]);
+
   const resources = useMemo(() => {
     const scoped = new QueryClient({
       defaultOptions: { queries: { retry: false, staleTime: 15_000 }, mutations: { retry: false } },
@@ -96,6 +107,8 @@ function Shell({ user }: { user: Account }) {
     scoped.setQueryData(['session'], user);
     return { client: scoped, key: ++resourceScopeKey };
   }, [user, management, target]);
+
+  useEffect(() => () => resources.client.clear(), [resources.client]);
 
   const [collapsed, setCollapsed] = useState(() => localStorage.getItem('ap-sidebar') === 'collapsed');
   const [theme, setTheme] = useState(() => localStorage.getItem('ap-theme') ?? 'system');
@@ -268,7 +281,7 @@ function Shell({ user }: { user: Account }) {
       <main id="main-content" className="main" tabIndex={-1}>
         <ErrorBanner error={logoutError} />
         <AssemblyFeedback
-          key={`${user.id}:${user.admin}:${user.mustChangePassword}`}
+          key={`${user.id}:${user.admin}:${user.mustChangePassword}:${management}`}
           scope={management ? 'management' : 'owned'}
           storageKey={`ap-activity:${user.id}:${management ? 'management' : 'owned'}`}
           pageClient={resources.client}

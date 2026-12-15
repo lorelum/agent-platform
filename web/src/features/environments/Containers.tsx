@@ -37,7 +37,7 @@ const AGENT_OPTIONS = [
 export default function Containers() {
   const [searchParams, setSearchParams] = useSearchParams();
   const q = searchParams.get('q') ?? '';
-  const session = useQuery({ queryKey: ['session'], queryFn: getSession });
+  const session = useQuery({ queryKey: queryKeys.session(), queryFn: getSession, staleTime: Infinity });
   const management = searchParams.get('scope') === 'management';
   const ownerNames = useOwnerNames(management);
   const status = searchParams.get('status') ?? '';
@@ -333,6 +333,7 @@ function EnvironmentRow({
       await withNetworkGuard(() => wakeContainer(environment.id));
       toast.success(`已发起唤醒「${environment.name}」`);
       void queryClient.invalidateQueries({ queryKey: queryKeys.environments.all() });
+      void queryClient.invalidateQueries({ queryKey: queryKeys.environments.injectionTargets() });
     } catch (err) {
       toast.error(err instanceof Error ? err.message : '唤醒失败');
     } finally {
@@ -446,7 +447,7 @@ function EnvironmentLaunchpad({ isAdmin }: { isAdmin: boolean }) {
     retry: false,
   });
   const ompQuery = useQuery({
-    queryKey: ['omp', 'configs'],
+    queryKey: queryKeys.agentConfig.ompConfigs(),
     queryFn: async () => (await listOmpConfigs()).items,
     retry: false,
   });

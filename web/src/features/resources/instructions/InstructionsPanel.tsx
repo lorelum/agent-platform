@@ -102,10 +102,6 @@ export function InstructionsPanel({
               status: isUncertain ? 'unknown' : 'failed',
               reason: err instanceof Error ? err.message : isUncertain ? '结果未知，请回读核实。' : '用户指令操作失败。',
             },
-            onReread: () => {
-              setUncertain(false);
-              if (!progress.readBack()) void current.refetch();
-            },
           });
         }
       }
@@ -185,10 +181,22 @@ export function InstructionsPanel({
           reason,
           operation: progress.operation && 'reload' in progress.operation ? progress.operation : undefined,
         },
-        onReread: () => {
-          setUncertain(false);
-          if (!progress.readBack()) void current.refetch();
-        },
+        onReread:
+          status === 'unknown' && progress.canReadBack
+            ? () => {
+                setUncertain(false);
+                if (!progress.readBack()) {
+                  feedback.report({
+                    kind: 'instructions',
+                    workerId: id,
+                    workerName,
+                    operationId: opId,
+                    label: actionLabel,
+                    outcome: { status: 'unknown', reason: '无法回读本次操作状态，请前往环境核实。' },
+                  });
+                }
+              }
+            : undefined,
       });
       return;
     }

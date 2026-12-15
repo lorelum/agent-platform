@@ -8,7 +8,6 @@ import { ErrorBanner, FeedbackBanner, useToast } from '@/components/Feedback';
 import { FormField } from '@/components/Form';
 import { Icon } from '@/components/Icon';
 import { EmptyState, Loading, PageHeader, PageShell, SectionCard } from '@/components/Layout';
-import { useUnsavedChanges } from '@/components/Overlay';
 import { SelectMenu } from '@/components/SelectMenu';
 import { AGENT_CONFIG_PATHS } from '@/features/agent-config/AgentConfigTabs';
 import {
@@ -140,8 +139,6 @@ function ProfileForm({
   const [busy, setBusy] = useState(false);
   const busyRef = useRef(false);
 
-  const unsavedChanges = useUnsavedChanges(dirty && !busy);
-
   function updateRow(index: number, patch: Partial<ModelEntryRow>) {
     setRows((current) =>
       current.map((row, rowIndex) => {
@@ -250,13 +247,11 @@ function ProfileForm({
   }
 
   return (
-    <>
-      {unsavedChanges}
-      <fieldset
-        className="stack"
-        disabled={busy}
-        style={{ border: 0, padding: 0, margin: 0, minWidth: 0 }}
-      >
+    <fieldset
+      className="stack"
+      disabled={busy}
+      style={{ border: 0, padding: 0, margin: 0, minWidth: 0 }}
+    >
         <PageHeader
           backTo={AGENT_CONFIG_PATHS.codexList}
           backLabel="Codex"
@@ -359,7 +354,6 @@ function ProfileForm({
         {formError !== null ? <FeedbackBanner tone="danger">{formError}</FeedbackBanner> : null}
         <ErrorBanner error={error} />
       </fieldset>
-    </>
   );
 }
 

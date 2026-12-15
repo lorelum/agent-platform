@@ -5,7 +5,8 @@ import { injectionTargets } from '@/api/containers';
 import { useOptionalAssemblyFeedback, type AssemblyOutcome } from '@/app/AssemblyFeedback';
 import { ActionButton } from '@/components/Button';
 import { ErrorBanner, useToast } from '@/components/Feedback';
-import { SearchInput, ToggleSwitch } from '@/components/Form';
+import { SearchInput } from '@/components/Form';
+import { ToggleSwitch } from '@/components/Switch';
 import { Icon } from '@/components/Icon';
 import { EmptyState, Field, Loading } from '@/components/Layout';
 import { Dialog } from '@/components/Overlay';
@@ -141,9 +142,6 @@ export function PluginApplyDialog({
         operationId: `local-plugin-apply-${Date.now()}`,
         label: `应用 Plugin「${plugin.name}」`,
         outcome: pluginOutcome(value, `已安装 ${AGENT_LABELS[source.agent]} 插件「${plugin.name}」，新会话生效。`),
-        onReread: () => {
-          void client.invalidateQueries({ queryKey: inventoryKey, exact: true });
-        },
       });
     } else {
       if (value.status === 'completed') toast.success(`已应用 Plugin「${plugin.name}」`);
@@ -566,9 +564,6 @@ export function PluginMaintenanceDialog({
         operationId: `local-plugin-${nextAction}-${Date.now()}`,
         label: `${label} ${AGENT_LABELS[agent]} 插件「${pluginName}」`,
         outcome: pluginOutcome(value, `已${label} ${AGENT_LABELS[agent]} 插件「${pluginName}」，新会话生效。`),
-        onReread: () => {
-          void inventory.refetch();
-        },
       });
     } else {
       if (value.status === 'completed') toast.success(`已${label} ${AGENT_LABELS[agent]} 插件「${pluginName}」`);

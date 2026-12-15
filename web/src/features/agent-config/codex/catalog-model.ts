@@ -108,10 +108,6 @@ function modelEntryToJSON(row: ModelEntryRow): Record<string, unknown> {
   return entry;
 }
 
-export function rowsToData(rows: ModelEntryRow[]): Record<string, unknown> {
-  return { entries: rows.map(modelEntryToJSON) };
-}
-
 export function validateModelRows(rows: ModelEntryRow[]): {
   data: Record<string, unknown> | null;
   error: string | null;
@@ -130,5 +126,5 @@ export function validateModelRows(rows: ModelEntryRow[]): {
       return { data: null, error: `第 ${number} 行的默认思考等级必须包含在思考等级列表中。` };
     }
   }
-  return { data: rowsToData(rows), error: null };
+  return { data: { entries: rows.map(modelEntryToJSON) }, error: null };
 }

@@ -17,8 +17,15 @@ import { PluginDetailDialog } from '@/features/resources/ResourceDialogs';
 export default function Plugins() {
   const toast = useToast();
   const [params, setParams] = useSearchParams();
+  const view = params.get('view');
   const agent = params.get('agent') === 'omp' ? 'omp' : params.get('agent') === 'codex' ? 'codex' : '';
-  const sources = useQueries({ queries: (['codex', 'omp'] as const).map((value) => ({ queryKey: ['plugin-sources', value], queryFn: () => listPluginSources(value) })) });
+  const sources = useQueries({
+    queries: (['codex', 'omp'] as const).map((value) => ({
+      queryKey: ['plugin-sources', value],
+      queryFn: () => listPluginSources(value),
+      enabled: view !== 'shared',
+    })),
+  });
   const [addingAgent, setAddingAgent] = useState<Agent>('codex');
   const [keyword, setKeyword] = useState('');
   const [adding, setAdding] = useState(false);

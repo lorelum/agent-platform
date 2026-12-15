@@ -70,7 +70,7 @@ func TestCustomProfileHTTPRevisionAssignmentAndProbe(t *testing.T) {
 	}
 	request(other, "GET", profile, nil, 404)
 	request(other, "GET", runtime, nil, 404)
-	request(cookie, "PUT", disabledPath+"/custom-agent-runtime", map[string]bool{"enabled": true}, 404)
+	request(cookie, "PUT", disabledPath+"/custom-agent-runtime", map[string]bool{"enabled": true}, 405)
 	request(cookie, "PUT", disabledPath+"/custom-agent-profiles/"+id, nil, 409)
 	var state agentrun.CustomRuntimeState
 	if err := json.Unmarshal(request(cookie, "GET", runtime, nil, 200), &state); err != nil || !state.Enabled || state.State != "waiting_for_worker" || state.ObservedVersion != "" {
@@ -156,7 +156,7 @@ func TestCustomProfileHTTPRevisionAssignmentAndProbe(t *testing.T) {
 			t.Fatalf("catalog missing declared %s version %s: %+v", name, version, declared.Capabilities)
 		}
 	}
-	request(cookie, "PUT", runtime, map[string]bool{"enabled": false}, 404)
+	request(cookie, "PUT", runtime, map[string]bool{"enabled": false}, 405)
 	if tool := capability(disabledPath+"/custom-agent-runtime/capabilities", "tool"); tool.Status != "unconfirmed" {
 		t.Fatalf("disabled Worker confirmed tool: %+v", tool)
 	}
@@ -246,4 +246,33 @@ func TestProfileHTTPSelectionNullOmittedAndEmpty(t *testing.T) {
 	body["baseRevision"], body["nativeTools"] = 2, []string{}
 	request("POST", profile+"/versions", body, 201)
 	assertRevision(3)
+}
+
+func TestCustomProfileWrongMethodReturnsJSONEnvelope(t *testing.T) {
+	s := newTestServer(t, "")
+	ctx := t.Context()
+	cookie := authenticatedFixtureCookie(t, s, createSessionFixtureUser(t, s, ctx, "method-owner"))
+
+	unauth := accountRequestTest(s, http.MethodPut, "/v1/custom-agent-profiles", nil, nil)
+	if unauth.Code != http.StatusUnauthorized || decodeError(t, unauth).Error.Code != "UNAUTHORIZED" {
+		t.Fatalf("unauthenticated wrong method: %d %s", unauth.Code, unauth.Body.String())
+	}
+
+	for _, tc := range []struct {
+		method, path, allow string
+	}{
+		{http.MethodPut, "/v1/custom-agent-profiles", "GET, POST"},
+		{http.MethodPatch, "/v1/custom-agent-profiles/on-call", "DELETE, GET"},
+		{http.MethodPost, "/v1/custom-agent-profiles/on-call/deletion-impact", "GET"},
+		{http.MethodPut, "/v1/containers/ctr-000000000492/custom-agent-runtime", "GET"},
+		{http.MethodPost, "/v1/containers/ctr-000000000492/custom-agent-runtime/capabilities", "GET"},
+	} {
+		rec := accountRequestTest(s, tc.method, tc.path, cookie, nil)
+		if rec.Code != http.StatusMethodNotAllowed || rec.Header().Get("Allow") != tc.allow {
+			t.Fatalf("%s %s: status=%d Allow=%q body=%s", tc.method, tc.path, rec.Code, rec.Header().Get("Allow"), rec.Body.String())
+		}
+		if got := decodeError(t, rec); got.Error.Code != "INVALID_ARGUMENT" || got.Error.Status != http.StatusMethodNotAllowed {
+			t.Fatalf("%s %s: error=%+v", tc.method, tc.path, got.Error)
+		}
+	}
 }

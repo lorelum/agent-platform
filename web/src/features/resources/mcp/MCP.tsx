@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import type { FormEvent } from 'react';
 import { useQuery } from '@tanstack/react-query';
-import { Link } from 'react-router-dom';
+import { Link, useSearchParams } from 'react-router-dom';
 import type { Schemas } from '@/api/client';
 import { ApiError, authedFetch, readJson } from '@/api/client';
 import { useOptionalAssemblyFeedback } from '@/app/AssemblyFeedback';
@@ -10,7 +10,7 @@ import { ErrorBanner, useToast } from '@/components/Feedback';
 import { SearchInput } from '@/components/Form';
 import { Icon } from '@/components/Icon';
 import { EmptyState, Loading } from '@/components/Layout';
-import { Dialog, useEditorDismiss } from '@/components/Overlay';
+import { Dialog } from '@/components/Overlay';
 import { SelectMenu } from '@/components/SelectMenu';
 import { listMCPSources } from './api';
 import { injectionTargets } from '@/api/containers';
@@ -22,23 +22,24 @@ type Source = Schemas['MCPSource'];
 
 export default function MCP() {
   const toast = useToast();
-  const sources = useQuery({ queryKey: ['mcp-sources'], queryFn: listMCPSources });
+  const [params] = useSearchParams();
+  const view = params.get('view');
+  const sources = useQuery({ queryKey: ['mcp-sources'], queryFn: listMCPSources, enabled: view !== 'shared' });
   const [keyword, setKeyword] = useState('');
   const [editing, setEditing] = useState<Source | null>(null);
   const [env, setEnv] = useState<ValuePair[]>([]);
   const [headers, setHeaders] = useState<ValuePair[]>([]);
   const [error, setError] = useState<unknown>(null);
   const [busy, setBusy] = useState(false);
-  const [dirty, setDirty] = useState(false);
   const [deletingId, setDeletingId] = useState<string | null>(null);
   const [applying, setApplying] = useState<Source | null>(null);
-  const { dismiss, protection } = useEditorDismiss(dirty, busy, () => {
+  const dismiss = () => {
+    if (busy) return;
     setEditing(null);
     setEnv([]);
     setHeaders([]);
-    setDirty(false);
     setError(null);
-  });
+  };
   const items = sources.data?.items ?? [];
   const needle = keyword.trim().toLowerCase();
   const visible = items.filter((source) => `${source.name} ${source.id}`.toLowerCase().includes(needle));
@@ -48,7 +49,6 @@ export default function MCP() {
     setEnv(Object.entries(source.env ?? {}).map(([key, value]) => ({ key, value })));
     setHeaders(Object.entries(source.headers ?? {}).map(([key, value]) => ({ key, value })));
     setError(null);
-    setDirty(false);
   }
 
   function create() {
@@ -84,7 +84,6 @@ export default function MCP() {
       setEditing(null);
       setEnv([]);
       setHeaders([]);
-      setDirty(false);
       toast.success(isEdit ? '已保存 MCP 源' : '已创建 MCP 源');
       await sources.refetch();
     } catch (err) {
@@ -212,14 +211,13 @@ export default function MCP() {
           source={editing}
           env={env}
           headers={headers}
-          onChange={(value) => { setEditing(value); setDirty(true); }}
-          onEnvChange={(value) => { setEnv(value); setDirty(true); }}
-          onHeadersChange={(value) => { setHeaders(value); setDirty(true); }}
+          onChange={setEditing}
+          onEnvChange={setEnv}
+          onHeadersChange={setHeaders}
           onSubmit={save}
           onClose={dismiss}
           busy={busy}
           error={error}
-          protection={protection}
         />
       ) : null}
       {applying?.id ? (

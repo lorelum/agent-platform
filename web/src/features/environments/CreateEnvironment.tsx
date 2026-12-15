@@ -4,8 +4,9 @@ import { useQuery, useQueryClient } from '@tanstack/react-query';
 import type { Schemas } from '@/api/client';
 import { ApiError, authedFetch, isRecord, readJson, withNetworkGuard } from '@/api/client';
 import { getContainer } from '@/api/containers';
+import { queryKeys } from '@/api/queryKeys';
 import { createContainer } from './api';
-import { getResidentCandidate } from '@/features/runtime-assets/api';
+import { getResidentCandidateOptional } from '@/features/runtime-assets/api';
 import { listGitHubConfigs } from '@/features/external-cli/api';
 import { listLarkConfigs } from '@/features/external-cli/lark-api';
 import { listOmpConfigs } from '@/features/agent-config/omp/api';
@@ -81,23 +82,24 @@ export default function CreateEnvironment() {
   const [idempotencyKey] = useState(() => crypto.randomUUID());
 
   const candidateQuery = useQuery({
-    queryKey: ['resident-candidate'],
-    queryFn: getResidentCandidate,
+    queryKey: queryKeys.runtimeAssets.resident(),
+    queryFn: getResidentCandidateOptional,
   });
+  const candidate = candidateQuery.data;
   const ompQuery = useQuery({
-    queryKey: ['omp', 'configs'],
+    queryKey: queryKeys.agentConfig.ompConfigs(),
     enabled: needsOmp,
     queryFn: async () => (await withNetworkGuard(listOmpConfigs)).items,
     retry: false,
   });
   const profilesQuery = useQuery({
-    queryKey: ['catalog', 'profiles', 'codex'],
+    queryKey: queryKeys.agentConfig.catalogProfiles('codex'),
     enabled: hasCodex,
     queryFn: async () => (await withNetworkGuard(listProfiles)).items,
     retry: false,
   });
   const upstreamsQuery = useQuery({
-    queryKey: ['provided', 'bindings', 'responses'],
+    queryKey: queryKeys.agentConfig.providedBindings('responses'),
     queryFn: () => gatewayUpstreams(),
     enabled: hasCodex,
   });
@@ -166,16 +168,16 @@ export default function CreateEnvironment() {
     if (needsOmp && ompConfigId === '') return setFormError('选择 OMP 时必须指定一份 OMP 配置。');
     if (hasCodex && (!validProfile || upstreamsQuery.isError || profilesQuery.isError))
       return setFormError('请选择当前 Responses 上游对应的 Codex 模型目录。');
-    if (!validGitHub || githubConfigs.isError || candidateQuery.data?.ghVersion !== '2.97.0')
+    if (!validGitHub || githubConfigs.isError || candidate?.ghVersion !== '2.97.0')
       return setFormError('请选择已完成授权的 GitHub 配置，并使用支持 gh 的运行组合。');
     if (
       larkConfigId &&
       (larkConfigs.isError ||
         !larkOptions.some((config) => config.id === larkConfigId) ||
-        candidateQuery.data?.larkVersion !== '1.0.99')
+        candidate?.larkVersion !== '1.0.99')
     )
       return setFormError('请选择已保存凭据的 Lark 配置，并使用支持 Lark 的运行组合。');
-    if (!candidateQuery.data || agents.some((agent) => !candidateQuery.data.agents[agent]))
+    if (!candidate || agents.some((agent) => !candidate.agents[agent]))
       return setFormError('当前运行组合未包含所选 Agent。');
 
     const resources: Record<string, unknown> = {
@@ -229,9 +231,10 @@ export default function CreateEnvironment() {
         }
       }
       const result = await withNetworkGuard(() => createContainer(request, idempotencyKey));
-      void queryClient.invalidateQueries({ queryKey: ['environments'] });
+      void queryClient.invalidateQueries({ queryKey: queryKeys.environments.all() });
+      void queryClient.invalidateQueries({ queryKey: queryKeys.environments.injectionTargets() });
       void queryClient.prefetchQuery({
-        queryKey: ['environment', result.containerId],
+        queryKey: queryKeys.environments.detail(result.containerId),
         queryFn: () => withNetworkGuard(() => getContainer(result.containerId)),
         retry: false,
       });
@@ -253,7 +256,7 @@ export default function CreateEnvironment() {
       <PageHeader title="新建环境" backTo="/environments" backLabel="环境" />
 
       <ErrorBanner error={error} />
-      {candidateQuery.error instanceof ApiError && candidateQuery.error.status === 404 ? (
+      {candidateQuery.isSuccess && candidate === null ? (
         <FeedbackBanner tone="warning">
           <span>
             尚未登记运行组合。{' '}
@@ -346,9 +349,9 @@ export default function CreateEnvironment() {
                   Custom
                 </label>
               </div>
-              {candidateQuery.data && agents.some((a) => !candidateQuery.data.agents[a]) ? (
+              {candidate && agents.some((a) => !candidate.agents[a]) ? (
                 <span className="form-error">
-                  当前运行组合未包含 {agents.filter((a) => !candidateQuery.data.agents[a]).join('、')}。
+                  当前运行组合未包含 {agents.filter((a) => !candidate.agents[a]).join('、')}。
                 </span>
               ) : null}
             </div>
@@ -466,7 +469,7 @@ export default function CreateEnvironment() {
                 <FeedbackBanner tone="warning">请先到外部 CLI 授权 GitHub 账号。</FeedbackBanner>
               ) : null}
               <ErrorBanner error={githubConfigs.error} />
-              {candidateQuery.isSuccess && candidateQuery.data.ghVersion !== '2.97.0' ? (
+              {candidate && candidate.ghVersion !== '2.97.0' ? (
                 <span className="form-error" role="alert">
                   当前运行组合不支持 GitHub 授权。
                 </span>
@@ -513,7 +516,7 @@ export default function CreateEnvironment() {
                         </button>
                       </div>
                     ) : null}
-                    {larkConfigId && candidateQuery.isSuccess && candidateQuery.data.larkVersion !== '1.0.99' ? (
+                    {larkConfigId && candidate && candidate.larkVersion !== '1.0.99' ? (
                       <span className="form-error" role="alert">
                         当前运行组合不支持 Lark。
                       </span>
@@ -654,17 +657,17 @@ export default function CreateEnvironment() {
               busy ||
               (!retryRequest &&
                 (!name.trim() ||
-                  !candidateQuery.data ||
-                  candidateQuery.data.ghVersion !== '2.97.0' ||
+                  !candidate ||
+                  candidate.ghVersion !== '2.97.0' ||
                   !validGitHub ||
                   githubConfigs.isError ||
                   (Boolean(larkConfigId) &&
                     (larkConfigs.isError ||
                       !larkOptions.some((config) => config.id === larkConfigId) ||
-                      candidateQuery.data.larkVersion !== '1.0.99')) ||
+                      candidate.larkVersion !== '1.0.99')) ||
                   (hasCodex && (!validProfile || upstreamsQuery.isError || profilesQuery.isError)) ||
                   !agents.length ||
-                  agents.some((agent) => !candidateQuery.data.agents[agent]) ||
+                  agents.some((agent) => !candidate.agents[agent]) ||
                   (needsOmp && !ompConfigId)))
             }
           >

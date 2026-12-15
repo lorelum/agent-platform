@@ -1,6 +1,5 @@
 import type { ComponentPropsWithoutRef, ReactNode } from 'react';
 import { useState } from 'react';
-import { Switch as BaseSwitch } from '@base-ui/react/switch';
 import { Icon } from './Icon';
 
 export function FormField({
@@ -124,33 +123,6 @@ export function SegmentedControl<T extends string>({
           {opt.label}
         </button>
       ))}
-    </div>
-  );
-}
-
-export function ToggleSwitch({
-  label,
-  checked,
-  onCheckedChange,
-  disabled = false,
-}: {
-  label: string;
-  checked: boolean;
-  onCheckedChange: (checked: boolean) => void;
-  disabled?: boolean;
-}) {
-  return (
-    <div className="switch-field">
-      <span>{label}</span>
-      <BaseSwitch.Root
-        className="switch-control"
-        aria-label={label}
-        checked={checked}
-        onCheckedChange={onCheckedChange}
-        disabled={disabled}
-      >
-        <BaseSwitch.Thumb className="switch-thumb" />
-      </BaseSwitch.Root>
     </div>
   );
 }

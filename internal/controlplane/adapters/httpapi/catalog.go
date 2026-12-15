@@ -3,6 +3,7 @@
 package httpapi
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"github.com/lorelum/agent-platform/internal/controlplane/assembly/agentconfig"
@@ -206,82 +207,148 @@ func (s *Server) handleActivateCatalogProfile(w http.ResponseWriter, r *http.Req
 	writeJSON(w, http.StatusAccepted, map[string]any{"containerId": containerID, "profileId": req.ProfileID, "status": "accepted", "operationId": operationID})
 }
 
-// handleGetCatalogActivation exposes the latest audit evidence without inventing
-// per-session success from historical process-restart records.
-func (s *Server) handleGetCatalogActivation(w http.ResponseWriter, r *http.Request) {
+const expiredActivationReason = "application accepted but completion was not observed; the operation may still finish; no automatic replay"
+
+type activationStatusSpec struct {
+	latest          func(Catalog, context.Context, string) (agentconfig.CatalogActivationRecord, bool, error)
+	byOperation     func(Catalog, context.Context, string, string) (agentconfig.CatalogActivationRecord, bool, error)
+	readErrMsg      string
+	acceptedAction  string
+	activatedAction string
+	failedAction    string
+	pendingStatus   string
+}
+
+type observedActivation[R interface{ Status() string }] struct {
+	containerID  string
+	operationID  string
+	found        bool
+	matched      bool
+	at           string
+	status       string
+	failedReason string
+	hasReason    bool
+	result       *R
+	detailJSON   string
+}
+
+func observeActivation[R interface{ Status() string }](s *Server, w http.ResponseWriter, r *http.Request, spec activationStatusSpec) (observedActivation[R], bool) {
 	if s.catalog == nil {
 		writeAPIError(w, http.StatusServiceUnavailable, "INTERNAL", "storage unavailable")
-		return
+		return observedActivation[R]{}, false
 	}
 	containerID := r.PathValue("containerID")
 	operationID, ok := operationIDQuery(r)
 	if !ok {
 		writeAPIError(w, http.StatusBadRequest, "INVALID_ARGUMENT", "invalid operationId")
-		return
+		return observedActivation[R]{}, false
 	}
 	if _, err := s.containers.GetContainer(r.Context(), containerID); err != nil {
 		writeMappedAPIError(w, err)
-		return
-	}
-	resp := map[string]any{"containerId": containerID, "status": "none"}
-	if operationID != "" {
-		resp["operationId"] = operationID
+		return observedActivation[R]{}, false
 	}
 	var (
-		rec   agentconfig.CatalogActivationRecord
-		found bool
-		err   error
+		record agentconfig.CatalogActivationRecord
+		found  bool
+		err    error
 	)
 	if operationID != "" {
-		rec, found, err = s.catalog.LatestCatalogActivationByOperation(r.Context(), containerID, operationID)
+		record, found, err = spec.byOperation(s.catalog, r.Context(), containerID, operationID)
 		if err == nil && !found {
 			writeAPIError(w, http.StatusNotFound, "NOT_FOUND", "operation not found")
-			return
+			return observedActivation[R]{}, false
 		}
 	} else {
-		rec, found, err = s.catalog.LatestCatalogActivation(r.Context(), containerID)
+		record, found, err = spec.latest(s.catalog, r.Context(), containerID)
 	}
 	if err != nil {
-		writeAPIError(w, http.StatusInternalServerError, "INTERNAL", "read catalog activation status failed")
+		writeAPIError(w, http.StatusInternalServerError, "INTERNAL", spec.readErrMsg)
+		return observedActivation[R]{}, false
+	}
+	obs := observedActivation[R]{
+		containerID: containerID,
+		operationID: operationID,
+		found:       found,
+		status:      "none",
+	}
+	if !found {
+		return obs, true
+	}
+	obs.at = record.CreatedAt
+	obs.detailJSON = record.DetailJSON
+	var detail struct {
+		OperationID string `json:"operationId"`
+		Result      *R     `json:"result"`
+		Err         string `json:"err"`
+		Unknown     bool   `json:"unknown"`
+	}
+	if json.Unmarshal([]byte(record.DetailJSON), &detail) != nil {
+		detail.Result = nil
+	}
+	if obs.operationID == "" {
+		obs.operationID = detail.OperationID
+	}
+	switch record.Action {
+	case spec.acceptedAction:
+		obs.matched = true
+		obs.status = spec.pendingStatus
+		if activationObservationExpired(record.CreatedAt) {
+			obs.status = "unknown"
+			obs.failedReason = expiredActivationReason
+			obs.hasReason = true
+		}
+	case spec.activatedAction:
+		obs.matched = true
+		obs.status = "unknown"
+		if detail.Result != nil {
+			obs.result = detail.Result
+			obs.status = (*detail.Result).Status()
+		}
+	case spec.failedAction:
+		obs.matched = true
+		obs.status = "failed"
+		if detail.Unknown {
+			obs.status = "unknown"
+		}
+		obs.failedReason = detail.Err
+		obs.hasReason = true
+	}
+	return obs, true
+}
+
+// handleGetCatalogActivation exposes the latest audit evidence without inventing
+// per-session success from historical process-restart records.
+func (s *Server) handleGetCatalogActivation(w http.ResponseWriter, r *http.Request) {
+	obs, ok := observeActivation[codex.CatalogActivation](s, w, r, activationStatusSpec{
+		latest:          Catalog.LatestCatalogActivation,
+		byOperation:     Catalog.LatestCatalogActivationByOperation,
+		readErrMsg:      "read catalog activation status failed",
+		acceptedAction:  "container.catalog.accepted",
+		activatedAction: "container.catalog.activated",
+		failedAction:    "container.catalog.failed",
+		pendingStatus:   "activating",
+	})
+	if !ok {
 		return
 	}
-	if found {
-		resp["at"] = rec.CreatedAt
-		var d struct {
-			OperationID string                   `json:"operationId"`
-			Profile     string                   `json:"profile"`
-			Result      *codex.CatalogActivation `json:"result"`
-			Err         string                   `json:"err"`
-			Unknown     bool                     `json:"unknown"`
+	resp := map[string]any{"containerId": obs.containerID, "status": obs.status}
+	if obs.operationID != "" {
+		resp["operationId"] = obs.operationID
+	}
+	if obs.found {
+		resp["at"] = obs.at
+		var extra struct {
+			Profile string `json:"profile"`
 		}
-		if json.Unmarshal([]byte(rec.DetailJSON), &d) != nil {
-			d.Result = nil
+		_ = json.Unmarshal([]byte(obs.detailJSON), &extra)
+		if obs.matched {
+			resp["profileId"] = extra.Profile
 		}
-		if _, set := resp["operationId"]; !set && d.OperationID != "" {
-			resp["operationId"] = d.OperationID
+		if obs.result != nil {
+			resp["result"] = obs.result
 		}
-		switch rec.Action {
-		case "container.catalog.accepted":
-			resp["status"] = "activating"
-			resp["profileId"] = d.Profile
-			if activationObservationExpired(rec.CreatedAt) {
-				resp["status"] = "unknown"
-				resp["failedReason"] = "application accepted but completion was not observed; the operation may still finish; no automatic replay"
-			}
-		case "container.catalog.activated":
-			resp["status"] = "unknown"
-			resp["profileId"] = d.Profile
-			if d.Result != nil {
-				resp["status"] = d.Result.Status()
-				resp["result"] = d.Result
-			}
-		case "container.catalog.failed":
-			resp["status"] = "failed"
-			if d.Unknown {
-				resp["status"] = "unknown"
-			}
-			resp["profileId"] = d.Profile
-			resp["failedReason"] = d.Err
+		if obs.hasReason {
+			resp["failedReason"] = obs.failedReason
 		}
 	}
 	writeJSON(w, http.StatusOK, resp)

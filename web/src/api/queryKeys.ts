@@ -9,10 +9,10 @@ export const queryKeys = {
 
   environments: {
     all: () => ['environments'] as const,
+    injectionTargets: () => ['containers', 'injection-targets'] as const,
     detail: (id: string) => ['environment', id] as const,
-    config: (id: string) => ['environment-config', id] as const,
     logs: (id: string, tail: number | null) => ['environment-logs', id, tail] as const,
-    runtimeUpdate: (id: string) => ['runtime-update', id] as const,
+    runtimeUpdate: (id: string) => ['resident-observation', id] as const,
     connection: (id: string) => ['connection-info', id] as const,
   },
 
@@ -29,8 +29,8 @@ export const queryKeys = {
     workerMcp: (workerId: string) => ['worker-mcp', workerId] as const,
     workerMcpNative: (workerId: string) => ['worker-mcp-native', workerId] as const,
 
-    plugins: () => ['plugins'] as const,
-    workerPlugins: (workerId: string, agent: string) => ['worker-plugins', workerId, agent] as const,
+    plugins: (agent?: string) => (agent ? (['plugin-sources', agent] as const) : (['plugin-sources'] as const)),
+    workerPlugins: (workerId: string, agent: string) => ['native-plugins', workerId, agent] as const,
 
     publicResources: (kind: string) => ['public-resources', kind] as const,
     publicVersion: (id: string) => ['public-version', id] as const,
@@ -42,7 +42,7 @@ export const queryKeys = {
       operationId !== undefined
         ? (['catalog-activation', workerId, operationId] as const)
         : (['catalog-activation', workerId] as const),
-    ompConfigs: () => ['omp-configs'] as const,
+    ompConfigs: () => ['omp', 'configs'] as const,
     ompApply: (workerId: string, operationId?: string) =>
       operationId !== undefined
         ? (['omp-apply', workerId, operationId] as const)
@@ -52,7 +52,7 @@ export const queryKeys = {
 
   gateway: {
     config: (protocol?: GatewayProtocol) =>
-      protocol ? (['gateway', 'config', protocol] as const) : (['gateway', 'config'] as const),
+      protocol ? (['gateway', 'protocol-config', protocol] as const) : (['gateway', 'protocol-config'] as const),
     upstreams: (protocol?: GatewayProtocol) =>
       protocol ? (['gateway', 'upstreams', protocol] as const) : (['gateway', 'upstreams'] as const),
   },
@@ -66,7 +66,7 @@ export const queryKeys = {
   },
 
   runtimeAssets: {
-    resident: () => ['runtime-assets', 'resident'] as const,
+    resident: () => ['resident-candidate'] as const,
     executions: () => ['execution-environments'] as const,
   },
 } as const;

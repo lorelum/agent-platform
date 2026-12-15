@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import type { Schemas } from '@/api/client';
-import { expectNoContent, readJson } from '@/api/client';
+import { apiSend } from '@/api/client';
 import { getSession, logout, type Account } from '@/api/auth';
 import { queryKeys } from '@/api/queryKeys';
 import { clearSession } from '@/app/Shell';
@@ -11,7 +11,7 @@ import { FormField, PasswordInput } from '@/components/Form';
 import { Icon } from '@/components/Icon';
 import { Loading, PageHeader, PageShell } from '@/components/Layout';
 import { Dialog } from '@/components/Overlay';
-import { send, usernamePattern, validPassword } from './AccountDialogs';
+import { usernamePattern, validPassword } from './AccountDialogs';
 
 export function AccountSettings() {
   const client = useQueryClient();
@@ -193,17 +193,13 @@ function AccountDialog({
           try {
             if (mode === 'username') {
               onRenamed(
-                await readJson<Account>(
-                  await send('/v1/account', 'PATCH', { username } satisfies Schemas['RenameAccountRequest']),
-                ),
+                await apiSend<Account>('/v1/account', 'PATCH', { username } satisfies Schemas['RenameAccountRequest']),
               );
             } else {
-              await expectNoContent(
-                await send('/v1/account/password', 'POST', {
-                  currentPassword,
-                  password,
-                } satisfies Schemas['ChangePasswordRequest']),
-              );
+              await apiSend<void>('/v1/account/password', 'POST', {
+                currentPassword,
+                password,
+              } satisfies Schemas['ChangePasswordRequest']);
               window.dispatchEvent(new Event('ap-session-expired'));
             }
           } catch (err) {

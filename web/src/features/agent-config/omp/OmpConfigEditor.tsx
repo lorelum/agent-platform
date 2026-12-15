@@ -13,7 +13,6 @@ import { ErrorBanner, useToast } from '@/components/Feedback';
 import { FormField } from '@/components/Form';
 import { Icon } from '@/components/Icon';
 import { Loading, PageHeader, PageShell, SectionCard } from '@/components/Layout';
-import { useUnsavedChanges } from '@/components/Overlay';
 import { YamlEditor } from '@/components/YamlEditor';
 import { AGENT_CONFIG_PATHS } from '@/features/agent-config/AgentConfigTabs';
 
@@ -55,8 +54,6 @@ export default function OmpConfigEditor({ id }: { id: string }) {
   const fileInput = useRef<HTMLInputElement>(null);
   // 请求代号：卸载或发起新读取后，迟到的凭据响应不得落地。
   const requestRef = useRef(0);
-
-  const unsavedChanges = useUnsavedChanges(dirty && !busy);
 
   const accept = useCallback((next: OmpConfigProfile, credentials: boolean) => {
     setProfile(next);
@@ -246,7 +243,6 @@ export default function OmpConfigEditor({ id }: { id: string }) {
 
   return (
     <PageShell>
-      {unsavedChanges}
       <PageHeader
         backTo={AGENT_CONFIG_PATHS.ompList}
         backLabel="OMP"

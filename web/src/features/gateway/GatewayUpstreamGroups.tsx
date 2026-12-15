@@ -15,7 +15,7 @@ import { ErrorBanner, FeedbackBanner, useToast } from '@/components/Feedback';
 import { FormField, PasswordInput } from '@/components/Form';
 import { Icon } from '@/components/Icon';
 import { EmptyState, Field, Loading } from '@/components/Layout';
-import { Dialog, useEditorDismiss } from '@/components/Overlay';
+import { Dialog } from '@/components/Overlay';
 import { SelectMenu } from '@/components/SelectMenu';
 import type { GatewayGroup } from './gateway-helpers';
 import { PROTOCOLS, PROTOCOL_LABEL, useGatewayGroups, validateOrigin } from './gateway-helpers';
@@ -319,7 +319,9 @@ function GroupForm({
     },
   });
   const dirty = alias !== (group?.alias ?? '') || baseURL !== (group?.baseURL ?? '') || apiKey !== '';
-  const { dismiss, protection } = useEditorDismiss(dirty, mutation.isPending, onClose);
+  const dismiss = () => {
+    if (!mutation.isPending) onClose();
+  };
 
   function submit() {
     if (mutation.isPending) return;
@@ -369,7 +371,6 @@ function GroupForm({
       onDismiss={dismiss}
       dismissDisabled={mutation.isPending}
     >
-      {protection}
       <fieldset
         className="stack"
         disabled={mutation.isPending}

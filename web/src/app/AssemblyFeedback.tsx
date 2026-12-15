@@ -190,15 +190,16 @@ export function AssemblyFeedback({
   }, []);
 
   const reread = useCallback((operationId: string) => {
+    const hasCallback = rereadCallbacksRef.current.has(operationId);
     const customReread = rereadCallbacksRef.current.get(operationId);
     setEntries((items) =>
-      items.map((entry) =>
-        entry.operationId === operationId
-          ? { ...entry, outcome: undefined, toastDismissed: false, startedAt: Date.now() }
-          : entry,
-      ),
+      items.map((entry) => {
+        if (entry.operationId !== operationId) return entry;
+        if (entry.managedByCaller && !hasCallback) return entry;
+        return { ...entry, outcome: undefined, toastDismissed: false, startedAt: Date.now() };
+      }),
     );
-    customReread?.();
+    if (hasCallback) customReread?.();
   }, []);
 
   const finish = useCallback(
@@ -210,7 +211,6 @@ export function AssemblyFeedback({
       const { kind, workerId } = ticket;
       if (kind === 'skills') {
         void pageClient.invalidateQueries({ queryKey: queryKeys.resources.workerSkills(workerId) });
-        void pageClient.invalidateQueries({ queryKey: ['worker-skill-inventory', workerId] });
       } else if (kind === 'catalog' || kind === 'omp') {
         void pageClient.invalidateQueries({
           queryKey:
@@ -356,7 +356,7 @@ export function AssemblyFeedback({
                   canReread={!item.managedByCaller || rereadCallbacksRef.current.has(item.operationId)}
                   onOpenDetails={() => setPanelOpen(true)}
                   onReread={() => reread(item.operationId)}
-                  onDismissToast={() => dismissToast(item.operationId)}
+                  onDismissToast={dismissToast}
                 />
               ))}
             </div>
@@ -540,7 +540,7 @@ function AssemblyToast({
   canReread: boolean;
   onOpenDetails: () => void;
   onReread: () => void;
-  onDismissToast: () => void;
+  onDismissToast: (operationId: string) => void;
 }) {
   const { outcome } = item;
   const title = entryTitle(item);
@@ -550,9 +550,9 @@ function AssemblyToast({
   // Auto-hide the floating toast on success after 3.5s while keeping the record in Activity Center
   useEffect(() => {
     if (!success) return;
-    const timer = window.setTimeout(onDismissToast, 3500);
+    const timer = window.setTimeout(() => onDismissToast(item.operationId), 3500);
     return () => window.clearTimeout(timer);
-  }, [onDismissToast, success]);
+  }, [item.operationId, onDismissToast, success]);
 
   if (!outcome) {
     return (
@@ -565,7 +565,7 @@ function AssemblyToast({
           type="button"
           className="btn btn-ghost btn-icon-only btn-xs"
           aria-label={`收起提示：${title}`}
-          onClick={onDismissToast}
+          onClick={() => onDismissToast(item.operationId)}
         >
           <Icon name="x" size={12} />
         </button>
@@ -612,7 +612,7 @@ function AssemblyToast({
         type="button"
         className="btn btn-ghost btn-icon-only btn-xs"
         aria-label={`关闭通知：${title}`}
-        onClick={onDismissToast}
+        onClick={() => onDismissToast(item.operationId)}
       >
         <Icon name="x" size={12} />
       </button>
@@ -655,6 +655,9 @@ async function readStatus(ticket: Tracked, signal: AbortSignal): Promise<Result>
     if (operation?.id !== operationId) return { status: 'unknown', reason: '未找到本次操作的结果。' };
     if (operation.status === 'accepted' || operation.status === 'dispatched') return { status: 'pending' };
     return { status: operation.status === 'completed' ? 'succeeded' : operation.status, operation };
+  }
+  if (kind !== 'catalog' && kind !== 'omp') {
+    throw new Error(`Unsupported tracked assembly kind: ${kind}`);
   }
   const state =
     kind === 'catalog'

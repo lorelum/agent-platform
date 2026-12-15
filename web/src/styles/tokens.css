@@ -31,7 +31,6 @@
     --text-lg: 18px;
     --text-xl: 22px;
 
-    --weight-regular: 400;
     --weight-medium: 500;
     --weight-semibold: 600;
 
@@ -47,7 +46,6 @@
     /* Uniform Control Heights */
     --control-sm: 28px;
     --control-md: 34px;
-    --control-lg: 40px;
 
     /* Radii (4 clean stops + pill) */
     --radius-sm: 6px;

@@ -209,6 +209,10 @@ func TestOMPApplyGuards(t *testing.T) {
 	if rec := doReq(t, s.Handler(), http.MethodPost, "/v1/omp-configs/"+profileID+"/export", "test-token"); rec.Code != http.StatusMethodNotAllowed {
 		t.Fatalf("method=%d", rec.Code)
 	}
+	s.catalog = nil
+	if rec := doReq(t, s.Handler(), http.MethodGet, "/v1/containers/available/omp-config", "test-token"); rec.Code != http.StatusServiceUnavailable || decodeError(t, rec).Error.Code != "INTERNAL" {
+		t.Fatalf("status without catalog=%d %s", rec.Code, rec.Body.String())
+	}
 }
 
 func TestOMPStatusAggregatesAuditEvidence(t *testing.T) {

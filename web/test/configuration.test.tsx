@@ -32,10 +32,7 @@ let host: HTMLDivElement;
 let root: Root;
 let client: QueryClient;
 let router: ReturnType<typeof createMemoryRouter> | undefined;
-let stored = { version: 1, config: { a: 1, b: 1 } };
-let writes: Array<{ version: number; config: { a: number; b: number } }>;
 let gatewayWrites: Array<Record<string, string>>;
-let configReadFails = false;
 const slot = { upstreamBaseURL: 'https://a.example', generation: 1, apiKey: { configured: true, fingerprint: 'fixture' } };
 let activeSlot = slot;
 
@@ -46,24 +43,9 @@ beforeEach(() => {
   document.body.append(host);
   root = createRoot(host);
   client = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: Infinity }, mutations: { retry: false } } });
-  stored = { version: 1, config: { a: 1, b: 1 } };
-  writes = [];
   gatewayWrites = [];
-  configReadFails = false;
   activeSlot = slot;
   vi.stubGlobal('fetch', vi.fn(async (path: string, init?: RequestInit) => {
-    if (path === '/v1/containers/example/config') {
-      if (init?.method === 'PUT') {
-        const request = JSON.parse(String(init.body));
-        writes.push(request);
-        if (request.version !== stored.version) {
-          return Response.json({ error: { code: 'CONFLICT', message: 'version conflict' } }, { status: 409 });
-        }
-        stored = { version: stored.version + 1, config: request.config };
-      }
-      if (configReadFails) return Response.json({ error: { code: 'INTERNAL', message: 'configuration unavailable' } }, { status: 503 });
-      return Response.json(stored);
-    }
     if (path === '/v1/containers/example' && init?.method === 'POST') {
       return Response.json({ error: { code: 'INVALID_STATE', message: 'restart requires running status' } }, { status: 409 });
     }
@@ -81,7 +63,6 @@ beforeEach(() => {
     }
     throw new Error(`Unexpected request: ${init?.method ?? 'GET'} ${path}`);
   }));
-  client.setQueryData(['environment-config', 'example'], stored);
   client.setQueryData(['environment', 'example'], { id: 'example', name: 'Example', framework: 'codex', status: 'running', version: 1 });
   client.setQueryData(gatewayKeys.groups, { groups: [], activeAlias: null });
   for (const protocol of PROTOCOLS) {

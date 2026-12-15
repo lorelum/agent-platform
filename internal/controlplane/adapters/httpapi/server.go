@@ -497,6 +497,15 @@ func hashCreateRequest(req createContainerRequest) (string, error) {
 	if req.CatalogProfileID != "" {
 		value["catalogProfileId"] = req.CatalogProfileID
 	}
+	if req.SkillTemplateID != "" {
+		value["skillTemplateId"] = req.SkillTemplateID
+	}
+	if req.SkillConfirmation != "" {
+		value["skillConfirmation"] = req.SkillConfirmation
+	}
+	if len(req.Instructions) > 0 {
+		value["instructions"] = req.Instructions
+	}
 	canonical, err := json.Marshal(value)
 	if err != nil {
 		return "", err

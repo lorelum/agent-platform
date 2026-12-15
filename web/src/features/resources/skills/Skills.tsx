@@ -10,7 +10,7 @@ import { ErrorBanner, useToast } from '@/components/Feedback';
 import { FormField, SearchInput } from '@/components/Form';
 import { Icon } from '@/components/Icon';
 import { EmptyState, Loading } from '@/components/Layout';
-import { Dialog, useEditorDismiss } from '@/components/Overlay';
+import { Dialog } from '@/components/Overlay';
 import { SelectMenu } from '@/components/SelectMenu';
 import { SkillsPanel } from './SkillsPanel';
 import { SkillImportDialog } from './SkillImportDialog';
@@ -22,10 +22,11 @@ type Template = Schemas['SkillTemplate'];
 
 export default function Skills() {
   const client = useQueryClient();
-  const skills = useQuery({ queryKey: ['skills'], queryFn: listSkills });
-  const templates = useQuery({ queryKey: ['skill-templates'], queryFn: listSkillTemplates });
   const [params] = useSearchParams();
+  const view = params.get('view');
   const tab = params.get('tab') === 'content' ? 'content' : 'templates';
+  const skills = useQuery({ queryKey: ['skills'], queryFn: listSkills, enabled: view !== 'shared' });
+  const templates = useQuery({ queryKey: ['skill-templates'], queryFn: listSkillTemplates, enabled: view !== 'shared' });
   const [keyword, setKeyword] = useState('');
   const [importing, setImporting] = useState(false);
   const [editing, setEditing] = useState<Template | 'new' | null>(null);
@@ -330,17 +331,13 @@ function TemplateDialog({
   const [members, setMembers] = useState<string[]>(template === 'new' ? [] : template.members);
   const [error, setError] = useState<unknown>(null);
   const [busy, setBusy] = useState(false);
-  const originalMembers = template === 'new' ? [] : template.members;
   const allSelected = skills.length > 0 && skills.every((skill) => members.includes(skill.id));
-  const dirty =
-    name !== (template === 'new' ? '' : template.name) ||
-    members.length !== originalMembers.length ||
-    members.some((id, index) => id !== originalMembers[index]);
-  const { dismiss, protection } = useEditorDismiss(dirty, busy, onClose);
+  const dismiss = () => {
+    if (!busy) onClose();
+  };
 
   return (
     <Dialog title={template === 'new' ? '新建模板' : '编辑模板'} onDismiss={dismiss} dismissDisabled={busy}>
-      {protection}
       <fieldset
         className="stack"
         disabled={busy}

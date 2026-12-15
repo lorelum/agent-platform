@@ -74,8 +74,8 @@ func (s *Server) customProfileRoutes() {
 	const runtime = worker + "/custom-agent-runtime"
 	const assignments = worker + "/custom-agent-profiles"
 
-	add := func(pattern string, status int, call func(http.ResponseWriter, profileRequest) (any, error)) {
-		s.mux.Handle(pattern, s.requireUser(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	handle := func(status int, call func(http.ResponseWriter, profileRequest) (any, error)) http.HandlerFunc {
+		return func(w http.ResponseWriter, r *http.Request) {
 			w.Header().Set("Cache-Control", "no-store")
 			store, err := s.agentRuns.ProfileStore()
 			if err != nil {
@@ -93,98 +93,126 @@ func (s *Server) customProfileRoutes() {
 			default:
 				writeJSON(w, status, value)
 			}
-		})))
+		}
 	}
-	add("GET "+profiles, http.StatusOK, func(_ http.ResponseWriter, r profileRequest) (any, error) {
-		return r.store.ListProfiles(r.Context(), r.owner, r.URL.Query().Get("source"))
+	route := func(path string, methods map[string]http.HandlerFunc) {
+		s.mux.Handle(path, s.requireUser(methodHandlers(methods)))
+	}
+
+	route(profiles, map[string]http.HandlerFunc{
+		http.MethodGet: handle(http.StatusOK, func(_ http.ResponseWriter, r profileRequest) (any, error) {
+			return r.store.ListProfiles(r.Context(), r.owner, r.URL.Query().Get("source"))
+		}),
+		http.MethodPost: handle(http.StatusCreated, func(w http.ResponseWriter, r profileRequest) (any, error) {
+			var in struct {
+				profileContentInput
+				ID           string `json:"id"`
+				FromPresetID string `json:"fromPresetId"`
+			}
+			if err := decodeProfileInput(w, r.Request, &in); err != nil {
+				return nil, err
+			}
+			return r.store.CreateProfile(r.Context(), r.owner, in.ID, in.FromPresetID, in.content())
+		}),
 	})
-	add("GET "+profile, http.StatusOK, func(_ http.ResponseWriter, r profileRequest) (any, error) {
-		return r.store.GetProfile(r.Context(), r.owner, r.PathValue("profileId"), 0)
+	route(profile, map[string]http.HandlerFunc{
+		http.MethodGet: handle(http.StatusOK, func(_ http.ResponseWriter, r profileRequest) (any, error) {
+			return r.store.GetProfile(r.Context(), r.owner, r.PathValue("profileId"), 0)
+		}),
+		http.MethodDelete: handle(http.StatusNoContent, func(_ http.ResponseWriter, r profileRequest) (any, error) {
+			revision, err := strconv.ParseInt(r.URL.Query().Get("baseRevision"), 10, 64)
+			if err != nil || revision <= 0 {
+				return nil, fmt.Errorf("baseRevision must be a positive integer: %w", apperr.ErrInvalid)
+			}
+			return nil, r.store.DeleteProfile(r.Context(), r.owner, r.PathValue("profileId"), revision)
+		}),
 	})
-	add("GET "+profile+"/deletion-impact", http.StatusOK, func(_ http.ResponseWriter, r profileRequest) (any, error) {
-		return r.store.ProfileDeletionImpact(r.Context(), r.owner, r.PathValue("profileId"))
+	route(profile+"/deletion-impact", map[string]http.HandlerFunc{
+		http.MethodGet: handle(http.StatusOK, func(_ http.ResponseWriter, r profileRequest) (any, error) {
+			return r.store.ProfileDeletionImpact(r.Context(), r.owner, r.PathValue("profileId"))
+		}),
 	})
-	add("DELETE "+profile, http.StatusNoContent, func(_ http.ResponseWriter, r profileRequest) (any, error) {
-		revision, err := strconv.ParseInt(r.URL.Query().Get("baseRevision"), 10, 64)
-		if err != nil || revision <= 0 {
-			return nil, fmt.Errorf("baseRevision must be a positive integer: %w", apperr.ErrInvalid)
-		}
-		return nil, r.store.DeleteProfile(r.Context(), r.owner, r.PathValue("profileId"), revision)
+	route(profile+"/versions", map[string]http.HandlerFunc{
+		http.MethodGet: handle(http.StatusOK, func(_ http.ResponseWriter, r profileRequest) (any, error) {
+			return r.store.ProfileVersions(r.Context(), r.owner, r.PathValue("profileId"))
+		}),
+		http.MethodPost: handle(http.StatusCreated, func(w http.ResponseWriter, r profileRequest) (any, error) {
+			var in struct {
+				profileContentInput
+				BaseRevision int64 `json:"baseRevision"`
+			}
+			if err := decodeProfileInput(w, r.Request, &in); err != nil {
+				return nil, err
+			}
+			if in.BaseRevision < 1 {
+				return nil, fmt.Errorf("expected positive base revision: %w", apperr.ErrInvalid)
+			}
+			return r.store.PublishProfile(r.Context(), r.owner, r.PathValue("profileId"), in.BaseRevision, in.content())
+		}),
 	})
-	add("GET "+profile+"/versions", http.StatusOK, func(_ http.ResponseWriter, r profileRequest) (any, error) {
-		return r.store.ProfileVersions(r.Context(), r.owner, r.PathValue("profileId"))
+	route(profile+"/versions/{revision}", map[string]http.HandlerFunc{
+		http.MethodGet: handle(http.StatusOK, func(_ http.ResponseWriter, r profileRequest) (any, error) {
+			revision, err := strconv.ParseInt(r.PathValue("revision"), 10, 64)
+			if err != nil || revision <= 0 {
+				return nil, fmt.Errorf("revision must be a positive integer: %w", apperr.ErrInvalid)
+			}
+			return r.store.GetProfile(r.Context(), r.owner, r.PathValue("profileId"), revision)
+		}),
 	})
-	add("GET "+profile+"/versions/{revision}", http.StatusOK, func(_ http.ResponseWriter, r profileRequest) (any, error) {
-		revision, err := strconv.ParseInt(r.PathValue("revision"), 10, 64)
-		if err != nil || revision <= 0 {
-			return nil, fmt.Errorf("revision must be a positive integer: %w", apperr.ErrInvalid)
-		}
-		return r.store.GetProfile(r.Context(), r.owner, r.PathValue("profileId"), revision)
-	})
-	add("POST "+profiles, http.StatusCreated, func(w http.ResponseWriter, r profileRequest) (any, error) {
-		var in struct {
-			profileContentInput
-			ID           string `json:"id"`
-			FromPresetID string `json:"fromPresetId"`
-		}
-		if err := decodeProfileInput(w, r.Request, &in); err != nil {
-			return nil, err
-		}
-		return r.store.CreateProfile(r.Context(), r.owner, in.ID, in.FromPresetID, in.content())
-	})
-	add("POST "+profile+"/versions", http.StatusCreated, func(w http.ResponseWriter, r profileRequest) (any, error) {
-		var in struct {
-			profileContentInput
-			BaseRevision int64 `json:"baseRevision"`
-		}
-		if err := decodeProfileInput(w, r.Request, &in); err != nil {
-			return nil, err
-		}
-		if in.BaseRevision < 1 {
-			return nil, fmt.Errorf("expected positive base revision: %w", apperr.ErrInvalid)
-		}
-		return r.store.PublishProfile(r.Context(), r.owner, r.PathValue("profileId"), in.BaseRevision, in.content())
-	})
-	add("POST "+profile+"/adopt", http.StatusOK, func(w http.ResponseWriter, r profileRequest) (any, error) {
-		var in struct {
-			OfficialVersion string `json:"officialVersion"`
-			BaseRevision    *int64 `json:"baseRevision"`
-		}
-		if err := decodeJSON(w, r.Request, &in); err != nil {
-			return nil, errProfileJSON
-		}
-		if in.BaseRevision == nil || *in.BaseRevision < 0 || in.OfficialVersion == "" {
-			return nil, fmt.Errorf("expected official version and nonnegative base revision: %w", apperr.ErrInvalid)
-		}
-		return r.store.AdoptProfile(r.Context(), r.owner, r.PathValue("profileId"), in.OfficialVersion, *in.BaseRevision)
+	route(profile+"/adopt", map[string]http.HandlerFunc{
+		http.MethodPost: handle(http.StatusOK, func(w http.ResponseWriter, r profileRequest) (any, error) {
+			var in struct {
+				OfficialVersion string `json:"officialVersion"`
+				BaseRevision    *int64 `json:"baseRevision"`
+			}
+			if err := decodeJSON(w, r.Request, &in); err != nil {
+				return nil, errProfileJSON
+			}
+			if in.BaseRevision == nil || *in.BaseRevision < 0 || in.OfficialVersion == "" {
+				return nil, fmt.Errorf("expected official version and nonnegative base revision: %w", apperr.ErrInvalid)
+			}
+			return r.store.AdoptProfile(r.Context(), r.owner, r.PathValue("profileId"), in.OfficialVersion, *in.BaseRevision)
+		}),
 	})
 	listAssignments := func(_ http.ResponseWriter, r profileRequest) (any, error) {
 		return r.store.ProfileAssignments(r.Context(), r.owner, r.PathValue("containerID"), r.PathValue("profileId"))
 	}
-	add("GET "+assignments, http.StatusOK, listAssignments)
-	add("GET "+profile+"/workers", http.StatusOK, listAssignments)
+	route(assignments, map[string]http.HandlerFunc{
+		http.MethodGet: handle(http.StatusOK, listAssignments),
+	})
+	route(profile+"/workers", map[string]http.HandlerFunc{
+		http.MethodGet: handle(http.StatusOK, listAssignments),
+	})
 	setAssignment := func(_ http.ResponseWriter, r profileRequest) (any, error) {
 		return nil, r.store.SetProfileAssignment(r.Context(), r.owner, r.PathValue("containerID"), r.PathValue("profileId"), r.Method == http.MethodPut)
 	}
-	add("PUT "+assignments+"/{profileId}", http.StatusNoContent, setAssignment)
-	add("DELETE "+assignments+"/{profileId}", http.StatusNoContent, setAssignment)
+	route(assignments+"/{profileId}", map[string]http.HandlerFunc{
+		http.MethodPut:    handle(http.StatusNoContent, setAssignment),
+		http.MethodDelete: handle(http.StatusNoContent, setAssignment),
+	})
 
 	s.mux.Handle("/v1/custom-agent-runtime/catalog", s.requireUser(methodHandler(http.MethodGet, func(w http.ResponseWriter, _ *http.Request) {
 		writeJSON(w, http.StatusOK, customruntime.Catalog())
 	})))
-	getRuntime := func(_ http.ResponseWriter, r profileRequest) (any, error) {
-		id := r.PathValue("containerID")
-		enabled, err := r.store.RuntimeEnabled(r.Context(), r.owner, id)
-		if err != nil {
-			return nil, err
+	observeRuntime := func(includeCapabilities bool) func(http.ResponseWriter, profileRequest) (any, error) {
+		return func(_ http.ResponseWriter, r profileRequest) (any, error) {
+			id := r.PathValue("containerID")
+			enabled, err := r.store.RuntimeEnabled(r.Context(), r.owner, id)
+			if err != nil {
+				return nil, err
+			}
+			scope := agentrun.Scope{Owner: r.owner, WorkerID: id}
+			state, caps := s.agentRuns.ObserveCustomRuntime(r.Context(), scope, enabled)
+			if includeCapabilities {
+				return s.agentRuns.RuntimeCatalog(r.Context(), scope, state, caps), nil
+			}
+			return state, nil
 		}
-		scope := agentrun.Scope{Owner: r.owner, WorkerID: id}
-		state, caps := s.agentRuns.ObserveCustomRuntime(r.Context(), scope, enabled)
-		if r.Pattern == "GET "+runtime+"/capabilities" {
-			return s.agentRuns.RuntimeCatalog(r.Context(), scope, state, caps), nil
-		}
-		return state, nil
 	}
-	add("GET "+runtime, http.StatusOK, getRuntime)
-	add("GET "+runtime+"/capabilities", http.StatusOK, getRuntime)
+	route(runtime, map[string]http.HandlerFunc{
+		http.MethodGet: handle(http.StatusOK, observeRuntime(false)),
+	})
+	route(runtime+"/capabilities", map[string]http.HandlerFunc{
+		http.MethodGet: handle(http.StatusOK, observeRuntime(true)),
+	})
 }

@@ -49,6 +49,7 @@ export function useInjectionProgress(id: string, { busy, uncertain, onBusyChange
     description: state === 'unknown' ? '结果未知。请回读核实，再决定是否重新应用。' : undefined,
     start: (value: Operation) => setTicket({ ...value, startedAt: Date.now() }),
     reset: () => setTicket(null),
+    canReadBack: Boolean(ticket && (ticket.status === 'accepted' || ticket.status === 'dispatched')),
     readBack: () => {
       if (ticket && (ticket.status === 'accepted' || ticket.status === 'dispatched')) {
         setTicket({ ...ticket, startedAt: Date.now() });

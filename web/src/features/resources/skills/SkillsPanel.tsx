@@ -163,7 +163,13 @@ export function SkillsPanel({
               type="button"
               className="btn btn-small"
               disabled={inventory.isFetching}
-              onClick={() => void inventory.refetch()}
+              onClick={async () => {
+                const result = await inventory.refetch();
+                if (!result.isError) {
+                  setUncertain(false);
+                  setError(null);
+                }
+              }}
             >
               {inventory.isFetching ? '回读中…' : '回读 Skill 清单'}
             </button>

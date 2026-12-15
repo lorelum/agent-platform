@@ -938,6 +938,22 @@ func TestCreateContainerRouteAndIdempotency(t *testing.T) {
 	if conflict.Code != http.StatusConflict {
 		t.Fatalf("same key with a different custom runtime choice=%d body=%s", conflict.Code, conflict.Body)
 	}
+	for _, diff := range []struct {
+		name  string
+		extra string
+	}{
+		{"skillTemplateId", `,"skillTemplateId":"tpl-1"`},
+		{"skillConfirmation", `,"skillConfirmation":"confirmed"`},
+		{"instructions", `,"instructions":[{"configId":"inst-1","confirmation":"confirmed"}]`},
+	} {
+		changed = httptest.NewRequest(http.MethodPost, "/v1/containers", strings.NewReader(strings.TrimSuffix(body, "}")+diff.extra+"}"))
+		changed.Header = req.Header.Clone()
+		conflict = httptest.NewRecorder()
+		s.Handler().ServeHTTP(conflict, changed)
+		if conflict.Code != http.StatusConflict || decodeError(t, conflict).Error.Code != "CONFLICT" {
+			t.Fatalf("same key with different %s=%d body=%s", diff.name, conflict.Code, conflict.Body.String())
+		}
+	}
 	if rejected := doBodyReq(t, s.Handler(), http.MethodPost, "/v1/containers", "test-token", customBody); rejected.Code != http.StatusUnprocessableEntity {
 		t.Fatalf("Codex-only Worker enabled Custom: %d %s", rejected.Code, rejected.Body)
 	}

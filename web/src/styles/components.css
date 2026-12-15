@@ -233,7 +233,6 @@
    * ------------------------------------------------------------------ */
   .input,
   .textarea,
-  .select,
   .form-field input:not([type='checkbox']):not([type='radio']),
   .form-field textarea,
   .form-field select {
@@ -259,7 +258,6 @@
 
   .input:focus,
   .textarea:focus,
-  .select:focus,
   .form-field input:not([type='checkbox']):not([type='radio']):focus,
   .form-field textarea:focus,
   .form-field select:focus {
@@ -1212,10 +1210,6 @@
 
   .dialog-wide {
     width: min(820px, calc(100vw - 32px));
-  }
-
-  .dialog-confirmation {
-    width: min(460px, calc(100vw - 32px));
   }
 
   .dialog-header {

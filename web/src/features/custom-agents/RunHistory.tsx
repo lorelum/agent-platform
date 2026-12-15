@@ -54,9 +54,13 @@ export default function RunHistory({ workerId }: { workerId: string }) {
   );
 }
 
+const RUN_ID_PATTERN = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
+
 function RunList({ workerId, cursor }: { workerId: string; cursor: string | null }) {
   const navigate = useNavigate();
   const [lookup, setLookup] = useState('');
+  const trimmedLookup = lookup.trim();
+  const validLookup = RUN_ID_PATTERN.test(trimmedLookup);
   const page = useQuery({
     queryKey: ['agent-runs', workerId, cursor],
     queryFn: async ({ signal }) => {
@@ -75,7 +79,7 @@ function RunList({ workerId, cursor }: { workerId: string; cursor: string | null
           className="row"
           onSubmit={(event) => {
             event.preventDefault();
-            if (lookup.trim()) void navigate(runsPath(cursor, lookup.trim().toLowerCase()));
+            if (validLookup) void navigate(runsPath(cursor, trimmedLookup.toLowerCase()));
           }}
         >
           <label className="search-field" htmlFor="run-lookup">
@@ -94,7 +98,7 @@ function RunList({ workerId, cursor }: { workerId: string; cursor: string | null
             className="btn btn-ghost btn-icon-only"
             type="submit"
             aria-label="查看结果"
-            disabled={!lookup.trim() || !/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(lookup.trim())}
+            disabled={!validLookup}
           >
             <Icon name="arrow-right" size={15} />
           </button>

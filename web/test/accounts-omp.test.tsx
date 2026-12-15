@@ -74,7 +74,7 @@ it('lists users and toggles disable status directly without confirmation dialogs
     requests.push({ path, method: init?.method });
     if (path === '/v1/users' && !init?.method) return Response.json({ items: list });
     if (path === '/v1/users/u-2' && init?.method === 'PATCH') {
-      return Response.json({ account: { ...list[1], enabled: false }, workers: [] });
+      return Response.json({ user: { ...list[1], enabled: false }, workers: [] });
     }
     throw new Error(`Unexpected request: ${path}`);
   }));

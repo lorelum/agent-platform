@@ -24,7 +24,7 @@ function nameHash(name: string) {
   return [...name].reduce((value, char) => (value * 31 + char.charCodeAt(0)) >>> 0, 0);
 }
 
-export function skillTone(name: string): string {
+function skillTone(name: string): string {
   return TONES[nameHash(name) % TONES.length]!;
 }
 

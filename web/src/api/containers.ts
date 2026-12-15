@@ -1,6 +1,7 @@
 import { queryOptions } from '@tanstack/react-query';
 import type { Schemas } from './client';
 import { authedFetch, readJson, withNetworkGuard } from './client';
+import { queryKeys } from './queryKeys';
 
 export async function listContainers(
   filters: {
@@ -34,7 +35,7 @@ async function listAllContainers(): Promise<Schemas['ContainerSummary'][]> {
 }
 
 export const injectionTargets = queryOptions({
-  queryKey: ['containers', 'injection-targets'],
+  queryKey: queryKeys.environments.injectionTargets(),
   queryFn: () => withNetworkGuard(listAllContainers),
 });
 

@@ -1,7 +1,8 @@
 import { useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import type { Schemas } from '@/api/client';
-import { ApiError, authedFetch, readJson } from '@/api/client';
+import { ApiError, apiGet, apiSend } from '@/api/client';
+import { queryKeys } from '@/api/queryKeys';
 import { ActionButton } from '@/components/Button';
 import { ErrorBanner, FeedbackBanner, useToast } from '@/components/Feedback';
 import { Icon } from '@/components/Icon';
@@ -36,7 +37,12 @@ export function RuntimeUpdatePanel({
   const combination = detail.resident?.combination;
   const client = useQueryClient();
   const toast = useToast();
-  const [request, setRequest] = useState<{ path: string; init: RequestInit; check: Check } | null>(null);
+  const [request, setRequest] = useState<{
+    path: string;
+    body: { revision: number; target: Check['target'] };
+    idempotencyKey: string;
+    check: Check;
+  } | null>(null);
   const [check, setCheck] = useState<Check | null>(null);
   const [checking, setChecking] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -45,10 +51,8 @@ export function RuntimeUpdatePanel({
   const observation = useQuery({
     queryKey: ['resident-observation', id, detail.version, detail.status],
     queryFn: async () => {
-      const result = await readJson<Schemas['ResidentObservation']>(
-        await authedFetch(`/v1/containers/${id}/runtime-update-status`),
-      );
-      if (result.revision !== detail.version) void client.invalidateQueries({ queryKey: ['environment', id] });
+      const result = await apiGet<Schemas['ResidentObservation']>(`/v1/containers/${id}/runtime-update-status`);
+      if (result.revision !== detail.version) void client.invalidateQueries({ queryKey: queryKeys.environments.detail(id) });
       return result;
     },
     retry: false,
@@ -82,9 +86,9 @@ export function RuntimeUpdatePanel({
     setCheck(null);
     if (clearError) setError(null);
     try {
-      const result = await readJson<Check>(await authedFetch(`/v1/containers/${id}/runtime-update-check`));
+      const result = await apiGet<Check>(`/v1/containers/${id}/runtime-update-check`);
       setCheck(result);
-      if (result.revision !== detail.version) await client.invalidateQueries({ queryKey: ['environment', id] });
+      if (result.revision !== detail.version) await client.invalidateQueries({ queryKey: queryKeys.environments.detail(id) });
     } catch (err) {
       setError(err);
     } finally {
@@ -99,26 +103,25 @@ export function RuntimeUpdatePanel({
     try {
       const pending = request ?? {
         path: `/v1/containers/${id}/runtime-update`,
-        init: {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json', 'Idempotency-Key': crypto.randomUUID() },
-          body: JSON.stringify({ revision: target.revision, target: target.target }),
-        },
+        body: { revision: target.revision, target: target.target },
+        idempotencyKey: crypto.randomUUID(),
         check: target,
       };
       setRequest(pending);
-      await readJson(await authedFetch(pending.path, pending.init));
+      await apiSend(pending.path, 'POST', pending.body, {
+        headers: { 'Idempotency-Key': pending.idempotencyKey },
+      });
       setRequest(null);
       setCheck(null);
       toast.success('已发起运行版本更新');
-      await client.invalidateQueries({ queryKey: ['environment', id] });
-      void client.invalidateQueries({ queryKey: ['resident-observation', id] });
+      await client.invalidateQueries({ queryKey: queryKeys.environments.detail(id) });
+      void client.invalidateQueries({ queryKey: queryKeys.environments.runtimeUpdate(id) });
     } catch (err) {
       if (err instanceof ApiError && err.status >= 400 && err.status < 500) {
         setRequest(null);
         setCheck(null);
         setError(err);
-        await client.invalidateQueries({ queryKey: ['environment', id] });
+        await client.invalidateQueries({ queryKey: queryKeys.environments.detail(id) });
         if (err.status === 409) await checkLatest(false);
       } else {
         setError(err);

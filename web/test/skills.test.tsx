@@ -10,6 +10,7 @@ import type * as SelectMenuMod from '@/components/SelectMenu';
 import { AssemblyFeedback } from '@/app/AssemblyFeedback';
 import Skills from '@/features/resources/skills/Skills';
 import SkillDetail from '@/features/resources/skills/SkillDetail';
+import { SkillsPanel } from '@/features/resources/skills/SkillsPanel';
 import { InstructionsPanel } from '@/features/resources/instructions/InstructionsPanel';
 import { createMemoryRouter, Outlet, RouterProvider } from 'react-router-dom';
 
@@ -271,5 +272,102 @@ it('does not submit after an instruction snapshot fails or replay a lost clear r
   } finally {
     await act(async () => root.unmount());
     client.clear(); host.remove(); vi.unstubAllGlobals();
+  }
+});
+
+it('unblocks SkillsPanel after an uncertain apply once inventory reread succeeds', async () => {
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+  const client = new QueryClient({ defaultOptions: { queries: { staleTime: Infinity, retry: false } } });
+  client.setQueryData(['skill-templates'], { items: [{ id: 'daily', name: '日常开发', revision: 1, members: ['review'] }] });
+  let inventoryReads = 0;
+  vi.stubGlobal('fetch', vi.fn(async (path: string, init?: RequestInit) => {
+    if (path === '/v1/containers/worker/skills/inventory') {
+      inventoryReads += 1;
+      if (inventoryReads === 1) return Response.json({ items: [] });
+      if (inventoryReads === 2) return new Response('temporary failure', { status: 503 });
+      return Response.json({ items: ['review'] });
+    }
+    if (init?.method === 'POST' && path === '/v1/containers/worker/skills/preview') {
+      return Response.json({ confirmation: 'confirmed', replace: ['review'], reload: true });
+    }
+    if (init?.method === 'POST' && path === '/v1/containers/worker/skills') {
+      throw new TypeError('network lost after submit');
+    }
+    throw new Error(`Unexpected request: ${path}`);
+  }));
+  const router = createMemoryRouter([
+    {
+      path: '/',
+      element: (
+        <AssemblyFeedback scope="owned" pageClient={client}>
+          <SkillsPanel id="worker" workerName="开发环境" running />
+        </AssemblyFeedback>
+      ),
+    },
+  ]);
+  const host = document.createElement('div');
+  document.body.append(host);
+  const root = createRoot(host);
+  const findButton = (name: string) => {
+    const button = [...host.querySelectorAll<HTMLButtonElement>('button')].find((el) => el.textContent?.trim() === name);
+    if (!button) throw new Error(`Missing button ${name}`);
+    return button;
+  };
+  const click = async (name: string) => {
+    const button = findButton(name);
+    await act(async () => { button.click(); await delay(10); });
+    return button;
+  };
+  try {
+    await act(async () => root.render(<QueryClientProvider client={client}><RouterProvider router={router} /></QueryClientProvider>));
+    await act(async () => { await delay(10); });
+    const select = host.querySelector<HTMLSelectElement>('select[aria-label="skill 模板"]')!;
+    await act(async () => { select.value = 'daily'; select.dispatchEvent(new Event('change', { bubbles: true })); await delay(0); });
+    await click('注入');
+    expect(host.textContent).toContain('提交结果无法确认');
+    expect(findButton('注入').disabled).toBe(true);
+    // First reread fails: stays uncertain and blocked
+    await click('回读 Skill 清单');
+    expect(findButton('注入').disabled).toBe(true);
+    // Second reread succeeds: clears uncertain and error, unblocking panel
+    await click('回读 Skill 清单');
+    expect(findButton('注入').disabled).toBe(false);
+    expect(host.textContent).not.toContain('提交结果无法确认');
+    expect([...host.querySelectorAll('button')].some((el) => el.textContent?.trim() === '回读 Skill 清单')).toBe(false);
+    expect(host.textContent).toContain('review');
+  } finally {
+    await act(async () => root.unmount());
+    router.dispose();
+    client.clear();
+    host.remove();
+    vi.unstubAllGlobals();
+  }
+});
+
+it('does not fetch private skills or templates when opened directly on ?view=shared', async () => {
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+  const paths: string[] = [];
+  vi.stubGlobal('fetch', vi.fn(async (path: string) => {
+    paths.push(path);
+    if (path === '/v1/public-resources?kind=skill') return Response.json({ items: [] });
+    if (path === '/v1/auth/session') return Response.json({ id: 'user', admin: false });
+    throw new Error(`Unexpected request: ${path}`);
+  }));
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const router = createMemoryRouter([{ path: '/skills', element: <Skills /> }], { initialEntries: ['/skills?view=shared'] });
+  const host = document.createElement('div');
+  document.body.append(host);
+  const root = createRoot(host);
+  try {
+    await act(async () => root.render(<QueryClientProvider client={client}><RouterProvider router={router} /></QueryClientProvider>));
+    await act(async () => { await delay(15); });
+    expect(paths).not.toContain('/v1/skills');
+    expect(paths).not.toContain('/v1/skill-templates');
+  } finally {
+    await act(async () => root.unmount());
+    router.dispose();
+    client.clear();
+    host.remove();
+    vi.unstubAllGlobals();
   }
 });

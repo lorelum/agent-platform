@@ -2,15 +2,16 @@ import { useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import type { Schemas } from '@/api/client';
-import { ApiError, authedFetch, expectNoContent, isRecord, readJson } from '@/api/client';
-import { getResidentCandidate, registerResidentCandidate } from './api';
+import { apiDelete, apiGet, apiSend, isRecord } from '@/api/client';
+import { queryKeys } from '@/api/queryKeys';
+import { getResidentCandidateOptional, registerResidentCandidate } from './api';
 import ExecutionEnvironments from '@/features/executions/ExecutionEnvironments';
 import { ActionButton, CopyButton } from '@/components/Button';
 import { ErrorBanner, InfoBanner, useToast } from '@/components/Feedback';
 import { FormField } from '@/components/Form';
 import { Icon } from '@/components/Icon';
 import { Disclosure, EmptyState, Loading, PageHeader, PageShell, SectionCard } from '@/components/Layout';
-import { Dialog, useEditorDismiss } from '@/components/Overlay';
+import { Dialog } from '@/components/Overlay';
 
 type Image = Schemas['FrameworkImage'];
 type RuntimeTab = 'resident' | 'execution';
@@ -53,22 +54,15 @@ export default function RuntimeAssets({ initialTab = 'resident' }: { initialTab?
   }
 
   const candidate = useQuery({
-    queryKey: ['resident-candidate'],
+    queryKey: queryKeys.runtimeAssets.resident(),
     enabled: tab === 'resident',
-    queryFn: async () => {
-      try {
-        return await getResidentCandidate();
-      } catch (error) {
-        if (error instanceof ApiError && error.status === 404) return null;
-        throw error;
-      }
-    },
+    queryFn: getResidentCandidateOptional,
   });
   const capabilities = extractCapabilities(candidate.data);
   const images = useQuery({
     queryKey: ['framework-images'],
     enabled: tab === 'resident',
-    queryFn: async () => readJson<Schemas['FrameworkImageList']>(await authedFetch('/v1/framework-images')),
+    queryFn: () => apiGet<Schemas['FrameworkImageList']>('/v1/framework-images'),
   });
   const executionImages = images.data?.items.filter((image) => image.framework === 'pi') ?? [];
   const legacyImages = images.data?.items.filter((image) => image.framework !== 'pi') ?? [];
@@ -82,11 +76,7 @@ export default function RuntimeAssets({ initialTab = 'resident' }: { initialTab?
     setDeletingFramework(image.framework);
     setError(null);
     try {
-      await expectNoContent(
-        await authedFetch(`/v1/framework-images/${encodeURIComponent(image.framework)}`, {
-          method: 'DELETE',
-        }),
-      );
+      await apiDelete(`/v1/framework-images/${encodeURIComponent(image.framework)}`);
       toast.success(`已删除 ${image.framework} 镜像映射`);
       void client.invalidateQueries({ queryKey: ['framework-images'] });
     } catch (err) {
@@ -112,7 +102,8 @@ export default function RuntimeAssets({ initialTab = 'resident' }: { initialTab?
                 void candidate.refetch();
                 void images.refetch();
               } else {
-                void client.invalidateQueries({ queryKey: ['execution-environments'] });
+                void client.invalidateQueries({ queryKey: queryKeys.runtimeAssets.executions() });
+                void client.invalidateQueries({ queryKey: ['execution-environment'] });
               }
             }}
           >
@@ -316,7 +307,7 @@ export default function RuntimeAssets({ initialTab = 'resident' }: { initialTab?
                 onSaved={() => {
                   setEditingCandidate(false);
                   setNotice('候选组合已登记');
-                  void client.invalidateQueries({ queryKey: ['resident-candidate'] });
+                  void client.invalidateQueries({ queryKey: queryKeys.runtimeAssets.resident() });
                 }}
               />
             ) : null}
@@ -354,11 +345,12 @@ function CandidateEditor({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<unknown>(null);
   const dirty = manifest !== initialManifest;
-  const { dismiss, protection } = useEditorDismiss(dirty, busy, onClose);
+  const dismiss = () => {
+    if (!busy) onClose();
+  };
 
   return (
     <Dialog title="登记常驻候选" onDismiss={dismiss} dismissDisabled={busy} wide>
-      {protection}
       <form
         className="stack"
         onSubmit={async (event) => {
@@ -425,12 +417,12 @@ function ImageEditor({
   const [tag, setTag] = useState(initial?.tag ?? '');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<unknown>(null);
-  const dirty = repository !== (initial?.repository ?? '') || tag !== (initial?.tag ?? '');
-  const { dismiss, protection } = useEditorDismiss(dirty, busy, onClose);
+  const dismiss = () => {
+    if (!busy) onClose();
+  };
 
   return (
     <Dialog title={initial ? '编辑镜像登记' : '登记 Pi 执行镜像'} onDismiss={dismiss} dismissDisabled={busy}>
-      {protection}
       <form
         className="stack"
         onSubmit={async (event) => {
@@ -438,15 +430,10 @@ function ImageEditor({
           setBusy(true);
           setError(null);
           try {
-            await readJson(
-              await authedFetch(
-                initial ? `/v1/framework-images/${encodeURIComponent(framework)}` : '/v1/framework-images',
-                {
-                  method: initial ? 'PUT' : 'POST',
-                  headers: { 'Content-Type': 'application/json' },
-                  body: JSON.stringify(initial ? { repository, tag } : { framework, repository, tag }),
-                },
-              ),
+            await apiSend(
+              initial ? `/v1/framework-images/${encodeURIComponent(framework)}` : '/v1/framework-images',
+              initial ? 'PUT' : 'POST',
+              initial ? { repository, tag } : { framework, repository, tag },
             );
             onSaved();
           } catch (err) {

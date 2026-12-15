@@ -4,7 +4,7 @@ import { Link, Navigate, useNavigate, useParams, useSearchParams } from 'react-r
 import { ErrorBanner } from '@/components/Feedback';
 import { Icon } from '@/components/Icon';
 import { Field, Loading, PageShell } from '@/components/Layout';
-import { Dialog, useUnsavedChanges } from '@/components/Overlay';
+import { Dialog } from '@/components/Overlay';
 import { SelectMenu } from '@/components/SelectMenu';
 import { getSession } from '@/api/auth';
 import { ApiError } from '@/api/client';
@@ -191,7 +191,6 @@ function ProfileForm({ profile, creating }: { profile?: Profile; creating: boole
       void client.invalidateQueries({ queryKey: ['custom-agents'] });
     },
   });
-  const unsaved = useUnsavedChanges(dirty && !save.isPending && !save.isSuccess);
 
   useEffect(() => {
     if (creating && save.isSuccess) void go(profileRoute(save.data.id), { replace: true });
@@ -206,10 +205,8 @@ function ProfileForm({ profile, creating }: { profile?: Profile; creating: boole
   }
 
   return (
-    <>
-      {unsaved}
-      <form
-        className="profile-editor-form"
+    <form
+      className="profile-editor-form"
         onSubmit={(e) => {
           e.preventDefault();
           if (!canPublish) return;
@@ -342,7 +339,6 @@ function ProfileForm({ profile, creating }: { profile?: Profile; creating: boole
           </div>
         ) : null}
       </form>
-    </>
   );
 }
 

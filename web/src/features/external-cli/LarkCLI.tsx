@@ -7,7 +7,7 @@ import { ErrorBanner, FeedbackBanner, useToast } from '@/components/Feedback';
 import { FormField, PasswordInput } from '@/components/Form';
 import { Icon } from '@/components/Icon';
 import { EmptyState, Field, Loading, SectionCard } from '@/components/Layout';
-import { Dialog, useEditorDismiss } from '@/components/Overlay';
+import { Dialog } from '@/components/Overlay';
 import { SelectMenu } from '@/components/SelectMenu';
 import { deleteLarkConfig, getWorkerLark, injectWorkerLark, listLarkConfigs, saveLarkConfig } from './lark-api';
 import { injectionTargets } from '@/api/containers';
@@ -205,17 +205,11 @@ function ConfigDialog({
   const [appSecret, setAppSecret] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<unknown>(null);
-  const { dismiss, protection } = useEditorDismiss(
-    name !== (current?.name ?? '') ||
-      appId !== (current?.appId ?? '') ||
-      brand !== (current?.brand ?? 'feishu') ||
-      appSecret !== '',
-    busy,
-    onClose,
-  );
+  const dismiss = () => {
+    if (!busy) onClose();
+  };
   return (
-    <>
-      <Dialog title={current ? '编辑 Lark 应用配置' : '新建 Lark 应用配置'} onDismiss={dismiss} dismissDisabled={busy}>
+    <Dialog title={current ? '编辑 Lark 应用配置' : '新建 Lark 应用配置'} onDismiss={dismiss} dismissDisabled={busy}>
         <form
           className="stack"
           onSubmit={async (event) => {
@@ -299,8 +293,6 @@ function ConfigDialog({
           </div>
         </form>
       </Dialog>
-      {protection}
-    </>
   );
 }
 

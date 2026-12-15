@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import type { FormEvent } from 'react';
 import { useQuery } from '@tanstack/react-query';
+import { useSearchParams } from 'react-router-dom';
 import type { Schemas } from '@/api/client';
 import { authedFetch, readJson } from '@/api/client';
 import { injectionTargets } from '@/api/containers';
@@ -13,13 +14,16 @@ import { ErrorBanner, useToast } from '@/components/Feedback';
 import { FormField, SearchInput } from '@/components/Form';
 import { Icon } from '@/components/Icon';
 import { EmptyState, Loading } from '@/components/Layout';
-import { Dialog, useEditorDismiss } from '@/components/Overlay';
+import { Dialog } from '@/components/Overlay';
 import { SelectMenu } from '@/components/SelectMenu';
 
 export default function Instructions() {
+  const [params] = useSearchParams();
+  const view = params.get('view');
   const query = useQuery({
     queryKey: ['instructions'],
     queryFn: listInstructions,
+    enabled: view !== 'shared',
   });
   const [keyword, setKeyword] = useState('');
   const [editing, setEditing] = useState<(Schemas['InstructionWrite'] & { id?: string }) | null>(null);
@@ -29,13 +33,9 @@ export default function Instructions() {
   const [error, setError] = useState<unknown>(null);
   const toast = useToast();
   const items = query.data?.items ?? [];
-  const original = items.find((item) => item.id === editing?.id);
-  const dirty =
-    editing !== null &&
-    (editing.name !== (original?.name ?? '') ||
-      editing.agent !== (original?.agent ?? 'codex') ||
-      editing.content !== (original?.content ?? ''));
-  const { dismiss, protection } = useEditorDismiss(dirty, busy, () => setEditing(null));
+  const dismiss = () => {
+    if (!busy) setEditing(null);
+  };
   const needle = keyword.trim().toLowerCase();
   const visible = items.filter((item) => `${item.name} ${item.id}`.toLowerCase().includes(needle));
 
@@ -212,7 +212,6 @@ export default function Instructions() {
           onClose={dismiss}
           busy={busy}
           error={error}
-          protection={protection}
         />
       ) : null}
     </ResourceWorkspace>

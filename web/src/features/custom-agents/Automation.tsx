@@ -7,7 +7,7 @@ import { dailyTime, scheduleLabel } from './api';
 import { ErrorBanner } from '@/components/Feedback';
 import { Icon } from '@/components/Icon';
 import { EmptyState, Loading } from '@/components/Layout';
-import { Dialog, useEditorDismiss } from '@/components/Overlay';
+import { Dialog } from '@/components/Overlay';
 import { SelectMenu } from '@/components/SelectMenu';
 
 type Schedule = Schemas['AgentSchedule'];
@@ -226,7 +226,6 @@ function ConfigEditor({ kind, config, workers, profileId, onClose, onSaved }: {
   const [timezone, setZone] = useState(schedule?.timezone ?? 'Asia/Shanghai');
   const [source, setSource] = useState(rule?.source ?? '');
   const [eventType, setType] = useState(rule?.eventType ?? '');
-  const [dirty, setDirty] = useState(false);
   const client = useQueryClient();
   const submit = useMutation({
     mutationFn: () => {
@@ -244,12 +243,13 @@ function ConfigEditor({ kind, config, workers, profileId, onClose, onSaved }: {
     onError: () => client.invalidateQueries({ queryKey: key[kind] }),
   });
   const uncertain = !config && submit.isError && (!(submit.error instanceof ApiError) || submit.error.status === 0 || submit.error.status >= 500);
-  const { dismiss, protection } = useEditorDismiss(dirty && !uncertain, submit.isPending, onClose);
+  const dismiss = () => {
+    if (!submit.isPending) onClose();
+  };
 
   return (
     <Dialog title={`${config ? '编辑' : '添加'}${kind === 'schedule' ? '定时计划' : '事件规则'}`} onDismiss={dismiss} dismissDisabled={submit.isPending}>
-      {protection}
-      <form className="stack" onChange={() => setDirty(true)} onSubmit={(e) => { e.preventDefault(); if (!submit.isPending && !uncertain) submit.mutate(); }}>
+      <form className="stack" onSubmit={(e) => { e.preventDefault(); if (!submit.isPending && !uncertain) submit.mutate(); }}>
         <div className="form-field">
           <span className="field-label">Worker</span>
           <SelectMenu
@@ -257,7 +257,7 @@ function ConfigEditor({ kind, config, workers, profileId, onClose, onSaved }: {
             value={workerId}
             placeholder="尚未分配"
             disabled={submit.isPending}
-            onChange={(value) => { setWorker(value); setDirty(true); }}
+            onChange={(value) => setWorker(value)}
             options={[
               ...(workerId && !workers.some((w) => w.workerId === workerId) ? [{ value: workerId, label: `${workerId}（已移除）` }] : []),
               ...workers.map((w) => ({ value: w.workerId, label: w.workerName || w.workerId, note: w.workerId })),
@@ -273,7 +273,7 @@ function ConfigEditor({ kind, config, workers, profileId, onClose, onSaved }: {
                   ariaLabel="运行频率"
                   value={daily ? 'daily' : 'cron'}
                   options={[{ value: 'daily', label: '每天' }, { value: 'cron', label: '自定义 cron' }]}
-                  onChange={(value) => { setDaily(value === 'daily'); setDirty(true); }}
+                  onChange={(value) => setDaily(value === 'daily')}
                 />
               </div>
               {daily ? (

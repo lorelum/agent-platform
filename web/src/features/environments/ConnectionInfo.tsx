@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import type { Schemas } from '@/api/client';
-import { authedFetch, readJson } from '@/api/client';
+import { apiGet } from '@/api/client';
 import { CopyButton } from '@/components/Button';
 import { ErrorBanner } from '@/components/Feedback';
 import { Icon } from '@/components/Icon';
@@ -30,8 +30,9 @@ function ConnectionDialog({ id, close }: { id: string; close: () => void }) {
     const request = new AbortController();
     async function load() {
       try {
-        const next = await readJson<Schemas['ContainerConnection']>(
-          await authedFetch(`/v1/containers/${encodeURIComponent(id)}/connection`, { signal: request.signal }),
+        const next = await apiGet<Schemas['ContainerConnection']>(
+          `/v1/containers/${encodeURIComponent(id)}/connection`,
+          { signal: request.signal },
         );
         if (!request.signal.aborted) setValue(next);
       } catch (err) {

@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { lazy, Suspense, useEffect, useRef, useState } from 'react';
 import { Link, useLocation, useNavigate, useSearchParams } from 'react-router-dom';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import type { Schemas } from '@/api/client';
@@ -13,19 +13,26 @@ import { ErrorBanner, InfoBanner, useToast } from '@/components/Feedback';
 import { Icon } from '@/components/Icon';
 import { EmptyState, Field, Loading, PageShell, SectionCard } from '@/components/Layout';
 import { OmpApplyPanel } from '@/features/agent-config/omp/OmpApplyPanel';
-import { WorkerAgents } from '@/features/custom-agents/Assignments';
-import RunHistory from '@/features/custom-agents/RunHistory';
 import { getWorkerLark } from '@/features/external-cli/lark-api';
 import { InstructionsPanel } from '@/features/resources/instructions/InstructionsPanel';
 import { MCPPanel } from '@/features/resources/mcp/MCPPanel';
-import { PluginPanel } from '@/features/resources/plugins/PluginPanel';
 import { SkillsPanel } from '@/features/resources/skills/SkillsPanel';
 import { purgeContainer, releaseContainer, restartContainer, wakeContainer } from './api';
 import { CodexApplyPanel } from './CodexApplyPanel';
 import { ConnectionInfo } from './ConnectionInfo';
-import { DiagnosticsTab } from './DiagnosticsTab';
 import { OwnerBadge, useOwnerNames } from './OwnerBadge';
 import { RuntimeUpdatePanel } from './RuntimeUpdatePanel';
+
+const WorkerAgents = lazy(() =>
+  import('@/features/custom-agents/Assignments').then((module) => ({ default: module.WorkerAgents })),
+);
+const RunHistory = lazy(() => import('@/features/custom-agents/RunHistory'));
+const PluginPanel = lazy(() =>
+  import('@/features/resources/plugins/PluginPanel').then((module) => ({ default: module.PluginPanel })),
+);
+const DiagnosticsTab = lazy(() =>
+  import('./DiagnosticsTab').then((module) => ({ default: module.DiagnosticsTab })),
+);
 
 const TABS = ['overview', 'agents', 'resources', 'runs', 'diagnostics'] as const;
 type Tab = (typeof TABS)[number];
@@ -47,7 +54,8 @@ export default function ContainerDetail({ id }: { id: string }) {
   const { state } = useLocation();
   const creation =
     isRecord(state) && isRecord(state.creation) && state.creation.containerId === id ? state.creation : null;
-  const ownerNames = useOwnerNames(searchParams.get('scope') === 'management');
+  const management = searchParams.get('scope') === 'management';
+  const ownerNames = useOwnerNames(management);
   const rawTab = searchParams.get('tab');
   const tab: Tab = TABS.includes(rawTab as Tab) ? (rawTab as Tab) : 'overview';
   const [accepted, setAccepted] = useState<{ title: string; note: string } | null>(() =>
@@ -104,6 +112,7 @@ export default function ContainerDetail({ id }: { id: string }) {
       }
       void queryClient.invalidateQueries({ queryKey: queryKeys.environments.detail(id) });
       void queryClient.invalidateQueries({ queryKey: queryKeys.environments.all() });
+      void queryClient.invalidateQueries({ queryKey: queryKeys.environments.injectionTargets() });
     } catch (err) {
       setError(err);
       if (transition && err instanceof ApiError && (err.status === 0 || err.status === 409 || err.status >= 500)) {
@@ -113,6 +122,7 @@ export default function ContainerDetail({ id }: { id: string }) {
         }
         void queryClient.invalidateQueries({ queryKey: queryKeys.environments.detail(id) });
         void queryClient.invalidateQueries({ queryKey: queryKeys.environments.all() });
+        void queryClient.invalidateQueries({ queryKey: queryKeys.environments.injectionTargets() });
       }
     } finally {
       busyRef.current = false;
@@ -159,8 +169,9 @@ export default function ContainerDetail({ id }: { id: string }) {
       await withNetworkGuard(() => purgeContainer(id));
       toast.success('环境已永久删除');
       void queryClient.invalidateQueries({ queryKey: queryKeys.environments.all() });
+      void queryClient.invalidateQueries({ queryKey: queryKeys.environments.injectionTargets() });
       queryClient.removeQueries({ queryKey: queryKeys.environments.detail(id) });
-      navigate('/environments', { replace: true });
+      navigate(management ? '/environments?scope=management' : '/environments', { replace: true });
     } catch (err) {
       setError(err);
     } finally {
@@ -181,13 +192,13 @@ export default function ContainerDetail({ id }: { id: string }) {
       <div>
         <Link
           className="page-back"
-          to={searchParams.get('scope') === 'management' ? '/environments?scope=management' : '/environments'}
+          to={management ? '/environments?scope=management' : '/environments'}
         >
           <Icon name="arrow-left" size={14} /> 环境
         </Link>
       </div>
 
-      {searchParams.get('scope') === 'management' ? (
+      {management ? (
         <InfoBanner title="管理员维护">
           所有者：{detail ? <OwnerBadge ownerId={detail.ownerUserId} names={ownerNames} /> : '读取中…'}
         </InfoBanner>
@@ -302,19 +313,27 @@ export default function ContainerDetail({ id }: { id: string }) {
           ) : null}
           {tab === 'agents' ? <AgentsTab detail={detail} /> : null}
           {tab === 'agents' &&
-          searchParams.get('scope') !== 'management' &&
+          !management &&
           ownerNames.has(detail.ownerUserId) &&
           (detail.framework === 'omp' || detail.agents?.includes('omp')) ? (
-            <WorkerAgents workerId={id} />
+            <Suspense fallback={<Loading />}>
+              <WorkerAgents workerId={id} />
+            </Suspense>
           ) : null}
           {tab === 'resources' ? <ResourcesTab detail={detail} /> : null}
-          {tab === 'runs' ? <RunHistory key={id} workerId={id} /> : null}
+          {tab === 'runs' ? (
+            <Suspense fallback={<Loading />}>
+              <RunHistory key={id} workerId={id} />
+            </Suspense>
+          ) : null}
           {tab === 'diagnostics' ? (
-            <DiagnosticsTab
-              id={id}
-              detail={detail}
-              showFacts={searchParams.get('scope') === 'management' || session.data?.admin === true}
-            />
+            <Suspense fallback={<Loading />}>
+              <DiagnosticsTab
+                id={id}
+                detail={detail}
+                showFacts={management || session.data?.admin === true}
+              />
+            </Suspense>
           ) : null}
         </div>
       )}
@@ -492,7 +511,9 @@ function ResourcesTab({ detail }: { detail: Schemas['ContainerDetail'] }) {
           <MCPPanel id={detail.id} workerName={detail.name} running={running} agents={agents} />
         </div>
         <div id="env-resource-plugin">
-          <PluginPanel id={detail.id} workerName={detail.name} running={running} agents={agents} />
+          <Suspense fallback={<Loading />}>
+            <PluginPanel id={detail.id} workerName={detail.name} running={running} agents={agents} />
+          </Suspense>
         </div>
       </section>
     </div>

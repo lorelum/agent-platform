@@ -229,3 +229,61 @@ it('routes PluginPanel operations into Activity Center without inline result ban
   expect(app.host.querySelectorAll('.toast')).toHaveLength(0);
   expect(app.host.querySelector('section.card [role="status"]')).toBeNull();
 });
+
+it('hides dead reread actions for restored caller-managed unknown entries and keeps 3.5s auto-dismiss stable across parent rerenders', async () => {
+  vi.useFakeTimers();
+  const storageKey = 'ap-activity:user-1:owned';
+
+  // Seed a caller-managed unknown entry in sessionStorage (simulating reload after unmount)
+  window.sessionStorage.setItem(
+    storageKey,
+    JSON.stringify([
+      {
+        kind: 'mcp',
+        workerId: 'env-1',
+        workerName: 'core-api',
+        operationId: 'op-restored-unk',
+        label: 'MCP 配置',
+        scope: 'owned',
+        startedAt: Date.now(),
+        managedByCaller: true,
+        outcome: { status: 'unknown', reason: '刷新前提交结果未知' },
+        toastDismissed: true,
+      },
+    ]),
+  );
+
+  const app = await mountRoute(<ActivityDriver />, {
+    withActivity: true,
+    withToast: true,
+    activityStorageKey: storageKey,
+  });
+  cleanup = app.unmount;
+
+  // Open Activity Center: restored caller-managed unknown entry must NOT render dead reread button
+  await clickElement(app.host.querySelector<HTMLButtonElement>('.activity-trigger')!);
+  expect(app.host.querySelector('.activity-panel')?.textContent).toContain('刷新前提交结果未知');
+  expect(
+    [...app.host.querySelectorAll('button')].some((btn) => btn.textContent?.trim() === '回读操作状态'),
+  ).toBe(false);
+
+  // Close Activity Center, report a succeeded toast, and trigger a parent rerender mid-timer
+  await clickElement(app.host.querySelector<HTMLButtonElement>('[aria-label="关闭活动面板"]')!);
+  await clickElement(findButton('report-ok', app.host));
+  expect(app.host.querySelectorAll('.assembly-toast')).toHaveLength(1);
+
+  await act(async () => {
+    vi.advanceTimersByTime(2000);
+  });
+  // Trigger a rerender of AssemblyFeedback by adding another entry
+  await clickElement(findButton('report-fail', app.host));
+  expect(app.host.querySelectorAll('.assembly-toast')).toHaveLength(2);
+
+  // Advancing 1600ms (total 3600ms since report-ok) should dismiss report-ok without timer reset
+  await act(async () => {
+    vi.advanceTimersByTime(1600);
+  });
+  const remaining = [...app.host.querySelectorAll('.assembly-toast')].map((el) => el.textContent);
+  expect(remaining).toHaveLength(1);
+  expect(remaining[0]).toContain('清除 OMP 用户指令');
+});
