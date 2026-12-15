@@ -200,17 +200,31 @@ it('returns null from useOptionalAssemblyFeedback outside provider and cleans up
   expect(vi.getTimerCount()).toBe(0);
 });
 
-it('routes PluginPanel operations into Activity Center without inline result banners or duplicate toasts', async () => {
+it('requires confirmation before uninstalling plugins or untrusting hooks and routes results into Activity Center', async () => {
+  const posts: { path: string; body: unknown }[] = [];
   const inventory = {
     busy: false,
     hookDiscovery: 'ok',
     plugins: [{ id: 'pr-guard', name: 'PR Guard', version: '0.9.1', enabled: true }],
-    hooks: [],
+    hooks: [
+      {
+        key: 'hook-pr-guard',
+        pluginId: 'pr-guard',
+        eventName: 'PreToolUse',
+        command: 'node scripts/guard.mjs',
+        sourcePath: '.codex/plugins/pr-guard/hooks.json',
+        trustStatus: 'trusted',
+        enabled: true,
+        currentHash: 'sha256:9f8e7d6c',
+      },
+    ],
   };
   vi.stubGlobal(
     'fetch',
-    vi.fn(async (_path: string, init?: RequestInit) => {
+    vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const path = new URL(typeof input === 'string' ? input : input.toString(), 'http://localhost').pathname;
       if (init?.method === 'POST') {
+        posts.push({ path, body: init.body ? JSON.parse(String(init.body)) : null });
         return Response.json({ status: 'completed', native: 'succeeded', persistence: 'succeeded', effect: 'new-session' });
       }
       return Response.json(inventory);
@@ -226,13 +240,52 @@ it('routes PluginPanel operations into Activity Center without inline result ban
   await vi.waitFor(() => {
     expect(findButton('卸载', app.host).disabled).toBe(false);
   });
+
+  // 1. Row uninstall opens ConfirmDialog without posting until confirmed
   await clickElement(findButton('卸载', app.host));
+  expect(posts).toHaveLength(0);
+  expect(document.querySelector('[role="dialog"]')?.textContent).toContain('卸载插件「PR Guard」');
+  await clickElement(findButton('确认卸载', document.body));
+
   await vi.waitFor(() => {
     expect(app.host.querySelector('.activity-trigger')?.textContent).toContain('已完成 1');
+  });
+  expect(posts).toHaveLength(1);
+  expect(posts[0]).toEqual({
+    path: '/v1/containers/env-1/plugins/codex',
+    body: { action: 'uninstall', target: 'pr-guard', confirmed: true },
   });
   expect(app.host.querySelector('.assembly-toast')?.textContent).toContain('卸载 Codex 插件「PR Guard」');
   expect(app.host.querySelectorAll('.toast')).toHaveLength(0);
   expect(app.host.querySelector('section.card [role="status"]')).toBeNull();
+
+  // 2. Maintenance dialog uninstall requires in-place confirmation (single dialog, zero POST before confirm)
+  await clickElement(findButton('管理', app.host));
+  const maintDialog = document.querySelector('[role="dialog"]')!;
+  await clickElement(findButton('卸载', maintDialog));
+  expect(posts).toHaveLength(1);
+  expect(document.querySelectorAll('[role="dialog"]')).toHaveLength(1);
+  expect(maintDialog.textContent).toContain('确认卸载 Codex 插件「PR Guard」');
+  await clickElement(findButton('确认卸载', maintDialog));
+  await vi.waitFor(() => {
+    expect(posts).toHaveLength(2);
+  });
+  await clickElement(findButton('关闭', maintDialog));
+
+  // 3. Hook inspector untrust requires in-place confirmation (single dialog, zero POST before confirm)
+  await clickElement(findButton('查看', app.host));
+  const hookDialog = document.querySelector('[role="dialog"]')!;
+  await clickElement(findButton('撤销信任', hookDialog));
+  expect(posts).toHaveLength(2);
+  expect(document.querySelectorAll('[role="dialog"]')).toHaveLength(1);
+  await clickElement(findButton('确认撤销信任', hookDialog));
+  await vi.waitFor(() => {
+    expect(posts).toHaveLength(3);
+  });
+  expect(posts[2]).toEqual({
+    path: '/v1/containers/env-1/plugins/codex',
+    body: { action: 'untrust', key: 'hook-pr-guard', currentHash: 'sha256:9f8e7d6c', confirmed: true },
+  });
 });
 
 it('hides dead reread actions for restored caller-managed unknown entries and keeps 3.5s auto-dismiss stable across parent rerenders', async () => {

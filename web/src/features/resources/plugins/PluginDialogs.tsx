@@ -4,7 +4,7 @@ import { ApiError } from '@/api/client';
 import { injectionTargets } from '@/api/containers';
 import { useOptionalAssemblyFeedback, type AssemblyOutcome } from '@/app/AssemblyFeedback';
 import { ActionButton } from '@/components/Button';
-import { ErrorBanner, useToast } from '@/components/Feedback';
+import { ErrorBanner, FeedbackBanner, useToast } from '@/components/Feedback';
 import { SearchInput } from '@/components/Form';
 import { ToggleSwitch } from '@/components/Switch';
 import { Icon } from '@/components/Icon';
@@ -320,6 +320,7 @@ export function HookInspectorDialog({
   onApply: (change: HookChange) => void;
   onDismiss: () => void;
 }) {
+  const [confirmingUntrustKey, setConfirmingUntrustKey] = useState<string | null>(null);
   const events = new Map<string, NativePluginInventory['hooks']>();
   for (const hook of [...group.hooks].sort((a, b) => (a.displayOrder ?? 0) - (b.displayOrder ?? 0))) {
     const handlers = events.get(hook.eventName);
@@ -375,17 +376,41 @@ export function HookInspectorDialog({
                             审阅并信任
                           </button>
                         ) : !managed && hook.trustStatus === 'trusted' ? (
-                          <ActionButton
-                            label="撤销信任"
-                            busyLabel="撤销中…"
-                            disabled={locked || !hook.currentHash}
-                            onClick={() =>
-                              onApply({
-                                agent: group.agent,
-                                request: { action: 'untrust', key: hook.key, currentHash: hook.currentHash, confirmed: true },
-                              })
-                            }
-                          />
+                          confirmingUntrustKey === hook.key ? (
+                            <span className="row" style={{ gap: 6 }}>
+                              <button
+                                type="button"
+                                className="btn btn-small"
+                                disabled={busy}
+                                onClick={() => setConfirmingUntrustKey(null)}
+                              >
+                                取消
+                              </button>
+                              <button
+                                type="button"
+                                className="btn btn-danger btn-small"
+                                disabled={locked || !hook.currentHash}
+                                onClick={() => {
+                                  setConfirmingUntrustKey(null);
+                                  onApply({
+                                    agent: group.agent,
+                                    request: { action: 'untrust', key: hook.key, currentHash: hook.currentHash, confirmed: true },
+                                  });
+                                }}
+                              >
+                                确认撤销信任
+                              </button>
+                            </span>
+                          ) : (
+                            <button
+                              type="button"
+                              className="btn btn-danger-ghost btn-small"
+                              disabled={locked || !hook.currentHash}
+                              onClick={() => setConfirmingUntrustKey(hook.key)}
+                            >
+                              撤销信任
+                            </button>
+                          )
                         ) : null}
                       </div>
                       <ToggleSwitch
@@ -529,6 +554,7 @@ export function PluginMaintenanceDialog({
   const toast = useToast();
   const feedback = useOptionalAssemblyFeedback();
   const [busyAction, setBusyAction] = useState<PluginAction | null>(null);
+  const [confirmingUninstall, setConfirmingUninstall] = useState(false);
   const [result, setResult] = useState<NativePluginResult | null>(null);
   const [busy, setBusy] = useState(false);
   const writing = useRef(false);
@@ -548,6 +574,7 @@ export function PluginMaintenanceDialog({
       value = uncertainPluginResult(error);
     }
     setResult(value);
+    setConfirmingUninstall(false);
     const label = actionLabels[nextAction];
     const pluginName = plugin?.name ?? id;
     if (feedback) {
@@ -584,24 +611,25 @@ export function PluginMaintenanceDialog({
           <Field label="原生来源"><span className="mono">{plugin?.source || '—'}</span></Field>
         </div>
         <ErrorBanner error={inventory.error} />
+        {confirmingUninstall && !result ? (
+          <FeedbackBanner tone="warning">
+            确认卸载 {AGENT_LABELS[agent]} 插件「{plugin?.name ?? id}」？将从当前环境的原生插件目录移除，新会话生效。
+          </FeedbackBanner>
+        ) : null}
         {!feedback ? <PluginResultBanner value={result} /> : null}
         <div className="dialog-actions">
-          <button type="button" className="btn" disabled={busy} onClick={onClose}>{result ? '关闭' : '取消'}</button>
-          {result ? (
-            <button type="button" className="btn" disabled={busy || inventory.isFetching} onClick={() => void inventory.refetch()}>
-              刷新原生状态
-            </button>
-          ) : (
+          {confirmingUninstall && !result ? (
             <>
-              {(['plugin-enable', 'plugin-disable', 'update'] as const)
-                .filter((a) => a !== 'update' || agent === 'omp')
-                .map((a) => (
-                  <button type="button" key={a} className="btn" disabled={blocked} onClick={() => void runAction(a)}>
-                    {busy && busyAction === a ? '处理中…' : actionLabels[a]}
-                  </button>
-                ))}
+              <button
+                type="button"
+                className="btn"
+                disabled={busy}
+                onClick={() => setConfirmingUninstall(false)}
+              >
+                取消
+              </button>
               <ActionButton
-                label="卸载"
+                label="确认卸载"
                 busyLabel="卸载中…"
                 variant="danger"
                 tone="danger"
@@ -610,6 +638,33 @@ export function PluginMaintenanceDialog({
                 busy={busy && busyAction === 'uninstall'}
                 onClick={() => runAction('uninstall')}
               />
+            </>
+          ) : (
+            <>
+              <button type="button" className="btn" disabled={busy} onClick={onClose}>{result ? '关闭' : '取消'}</button>
+              {result ? (
+                <button type="button" className="btn" disabled={busy || inventory.isFetching} onClick={() => void inventory.refetch()}>
+                  刷新原生状态
+                </button>
+              ) : (
+                <>
+                  {(['plugin-enable', 'plugin-disable', 'update'] as const)
+                    .filter((a) => a !== 'update' || agent === 'omp')
+                    .map((a) => (
+                      <button type="button" key={a} className="btn" disabled={blocked} onClick={() => void runAction(a)}>
+                        {busy && busyAction === a ? '处理中…' : actionLabels[a]}
+                      </button>
+                    ))}
+                  <button
+                    type="button"
+                    className="btn btn-danger"
+                    disabled={blocked}
+                    onClick={() => setConfirmingUninstall(true)}
+                  >
+                    卸载
+                  </button>
+                </>
+              )}
             </>
           )}
         </div>

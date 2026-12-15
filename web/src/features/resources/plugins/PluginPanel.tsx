@@ -6,6 +6,7 @@ import { ActionButton } from '@/components/Button';
 import { ErrorBanner, useToast } from '@/components/Feedback';
 import { Icon } from '@/components/Icon';
 import { EmptyState, Loading } from '@/components/Layout';
+import { ConfirmDialog } from '@/components/Overlay';
 import { SelectMenu } from '@/components/SelectMenu';
 import { applyNativePlugin, listNativePlugins, reviewNativeHook } from './api';
 import type { Agent, NativeHookReview, NativePluginInventory, NativePluginResult, PluginEntry, PluginSource } from './api';
@@ -75,6 +76,7 @@ function NativeCards({
   const [draft, setDraft] = useState<HookChange | null>(null);
   const [filter, setFilter] = useState('');
   const [pluginDetail, setPluginDetail] = useState<{ agent: Agent; id: string } | null>(null);
+  const [confirmUninstall, setConfirmUninstall] = useState<{ agent: Agent; plugin: NativePluginInventory['plugins'][number] } | null>(null);
   const [hookPlugin, setHookPlugin] = useState<{ agent: Agent; pluginId: string } | null>(null);
   const [review, setReview] = useState<NativeHookReview | null>(null);
   const [reviewing, setReviewing] = useState(false);
@@ -227,6 +229,7 @@ function NativeCards({
       }
       if (active.current) {
         setResult(uncertainValue);
+        setConfirmUninstall(null);
         if (!feedback) setError(err);
       }
     } finally {
@@ -262,7 +265,10 @@ function NativeCards({
         else if (value.status === 'failed') toast.error(value.reason || `卸载插件「${plugin.name}」失败`);
         else toast.warning(value.reason || '卸载结果待确认');
       }
-      if (active.current) setResult(value);
+      if (active.current) {
+        setResult(value);
+        setConfirmUninstall(null);
+      }
     } catch (err) {
       const uncertainValue = uncertainPluginResult(err);
       if (feedback) {
@@ -279,6 +285,7 @@ function NativeCards({
       }
       if (active.current) {
         setResult(uncertainValue);
+        setConfirmUninstall(null);
         if (!feedback) setError(err);
       }
     } finally {
@@ -386,7 +393,7 @@ function NativeCards({
                       ariaLabel={`卸载 ${AGENT_LABELS[agent]} ${plugin.name}`}
                       busy={uninstallingKey === `${agent}:${plugin.id}`}
                       disabled={locked || uninstallingKey !== null}
-                      onClick={() => uninstallFromRow(agent, plugin)}
+                      onClick={() => setConfirmUninstall({ agent, plugin })}
                     />
                   </div>
                 </li>
@@ -524,6 +531,18 @@ function NativeCards({
           result={feedback ? null : result}
           onConfirm={() => void apply()}
           onDismiss={dismiss}
+        />
+      ) : null}
+      {confirmUninstall ? (
+        <ConfirmDialog
+          title={`卸载插件「${confirmUninstall.plugin.name}」？`}
+          description={`将从当前常驻环境的 ${AGENT_LABELS[confirmUninstall.agent]} 原生插件目录移除该插件，新会话生效。`}
+          confirmLabel="确认卸载"
+          busyLabel="卸载中…"
+          tone="danger"
+          busy={uninstallingKey === `${confirmUninstall.agent}:${confirmUninstall.plugin.id}`}
+          onConfirm={() => uninstallFromRow(confirmUninstall.agent, confirmUninstall.plugin)}
+          onCancel={() => setConfirmUninstall(null)}
         />
       ) : null}
     </div>
