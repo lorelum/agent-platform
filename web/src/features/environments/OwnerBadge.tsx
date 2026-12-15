@@ -1,7 +1,7 @@
 import { useMemo, type CSSProperties } from 'react';
 import { useQuery } from '@tanstack/react-query';
-import { authedFetch, readJson, type Schemas } from '../../api/client';
-import { getSession } from '../../shared/auth';
+import { authedFetch, readJson, type Schemas } from '@/api/client';
+import { getSession } from '@/api/auth';
 
 const OWNER_TONES = [
   'var(--tone-1)',

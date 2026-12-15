@@ -1,0 +1,231 @@
+// @vitest-environment jsdom
+import { act } from 'react';
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { clearStoredActivity, useAssemblyFeedback, useOptionalAssemblyFeedback } from '@/app/AssemblyFeedback';
+import { useToast } from '@/components/Feedback';
+import { PluginPanel } from '@/features/resources/plugins/PluginPanel';
+import { clickElement, findButton, mountRoute } from './harness';
+
+let cleanup: (() => Promise<void>) | null = null;
+
+beforeEach(() => {
+  window.sessionStorage.clear();
+});
+
+afterEach(async () => {
+  if (cleanup) {
+    await cleanup();
+    cleanup = null;
+  }
+  window.sessionStorage.clear();
+  vi.useRealTimers();
+  vi.restoreAllMocks();
+  vi.unstubAllGlobals();
+});
+
+function ActivityDriver({ onReread }: { onReread?: () => void }) {
+  const feedback = useAssemblyFeedback();
+  const toast = useToast();
+  return (
+    <div>
+      <button
+        type="button"
+        onClick={() =>
+          feedback.report({
+            kind: 'instructions',
+            workerId: 'env-1',
+            workerName: 'core-api',
+            operationId: 'op-ok-1',
+            label: 'OMP 用户指令',
+            outcome: { status: 'succeeded', reason: '已写入 AGENTS.md' },
+          })
+        }
+      >
+        report-ok
+      </button>
+      <button
+        type="button"
+        onClick={() =>
+          feedback.report({
+            kind: 'instructions',
+            workerId: 'env-1',
+            workerName: 'core-api',
+            operationId: 'op-fail-1',
+            label: '清除 OMP 用户指令',
+            outcome: { status: 'failed', reason: '目标文件只读' },
+          })
+        }
+      >
+        report-fail
+      </button>
+      <button
+        type="button"
+        onClick={() =>
+          feedback.report({
+            kind: 'mcp',
+            workerId: 'env-1',
+            workerName: 'core-api',
+            operationId: 'op-unk-1',
+            label: 'MCP 配置',
+            outcome: { status: 'unknown', reason: '等待确认' },
+            onReread,
+          })
+        }
+      >
+        report-unknown
+      </button>
+      <button
+        type="button"
+        onClick={() => {
+          for (let i = 1; i <= 4; i += 1) {
+            feedback.report({
+              kind: 'mcp',
+              workerId: 'env-1',
+              workerName: 'core-api',
+              operationId: `op-batch-${i}`,
+              outcome: { status: 'failed', reason: `失败 ${i}` },
+            });
+          }
+        }}
+      >
+        report-four
+      </button>
+      <button type="button" onClick={() => toast.success('普通保存成功')}>
+        show-toast
+      </button>
+    </div>
+  );
+}
+
+it('stacks at most 3 toasts, auto-hides succeeded toast while retaining Activity Center history, and supports clearFinished & Escape', async () => {
+  vi.useFakeTimers();
+  const rereadSpy = vi.fn();
+  const app = await mountRoute(<ActivityDriver onReread={rereadSpy} />, {
+    withActivity: true,
+    withToast: true,
+  });
+  cleanup = app.unmount;
+
+  await clickElement(findButton('report-ok', app.host));
+  expect(app.host.querySelectorAll('.assembly-toast')).toHaveLength(1);
+  expect(app.host.querySelector('.activity-trigger')?.textContent).toContain('已完成 1');
+
+  // After 3.5s, succeeded toast hides while Activity Center keeps the entry
+  await act(async () => {
+    vi.advanceTimersByTime(3600);
+  });
+  expect(app.host.querySelectorAll('.assembly-toast')).toHaveLength(0);
+  expect(app.host.querySelector('.activity-trigger')?.textContent).toContain('已完成 1');
+
+  // Add fail + unknown + 4 batch failures -> visible toasts capped at 3
+  await clickElement(findButton('report-fail', app.host));
+  await clickElement(findButton('report-unknown', app.host));
+  await clickElement(findButton('report-four', app.host));
+  expect(app.host.querySelectorAll('.assembly-toast')).toHaveLength(3);
+
+  // Open Activity Center panel -> toasts hide and all 7 entries render
+  await clickElement(app.host.querySelector<HTMLButtonElement>('.activity-trigger')!);
+  expect(app.host.querySelectorAll('.assembly-toast')).toHaveLength(0);
+  expect(app.host.querySelectorAll('.activity-item')).toHaveLength(7);
+
+  // Clicking reread triggers caller callback
+  await clickElement(findButton('回读操作状态', app.host));
+  expect(rereadSpy).toHaveBeenCalledTimes(1);
+
+  // Escape closes Activity Center panel
+  await act(async () => {
+    document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+  });
+  expect(app.host.querySelector('.activity-panel')).toBeNull();
+
+  // Reopen and clearFinished removes completed/failed entries while leaving pending reread entry
+  await clickElement(app.host.querySelector<HTMLButtonElement>('.activity-trigger')!);
+  await clickElement(findButton('清空已结束', app.host));
+  expect(app.host.querySelectorAll('.activity-item')).toHaveLength(1);
+});
+
+it('persists finished entries in sessionStorage across reloads and clears on logout', async () => {
+  const storageKey = 'ap-activity:user-1:owned';
+  const app1 = await mountRoute(<ActivityDriver />, {
+    withActivity: true,
+    activityStorageKey: storageKey,
+  });
+  await clickElement(findButton('report-fail', app1.host));
+  expect(window.sessionStorage.getItem(storageKey)).toContain('op-fail-1');
+  await app1.unmount();
+
+  // Remount with same storageKey: finished entry stays in Activity Center without re-popping toast
+  const app2 = await mountRoute(<ActivityDriver />, {
+    withActivity: true,
+    activityStorageKey: storageKey,
+  });
+  cleanup = app2.unmount;
+  expect(app2.host.querySelectorAll('.assembly-toast')).toHaveLength(0);
+  expect(app2.host.querySelector('.activity-trigger')?.textContent).toContain('失败 1');
+
+  await clickElement(app2.host.querySelector<HTMLButtonElement>('.activity-trigger')!);
+  expect(app2.host.querySelector('.activity-panel')?.textContent).toContain('目标文件只读');
+
+  clearStoredActivity();
+  expect(window.sessionStorage.getItem(storageKey)).toBeNull();
+});
+
+it('returns null from useOptionalAssemblyFeedback outside provider and cleans up ToastProvider timers on unmount', async () => {
+  vi.useFakeTimers();
+  let observed: unknown = 'unset';
+  function Probe() {
+    observed = useOptionalAssemblyFeedback();
+    const toast = useToast();
+    return (
+      <button type="button" onClick={() => toast.info('即将卸载')}>
+        fire
+      </button>
+    );
+  }
+  const app = await mountRoute(<Probe />, { withToast: true });
+  expect(observed).toBeNull();
+  await clickElement(findButton('fire', app.host));
+  expect(app.host.querySelector('.toast')?.textContent).toContain('即将卸载');
+
+  await app.unmount();
+  // Advancing timers after unmount must not throw or leave active handles
+  await act(async () => {
+    vi.advanceTimersByTime(10_000);
+  });
+  expect(vi.getTimerCount()).toBe(0);
+});
+
+it('routes PluginPanel operations into Activity Center without inline result banners or duplicate toasts', async () => {
+  const inventory = {
+    busy: false,
+    hookDiscovery: 'ok',
+    plugins: [{ id: 'pr-guard', name: 'PR Guard', version: '0.9.1', enabled: true }],
+    hooks: [],
+  };
+  vi.stubGlobal(
+    'fetch',
+    vi.fn(async (_path: string, init?: RequestInit) => {
+      if (init?.method === 'POST') {
+        return Response.json({ status: 'completed', native: 'succeeded', persistence: 'succeeded', effect: 'new-session' });
+      }
+      return Response.json(inventory);
+    }),
+  );
+
+  const app = await mountRoute(<PluginPanel id="env-1" workerName="core-api" running agents={['codex']} />, {
+    withActivity: true,
+    withToast: true,
+  });
+  cleanup = app.unmount;
+
+  await vi.waitFor(() => {
+    expect(findButton('卸载', app.host).disabled).toBe(false);
+  });
+  await clickElement(findButton('卸载', app.host));
+  await vi.waitFor(() => {
+    expect(app.host.querySelector('.activity-trigger')?.textContent).toContain('已完成 1');
+  });
+  expect(app.host.querySelector('.assembly-toast')?.textContent).toContain('卸载 Codex 插件「PR Guard」');
+  expect(app.host.querySelectorAll('.toast')).toHaveLength(0);
+  expect(app.host.querySelector('section.card [role="status"]')).toBeNull();
+});

@@ -1,32 +1,26 @@
 import { useEffect, useRef, useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import type { Schemas } from '../../api/client';
-import { ApiError, authedFetch, isRecord, readJson, withNetworkGuard } from '../../api/client';
-import { getContainer } from '../../api/containers';
+import type { Schemas } from '@/api/client';
+import { ApiError, authedFetch, isRecord, readJson, withNetworkGuard } from '@/api/client';
+import { getContainer } from '@/api/containers';
 import { createContainer } from './api';
-import { getResidentCandidate } from '../runtime-assets/api';
-import { listGitHubConfigs } from '../assembly/connections/api';
-import { listLarkConfigs } from '../assembly/lark-api';
-import { listOmpConfigs } from '../assembly/agentconfig/api';
-import { listProfiles } from '../assembly/catalog/api';
-import { listSkillTemplates } from '../assembly/skills-api';
-import { snapshotInitialInstruction } from '../assembly/instructions-api';
-import { providedBindings as gatewayUpstreams } from '../assembly/provided-models';
-import {
-  Disclosure,
-  ErrorBanner,
-  FeedbackBanner,
-  Field,
-  FormField,
-  Icon,
-  PageHeader,
-  PageShell,
-  SelectMenu,
-  YamlEditor,
-} from '../../shared/ui';
-import { parseYaml } from '../../shared/yaml';
-import { InitialInstructions } from '../assembly/InstructionsPanel';
+import { getResidentCandidate } from '@/features/runtime-assets/api';
+import { listGitHubConfigs } from '@/features/external-cli/api';
+import { listLarkConfigs } from '@/features/external-cli/lark-api';
+import { listOmpConfigs } from '@/features/agent-config/omp/api';
+import { listProfiles } from '@/features/agent-config/codex/api';
+import { listSkillTemplates } from '@/features/resources/skills/api';
+import { snapshotInitialInstruction } from '@/features/resources/instructions/api';
+import { providedBindings as gatewayUpstreams } from '@/features/agent-config/provided-models';
+import { ErrorBanner, FeedbackBanner } from '@/components/Feedback';
+import { FormField } from '@/components/Form';
+import { Icon } from '@/components/Icon';
+import { Disclosure, Field, PageHeader, PageShell } from '@/components/Layout';
+import { SelectMenu } from '@/components/SelectMenu';
+import { YamlEditor } from '@/components/YamlEditor';
+import { parseYaml } from '@/lib/yaml';
+import { InitialInstructions } from '@/features/resources/instructions/InstructionsPanel';
 
 /** 常用计算资源预设；标准预设与后端常驻环境默认资源一致。 */
 const RESOURCE_PRESETS = [

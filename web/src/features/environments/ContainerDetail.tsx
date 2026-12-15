@@ -1,47 +1,30 @@
 import { useEffect, useRef, useState } from 'react';
 import { Link, useLocation, useNavigate, useSearchParams } from 'react-router-dom';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import type { Schemas } from '../../api/client';
-import { ApiError, isRecord, withNetworkGuard } from '../../api/client';
-import { getContainer } from '../../api/containers';
-import {
-  getContainerLogs,
-  purgeContainer,
-  releaseContainer,
-  restartContainer,
-  wakeContainer,
-} from './api';
-import { getCatalogActivationStatus, listProfiles } from '../assembly/catalog/api';
-import { providedBindings as gatewayUpstreams } from '../assembly/provided-models';
-import {
-  ActionButton,
-  CopyButton,
-  EmptyState,
-  ErrorBanner,
-  Field,
-  Icon,
-  InfoBanner,
-  Loading,
-  PageShell,
-  SectionCard,
-  SelectMenu,
-  StatusBadge,
-  statusLabel,
-  useToast,
-} from '../../shared/ui';
-import { OmpApplyPanel } from '../assembly/OmpApplyPanel';
-import { ActivateDialog, ActivationEvidence } from '../assembly/CatalogActivateDialog';
-import { SkillsPanel } from '../assembly/SkillsPanel';
-import { useAssemblyFeedback } from '../assembly/AssemblyFeedback';
-import { InstructionsPanel } from '../assembly/InstructionsPanel';
-import { getWorkerLark } from '../assembly/lark-api';
-import { MCPPanel } from '../assembly/MCPPanel';
-import { PluginPanel } from '../assembly/PluginPanel';
-import { RuntimeUpdatePanel } from './RuntimeUpdatePanel';
+import type { Schemas } from '@/api/client';
+import { ApiError, isRecord, withNetworkGuard } from '@/api/client';
+import { getContainer } from '@/api/containers';
+import { queryKeys } from '@/api/queryKeys';
+import { useOptionalAssemblyFeedback } from '@/app/AssemblyFeedback';
+import { StatusBadge, statusLabel } from '@/components/Badge';
+import { ActionButton, CopyButton } from '@/components/Button';
+import { ErrorBanner, InfoBanner, useToast } from '@/components/Feedback';
+import { Icon } from '@/components/Icon';
+import { EmptyState, Field, Loading, PageShell, SectionCard } from '@/components/Layout';
+import { OmpApplyPanel } from '@/features/agent-config/omp/OmpApplyPanel';
+import { WorkerAgents } from '@/features/custom-agents/Assignments';
+import RunHistory from '@/features/custom-agents/RunHistory';
+import { getWorkerLark } from '@/features/external-cli/lark-api';
+import { InstructionsPanel } from '@/features/resources/instructions/InstructionsPanel';
+import { MCPPanel } from '@/features/resources/mcp/MCPPanel';
+import { PluginPanel } from '@/features/resources/plugins/PluginPanel';
+import { SkillsPanel } from '@/features/resources/skills/SkillsPanel';
+import { purgeContainer, releaseContainer, restartContainer, wakeContainer } from './api';
+import { CodexApplyPanel } from './CodexApplyPanel';
 import { ConnectionInfo } from './ConnectionInfo';
+import { DiagnosticsTab } from './DiagnosticsTab';
 import { OwnerBadge, useOwnerNames } from './OwnerBadge';
-import { WorkerAgents } from '../custom-agents/Assignments';
-import RunHistory from '../custom-agents/RunHistory';
+import { RuntimeUpdatePanel } from './RuntimeUpdatePanel';
 
 const TABS = ['overview', 'agents', 'resources', 'runs', 'diagnostics'] as const;
 type Tab = (typeof TABS)[number];
@@ -52,10 +35,12 @@ const TAB_LABELS: Record<Tab, string> = {
   runs: '运行',
   diagnostics: '诊断',
 };
+
 export default function ContainerDetail({ id }: { id: string }) {
   const queryClient = useQueryClient();
   const navigate = useNavigate();
   const toast = useToast();
+  const feedback = useOptionalAssemblyFeedback();
   const [searchParams, setSearchParams] = useSearchParams();
   const { state } = useLocation();
   const creation =
@@ -72,7 +57,7 @@ export default function ContainerDetail({ id }: { id: string }) {
   const [lifecycleResultUnknown, setLifecycleResultUnknown] = useState(false);
 
   const detailQuery = useQuery({
-    queryKey: ['environment', id],
+    queryKey: queryKeys.environments.detail(id),
     queryFn: () => withNetworkGuard(() => getContainer(id)),
     retry: false,
     refetchInterval: (query) =>
@@ -106,23 +91,26 @@ export default function ContainerDetail({ id }: { id: string }) {
     setAccepted(null);
     try {
       const result = await withNetworkGuard(request);
-      setAccepted({ title, note: note(result) });
+      if (!feedback) setAccepted({ title, note: note(result) });
       toast.success(toastMessage);
       const status = result.status;
       if (transition && (status === 'creating' || status === 'running' || status === 'released')) {
         queryClient.setQueryData<Schemas['ContainerDetail']>(
-          ['environment', id],
+          queryKeys.environments.detail(id),
           (current) => current && { ...current, status, failureReason: null },
         );
       }
-      void queryClient.invalidateQueries({ queryKey: ['environment', id] });
-      void queryClient.invalidateQueries({ queryKey: ['environments'] });
+      void queryClient.invalidateQueries({ queryKey: queryKeys.environments.detail(id) });
+      void queryClient.invalidateQueries({ queryKey: queryKeys.environments.all() });
     } catch (err) {
       setError(err);
       if (transition && err instanceof ApiError && (err.status === 0 || err.status === 409 || err.status >= 500)) {
-        setLifecycleResultUnknown(err.status !== 409);
-        void queryClient.invalidateQueries({ queryKey: ['environment', id] });
-        void queryClient.invalidateQueries({ queryKey: ['environments'] });
+        if (err.status !== 409) {
+          if (feedback) toast.warning('操作结果未确认，请核对刷新后的生命周期再决定是否重试');
+          else setLifecycleResultUnknown(true);
+        }
+        void queryClient.invalidateQueries({ queryKey: queryKeys.environments.detail(id) });
+        void queryClient.invalidateQueries({ queryKey: queryKeys.environments.all() });
       }
     } finally {
       busyRef.current = false;
@@ -168,8 +156,8 @@ export default function ContainerDetail({ id }: { id: string }) {
     try {
       await withNetworkGuard(() => purgeContainer(id));
       toast.success('环境已永久删除');
-      void queryClient.invalidateQueries({ queryKey: ['environments'] });
-      queryClient.removeQueries({ queryKey: ['environment', id] });
+      void queryClient.invalidateQueries({ queryKey: queryKeys.environments.all() });
+      queryClient.removeQueries({ queryKey: queryKeys.environments.detail(id) });
       navigate('/environments', { replace: true });
     } catch (err) {
       setError(err);
@@ -322,7 +310,6 @@ export default function ContainerDetail({ id }: { id: string }) {
           {tab === 'diagnostics' ? <DiagnosticsTab id={id} detail={detail} /> : null}
         </div>
       )}
-
     </PageShell>
   );
 }
@@ -471,237 +458,6 @@ function AgentsTab({ detail }: { detail: Schemas['ContainerDetail'] }) {
   );
 }
 
-function DiagnosticsTab({ id, detail }: { id: string; detail: Schemas['ContainerDetail'] }) {
-  const [tailInput, setTailInput] = useState('20');
-  const [tail, setTail] = useState<number | null>(null);
-  const [auto, setAuto] = useState(false);
-  const [formError, setFormError] = useState<string | null>(null);
-  const logsQuery = useQuery({
-    queryKey: ['environment-logs', id, tail],
-    queryFn: () => withNetworkGuard(() => getContainerLogs(id, tail ?? 20)),
-    enabled: tail !== null,
-    retry: false,
-    refetchInterval: auto && tail !== null ? 30000 : false,
-    refetchIntervalInBackground: false,
-  });
-
-  function loadLogs() {
-    const value = Number(tailInput);
-    if (!Number.isInteger(value) || value < 1 || value > 10000) {
-      setFormError('tail 必须是 1–10000 的整数。');
-      return false;
-    }
-    setFormError(null);
-    if (value === tail) void logsQuery.refetch();
-    else setTail(value);
-    return true;
-  }
-
-  return (
-    <>
-      <SectionCard title="日志">
-        <div className="stack">
-          <form
-            className="row"
-            onSubmit={(event) => {
-              event.preventDefault();
-              loadLogs();
-            }}
-          >
-            <label className="row" style={{ gap: 8 }}>
-              <span className="muted small">最近行数</span>
-              <input
-                type="number"
-                className="input"
-                style={{ width: 92 }}
-                min={1}
-                max={10000}
-                value={tailInput}
-                onChange={(event) => setTailInput(event.target.value)}
-                aria-label="日志行数"
-              />
-            </label>
-            <button type="submit" className="btn" disabled={logsQuery.isFetching}>
-              <Icon name="refresh" size={14} className={logsQuery.isFetching ? 'spin' : undefined} />
-              {logsQuery.isFetching ? '读取中…' : tail === null ? '读取日志' : '刷新日志'}
-            </button>
-            <SelectMenu
-              ariaLabel="日志刷新频率"
-              value={auto ? '30' : 'manual'}
-              onChange={(value) => {
-                if (value === '30' && tail === null && !loadLogs()) return;
-                setAuto(value === '30');
-              }}
-              options={[
-                { value: 'manual', label: '手动刷新' },
-                { value: '30', label: '每 30 秒刷新' },
-              ]}
-            />
-            {formError !== null ? <span className="form-error">{formError}</span> : null}
-          </form>
-          <ErrorBanner error={logsQuery.error} />
-          {logsQuery.data !== undefined ? (
-            <pre className="log-viewer">{logsQuery.data === '' ? '（空日志）' : logsQuery.data}</pre>
-          ) : logsQuery.isFetching ? (
-            <span className="muted small" role="status">
-              正在读取日志…
-            </span>
-          ) : null}
-        </div>
-      </SectionCard>
-
-      <SectionCard title="资源事实">
-        <ResidentFacts detail={detail} />
-      </SectionCard>
-    </>
-  );
-}
-
-function ResidentFacts({ detail }: { detail: Schemas['ContainerDetail'] }) {
-  const [open, setOpen] = useState(false);
-  const resident = detail.resident;
-  if (!resident) return <p className="muted">尚未采集资源事实。</p>;
-  return (
-    <details
-      className="disclosure"
-      data-open={open ? 'true' : 'false'}
-      onToggle={(event) => setOpen(event.currentTarget.open)}
-    >
-      <summary className="disclosure-trigger" style={{ listStyle: 'none' }}>
-        <span>查看资源引用与原始记录</span>
-        <Icon name="chevron-down" size={14} className="disclosure-chevron" />
-      </summary>
-      <div className="disclosure-content stack">
-        <div className="kv-grid">
-          <Field label="事实完整">{resident.complete ? '是' : '否'}</Field>
-          <Field label="来源">{resident.source ?? '—'}</Field>
-          <Field label="Deployment">
-            <span className="mono">{resident.deployment ?? '—'}</span>
-          </Field>
-          <Field label="Service">
-            <span className="mono">{resident.service ?? '—'}</span>
-          </Field>
-          <Field label="ConfigMap">
-            <span className="mono">{resident.configMap ?? '—'}</span>
-          </Field>
-          <Field label="身份 Secret">
-            <span className="mono">{resident.identitySecret ?? '—'}</span>
-          </Field>
-        </div>
-        {resident.legacyFacts ? (
-          <p className="muted small">
-            原镜像：<span className="mono">{resident.legacyFacts.image}</span>；依据：
-            {resident.legacyFacts.evidence}
-          </p>
-        ) : null}
-        <pre className="code-block">
-          {JSON.stringify(
-            {
-              volumeClaims: resident.volumeClaims ?? {},
-              secretRefs: resident.secretRefs ?? [],
-              pvcs: resident.pvcs ?? [],
-            },
-            null,
-            2,
-          )}
-        </pre>
-      </div>
-    </details>
-  );
-}
-
-function CodexApplyPanel({ detail }: { detail: Schemas['ContainerDetail'] }) {
-  const [profileId, setProfileId] = useState('');
-  const [confirming, setConfirming] = useState(false);
-  const [operationId, setOperationId] = useState<string>();
-  const feedback = useAssemblyFeedback();
-  const tracking = feedback.pending(detail.id, 'catalog');
-  const profiles = useQuery({
-    queryKey: ['catalog', 'profiles', 'codex'],
-    queryFn: async () => (await withNetworkGuard(listProfiles)).items.filter((item) => item.framework === 'codex'),
-    retry: false,
-  });
-  const upstreams = useQuery({
-    queryKey: ['provided', 'bindings', 'responses'],
-    queryFn: () => withNetworkGuard(gatewayUpstreams),
-    retry: false,
-  });
-  const status = useQuery({
-    queryKey: ['catalog-activation', detail.id, operationId ?? 'latest'],
-    queryFn: () => withNetworkGuard(() => getCatalogActivationStatus(detail.id, operationId)),
-    enabled: !tracking,
-    retry: false,
-    refetchInterval: (query) => (query.state.data?.status === 'activating' ? 2000 : false),
-  });
-  const profile = profiles.data?.find((item) => item.id === (profileId || status.data?.profileId));
-  return (
-    <SectionCard
-      title="Codex 模型目录"
-      actions={
-        <button
-          type="button"
-          className="btn btn-ghost btn-small"
-          onClick={() => void status.refetch()}
-          disabled={tracking || status.isFetching}
-        >
-          <Icon name="refresh" size={14} className={status.isFetching ? 'spin' : undefined} /> 刷新状态
-        </button>
-      }
-    >
-      <div className="stack">
-        <ErrorBanner error={profiles.error} />
-        {tracking ? (
-          <p className="muted small">已受理，后台处理中</p>
-        ) : (
-          <ActivationEvidence status={status.data} loading={status.isPending} error={status.error} />
-        )}
-        <div className="form-field">
-          <div className="form-label-row">
-            <span>目标模型目录</span>
-          </div>
-          <SelectMenu
-            ariaLabel="选择 Codex 模型目录"
-            value={profile?.id ?? profileId}
-            onChange={(value) => {
-              setProfileId(value);
-              setConfirming(false);
-            }}
-            placeholder="选择模型目录"
-            searchable
-            options={(profiles.data ?? []).map((item) => ({ value: item.id, label: item.name, note: item.id }))}
-          />
-        </div>
-        {profile ? (
-          confirming ? (
-            <ActivateDialog
-              key={profile.id}
-              profile={profile}
-              targetContainer={detail}
-              activeAlias={upstreams.data?.activeAlias ?? null}
-              onCancel={() => setConfirming(false)}
-              onAccepted={(operation) => {
-                setOperationId(operation);
-                setConfirming(false);
-              }}
-            />
-          ) : (
-            <div className="row">
-              <button
-                type="button"
-                className="btn btn-primary"
-                onClick={() => setConfirming(true)}
-                disabled={tracking || detail.status !== 'running'}
-              >
-                <Icon name="power" size={14} /> 开始应用模型目录
-              </button>
-            </div>
-          )
-        ) : null}
-      </div>
-    </SectionCard>
-  );
-}
-
 function ResourcesTab({ detail }: { detail: Schemas['ContainerDetail'] }) {
   const [params] = useSearchParams();
   const resource = params.get('resource');
@@ -728,7 +484,7 @@ function ResourcesTab({ detail }: { detail: Schemas['ContainerDetail'] }) {
           <MCPPanel id={detail.id} workerName={detail.name} running={running} agents={agents} />
         </div>
         <div id="env-resource-plugin">
-          <PluginPanel id={detail.id} running={running} agents={agents} />
+          <PluginPanel id={detail.id} workerName={detail.name} running={running} agents={agents} />
         </div>
       </section>
     </div>

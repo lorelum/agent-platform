@@ -1,26 +1,21 @@
 // @vitest-environment jsdom
 import { act, type ReactNode } from 'react';
-import { createRoot, type Root } from 'react-dom/client';
-import { createMemoryRouter, RouterProvider } from 'react-router-dom';
-import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { type QueryClient } from '@tanstack/react-query';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import { AssemblyFeedback } from '../src/features/assembly/AssemblyFeedback';
-import { CatalogProfileEditor } from '../src/features/assembly/Catalog';
-import ContainerDetail from '../src/features/environments/ContainerDetail';
-import Gateway from '../src/features/gateway/Gateway';
-import { gatewayKeys, PROTOCOLS } from '../src/features/gateway/gateway-helpers';
+import { CatalogProfileEditor } from '@/features/agent-config/codex/Catalog';
+import ContainerDetail from '@/features/environments/ContainerDetail';
+import Gateway from '@/features/gateway/Gateway';
+import { gatewayKeys, PROTOCOLS } from '@/features/gateway/gateway-helpers';
+import { clickElement, createTestQueryClient, findButton, flush, mountRoute, setInputValue, type MountedApp } from './harness';
 
 let host: HTMLDivElement;
-let root: Root;
 let client: QueryClient;
-let router: ReturnType<typeof createMemoryRouter>;
+let app: MountedApp | null = null;
 const slot = { upstreamBaseURL: 'https://upstream.example', generation: 1,
   apiKey: { configured: true, fingerprint: 'fixture' } };
 
 beforeEach(() => {
-  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
-  host = document.createElement('div'); document.body.append(host); root = createRoot(host);
-  client = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: Infinity } } });
+  client = createTestQueryClient();
   client.setQueryData(['gateway', 'config'], slot);
   client.setQueryData(['gateway', 'upstreams'], { groups: [], activeAlias: null });
   for (const protocol of PROTOCOLS) {
@@ -34,25 +29,17 @@ beforeEach(() => {
   }));
 });
 afterEach(async () => {
-  await act(async () => root.unmount()); router?.dispose(); client.clear(); host.remove();
+  if (app) { await app.unmount(); app = null; }
+  else client.clear();
   vi.restoreAllMocks(); vi.unstubAllGlobals();
 });
 async function mount(page: ReactNode) {
-  router = createMemoryRouter([{ path: '/', element: <AssemblyFeedback scope="owned" pageClient={client}>{page}</AssemblyFeedback> }]);
-  await act(async () => root.render(<QueryClientProvider client={client}><RouterProvider router={router} /></QueryClientProvider>));
+  app = await mountRoute(page, { client, withActivity: true });
+  host = app.host;
 }
-async function click(element: HTMLElement) { await act(async () => element.click()); }
-function button(text: string) {
-  const item = [...document.querySelectorAll<HTMLButtonElement>('button')].find(x => x.textContent?.trim() === text);
-  if (!item) throw Error(`Missing button: ${text}`); return item;
-}
-async function input(element: HTMLInputElement, value: string) {
-  await act(async () => {
-    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(element, value);
-    element.dispatchEvent(new Event('input', { bubbles: true }));
-  });
-}
-async function flush() { await act(async () => { await new Promise(resolve => setTimeout(resolve, 15)); }); }
+const click = clickElement;
+const button = (text: string) => findButton(text);
+const input = setInputValue;
 
 it.each([false, true])('imports into only an untouched blank mapping (edited=%s)', async (edited) => {
   await mount(<CatalogProfileEditor id="new" />);

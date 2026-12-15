@@ -1,15 +1,11 @@
 import { useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import type { Schemas } from '../../api/client';
-import { ApiError, authedFetch, readJson } from '../../api/client';
-import {
-  ActionButton,
-  ErrorBanner,
-  FeedbackBanner,
-  Icon,
-  Loading,
-  useToast,
-} from '../../shared/ui';
+import type { Schemas } from '@/api/client';
+import { ApiError, authedFetch, readJson } from '@/api/client';
+import { ActionButton } from '@/components/Button';
+import { ErrorBanner, FeedbackBanner, useToast } from '@/components/Feedback';
+import { Icon } from '@/components/Icon';
+import { Loading } from '@/components/Layout';
 
 type Check = Schemas['ResidentUpdateCheck'];
 const STATE_LABELS: Record<Schemas['ResidentObservation']['state'], string> = {

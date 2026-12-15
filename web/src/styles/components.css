@@ -72,38 +72,6 @@
     margin: var(--space-4) 0;
   }
 
-  .settings-group {
-    background: var(--bg-subtle);
-    border: 1px solid var(--border-subtle);
-    border-radius: var(--radius-lg);
-    overflow: hidden;
-  }
-
-  .settings-row {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: var(--space-4);
-    padding: 14px 18px;
-  }
-
-  .settings-row + .settings-row {
-    border-top: 1px solid var(--border-subtle);
-  }
-
-  .settings-row-main {
-    display: flex;
-    flex-direction: column;
-    gap: 2px;
-    min-width: 0;
-  }
-
-  .settings-row-label {
-    font-size: var(--text-base);
-    font-weight: var(--weight-medium);
-    color: var(--ink-primary);
-  }
-
   /* Key-Value Facts & Fields */
   .kv-grid {
     display: grid;
@@ -240,6 +208,12 @@
 
   .btn-icon-only.btn-small {
     width: var(--control-sm);
+  }
+
+  .btn-icon-only.btn-xs {
+    width: 24px;
+    height: 24px;
+    border-radius: var(--radius-sm);
   }
 
   .btn-refresh {
@@ -672,8 +646,7 @@
   }
 
   /* Checkboxes & Selection Cards */
-  .checkbox-row,
-  .confirm-check {
+  .checkbox-row {
     display: inline-flex;
     align-items: center;
     gap: 8px;
@@ -1041,28 +1014,41 @@
 
   .toast-region {
     position: fixed;
-    top: 18px;
+    bottom: 20px;
     right: 22px;
     z-index: var(--z-toast);
     display: flex;
     flex-direction: column;
+    align-items: flex-end;
     gap: 8px;
-    max-width: min(400px, calc(100vw - 32px));
+    max-width: min(376px, calc(100vw - 32px));
     pointer-events: none;
+    transition: bottom 180ms ease, right 180ms ease;
+  }
+
+  body:has(.assembly-notices) .toast-region {
+    bottom: 66px;
+  }
+
+  body:has(.activity-panel) .toast-region {
+    bottom: 20px;
+    right: 458px;
   }
 
   .toast {
     pointer-events: auto;
+    width: min(376px, calc(100vw - 32px));
     display: flex;
     align-items: flex-start;
     gap: 10px;
-    padding: 12px 14px;
+    padding: 11px 12px 11px 14px;
     border-radius: var(--radius-lg);
     border: 1px solid var(--border-default);
     background: var(--bg-elevated);
     box-shadow: var(--shadow-overlay);
     font-size: var(--text-sm);
-    animation: ap-fade-in 160ms ease;
+    line-height: 1.45;
+    animation: activity-rise 180ms cubic-bezier(0.16, 1, 0.3, 1);
   }
 
   .toast-success .toast-icon { color: var(--success); }

@@ -5,12 +5,12 @@ import { createMemoryRouter, RouterProvider, type RouterProviderProps } from 're
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { setTimeout as delay } from 'node:timers/promises';
-import type * as UI from '../src/shared/ui';
-import CreateEnvironment from '../src/features/environments/CreateEnvironment';
-import ContainerDetail from '../src/features/environments/ContainerDetail';
+import type * as SelectMenuMod from '@/components/SelectMenu';
+import CreateEnvironment from '@/features/environments/CreateEnvironment';
+import ContainerDetail from '@/features/environments/ContainerDetail';
 
-vi.mock('../src/shared/ui', async (importOriginal) => ({
-  ...await importOriginal<typeof UI>(),
+vi.mock('@/components/SelectMenu', async (importOriginal) => ({
+  ...await importOriginal<typeof SelectMenuMod>(),
   SelectMenu: ({ ariaLabel, value, onChange, disabled, options }: {
     ariaLabel: string; value: string; onChange: (value: string) => void; disabled?: boolean;
     options: Array<{ value: string; label: string }>;

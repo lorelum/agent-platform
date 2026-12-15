@@ -1,8 +1,10 @@
 import { useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { Link, useNavigate, useSearchParams } from 'react-router-dom';
-import { authedFetch, readJson, type Schemas } from '../../api/client';
-import { EmptyState, ErrorBanner, Icon, Loading } from '../../shared/ui';
+import { authedFetch, readJson, type Schemas } from '@/api/client';
+import { ErrorBanner } from '@/components/Feedback';
+import { Icon } from '@/components/Icon';
+import { EmptyState, Loading } from '@/components/Layout';
 import { ResultTime, RunDetail } from './RunResults';
 import { runStatus, triggerLabel } from './run-status';
 

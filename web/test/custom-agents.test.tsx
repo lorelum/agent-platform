@@ -5,10 +5,10 @@ import { createMemoryRouter, RouterProvider, type RouterProviderProps } from 're
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { setTimeout as delay } from 'node:timers/promises';
-import ProfileEditor from '../src/features/custom-agents/ProfileEditor';
-import Catalog from '../src/features/custom-agents/Catalog';
-import { WorkerAgents } from '../src/features/custom-agents/Assignments';
-import { profileDetail, type Profile } from '../src/features/custom-agents/api';
+import ProfileEditor from '@/features/custom-agents/ProfileEditor';
+import Catalog from '@/features/custom-agents/Catalog';
+import { WorkerAgents } from '@/features/custom-agents/Assignments';
+import { profileDetail, type Profile } from '@/features/custom-agents/api';
 
 const base = '/v1/custom-agent-profiles';
 const initial: Profile = { id: 'daily', name: '日报', source: 'mine', model: 'example/model', systemInstructions: '整理日报。', revision: 1, workerCount: 0 };

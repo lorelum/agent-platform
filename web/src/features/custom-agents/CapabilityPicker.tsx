@@ -1,6 +1,11 @@
 import { useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
-import { Dialog, ErrorBanner, Icon, Loading, SearchInput, SelectMenu } from '../../shared/ui';
+import { ErrorBanner } from '@/components/Feedback';
+import { SearchInput } from '@/components/Form';
+import { Icon } from '@/components/Icon';
+import { Loading } from '@/components/Layout';
+import { Dialog } from '@/components/Overlay';
+import { SelectMenu } from '@/components/SelectMenu';
 import { catalog, type Profile } from './api';
 import { capabilityKinds, type Capability } from './capability-kinds';
 

@@ -1,6 +1,8 @@
 import { useQuery } from '@tanstack/react-query';
-import { authedFetch, readJson, type Schemas } from '../../api/client';
-import { Dialog, ErrorBanner, Loading } from '../../shared/ui';
+import { authedFetch, readJson, type Schemas } from '@/api/client';
+import { ErrorBanner } from '@/components/Feedback';
+import { Loading } from '@/components/Layout';
+import { Dialog } from '@/components/Overlay';
 import { scheduleLabel, type Assignment } from './api';
 
 export function ImpactDialog({ target, busy, error, onConfirm, onCancel }: {

@@ -83,6 +83,7 @@
     --border-subtle: #eff1f6;
     --border-default: #e7eaf1;
     --border-control: #d7dce6;
+    --border-strong: #c5ccd9;
 
     /* Actions & Soft Restrained Violet Signal */
     --action-primary: #1c1d22;
@@ -120,24 +121,8 @@
     --edge-light: rgba(255, 255, 255, 0.9);
     --shadow-control: 0 1px 1px rgba(15, 23, 42, 0.04);
     --shadow-card: inset 0 1px 0 var(--edge-light), 0 1px 2px rgba(15, 23, 42, 0.03);
+    --shadow-md: 0 8px 24px -8px rgba(17, 19, 28, 0.14), 0 2px 6px rgba(17, 19, 28, 0.05);
     --shadow-overlay: 0 20px 56px -14px rgba(17, 19, 28, 0.2), 0 4px 14px rgba(17, 19, 28, 0.07);
-
-    /* Backward-compatible aliases (for YamlEditor & inline vars) */
-    --canvas: var(--bg-canvas);
-    --surface: var(--bg-subtle);
-    --elevated: var(--bg-elevated);
-    --hover: var(--bg-hover);
-    --selected: var(--bg-selected);
-    --text: var(--ink-primary);
-    --muted: var(--ink-muted);
-    --border: var(--border-default);
-    --input-border: var(--border-control);
-    --primary: var(--action-primary);
-    --primary-text: var(--action-primary-ink);
-    --accent-soft: var(--bg-subtle);
-    --panel-shadow: var(--shadow-card);
-    --control-shadow: var(--shadow-control);
-    --shadow: var(--shadow-overlay);
   }
 
   :root[data-theme='dark'] {
@@ -163,6 +148,7 @@
     --border-subtle: #232836;
     --border-default: #2c3242;
     --border-control: #3b4256;
+    --border-strong: #4d566e;
 
     /* Actions & Violet Signal */
     --action-primary: #eceef3;
@@ -200,6 +186,7 @@
     --edge-light: rgba(255, 255, 255, 0.05);
     --shadow-control: 0 1px 2px rgba(0, 0, 0, 0.24);
     --shadow-card: inset 0 1px 0 var(--edge-light), 0 1px 2px rgba(0, 0, 0, 0.25);
+    --shadow-md: 0 10px 28px -8px rgba(0, 0, 0, 0.5), 0 2px 8px rgba(0, 0, 0, 0.28);
     --shadow-overlay: 0 24px 64px -14px rgba(0, 0, 0, 0.65), 0 4px 16px rgba(0, 0, 0, 0.35);
   }
 }

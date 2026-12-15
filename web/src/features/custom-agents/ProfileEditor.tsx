@@ -1,9 +1,13 @@
 import { useEffect, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Link, Navigate, useNavigate, useParams, useSearchParams } from 'react-router-dom';
-import { Dialog, ErrorBanner, Field, Icon, Loading, PageShell, SelectMenu, useUnsavedChanges } from '../../shared/ui';
-import { getSession } from '../../shared/auth';
-import { ApiError } from '../../api/client';
+import { ErrorBanner } from '@/components/Feedback';
+import { Icon } from '@/components/Icon';
+import { Field, Loading, PageShell } from '@/components/Layout';
+import { Dialog, useUnsavedChanges } from '@/components/Overlay';
+import { SelectMenu } from '@/components/SelectMenu';
+import { getSession } from '@/api/auth';
+import { ApiError } from '@/api/client';
 import { adoptVersion, canDeleteProfile, createProfile, profileDetail, profileRoute, publishVersion, revisionLabel, sourceLabel, versions, type Profile } from './api';
 import { CapabilityPicker, SelectionSummary, type Selections } from './CapabilityPicker';
 import { ProfileWorkers } from './Assignments';

@@ -6,22 +6,24 @@ import { createPortal } from 'react-dom';
 import { createMemoryRouter, RouterProvider } from 'react-router-dom';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import ContainerDetail from '../src/features/environments/ContainerDetail';
-import { RuntimeUpdatePanel } from '../src/features/environments/RuntimeUpdatePanel';
-import Gateway from '../src/features/gateway/Gateway';
-import OmpConfigEditor from '../src/features/assembly/OmpConfigEditor';
-import MCP from '../src/features/assembly/MCP';
-import { PluginPanel } from '../src/features/assembly/PluginPanel';
-import YamlEditor from '../src/shared/YamlEditor';
+import ContainerDetail from '@/features/environments/ContainerDetail';
+import { RuntimeUpdatePanel } from '@/features/environments/RuntimeUpdatePanel';
+import Gateway from '@/features/gateway/Gateway';
+import OmpConfigEditor from '@/features/agent-config/omp/OmpConfigEditor';
+import MCP from '@/features/resources/mcp/MCP';
+import { PluginPanel } from '@/features/resources/plugins/PluginPanel';
+import YamlEditor from '@/components/YamlEditorImpl';
 import { EditorView } from '@codemirror/view';
 import { undo } from '@codemirror/commands';
-import { gatewayKeys, PROTOCOLS } from '../src/features/gateway/gateway-helpers';
+import { gatewayKeys, PROTOCOLS } from '@/features/gateway/gateway-helpers';
 
 // Only replace visual primitives; forms, routing, queries and HTTP parsing stay real.
-vi.mock('../src/shared/ui', async (importOriginal) => ({
-  ...await importOriginal<typeof import('../src/shared/ui')>(),
+vi.mock('@/components/YamlEditor', () => ({
   YamlEditor: ({ value, onChange, ariaLabel, readOnly }: { value: string; onChange: (value: string) => void; ariaLabel: string; readOnly?: boolean }) =>
     <textarea aria-label={ariaLabel} readOnly={readOnly} value={value} onChange={(event) => onChange(event.target.value)} />,
+}));
+vi.mock('@/components/Overlay', async (importOriginal) => ({
+  ...await importOriginal<typeof import('@/components/Overlay')>(),
   Dialog: ({ title, children }: { title: string; children: ReactNode }) =>
     createPortal(<section role="dialog" aria-label={title}>{children}</section>, document.body),
 }));
@@ -506,18 +508,11 @@ it.each([
   expect(field.value).toBe(valid ? content : 'providers: {}\n');
   if (!valid) expect(host.querySelector('[role="alert"]')?.textContent).toContain('YAML');
   else {
-    await act(async () => fileInput!.dispatchEvent(new Event('change', { bubbles: true })));
-    expect(document.querySelector('[role="dialog"]')).not.toBeNull();
-    await click('取消');
-    expect(read).toHaveBeenCalledTimes(1);
-    expect(field.value).toBe(content);
     const replacementContent = 'providers:\n  replacement:\n    baseUrl: https://replacement.example.test\n';
     const replacement = new File([replacementContent], 'models.yml', { type: 'application/yaml' });
     Object.defineProperty(replacement, 'text', { value: async () => replacementContent });
     Object.defineProperty(fileInput!, 'files', { value: [replacement], configurable: true });
     await act(async () => fileInput!.dispatchEvent(new Event('change', { bubbles: true })));
-    expect(field.value).toBe(content);
-    await click('替换内容');
     expect(field.value).toBe(replacementContent);
     expect(document.querySelector('[role="dialog"]')).toBeNull();
   }

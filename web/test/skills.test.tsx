@@ -5,11 +5,12 @@ import type { ComponentProps, ReactNode } from 'react';
 import { createRoot } from 'react-dom/client';
 import { QueryClient, QueryClientProvider, useQueryClient } from '@tanstack/react-query';
 import { expect, it, vi } from 'vitest';
-import type * as UI from '../src/shared/ui';
-import { AssemblyFeedback } from '../src/features/assembly/AssemblyFeedback';
-import Skills from '../src/features/assembly/Skills';
-import SkillDetail from '../src/features/assembly/SkillDetail';
-import { InstructionsPanel } from '../src/features/assembly/InstructionsPanel';
+import type * as OverlayMod from '@/components/Overlay';
+import type * as SelectMenuMod from '@/components/SelectMenu';
+import { AssemblyFeedback } from '@/app/AssemblyFeedback';
+import Skills from '@/features/resources/skills/Skills';
+import SkillDetail from '@/features/resources/skills/SkillDetail';
+import { InstructionsPanel } from '@/features/resources/instructions/InstructionsPanel';
 import { createMemoryRouter, Outlet, RouterProvider } from 'react-router-dom';
 
 function SkillRoutes({ tab }: { tab: 'templates' | 'content' }) {
@@ -24,10 +25,13 @@ function SkillRoutes({ tab }: { tab: 'templates' | 'content' }) {
   return <RouterProvider router={router} />;
 }
 
-vi.mock('../src/shared/ui', async (original) => ({
-  ...await original<typeof UI>(),
+vi.mock('@/components/Overlay', async (original) => ({
+  ...await original<typeof OverlayMod>(),
   Dialog: ({ title, children }: { title: string; children: ReactNode }) => <section role="dialog" aria-label={title}>{children}</section>,
-  SelectMenu: ({ value, onChange, options, ariaLabel, placeholder }: ComponentProps<typeof UI.SelectMenu>) =>
+}));
+vi.mock('@/components/SelectMenu', async (original) => ({
+  ...await original<typeof SelectMenuMod>(),
+  SelectMenu: ({ value, onChange, options, ariaLabel, placeholder }: ComponentProps<typeof SelectMenuMod.SelectMenu>) =>
     <select aria-label={ariaLabel} value={value} onChange={(event) => onChange(event.target.value)}><option value="">{placeholder}</option>{options.map((option) => <option key={option.value} value={option.value}>{option.label}</option>)}</select>,
 }));
 

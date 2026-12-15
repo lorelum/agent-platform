@@ -1,4 +1,4 @@
-import type { Schemas } from '../../api/client';
+import type { Schemas } from '@/api/client';
 
 export const activeRun: Record<Schemas['AgentRun']['status'], boolean> = {
   accepted: true, dispatching: true, running: true, succeeded: false, failed: false, unknown: false, cancelled: false,

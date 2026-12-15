@@ -5,14 +5,14 @@ import { createRoot } from 'react-dom/client';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { createMemoryRouter, RouterProvider } from 'react-router-dom';
 import { expect, it, vi } from 'vitest';
-import type * as UI from '../src/shared/ui';
-import Instructions from '../src/features/assembly/Instructions';
-import { MCPPanel } from '../src/features/assembly/MCPPanel';
-import { ResourceWorkspace } from '../src/features/assembly/ResourceLibrary';
-import type { PublicVersionSummary } from '../src/features/assembly/public-resources-api';
+import type * as OverlayMod from '@/components/Overlay';
+import Instructions from '@/features/resources/instructions/Instructions';
+import { MCPPanel } from '@/features/resources/mcp/MCPPanel';
+import { ResourceWorkspace } from '@/features/resources/ResourceLibrary';
+import type { PublicVersionSummary } from '@/features/resources/public-resources-api';
 
-vi.mock('../src/shared/ui', async (original) => ({
-  ...await original<typeof UI>(),
+vi.mock('@/components/Overlay', async (original) => ({
+  ...await original<typeof OverlayMod>(),
   Dialog: ({ title, children, onDismiss }: { title: string; children: ReactNode; onDismiss: () => void }) => <section role="dialog" aria-label={title}><button onClick={onDismiss}>关闭</button>{children}</section>,
 }));
 

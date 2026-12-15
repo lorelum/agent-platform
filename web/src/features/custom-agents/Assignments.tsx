@@ -1,8 +1,11 @@
 import { useState, type ReactElement } from 'react';
 import { Link } from 'react-router-dom';
 import { useQuery } from '@tanstack/react-query';
-import { ErrorBanner, Icon, Loading, statusLabel } from '../../shared/ui';
-import { injectionTargets } from '../../api/containers';
+import { statusLabel } from '@/components/Badge';
+import { ErrorBanner } from '@/components/Feedback';
+import { Icon } from '@/components/Icon';
+import { Loading } from '@/components/Layout';
+import { injectionTargets } from '@/api/containers';
 import {
   profileList, profileRoute, profileWorkers, revisionLabel, sourceLabel, useAssignment, workerProfiles, workerRoute, workerRuntime,
   type Assignment, type Profile, type Runtime,

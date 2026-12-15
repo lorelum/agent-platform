@@ -1,8 +1,11 @@
 import { useEffect, useRef, useState } from 'react';
 import { skipToken, useQuery, useQueryClient } from '@tanstack/react-query';
-import { ApiError, authedFetch, parseErrorResponse, readJson, type Schemas } from '../../api/client';
-import type { operations } from '../../api/types';
-import { Dialog, ErrorBanner, FeedbackBanner, Icon, Loading } from '../../shared/ui';
+import { ApiError, authedFetch, parseErrorResponse, readJson, type Schemas } from '@/api/client';
+import type { operations } from '@/api/types';
+import { ErrorBanner, FeedbackBanner } from '@/components/Feedback';
+import { Icon } from '@/components/Icon';
+import { Loading } from '@/components/Layout';
+import { Dialog } from '@/components/Overlay';
 import { activeRun, runStatus, triggerLabel, triggerReason } from './run-status';
 
 type TriggerPage = operations['listAgentTriggers']['responses'][200]['content']['application/json'];

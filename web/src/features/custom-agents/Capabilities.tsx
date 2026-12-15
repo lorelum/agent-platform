@@ -1,5 +1,7 @@
 import { useQuery } from '@tanstack/react-query';
-import { ErrorBanner, Icon, Loading } from '../../shared/ui';
+import { ErrorBanner } from '@/components/Feedback';
+import { Icon } from '@/components/Icon';
+import { Loading } from '@/components/Layout';
 import { catalog } from './api';
 import { capabilityKinds } from './capability-kinds';
 

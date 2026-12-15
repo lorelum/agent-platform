@@ -1,8 +1,8 @@
 import { lazy, Suspense } from 'react';
-import type { YamlEditorProps } from '../shared/YamlEditor';
+import type { YamlEditorProps } from './YamlEditorImpl';
 import { Loading } from './Layout';
 
-const DocumentEditor = lazy(() => import('../shared/YamlEditor'));
+const DocumentEditor = lazy(() => import('./YamlEditorImpl'));
 
 export function YamlEditor(props: YamlEditorProps) {
   return (

@@ -1,8 +1,11 @@
 import { useState, type CSSProperties } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
 import { useQuery } from '@tanstack/react-query';
-import { EmptyState, ErrorBanner, Icon, Loading, PageHeader, PageShell, SearchInput } from '../../shared/ui';
-import { getSession } from '../../shared/auth';
+import { ErrorBanner } from '@/components/Feedback';
+import { SearchInput } from '@/components/Form';
+import { Icon } from '@/components/Icon';
+import { EmptyState, Loading, PageHeader, PageShell } from '@/components/Layout';
+import { getSession } from '@/api/auth';
 import { canDeleteProfile, profileList, profileRoute, revisionLabel, type Profile } from './api';
 import { Capabilities } from './Capabilities';
 import { DeleteProfileDialog } from './DeleteProfileDialog';

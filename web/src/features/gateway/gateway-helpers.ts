@@ -1,12 +1,12 @@
 import { useQuery } from '@tanstack/react-query';
-import type { GatewayProtocol, Schemas } from '../../api/client';
-import { ApiError, withNetworkGuard } from '../../api/client';
+import type { GatewayProtocol, Schemas } from '@/api/client';
+import { ApiError, withNetworkGuard } from '@/api/client';
 import { gatewayProtocolConfig, gatewayProtocolUpstreams, gatewayUpstreams } from './api';
 
 export type GatewayConfigView = Schemas['GatewayConfigView'];
 export type GatewayGroup = Schemas['GatewayUpstreamGroup'];
 
-export { PROTOCOLS, PROTOCOL_LABEL } from '../../shared/protocols';
+export { PROTOCOLS, PROTOCOL_LABEL } from '@/lib/protocols';
 
 export const gatewayKeys = {
   groups: ['gateway', 'upstreams'] as const,

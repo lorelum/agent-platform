@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import type { GatewayProtocol, Schemas } from '../../api/client';
-import { ApiError, withNetworkGuard } from '../../api/client';
+import type { GatewayProtocol, Schemas } from '@/api/client';
+import { ApiError, withNetworkGuard } from '@/api/client';
 import {
   createGatewayUpstreamGroup,
   deleteGatewayUpstreamGroup,
@@ -9,23 +9,14 @@ import {
   renameGatewayUpstream,
   updateGatewayUpstreamGroup,
 } from './api';
-import { listProfiles } from '../assembly/catalog/api';
-import {
-  ActionButton,
-  CopyButton,
-  Dialog,
-  EmptyState,
-  ErrorBanner,
-  FeedbackBanner,
-  Field,
-  FormField,
-  Icon,
-  Loading,
-  PasswordInput,
-  SelectMenu,
-  useEditorDismiss,
-  useToast,
-} from '../../shared/ui';
+import { listProfiles } from '@/features/agent-config/codex/api';
+import { ActionButton, CopyButton } from '@/components/Button';
+import { ErrorBanner, FeedbackBanner, useToast } from '@/components/Feedback';
+import { FormField, PasswordInput } from '@/components/Form';
+import { Icon } from '@/components/Icon';
+import { EmptyState, Field, Loading } from '@/components/Layout';
+import { Dialog, useEditorDismiss } from '@/components/Overlay';
+import { SelectMenu } from '@/components/SelectMenu';
 import type { GatewayGroup } from './gateway-helpers';
 import { PROTOCOLS, PROTOCOL_LABEL, useGatewayGroups, validateOrigin } from './gateway-helpers';
 

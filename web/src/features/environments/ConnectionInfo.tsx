@@ -1,7 +1,10 @@
 import { useEffect, useState } from 'react';
-import type { Schemas } from '../../api/client';
-import { authedFetch, readJson } from '../../api/client';
-import { CopyButton, Dialog, ErrorBanner, Icon } from '../../shared/ui';
+import type { Schemas } from '@/api/client';
+import { authedFetch, readJson } from '@/api/client';
+import { CopyButton } from '@/components/Button';
+import { ErrorBanner } from '@/components/Feedback';
+import { Icon } from '@/components/Icon';
+import { Dialog } from '@/components/Overlay';
 import { formatNativeLogin } from './native-login';
 
 export function ConnectionInfo({ id }: { id: string }) {

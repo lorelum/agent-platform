@@ -2,16 +2,16 @@
 import { setTimeout as delay } from 'node:timers/promises';
 import { act } from 'react';
 import type { ReactNode } from 'react';
-import type * as UI from '../src/shared/ui';
+import type * as OverlayMod from '@/components/Overlay';
 import { createRoot } from 'react-dom/client';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { createMemoryRouter, RouterProvider } from 'react-router-dom';
 import { expect, it, vi } from 'vitest';
-import { RuntimeUpdatePanel } from '../src/features/environments/RuntimeUpdatePanel';
-import RuntimeAssets from '../src/features/runtime-assets/RuntimeAssets';
+import { RuntimeUpdatePanel } from '@/features/environments/RuntimeUpdatePanel';
+import RuntimeAssets from '@/features/runtime-assets/RuntimeAssets';
 
-vi.mock('../src/shared/ui', async (importOriginal) => ({
-  ...await importOriginal<typeof UI>(),
+vi.mock('@/components/Overlay', async (importOriginal) => ({
+  ...await importOriginal<typeof OverlayMod>(),
   Dialog: ({ title, children, onDismiss }: { title: string; children: ReactNode; onDismiss: () => void }) =>
     <section role="dialog" aria-label={title}>{children}<button onClick={onDismiss}>关闭更新对话框</button></section>,
 }));

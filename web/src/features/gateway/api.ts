@@ -1,5 +1,5 @@
-import type { GatewayProtocol, Schemas } from '../../api/client';
-import { ApiError, authedFetch, isRecord, parseErrorResponse, readJson } from '../../api/client';
+import type { GatewayProtocol, Schemas } from '@/api/client';
+import { ApiError, authedFetch, isRecord, parseErrorResponse, readJson } from '@/api/client';
 
 /**
  * 模型名单（控制面代理，id 最小投影）。protocol 缺省 = responses；alias 缺省或空 = 该协议默认槽，

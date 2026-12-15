@@ -1,27 +1,16 @@
 import { useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import type { Schemas } from '../../api/client';
-import { ApiError, authedFetch, expectNoContent, isRecord, readJson } from '../../api/client';
+import type { Schemas } from '@/api/client';
+import { ApiError, authedFetch, expectNoContent, isRecord, readJson } from '@/api/client';
 import { getResidentCandidate, registerResidentCandidate } from './api';
-import ExecutionEnvironments from '../executions/ExecutionEnvironments';
-import {
-  ActionButton,
-  CopyButton,
-  Dialog,
-  Disclosure,
-  EmptyState,
-  ErrorBanner,
-  FormField,
-  Icon,
-  InfoBanner,
-  Loading,
-  PageHeader,
-  PageShell,
-  SectionCard,
-  useEditorDismiss,
-  useToast,
-} from '../../shared/ui';
+import ExecutionEnvironments from '@/features/executions/ExecutionEnvironments';
+import { ActionButton, CopyButton } from '@/components/Button';
+import { ErrorBanner, InfoBanner, useToast } from '@/components/Feedback';
+import { FormField } from '@/components/Form';
+import { Icon } from '@/components/Icon';
+import { Disclosure, EmptyState, Loading, PageHeader, PageShell, SectionCard } from '@/components/Layout';
+import { Dialog, useEditorDismiss } from '@/components/Overlay';
 
 type Image = Schemas['FrameworkImage'];
 type RuntimeTab = 'resident' | 'execution';

@@ -1,8 +1,8 @@
 import { useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import type { GatewayProtocol, Schemas } from '../../api/client';
-import { withNetworkGuard } from '../../api/client';
+import type { GatewayProtocol, Schemas } from '@/api/client';
+import { withNetworkGuard } from '@/api/client';
 import {
   activateGatewayProtocolUpstream,
   gatewayProtocolConfig,
@@ -10,22 +10,14 @@ import {
   listUpstreamModels,
   updateGatewayProtocolConfig,
 } from './api';
-import {
-  CopyButton,
-  Dialog,
-  ErrorBanner,
-  FeedbackBanner,
-  Field,
-  FormField,
-  Icon,
-  PageHeader,
-  PageShell,
-  PasswordInput,
-  SelectMenu,
-  StatusBadge,
-  useEditorDismiss,
-  useToast,
-} from '../../shared/ui';
+import { StatusBadge } from '@/components/Badge';
+import { CopyButton } from '@/components/Button';
+import { ErrorBanner, FeedbackBanner, useToast } from '@/components/Feedback';
+import { FormField, PasswordInput } from '@/components/Form';
+import { Icon } from '@/components/Icon';
+import { Field, PageHeader, PageShell } from '@/components/Layout';
+import { Dialog, useEditorDismiss } from '@/components/Overlay';
+import { SelectMenu } from '@/components/SelectMenu';
 import { GatewayUpstreamsTab } from './GatewayUpstreamGroups';
 import type { GatewayConfigView, GatewayGroup } from './gateway-helpers';
 import {

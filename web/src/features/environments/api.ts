@@ -1,5 +1,5 @@
-import type { Schemas } from '../../api/client';
-import { authedFetch, readJson, readText } from '../../api/client';
+import type { Schemas } from '@/api/client';
+import { authedFetch, readJson, readText } from '@/api/client';
 
 // ---- containers ----
 

@@ -5,8 +5,8 @@ import { createRoot } from 'react-dom/client';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { createMemoryRouter, RouterProvider } from 'react-router-dom';
 import { afterEach, expect, it, vi } from 'vitest';
-import Automation from '../src/features/custom-agents/Automation';
-import type { Schemas } from '../src/api/client';
+import Automation from '@/features/custom-agents/Automation';
+import type { Schemas } from '@/api/client';
 
 const worker = { workerId: 'ctr-000000000001', workerName: '环境 A', profileId: 'daily', name: '日报助手', source: 'mine', revision: 2 } satisfies Schemas['CustomAgentAssignment'];
 const schedule = { id: 'morning', definitionId: 'daily', workerId: worker.workerId, input: '保存日报', cron: '0 9 * * *', timezone: 'Asia/Shanghai', enabled: true, requiresReport: true, nextDue: '2026-12-10T01:00:00Z' } satisfies Schemas['AgentSchedule'];

@@ -1,6 +1,6 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { RouterProvider } from 'react-router-dom';
-import { ToastProvider } from '../components';
+import { ToastProvider } from '@/components/Feedback';
 import { router } from './router';
 
 const queryClient = new QueryClient({

@@ -1,16 +1,13 @@
 // @vitest-environment jsdom
 import { act } from 'react';
-import { createRoot, type Root } from 'react-dom/client';
-import { createMemoryRouter, RouterProvider, type RouterProviderProps } from 'react-router-dom';
-import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { type QueryClient } from '@tanstack/react-query';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import { setTimeout as delay } from 'node:timers/promises';
-import Catalog, { CatalogProfileEditor } from '../src/features/assembly/Catalog';
+import Catalog, { CatalogProfileEditor } from '@/features/agent-config/codex/Catalog';
+import { createTestQueryClient, flush, mountRoute, type MountedApp } from './harness';
 
 let host: HTMLDivElement;
-let root: Root;
 let client: QueryClient;
-let router: RouterProviderProps['router'];
+let app: MountedApp | null = null;
 let stored = profile();
 let failRead = false;
 let holdSave = false;
@@ -20,9 +17,7 @@ function profile() {
     data: { entries: [{ model: 'model-a', displayName: 'Model A', contextWindow: 400000, reasoningLevels: ['high'] }] } };
 }
 beforeEach(() => {
-  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
-  host = document.createElement('div'); document.body.append(host); root = createRoot(host);
-  client = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: Infinity } } });
+  client = createTestQueryClient();
   client.setQueryData(['gateway', 'config'], { upstreamBaseURL: 'https://example.invalid', apiKey: { configured: false } });
   client.setQueryData(['gateway', 'upstreams'], { groups: [], activeAlias: null });
   stored = profile(); failRead = false; holdSave = false; saveGate = Promise.withResolvers<void>();
@@ -39,19 +34,23 @@ beforeEach(() => {
     if (path.startsWith('/v1/catalog/profiles')) return Response.json({ items: [stored] });
     throw Error(`Unexpected request: ${path}`);
   }));
-  router = createMemoryRouter([
-    { path: '/agent-config/codex/example', element: <CatalogProfileEditor id="example" /> },
-    { path: '/agent-config/codex', element: <Catalog /> },
-  ], { initialEntries: ['/agent-config/codex/example'] });
 });
 afterEach(async () => {
   saveGate.resolve();
-  await act(async () => root.unmount()); router.dispose(); client.clear(); host.remove();
+  if (app) { await app.unmount(); app = null; }
+  else client.clear();
   vi.restoreAllMocks(); vi.unstubAllGlobals();
 });
-async function flush() { await act(async () => { await delay(15); }); }
 async function mount() {
-  await act(async () => root.render(<QueryClientProvider client={client}><RouterProvider router={router} /></QueryClientProvider>));
+  app = await mountRoute(null, {
+    client,
+    routes: [
+      { path: '/agent-config/codex/example', element: <CatalogProfileEditor id="example" /> },
+      { path: '/agent-config/codex', element: <Catalog /> },
+    ],
+    initialEntries: ['/agent-config/codex/example'],
+  });
+  host = app.host;
   await flush();
 }
 function nameInput() {
@@ -79,7 +78,7 @@ it('reopens the saved name and per-model image declaration instead of a stale ca
   expect(checkbox().checked).toBe(false);
   await act(async () => checkbox().click());
   await save();
-  await act(async () => { await router.navigate('/agent-config/codex/example'); });
+  await act(async () => { await app!.router.navigate('/agent-config/codex/example'); });
   await flush();
   expect(checkbox().checked).toBe(true);
   expect(nameInput().value).toBe('Saved');

@@ -1,32 +1,32 @@
 import { lazy } from 'react';
 import { createHashRouter, NavLink, Navigate, useParams } from 'react-router-dom';
-import Login from '../shared/Login';
+import Login from '@/features/auth/Login';
 import { SessionGate } from './Shell';
 
-const Catalog = lazy(() => import('../features/assembly/Catalog'));
+const Catalog = lazy(() => import('@/features/agent-config/codex/Catalog'));
 const CatalogProfileEditor = lazy(() =>
-  import('../features/assembly/Catalog').then((module) => ({ default: module.CatalogProfileEditor })),
+  import('@/features/agent-config/codex/Catalog').then((module) => ({ default: module.CatalogProfileEditor })),
 );
-const Containers = lazy(() => import('../features/environments/Containers'));
-const ContainerDetail = lazy(() => import('../features/environments/ContainerDetail'));
-const CreateEnvironment = lazy(() => import('../features/environments/CreateEnvironment'));
-const Gateway = lazy(() => import('../features/gateway/Gateway'));
-const OmpConfigs = lazy(() => import('../features/assembly/OmpConfigs'));
-const OmpConfigEditor = lazy(() => import('../features/assembly/OmpConfigEditor'));
-const CustomAgents = lazy(() => import('../features/custom-agents/Catalog'));
-const CustomAgentEditor = lazy(() => import('../features/custom-agents/ProfileEditor'));
-const RuntimeAssets = lazy(() => import('../features/runtime-assets/RuntimeAssets'));
-const Skills = lazy(() => import('../features/assembly/Skills'));
-const SkillDetail = lazy(() => import('../features/assembly/SkillDetail'));
-const ExternalCLI = lazy(() => import('../features/assembly/ExternalCLI'));
-const Instructions = lazy(() => import('../features/assembly/Instructions'));
-const MCP = lazy(() => import('../features/assembly/MCP'));
-const Plugins = lazy(() => import('../features/assembly/Plugins'));
+const Containers = lazy(() => import('@/features/environments/Containers'));
+const ContainerDetail = lazy(() => import('@/features/environments/ContainerDetail'));
+const CreateEnvironment = lazy(() => import('@/features/environments/CreateEnvironment'));
+const Gateway = lazy(() => import('@/features/gateway/Gateway'));
+const OmpConfigs = lazy(() => import('@/features/agent-config/omp/OmpConfigs'));
+const OmpConfigEditor = lazy(() => import('@/features/agent-config/omp/OmpConfigEditor'));
+const CustomAgents = lazy(() => import('@/features/custom-agents/Catalog'));
+const CustomAgentEditor = lazy(() => import('@/features/custom-agents/ProfileEditor'));
+const RuntimeAssets = lazy(() => import('@/features/runtime-assets/RuntimeAssets'));
+const Skills = lazy(() => import('@/features/resources/skills/Skills'));
+const SkillDetail = lazy(() => import('@/features/resources/skills/SkillDetail'));
+const ExternalCLI = lazy(() => import('@/features/external-cli/ExternalCLI'));
+const Instructions = lazy(() => import('@/features/resources/instructions/Instructions'));
+const MCP = lazy(() => import('@/features/resources/mcp/MCP'));
+const Plugins = lazy(() => import('@/features/resources/plugins/Plugins'));
 const AccountSettings = lazy(() =>
-  import('../features/accounts/Accounts').then((module) => ({ default: module.AccountSettings })),
+  import('@/features/accounts/Accounts').then((module) => ({ default: module.AccountSettings })),
 );
 const Users = lazy(() =>
-  import('../features/accounts/Accounts').then((module) => ({ default: module.Users })),
+  import('@/features/accounts/Accounts').then((module) => ({ default: module.Users })),
 );
 
 function EnvironmentRoute() {

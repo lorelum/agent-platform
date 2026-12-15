@@ -1,27 +1,15 @@
 import { useEffect, useRef, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useSearchParams } from 'react-router-dom';
-import type { Schemas } from '../../api/client';
-import { authedFetch, readJson } from '../../api/client';
-import {
-  ActionButton,
-  CopyButton,
-  Dialog,
-  Disclosure,
-  EmptyState,
-  ErrorBanner,
-  FormField,
-  Icon,
-  InfoBanner,
-  Loading,
-  PageHeader,
-  PageShell,
-  SearchInput,
-  SectionCard,
-  StatusBadge,
-  useEditorDismiss,
-  useToast,
-} from '../../shared/ui';
+import type { Schemas } from '@/api/client';
+import { authedFetch, readJson } from '@/api/client';
+import { StatusBadge } from '@/components/Badge';
+import { ActionButton, CopyButton } from '@/components/Button';
+import { ErrorBanner, InfoBanner, useToast } from '@/components/Feedback';
+import { FormField, SearchInput } from '@/components/Form';
+import { Icon } from '@/components/Icon';
+import { Disclosure, EmptyState, Loading, PageHeader, PageShell, SectionCard } from '@/components/Layout';
+import { Dialog, useEditorDismiss } from '@/components/Overlay';
 
 export default function ExecutionEnvironments({ embedded = false }: { embedded?: boolean } = {}) {
   const client = useQueryClient();

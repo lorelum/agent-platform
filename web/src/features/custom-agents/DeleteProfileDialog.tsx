@@ -1,8 +1,10 @@
 import { useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Link } from 'react-router-dom';
-import { ApiError } from '../../api/client';
-import { Dialog, ErrorBanner, Loading } from '../../shared/ui';
+import { ApiError } from '@/api/client';
+import { ErrorBanner } from '@/components/Feedback';
+import { Loading } from '@/components/Layout';
+import { Dialog } from '@/components/Overlay';
 import { deleteProfile, profileDeletionImpact, profileDetail, profileList, profileRoute, type Profile } from './api';
 import { RunDetail } from './RunResults';
 

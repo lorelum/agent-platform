@@ -1,6 +1,6 @@
 import { queryOptions, useMutation, useQueryClient } from '@tanstack/react-query';
-import type { Schemas } from '../../api/client';
-import { authedFetch, expectNoContent, readJson, withNetworkGuard } from '../../api/client';
+import type { Schemas } from '@/api/client';
+import { authedFetch, expectNoContent, readJson, withNetworkGuard } from '@/api/client';
 
 export type Profile = Schemas['CustomAgentProfile'];
 export type Assignment = Schemas['CustomAgentAssignment'];

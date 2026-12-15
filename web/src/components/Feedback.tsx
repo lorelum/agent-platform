@@ -1,6 +1,6 @@
-import { createContext, useCallback, useContext, useMemo, useRef, useState } from 'react';
+import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import type { ReactNode } from 'react';
-import { ApiError } from '../api/client';
+import { ApiError } from '@/api/client';
 import { Icon } from './Icon';
 import type { IconName } from './Icon';
 
@@ -93,20 +93,50 @@ export function useToast() {
 export function ToastProvider({ children }: { children: ReactNode }) {
   const [items, setItems] = useState<ToastItem[]>([]);
   const nextId = useRef(1);
+  const timers = useRef<Map<number, number>>(new Map());
 
   const dismiss = useCallback((id: number) => {
+    const timer = timers.current.get(id);
+    if (timer !== undefined) {
+      window.clearTimeout(timer);
+      timers.current.delete(id);
+    }
     setItems((current) => current.filter((item) => item.id !== id));
+  }, []);
+
+  useEffect(() => {
+    const activeTimers = timers.current;
+    return () => {
+      for (const timer of activeTimers.values()) {
+        window.clearTimeout(timer);
+      }
+      activeTimers.clear();
+    };
   }, []);
 
   const show = useCallback(
     (message: string, tone: ToastTone = 'info', durationMs = 3600) => {
       const id = nextId.current++;
-      setItems((current) => [...current.slice(-3), { id, tone, message }]);
+      setItems((current) => {
+        const dropped = current.length >= 4 ? current.slice(0, current.length - 3) : [];
+        for (const item of dropped) {
+          const timer = timers.current.get(item.id);
+          if (timer !== undefined) {
+            window.clearTimeout(timer);
+            timers.current.delete(item.id);
+          }
+        }
+        return [...current.slice(-3), { id, tone, message }];
+      });
       if (durationMs > 0) {
-        window.setTimeout(() => dismiss(id), durationMs);
+        const timer = window.setTimeout(() => {
+          timers.current.delete(id);
+          setItems((current) => current.filter((item) => item.id !== id));
+        }, durationMs);
+        timers.current.set(id, timer);
       }
     },
-    [dismiss],
+    [],
   );
 
   const api = useMemo<ToastApi>(
@@ -134,14 +164,13 @@ export function ToastProvider({ children }: { children: ReactNode }) {
                   : 'info';
             return (
               <div key={item.id} className={`toast toast-${item.tone}`} role="status">
-                <Icon name={icon} size={16} className="toast-icon" />
-                <span style={{ flex: 1, minWidth: 0 }}>{item.message}</span>
+                <Icon name={icon} size={15} className="toast-icon" />
+                <span className="flex-1">{item.message}</span>
                 <button
                   type="button"
-                  className="btn btn-ghost btn-icon-only btn-small"
+                  className="btn btn-ghost btn-icon-only btn-xs"
                   aria-label="关闭通知"
                   onClick={() => dismiss(item.id)}
-                  style={{ width: 22, height: 22 }}
                 >
                   <Icon name="x" size={12} />
                 </button>

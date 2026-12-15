@@ -1,24 +1,17 @@
 import { useEffect, useState } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
 import { keepPreviousData, useQuery } from '@tanstack/react-query';
-import type { Schemas } from '../../api/client';
-import { withNetworkGuard } from '../../api/client';
-import {
-  CopyButton,
-  EmptyState,
-  ErrorBanner,
-  Icon,
-  Loading,
-  PageHeader,
-  PageShell,
-  SearchInput,
-  SegmentedControl,
-  SelectMenu,
-  StatusBadge,
-  statusLabel,
-} from '../../shared/ui';
-import { listContainers } from '../../api/containers';
-import { getSession } from '../../shared/auth';
+import type { Schemas } from '@/api/client';
+import { withNetworkGuard } from '@/api/client';
+import { StatusBadge, statusLabel } from '@/components/Badge';
+import { CopyButton } from '@/components/Button';
+import { ErrorBanner } from '@/components/Feedback';
+import { SearchInput, SegmentedControl } from '@/components/Form';
+import { Icon } from '@/components/Icon';
+import { EmptyState, Loading, PageHeader, PageShell } from '@/components/Layout';
+import { SelectMenu } from '@/components/SelectMenu';
+import { listContainers } from '@/api/containers';
+import { getSession } from '@/api/auth';
 import { OwnerBadge, useOwnerNames } from './OwnerBadge';
 
 const STATUS_OPTIONS = [

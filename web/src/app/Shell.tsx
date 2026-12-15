@@ -1,15 +1,18 @@
 import { Suspense, useEffect, useMemo, useState } from 'react';
 import { QueryClient, QueryClientProvider, useQuery, useQueryClient } from '@tanstack/react-query';
 import { NavLink, Navigate, Outlet, useLocation } from 'react-router-dom';
-import { getSession, logout } from '../shared/auth';
-import type { Account } from '../shared/auth';
-import type { IconName } from '../components';
-import { BrandMark, ErrorBanner, Icon, Loading } from '../components';
-import { AssemblyFeedback } from '../features/assembly/AssemblyFeedback';
+import { getSession, logout } from '@/api/auth';
+import type { Account } from '@/api/auth';
+import type { IconName } from '@/components/Icon';
+import { ErrorBanner } from '@/components/Feedback';
+import { BrandMark, Icon } from '@/components/Icon';
+import { Loading } from '@/components/Layout';
+import { AssemblyFeedback, clearStoredActivity } from './AssemblyFeedback';
 
 let resourceScopeKey = 0;
 
 export async function clearSession(client: QueryClient) {
+  clearStoredActivity();
   await client.cancelQueries();
   client.setQueryData(['session'], null);
   client.removeQueries({ predicate: (query) => query.queryKey[0] !== 'session' });
@@ -267,6 +270,7 @@ function Shell({ user }: { user: Account }) {
         <AssemblyFeedback
           key={`${user.id}:${user.admin}:${user.mustChangePassword}`}
           scope={management ? 'management' : 'owned'}
+          storageKey={`ap-activity:${user.id}:${management ? 'management' : 'owned'}`}
           pageClient={resources.client}
         >
           <Suspense fallback={<Loading />}>

@@ -1,10 +1,14 @@
 import { useState } from 'react';
 import { Link } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { ApiError, authedFetch, readJson, type Schemas } from '../../api/client';
+import { ApiError, authedFetch, readJson, type Schemas } from '@/api/client';
 import { ReceiptOutcome, ResultTime, RunResultsDialog, useRun, useTriggerHistory } from './RunResults';
 import { dailyTime, scheduleLabel } from './api';
-import { Dialog, EmptyState, ErrorBanner, Icon, Loading, SelectMenu, useEditorDismiss } from '../../shared/ui';
+import { ErrorBanner } from '@/components/Feedback';
+import { Icon } from '@/components/Icon';
+import { EmptyState, Loading } from '@/components/Layout';
+import { Dialog, useEditorDismiss } from '@/components/Overlay';
+import { SelectMenu } from '@/components/SelectMenu';
 
 type Schedule = Schemas['AgentSchedule'];
 type Rule = Schemas['AgentEventRule'];
