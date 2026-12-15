@@ -236,7 +236,7 @@ function GitHubCLI({ renderHeader }: { renderHeader: (action: ReactNode) => Reac
         ) : null}
       </section>
       {editing ? (
-        <AuthorizationDialog
+        <GitHubAuthorizationDialog
           target={editing}
           onClose={() => {
             setEditing(null);
@@ -248,10 +248,20 @@ function GitHubCLI({ renderHeader }: { renderHeader: (action: ReactNode) => Reac
   );
 }
 
-function AuthorizationDialog({ target, onClose }: { target: Schemas['GitHubConfig'] | 'new'; onClose: () => void }) {
+export function GitHubAuthorizationDialog({
+  target,
+  defaultName = '',
+  onAuthorized,
+  onClose,
+}: {
+  target: Schemas['GitHubConfig'] | 'new';
+  defaultName?: string;
+  onAuthorized?: () => void;
+  onClose: () => void;
+}) {
   const client = useQueryClient();
   const [id] = useState(() => crypto.randomUUID());
-  const [name, setName] = useState('');
+  const [name, setName] = useState(defaultName);
   const [started, setStarted] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<unknown>(null);
@@ -271,8 +281,9 @@ function AuthorizationDialog({ target, onClose }: { target: Schemas['GitHubConfi
     if (result && !active(result.state)) {
       void client.invalidateQueries({ queryKey: ['github-configs'] });
       void invalidateGitHubDetails(client, result.configId);
+      if (result.state === 'succeeded') onAuthorized?.();
     }
-  }, [client, result?.state, result?.configId]);
+  }, [client, onAuthorized, result?.state, result?.configId]);
 
   async function close() {
     if (!started || missing || (result && !active(result.state))) {

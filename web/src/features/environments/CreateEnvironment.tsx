@@ -18,51 +18,33 @@ import { FormField } from '@/components/Form';
 import { Icon } from '@/components/Icon';
 import { Disclosure, Field, PageHeader, PageShell } from '@/components/Layout';
 import { SelectMenu } from '@/components/SelectMenu';
-import { YamlEditor } from '@/components/YamlEditor';
-import { parseYaml } from '@/lib/yaml';
 import { InitialInstructions } from '@/features/resources/instructions/InstructionsPanel';
 
+type ResourceSpec = { reqCpu: string; reqMem: string; limCpu: string; limMem: string };
+
 /** 常用计算资源预设；标准预设与后端常驻环境默认资源一致。 */
-const RESOURCE_PRESETS = [
+const RESOURCE_PRESETS: ReadonlyArray<{ id: string; title: string; spec: string; values: ResourceSpec }> = [
   {
     id: 'light',
     title: '轻量',
     spec: '1 核 / 2 GiB',
-    yaml: `requests:
-  cpu: 250m
-  memory: 512Mi
-limits:
-  cpu: "1"
-  memory: 2Gi
-`,
+    values: { reqCpu: '250m', reqMem: '512Mi', limCpu: '1', limMem: '2Gi' },
   },
   {
     id: 'standard',
     title: '标准（推荐）',
     spec: '2 核 / 4 GiB',
-    yaml: `requests:
-  cpu: 250m
-  memory: 512Mi
-limits:
-  cpu: "2"
-  memory: 4Gi
-`,
+    values: { reqCpu: '250m', reqMem: '512Mi', limCpu: '2', limMem: '4Gi' },
   },
   {
     id: 'high',
     title: '高性能',
     spec: '4 核 / 8 GiB',
-    yaml: `requests:
-  cpu: 500m
-  memory: 1Gi
-limits:
-  cpu: "4"
-  memory: 8Gi
-`,
+    values: { reqCpu: '500m', reqMem: '1Gi', limCpu: '4', limMem: '8Gi' },
   },
-] as const;
+];
 
-const RESOURCES_TEMPLATE = RESOURCE_PRESETS[1].yaml;
+const DEFAULT_RESOURCES: ResourceSpec = RESOURCE_PRESETS[1].values;
 
 type AgentName = 'codex' | 'omp';
 
@@ -84,7 +66,7 @@ export default function CreateEnvironment() {
   const [profileId, setProfileId] = useState('');
   const needsOmp = agents.includes('omp');
   const hasCodex = agents.includes('codex');
-  const [resourcesText, setResourcesText] = useState<string>(RESOURCES_TEMPLATE);
+  const [resourceSpec, setResourceSpec] = useState<ResourceSpec>(DEFAULT_RESOURCES);
   const [skillTemplateId, setSkillTemplateId] = useState('');
   const [instructions, setInstructions] = useState<Partial<Record<string, string>>>({});
   const skillTemplates = useQuery({ queryKey: ['skill-templates'], queryFn: listSkillTemplates, enabled: showMore });
@@ -129,7 +111,14 @@ export default function CreateEnvironment() {
   const githubConfigId = githubOptions[0]?.id ?? '';
   const validGitHub = githubOptions.length === 1;
   const larkOptions = (larkConfigs.data?.items ?? []).filter((config) => config.secretSaved);
-  const activePreset = RESOURCE_PRESETS.find((preset) => preset.yaml.trim() === resourcesText.trim())?.id ?? null;
+  const activePreset =
+    RESOURCE_PRESETS.find(
+      (preset) =>
+        preset.values.reqCpu === resourceSpec.reqCpu.trim() &&
+        preset.values.reqMem === resourceSpec.reqMem.trim() &&
+        preset.values.limCpu === resourceSpec.limCpu.trim() &&
+        preset.values.limMem === resourceSpec.limMem.trim(),
+    )?.id ?? null;
 
   const singleProfileId = hasCodex && profiles.length === 1 ? profiles[0].id : '';
   useEffect(() => {
@@ -189,12 +178,12 @@ export default function CreateEnvironment() {
     if (!candidateQuery.data || agents.some((agent) => !candidateQuery.data.agents[agent]))
       return setFormError('当前运行组合未包含所选 Agent。');
 
-    const resourcesParsed = parseYaml(resourcesText);
-    if (resourcesParsed.error !== null) return setFormError(`resources：${resourcesParsed.error}`);
-    const resources: unknown = resourcesParsed.doc.toJS();
-    if (!isRecord(resources)) return setFormError('资源配置必须是映射。');
+    const resources: Record<string, unknown> = {
+      requests: { cpu: resourceSpec.reqCpu.trim(), memory: resourceSpec.reqMem.trim() },
+      limits: { cpu: resourceSpec.limCpu.trim(), memory: resourceSpec.limMem.trim() },
+    };
     const missing = missingResourceFields(resources);
-    if (missing.length > 0) return setFormError(`resources 缺少：${missing.join('、')}。`);
+    if (missing.length > 0) return setFormError(`计算资源缺少：${missing.join('、')}。`);
 
     const request: Schemas['CreateContainerRequest'] = {
       name: cleanName,
@@ -305,6 +294,7 @@ export default function CreateEnvironment() {
               <input
                 id="env-create-name"
                 value={name}
+                placeholder="例如 dev-workspace"
                 onChange={(event) => {
                   setName(event.target.value);
                   setFormError(null);
@@ -580,7 +570,7 @@ export default function CreateEnvironment() {
                             aria-pressed={selected}
                             disabled={busy}
                             onClick={() => {
-                              setResourcesText(preset.yaml);
+                              setResourceSpec(preset.values);
                               setFormError(null);
                             }}
                           >
@@ -590,16 +580,57 @@ export default function CreateEnvironment() {
                         );
                       })}
                     </div>
-                    <Disclosure variant="inline" title="自定义资源 YAML">
-                      <YamlEditor
-                        value={resourcesText}
-                        onChange={(value) => {
-                          setResourcesText(value);
-                          setFormError(null);
-                        }}
-                        ariaLabel="resources YAML"
-                        compact
-                      />
+                    <Disclosure variant="inline" title="自定义 CPU 与内存">
+                      <div className="env-two-col">
+                        <FormField label="CPU 预留">
+                          <input
+                            className="input mono"
+                            aria-label="CPU 预留"
+                            placeholder="250m"
+                            value={resourceSpec.reqCpu}
+                            onChange={(event) => {
+                              setResourceSpec((current) => ({ ...current, reqCpu: event.target.value }));
+                              setFormError(null);
+                            }}
+                          />
+                        </FormField>
+                        <FormField label="内存预留">
+                          <input
+                            className="input mono"
+                            aria-label="内存预留"
+                            placeholder="512Mi"
+                            value={resourceSpec.reqMem}
+                            onChange={(event) => {
+                              setResourceSpec((current) => ({ ...current, reqMem: event.target.value }));
+                              setFormError(null);
+                            }}
+                          />
+                        </FormField>
+                        <FormField label="CPU 上限">
+                          <input
+                            className="input mono"
+                            aria-label="CPU 上限"
+                            placeholder="2"
+                            value={resourceSpec.limCpu}
+                            onChange={(event) => {
+                              setResourceSpec((current) => ({ ...current, limCpu: event.target.value }));
+                              setFormError(null);
+                            }}
+                          />
+                        </FormField>
+                        <FormField label="内存上限">
+                          <input
+                            className="input mono"
+                            aria-label="内存上限"
+                            placeholder="4Gi"
+                            value={resourceSpec.limMem}
+                            onChange={(event) => {
+                              setResourceSpec((current) => ({ ...current, limMem: event.target.value }));
+                              setFormError(null);
+                            }}
+                          />
+                        </FormField>
+                      </div>
                     </Disclosure>
                   </FormField>
                 </div>

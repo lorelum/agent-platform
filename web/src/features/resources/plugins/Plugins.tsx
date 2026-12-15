@@ -11,7 +11,7 @@ import { SelectMenu } from '@/components/SelectMenu';
 import { addPluginSource, deletePluginEntry, listPluginSources } from './api';
 import type { Agent, PluginEntry, PluginSource } from './api';
 import { PluginApplyDialog } from './PluginPanel';
-import { PublicCopyUpdate, ResourceWorkspace } from '@/features/resources/ResourceLibrary';
+import { PublicCopyUpdate, ResourceWorkspace, SharedRecommendations } from '@/features/resources/ResourceLibrary';
 import { PluginDetailDialog } from '@/features/resources/ResourceDialogs';
 
 export default function Plugins() {
@@ -122,25 +122,29 @@ export default function Plugins() {
       {loading ? (
         <Loading />
       ) : sourceError && !rows.length ? null : !visible.length ? (
-        <EmptyState icon={rows.length ? 'search' : 'package'}>
-          <h3>{rows.length ? '没有匹配的 Plugin' : '暂无 Plugin'}</h3>
-          {rows.length ? (
-            <button
-              type="button"
-              className="btn"
-              onClick={() => {
-                setKeyword('');
-                setParams((current) => {
-                  const next = new URLSearchParams(current);
-                  next.delete('agent');
-                  return next;
-                });
-              }}
-            >
-              清空筛选
-            </button>
-          ) : addAction}
-        </EmptyState>
+        <div className="stack">
+          <EmptyState icon={rows.length ? 'search' : 'package'}>
+            <h3>{rows.length ? '没有匹配的 Plugin' : '暂无 Plugin'}</h3>
+            {!rows.length ? <p>为 Codex / OMP 安装原生插件与 Hook 扩展。</p> : null}
+            {rows.length ? (
+              <button
+                type="button"
+                className="btn"
+                onClick={() => {
+                  setKeyword('');
+                  setParams((current) => {
+                    const next = new URLSearchParams(current);
+                    next.delete('agent');
+                    return next;
+                  });
+                }}
+              >
+                清空筛选
+              </button>
+            ) : addAction}
+          </EmptyState>
+          {!rows.length ? <SharedRecommendations kind="plugin" /> : null}
+        </div>
       ) : (
         <div className="table-wrap">
           <table className="table">

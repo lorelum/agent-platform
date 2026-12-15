@@ -6,7 +6,7 @@ import { authedFetch, readJson } from '@/api/client';
 import { injectionTargets } from '@/api/containers';
 import { InstructionsPanel } from './InstructionsPanel';
 import { listInstructions } from './api';
-import { PublicCopyUpdate, ResourceWorkspace } from '@/features/resources/ResourceLibrary';
+import { PublicCopyUpdate, ResourceWorkspace, SharedRecommendations } from '@/features/resources/ResourceLibrary';
 import { InstructionDialog } from '@/features/resources/ResourceDialogs';
 import { ActionButton } from '@/components/Button';
 import { ErrorBanner, useToast } from '@/components/Feedback';
@@ -117,16 +117,20 @@ export default function Instructions() {
       {query.isPending ? (
         <Loading />
       ) : query.isError && !query.data ? null : visible.length === 0 ? (
-        <EmptyState icon={items.length === 0 ? 'instructions' : 'search'}>
-          <h3>{items.length === 0 ? '暂无用户指令' : '没有匹配的配置'}</h3>
-          {!items.length ? (
-            createAction
-          ) : (
-            <button type="button" className="btn" onClick={() => setKeyword('')}>
-              清空搜索
-            </button>
-          )}
-        </EmptyState>
+        <div className="stack">
+          <EmptyState icon={items.length === 0 ? 'instructions' : 'search'}>
+            <h3>{items.length === 0 ? '暂无用户指令' : '没有匹配的配置'}</h3>
+            {items.length === 0 ? <p>给 Agent 注入全局工作规范 AGENTS.md。</p> : null}
+            {!items.length ? (
+              createAction
+            ) : (
+              <button type="button" className="btn" onClick={() => setKeyword('')}>
+                清空搜索
+              </button>
+            )}
+          </EmptyState>
+          {items.length === 0 ? <SharedRecommendations kind="instruction" /> : null}
+        </div>
       ) : (
         <div className="table-wrap">
           <table className="table">

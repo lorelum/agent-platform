@@ -110,8 +110,6 @@ it('locks Codex application to the current environment and waits for operation-s
   await click([...host.querySelectorAll<HTMLElement>('button')].find(x => x.textContent?.includes('查看应用详情'))!);
   expect(host.querySelector('.env-apply-result')?.textContent).toContain('previous-agent');
   expect(vi.mocked(fetch).mock.calls.some(([path]) => String(path).startsWith('/v1/provided-models'))).toBe(false);
-  await click(button('开始应用模型目录')); await flush();
-  expect(vi.mocked(fetch).mock.calls.filter(([path]) => String(path).startsWith('/v1/provided-models'))).toHaveLength(1);
   await click(button('应用模型目录')); await flush();
   expect(writes).toEqual([{ path: '/v1/containers/example/catalog-profile', body: { profileId: 'catalog-a' } }]);
   expect(reads).toEqual([

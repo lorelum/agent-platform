@@ -104,6 +104,74 @@ export function PublicResult({ result }: { result: Schemas['PublicApplyResult'] 
 const resourceIcons: Record<PublicKind, IconName> = { skill: 'skill', mcp: 'mcp', plugin: 'package', instruction: 'instructions' };
 type PublicAction = 'view' | 'copy' | 'apply';
 
+export function SharedRecommendations({ kind }: { kind: PublicKind }) {
+  const [, setParams] = useSearchParams();
+  const query = useQuery({
+    queryKey: ['public-resources', kind],
+    queryFn: () => listPublicVersions(kind),
+    retry: false,
+  });
+  const items = (query.data?.items ?? []).filter((item) => item.current && !item.withdrawn).slice(0, 4);
+  if (items.length === 0) return null;
+
+  function openShared(versionId?: string, action?: PublicAction) {
+    setParams((current) => {
+      const next = new URLSearchParams(current);
+      next.set('view', 'shared');
+      next.delete('tab');
+      if (versionId) next.set('version', versionId);
+      else next.delete('version');
+      if (action) next.set('action', action);
+      else next.delete('action');
+      return next;
+    });
+  }
+
+  return (
+    <section className="shared-recommend-section stack-sm" aria-label="团队共享推荐">
+      <div className="row-between">
+        <span className="field-label">团队共享 · 开箱即用</span>
+        <button type="button" className="btn btn-ghost btn-small" onClick={() => openShared()}>
+          浏览全部 <Icon name="arrow-right" size={13} />
+        </button>
+      </div>
+      <div className="shared-recommend-grid">
+        {items.map((item) => (
+          <article className="card card-compact shared-recommend-card" key={item.id}>
+            <div className="row" style={{ gap: 10, minWidth: 0, flex: 1, flexWrap: 'nowrap' }}>
+              <span className="skill-icon-badge" style={{ width: 32, height: 32, flexShrink: 0 }}>
+                <Icon name={resourceIcons[kind]} size={15} />
+              </span>
+              <div className="stack-sm" style={{ gap: 2, minWidth: 0 }}>
+                <strong className="truncate">{item.name}</strong>
+                <span className="muted small truncate">
+                  {item.author} · v{item.version}
+                </span>
+              </div>
+            </div>
+            <div className="row" style={{ gap: 4, flexShrink: 0 }}>
+              <button
+                type="button"
+                className="btn btn-ghost btn-small"
+                onClick={() => openShared(item.id, 'copy')}
+              >
+                复制
+              </button>
+              <button
+                type="button"
+                className="btn btn-small"
+                onClick={() => openShared(item.id, 'apply')}
+              >
+                应用
+              </button>
+            </div>
+          </article>
+        ))}
+      </div>
+    </section>
+  );
+}
+
 export function ResourceWorkspace({ kind, actions, children }: { kind: PublicKind; actions: ReactNode; children: ReactNode }) {
   const [params, setParams] = useSearchParams();
   const shared = params.get('view') === 'shared';

@@ -15,7 +15,7 @@ import { SelectMenu } from '@/components/SelectMenu';
 import { SkillsPanel } from './SkillsPanel';
 import { SkillImportDialog } from './SkillImportDialog';
 import { SkillIcon, skillTagStyle } from './SkillIcon';
-import { PublicCopyUpdate, ResourceWorkspace } from '@/features/resources/ResourceLibrary';
+import { PublicCopyUpdate, ResourceWorkspace, SharedRecommendations } from '@/features/resources/ResourceLibrary';
 
 type Skill = Schemas['Skill'];
 type Template = Schemas['SkillTemplate'];
@@ -31,6 +31,7 @@ export default function Skills() {
   const [editing, setEditing] = useState<Template | 'new' | null>(null);
   const [injecting, setInjecting] = useState<Template | null>(null);
   const [deletingId, setDeletingId] = useState<string | null>(null);
+  const [packingTemplate, setPackingTemplate] = useState(false);
   const [error, setError] = useState<unknown>(null);
   const toast = useToast();
   const allSkills = skills.data?.items ?? [];
@@ -67,6 +68,27 @@ export default function Skills() {
       setError(err);
     } finally {
       setDeletingId(null);
+    }
+  }
+
+  async function packAllSkillsToTemplate() {
+    if (packingTemplate || allSkills.length === 0) return;
+    setPackingTemplate(true);
+    setError(null);
+    try {
+      await readJson(
+        await authedFetch('/v1/skill-templates', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ name: '默认 Skill 模板', members: allSkills.map((s) => s.id) }),
+        }),
+      );
+      refresh();
+      toast.success(`已将 ${allSkills.length} 个 Skill 打包为「默认 Skill 模板」`);
+    } catch (err) {
+      setError(err);
+    } finally {
+      setPackingTemplate(false);
     }
   }
 
@@ -174,16 +196,33 @@ export default function Skills() {
             </table>
           </div>
         ) : (
-          <EmptyState icon={isEmpty ? 'skill' : 'search'}>
-            <h3>{isEmpty ? '暂无组合模板' : '没有匹配的模板'}</h3>
-            {isEmpty ? (
-              createAction
-            ) : (
-              <button type="button" className="btn" onClick={() => setKeyword('')}>
-                清空搜索
-              </button>
-            )}
-          </EmptyState>
+          <div className="stack">
+            <EmptyState icon={isEmpty ? 'skill' : 'search'}>
+              <h3>{isEmpty ? '暂无组合模板' : '没有匹配的模板'}</h3>
+              {isEmpty ? <p>把常用 Skill 打包成模板，一键注入到常驻环境。</p> : null}
+              {isEmpty ? (
+                <div className="row" style={{ gap: 8 }}>
+                  {allSkills.length > 0 ? (
+                    <button
+                      type="button"
+                      className="btn btn-primary"
+                      disabled={packingTemplate}
+                      onClick={() => void packAllSkillsToTemplate()}
+                    >
+                      <Icon name={packingTemplate ? 'spinner' : 'plus'} size={14} className={packingTemplate ? 'spin' : undefined} />
+                      {packingTemplate ? '打包中…' : `一键打包已有 ${allSkills.length} 个 Skill`}
+                    </button>
+                  ) : null}
+                  {createAction}
+                </div>
+              ) : (
+                <button type="button" className="btn" onClick={() => setKeyword('')}>
+                  清空搜索
+                </button>
+              )}
+            </EmptyState>
+            {isEmpty ? <SharedRecommendations kind="skill" /> : null}
+          </div>
         )
       ) : visibleSkills.length ? (
         <div className="card-grid">
@@ -244,16 +283,20 @@ export default function Skills() {
           ))}
         </div>
       ) : (
-        <EmptyState icon={isEmpty ? 'skill' : 'search'}>
-          <h3>{isEmpty ? '暂无 Skill' : '没有匹配的 Skill'}</h3>
-          {isEmpty ? (
-            createAction
-          ) : (
-            <button type="button" className="btn" onClick={() => setKeyword('')}>
-              清空搜索
-            </button>
-          )}
-        </EmptyState>
+        <div className="stack">
+          <EmptyState icon={isEmpty ? 'skill' : 'search'}>
+            <h3>{isEmpty ? '暂无 Skill' : '没有匹配的 Skill'}</h3>
+            {isEmpty ? <p>为 Agent 扩展可复用的专业工作流与脚本。</p> : null}
+            {isEmpty ? (
+              createAction
+            ) : (
+              <button type="button" className="btn" onClick={() => setKeyword('')}>
+                清空搜索
+              </button>
+            )}
+          </EmptyState>
+          {isEmpty ? <SharedRecommendations kind="skill" /> : null}
+        </div>
       )}
       {importing ? <SkillImportDialog skills={allSkills} onClose={() => setImporting(false)} onSaved={refresh} /> : null}
       {editing ? (

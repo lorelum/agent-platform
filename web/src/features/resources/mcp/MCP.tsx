@@ -14,7 +14,7 @@ import { Dialog, useEditorDismiss } from '@/components/Overlay';
 import { SelectMenu } from '@/components/SelectMenu';
 import { listMCPSources } from './api';
 import { injectionTargets } from '@/api/containers';
-import { PublicCopyUpdate, PublicResult, ResourceWorkspace } from '@/features/resources/ResourceLibrary';
+import { PublicCopyUpdate, PublicResult, ResourceWorkspace, SharedRecommendations } from '@/features/resources/ResourceLibrary';
 import { MCPAgentChoices, MCPSourceDialog, mcpAgents, type MCPAgent, type ValuePair } from '@/features/resources/ResourceDialogs';
 import { useOperationStatus } from '@/features/resources/useInjectionProgress';
 
@@ -138,10 +138,14 @@ export default function MCP() {
       {sources.isPending ? (
         <Loading />
       ) : sources.isError && !sources.data ? null : visible.length === 0 ? (
-        <EmptyState icon={items.length === 0 ? 'mcp' : 'search'}>
-          <h3>{items.length === 0 ? '暂无 MCP' : '没有匹配的 MCP'}</h3>
-          {!items.length ? createAction : <button type="button" className="btn" onClick={() => setKeyword('')}>清空搜索</button>}
-        </EmptyState>
+        <div className="stack">
+          <EmptyState icon={items.length === 0 ? 'mcp' : 'search'}>
+            <h3>{items.length === 0 ? '暂无 MCP' : '没有匹配的 MCP'}</h3>
+            {items.length === 0 ? <p>给 Agent 接入外部工具、代码库与数据源。</p> : null}
+            {!items.length ? createAction : <button type="button" className="btn" onClick={() => setKeyword('')}>清空搜索</button>}
+          </EmptyState>
+          {items.length === 0 ? <SharedRecommendations kind="mcp" /> : null}
+        </div>
       ) : (
         <div className="table-wrap">
           <table className="table">

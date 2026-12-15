@@ -3,6 +3,7 @@ import { Link, useLocation, useNavigate, useSearchParams } from 'react-router-do
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import type { Schemas } from '@/api/client';
 import { ApiError, isRecord, withNetworkGuard } from '@/api/client';
+import { getSession } from '@/api/auth';
 import { getContainer } from '@/api/containers';
 import { queryKeys } from '@/api/queryKeys';
 import { useOptionalAssemblyFeedback } from '@/app/AssemblyFeedback';
@@ -41,6 +42,7 @@ export default function ContainerDetail({ id }: { id: string }) {
   const navigate = useNavigate();
   const toast = useToast();
   const feedback = useOptionalAssemblyFeedback();
+  const session = useQuery({ queryKey: queryKeys.session(), queryFn: getSession, staleTime: Infinity });
   const [searchParams, setSearchParams] = useSearchParams();
   const { state } = useLocation();
   const creation =
@@ -216,7 +218,7 @@ export default function ContainerDetail({ id }: { id: string }) {
           </div>
         </div>
         <div className="row env-identity-actions">
-          {detail ? <ConnectionInfo id={detail.id} /> : null}
+          {detail ? <ConnectionInfo id={detail.id} primary={detail.status === 'running'} /> : null}
           <button
             type="button"
             className="btn btn-ghost"
@@ -307,7 +309,13 @@ export default function ContainerDetail({ id }: { id: string }) {
           ) : null}
           {tab === 'resources' ? <ResourcesTab detail={detail} /> : null}
           {tab === 'runs' ? <RunHistory key={id} workerId={id} /> : null}
-          {tab === 'diagnostics' ? <DiagnosticsTab id={id} detail={detail} /> : null}
+          {tab === 'diagnostics' ? (
+            <DiagnosticsTab
+              id={id}
+              detail={detail}
+              showFacts={searchParams.get('scope') === 'management' || session.data?.admin === true}
+            />
+          ) : null}
         </div>
       )}
     </PageShell>

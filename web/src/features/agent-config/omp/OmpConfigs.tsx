@@ -99,11 +99,18 @@ export default function OmpConfigs() {
       ) : configsQuery.isError && !configsQuery.data ? null : visible.length === 0 ? (
         <EmptyState icon={configs.length === 0 ? 'settings' : 'search'}>
           <h3>{configs.length === 0 ? '暂无 OMP 配置' : '没有匹配的配置'}</h3>
-          {configs.length > 0 ? (
+          {configs.length === 0 ? (
+            <>
+              <p>管理 OMP 原生 config.yml 与 models.yml，支持直接导入本地文件。</p>
+              <button type="button" className="btn btn-primary" onClick={() => go(AGENT_CONFIG_PATHS.ompNew)}>
+                <Icon name="plus" size={14} /> 新建配置
+              </button>
+            </>
+          ) : (
             <button type="button" className="btn" onClick={() => setKeyword('')}>
               清空搜索
             </button>
-          ) : null}
+          )}
         </EmptyState>
       ) : (
         <div className="table-wrap">

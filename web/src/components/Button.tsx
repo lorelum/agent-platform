@@ -17,7 +17,8 @@ export function CopyButton({ value, label = '复制' }: { value: string; label?:
       className={`btn btn-ghost btn-small ${state === 'failed' ? '' : 'btn-icon-only'}`.trim()}
       aria-label={state === 'failed' ? '复制失败，请手动复制' : state === 'copied' ? '已复制' : label}
       title={state === 'failed' ? '复制失败，请手动复制' : state === 'copied' ? '已复制' : label}
-      onClick={async () => {
+      onClick={async (event) => {
+        event.stopPropagation();
         try {
           await navigator.clipboard.writeText(value);
           setState('copied');

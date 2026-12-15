@@ -100,37 +100,38 @@ it('prevents edits while the submitted snapshot is being saved', async () => {
   expect(stored.name).toBe('Submitted');
 });
 
-it('skips serialization while the JSON preview is collapsed and shows the current model when open', async () => {
-  const stringify = vi.spyOn(JSON, 'stringify');
-  try {
-    await mount();
-    const input = host.querySelector<HTMLInputElement>('[aria-label="实际请求模型"]')!;
-    const summary = [...host.querySelectorAll('summary')].find((item) => item.textContent === 'data JSON')!;
-    const details = summary.closest('details')!;
-    const changeModel = async (value: string) => {
-      await act(async () => {
-        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(input, value);
-        input.dispatchEvent(new Event('input', { bubbles: true }));
-      });
-    };
-    const serializationCount = () => stringify.mock.calls.filter(([value]) => Array.isArray(value?.entries)).length;
-    expect(serializationCount()).toBe(0);
-    await changeModel('edited-while-closed');
-    expect(serializationCount()).toBe(0);
-    expect(details.querySelector('pre')).toBeNull();
-
-    await act(async () => summary.click());
-    await flush();
-    expect(details.querySelector('pre')?.textContent).toContain('"model": "edited-while-closed"');
-    await changeModel('edited-while-open');
-    expect(details.querySelector('pre')?.textContent).toContain('"model": "edited-while-open"');
-
-    await act(async () => summary.click());
-    await flush();
-    const before = serializationCount();
-    await changeModel('edited-after-closing');
-    expect(serializationCount()).toBe(before);
-  } finally {
-    stringify.mockRestore();
-  }
+it('auto-generates a valid slug ID when creating a Codex catalog with blank ID', async () => {
+  let createdBody: Record<string, unknown> | null = null;
+  vi.stubGlobal('fetch', vi.fn(async (path: string, init?: RequestInit) => {
+    if (path === '/v1/catalog/profiles' && init?.method === 'POST') {
+      createdBody = JSON.parse(String(init.body));
+      return Response.json({ ...createdBody, framework: 'codex' }, { status: 201 });
+    }
+    if (path.startsWith('/v1/catalog/profiles')) return Response.json({ items: [] });
+    if (path.startsWith('/v1/model-bindings')) return Response.json({ groups: [], activeAlias: null });
+    throw Error(`Unexpected request: ${path}`);
+  }));
+  app = await mountRoute(null, {
+    client,
+    withToast: true,
+    routes: [
+      { path: '/agent-config/codex/new', element: <CatalogProfileEditor id="new" /> },
+      { path: '/agent-config/codex', element: <div>Catalog list</div> },
+    ],
+    initialEntries: ['/agent-config/codex/new'],
+  });
+  host = app.host;
+  await flush();
+  await changeName('OpenAI Primary');
+  const modelInput = host.querySelector<HTMLInputElement>('[aria-label="实际请求模型"]')!;
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(modelInput, 'gpt-5.3-codex');
+    modelInput.dispatchEvent(new Event('input', { bubbles: true }));
+  });
+  const createBtn = [...host.querySelectorAll('button')].find((b) => b.textContent?.trim() === '创建配置')!;
+  await act(async () => createBtn.click());
+  await flush();
+  expect(createdBody).not.toBeNull();
+  expect(createdBody!.id).toBe('openai-primary');
+  expect(createdBody!.name).toBe('OpenAI Primary');
 });

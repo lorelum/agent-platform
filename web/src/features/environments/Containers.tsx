@@ -1,17 +1,25 @@
 import { useEffect, useState } from 'react';
-import { Link, useSearchParams } from 'react-router-dom';
-import { keepPreviousData, useQuery } from '@tanstack/react-query';
+import { Link, useNavigate, useSearchParams } from 'react-router-dom';
+import { keepPreviousData, useQuery, useQueryClient } from '@tanstack/react-query';
 import type { Schemas } from '@/api/client';
-import { withNetworkGuard } from '@/api/client';
+import { authedFetch, readJson, withNetworkGuard } from '@/api/client';
+import { queryKeys } from '@/api/queryKeys';
 import { StatusBadge, statusLabel } from '@/components/Badge';
 import { CopyButton } from '@/components/Button';
-import { ErrorBanner } from '@/components/Feedback';
+import { ErrorBanner, useToast } from '@/components/Feedback';
 import { SearchInput, SegmentedControl } from '@/components/Form';
 import { Icon } from '@/components/Icon';
 import { EmptyState, Loading, PageHeader, PageShell } from '@/components/Layout';
 import { SelectMenu } from '@/components/SelectMenu';
 import { listContainers } from '@/api/containers';
 import { getSession } from '@/api/auth';
+import { createDefaultCodexCatalog, listProfiles } from '@/features/agent-config/codex/api';
+import { listOmpConfigs } from '@/features/agent-config/omp/api';
+import { providedBindings } from '@/features/agent-config/provided-models';
+import { listGitHubConfigs } from '@/features/external-cli/api';
+import { GitHubAuthorizationDialog } from '@/features/external-cli/ExternalCLI';
+import { wakeContainer } from './api';
+import { formatPaseoConnectionUrl } from './native-login';
 import { OwnerBadge, useOwnerNames } from './OwnerBadge';
 
 const STATUS_OPTIONS = [
@@ -67,6 +75,9 @@ export default function Containers() {
     queryFn: () => withNetworkGuard(() => listContainers({ q, status, agent, pageToken, pageSize: 25 })),
     placeholderData: keepPreviousData,
     retry: false,
+    refetchInterval: (query) =>
+      query.state.data?.items.some((item) => item.status === 'creating' || item.status === 'deleting') ? 3000 : false,
+    refetchIntervalInBackground: false,
   });
   const items = pageQuery.data?.items ?? [];
   const hasFilters = q.trim() !== '' || status !== '' || agent !== '';
@@ -202,22 +213,22 @@ export default function Containers() {
           </button>
         </EmptyState>
       ) : items.length === 0 ? (
-        <EmptyState icon={hasFilters ? 'search' : 'server'}>
-          <h3>{cursorStack.length ? '本页已没有环境' : hasFilters ? '没有匹配的环境' : '还没有环境'}</h3>
-          {cursorStack.length ? (
-            <button type="button" className="btn" onClick={previousPage}>
-              上一页
-            </button>
-          ) : hasFilters ? (
-            <button type="button" className="btn btn-small" onClick={clearFilters}>
-              清空筛选
-            </button>
-          ) : (
-            <Link className="btn btn-primary" to="/environments/new">
-              <Icon name="plus" size={14} /> 新建环境
-            </Link>
-          )}
-        </EmptyState>
+        !management && !hasFilters && cursorStack.length === 0 ? (
+          <EnvironmentLaunchpad isAdmin={session.data?.admin === true} />
+        ) : (
+          <EmptyState icon={hasFilters ? 'search' : 'server'}>
+            <h3>{cursorStack.length ? '本页已没有环境' : hasFilters ? '没有匹配的环境' : '还没有环境'}</h3>
+            {cursorStack.length ? (
+              <button type="button" className="btn" onClick={previousPage}>
+                上一页
+              </button>
+            ) : hasFilters ? (
+              <button type="button" className="btn btn-small" onClick={clearFilters}>
+                清空筛选
+              </button>
+            ) : null}
+          </EmptyState>
+        )
       ) : (
         <>
           <div className="table-wrap">
@@ -284,12 +295,63 @@ function EnvironmentRow({
   management: boolean;
   ownerNames: ReadonlyMap<string, string>;
 }) {
+  const navigate = useNavigate();
+  const queryClient = useQueryClient();
+  const toast = useToast();
+  const [copying, setCopying] = useState(false);
+  const [waking, setWaking] = useState(false);
   const agents = environment.agents ?? [];
   const lifecycleNote = environment.failureReason ? statusLabel(environment.failureReason) : null;
   const mutedRow = environment.status === 'deleting' || environment.status === 'failed';
   const detailPath = `/environments/${encodeURIComponent(environment.id)}${management ? '?scope=management' : ''}`;
+
+  async function copyConnectionUrl() {
+    if (copying) return;
+    setCopying(true);
+    try {
+      const conn = await readJson<Schemas['ContainerConnection']>(
+        await authedFetch(`/v1/containers/${encodeURIComponent(environment.id)}/connection`),
+      );
+      const tcpUrl = formatPaseoConnectionUrl(conn.url, conn.password);
+      if (!tcpUrl) {
+        toast.warning('该环境暂未配置外部连接入口');
+        return;
+      }
+      await navigator.clipboard.writeText(tcpUrl);
+      toast.success(`已复制「${environment.name}」的 Paseo 链接`);
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : '复制 Paseo 链接失败');
+    } finally {
+      setCopying(false);
+    }
+  }
+
+  async function onQuickWake() {
+    if (waking) return;
+    setWaking(true);
+    try {
+      await withNetworkGuard(() => wakeContainer(environment.id));
+      toast.success(`已发起唤醒「${environment.name}」`);
+      void queryClient.invalidateQueries({ queryKey: queryKeys.environments.all() });
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : '唤醒失败');
+    } finally {
+      setWaking(false);
+    }
+  }
+
   return (
-    <tr style={mutedRow ? { opacity: 0.72 } : undefined}>
+    <tr
+      className="env-list-row is-clickable"
+      style={mutedRow ? { opacity: 0.72 } : undefined}
+      onClick={(event) => {
+        if (event.defaultPrevented) return;
+        const target = event.target instanceof Element ? event.target : null;
+        if (target?.closest('button, a, input, [role="button"]')) return;
+        if (window.getSelection()?.toString()) return;
+        navigate(detailPath);
+      }}
+    >
       <td>
         <div className="stack-sm" style={{ gap: 2, minWidth: 180 }}>
           <Link to={detailPath} style={{ fontWeight: 'var(--weight-medium)', overflowWrap: 'anywhere' }}>
@@ -331,10 +393,237 @@ function EnvironmentRow({
         {environment.runtime ? <StatusBadge value={environment.runtime.state} /> : <span className="muted">—</span>}
       </td>
       <td className="col-actions">
-        <Link className="btn btn-ghost btn-small btn-icon-only" to={detailPath} aria-label={`打开 ${environment.name}`}>
-          <Icon name="arrow-right" size={15} />
-        </Link>
+        <div className="table-actions">
+          {environment.status === 'running' ? (
+            <button
+              type="button"
+              className="btn btn-small env-quick-action"
+              disabled={copying}
+              title="复制 Paseo 连接 URL（tcp://...）"
+              onClick={(event) => {
+                event.stopPropagation();
+                void copyConnectionUrl();
+              }}
+            >
+              <Icon name={copying ? 'spinner' : 'copy'} size={13} className={copying ? 'spin' : undefined} />
+              {copying ? '复制中…' : '复制 Paseo 链接'}
+            </button>
+          ) : environment.status === 'released' ? (
+            <button
+              type="button"
+              className="btn btn-small env-quick-action"
+              disabled={waking}
+              onClick={(event) => {
+                event.stopPropagation();
+                void onQuickWake();
+              }}
+            >
+              <Icon name={waking ? 'spinner' : 'power'} size={13} className={waking ? 'spin' : undefined} />
+              {waking ? '唤醒中…' : '唤醒'}
+            </button>
+          ) : null}
+        </div>
       </td>
     </tr>
+  );
+}
+
+function EnvironmentLaunchpad({ isAdmin }: { isAdmin: boolean }) {
+  const queryClient = useQueryClient();
+  const toast = useToast();
+  const [authorizingGitHub, setAuthorizingGitHub] = useState(false);
+  const [creatingCatalog, setCreatingCatalog] = useState(false);
+
+  const githubQuery = useQuery({ queryKey: ['github-configs'], queryFn: listGitHubConfigs, retry: false });
+  const bindingsQuery = useQuery({
+    queryKey: queryKeys.agentConfig.providedBindings('responses'),
+    queryFn: () => providedBindings('responses'),
+    retry: false,
+  });
+  const profilesQuery = useQuery({
+    queryKey: queryKeys.agentConfig.catalogProfiles('codex'),
+    queryFn: async () => (await listProfiles()).items,
+    retry: false,
+  });
+  const ompQuery = useQuery({
+    queryKey: ['omp', 'configs'],
+    queryFn: async () => (await listOmpConfigs()).items,
+    retry: false,
+  });
+
+  const authorizedGitHub = (githubQuery.data?.items ?? []).find((item) => item.credentialAvailable);
+  const activeAlias = bindingsQuery.data?.activeAlias ?? null;
+  const matchedCodex = (profilesQuery.data ?? []).find(
+    (item) => item.framework === 'codex' && activeAlias && item.upstreamAlias === activeAlias,
+  );
+  const firstOmp = (ompQuery.data ?? [])[0];
+  const step1Done = Boolean(authorizedGitHub);
+  const step2Done = Boolean(matchedCodex || firstOmp);
+  const completedSteps = (step1Done ? 1 : 0) + (step2Done ? 1 : 0);
+  const readyToCreate = step1Done && step2Done;
+
+  async function onCreateDefaultCatalog() {
+    if (!activeAlias || creatingCatalog) return;
+    setCreatingCatalog(true);
+    try {
+      const created = await createDefaultCodexCatalog(activeAlias);
+      await queryClient.invalidateQueries({ queryKey: queryKeys.agentConfig.catalogProfiles('codex') });
+      toast.success(`已生成默认模型目录「${created.name}」`);
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : '生成配置失败');
+    } finally {
+      setCreatingCatalog(false);
+    }
+  }
+
+  return (
+    <section className="card launchpad-card stack" aria-label="快速开始">
+      <div className="launchpad-hero">
+        <div className="launchpad-hero-copy">
+          <span className="launchpad-eyebrow">
+            <Icon name="server" size={13} />
+            快速开始
+          </span>
+          <h3>3 步启动你的第一个常驻环境</h3>
+          <p className="muted small">完成账号授权与模型配置后，即可创建并连接专属工作空间。</p>
+        </div>
+        <div className="launchpad-progress" aria-label={`前置准备进度 ${completedSteps}/2`}>
+          <div className="launchpad-progress-meta">
+            <span className="muted small">前置准备</span>
+            <strong className="small">{completedSteps} / 2</strong>
+          </div>
+          <div className="launchpad-progress-track">
+            <span className="launchpad-progress-fill" style={{ width: `${(completedSteps / 2) * 100}%` }} />
+          </div>
+        </div>
+      </div>
+
+      <ol className="launchpad-steps">
+        <li className={`launchpad-step${step1Done ? ' is-done' : ' is-active'}`}>
+          <div className="launchpad-step-top">
+            <span className="launchpad-step-index" aria-hidden="true">
+              {step1Done ? <Icon name="check" size={13} /> : '1'}
+            </span>
+            {step1Done ? (
+              <span className="badge badge-ok">已完成</span>
+            ) : (
+              <span className="badge badge-info">待完成</span>
+            )}
+          </div>
+          <div className="launchpad-step-body">
+            <strong>授权 GitHub 账号</strong>
+            <p className="muted small">
+              {authorizedGitHub ? (
+                <>已连接 <code className="mono">@{authorizedGitHub.login}</code>，容器内可直接操作仓库与 PR。</>
+              ) : (
+                '用于容器内克隆代码仓库、推送分支与提交 PR。'
+              )}
+            </p>
+          </div>
+          <div className="launchpad-step-foot">
+            {step1Done ? (
+              <Link className="btn btn-ghost btn-small" to="/external-cli">
+                管理授权
+              </Link>
+            ) : (
+              <button
+                type="button"
+                className="btn btn-primary btn-small"
+                onClick={() => setAuthorizingGitHub(true)}
+              >
+                立即授权
+              </button>
+            )}
+          </div>
+        </li>
+
+        <li className={`launchpad-step${step2Done ? ' is-done' : step1Done ? ' is-active' : ''}`}>
+          <div className="launchpad-step-top">
+            <span className="launchpad-step-index" aria-hidden="true">
+              {step2Done ? <Icon name="check" size={13} /> : '2'}
+            </span>
+            {step2Done ? (
+              <span className="badge badge-ok">已完成</span>
+            ) : !activeAlias && bindingsQuery.isSuccess ? (
+              <span className="badge badge-warn">{isAdmin ? '未配置上游' : '待管理员配置'}</span>
+            ) : (
+              <span className="badge badge-neutral">待准备</span>
+            )}
+          </div>
+          <div className="launchpad-step-body">
+            <strong>准备 Agent 模型配置</strong>
+            <p className="muted small">
+              {matchedCodex ? (
+                <>Codex 目录已就绪：<strong style={{ color: 'var(--ink-primary)' }}>{matchedCodex.name}</strong></>
+              ) : firstOmp ? (
+                <>OMP 配置已就绪：<strong style={{ color: 'var(--ink-primary)' }}>{firstOmp.name}</strong></>
+              ) : activeAlias ? (
+                <>已检测到网关上游 <code className="mono">{activeAlias}</code>，可直接一键生成默认配置。</>
+              ) : isAdmin ? (
+                '尚未在「模型网关」启用 Responses 上游，配置完成后即可一键生成。'
+              ) : (
+                '当前尚未配置模型网关，请联系管理员在「模型网关」启用上游；也可先导入本地 OMP 配置。'
+              )}
+            </p>
+          </div>
+          <div className="launchpad-step-foot">
+            {step2Done ? (
+              <Link className="btn btn-ghost btn-small" to={matchedCodex ? '/agent-config/codex' : '/agent-config/omp'}>
+                查看配置
+              </Link>
+            ) : activeAlias ? (
+              <button
+                type="button"
+                className={`btn btn-small${step1Done ? ' btn-primary' : ''}`}
+                disabled={creatingCatalog}
+                onClick={() => void onCreateDefaultCatalog()}
+              >
+                {creatingCatalog ? <Icon name="spinner" size={13} className="spin" /> : null}
+                {creatingCatalog ? '生成中…' : '一键生成配置'}
+              </button>
+            ) : isAdmin ? (
+              <Link className="btn btn-primary btn-small" to="/gateway">
+                前往模型网关
+              </Link>
+            ) : (
+              <Link className="btn btn-small" to="/agent-config/omp/new">
+                导入 OMP 配置
+              </Link>
+            )}
+          </div>
+        </li>
+
+        <li className={`launchpad-step${readyToCreate ? ' is-active' : ''}`}>
+          <div className="launchpad-step-top">
+            <span className="launchpad-step-index" aria-hidden="true">3</span>
+            {readyToCreate ? (
+              <span className="badge badge-ok">已就绪</span>
+            ) : (
+              <span className="badge badge-neutral">最后一步</span>
+            )}
+          </div>
+          <div className="launchpad-step-body">
+            <strong>创建并连接环境</strong>
+            <p className="muted small">创建完成后即可在列表一键复制 Paseo 链接，直接进入开发会话。</p>
+          </div>
+          <div className="launchpad-step-foot">
+            <Link className={`btn btn-small${readyToCreate ? ' btn-primary' : ''}`} to="/environments/new">
+              新建常驻环境
+            </Link>
+          </div>
+        </li>
+      </ol>
+
+      {authorizingGitHub ? (
+        <GitHubAuthorizationDialog
+          target="new"
+          defaultName="默认 GitHub"
+          onClose={() => {
+            setAuthorizingGitHub(false);
+            void queryClient.invalidateQueries({ queryKey: ['github-configs'] });
+          }}
+        />
+      ) : null}
+    </section>
   );
 }

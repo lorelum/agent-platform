@@ -109,11 +109,18 @@ export default function CatalogList() {
       ) : profilesQuery.isError && !profilesQuery.data ? null : visible.length === 0 ? (
         <EmptyState icon={profiles.length === 0 ? 'settings' : 'search'}>
           <h3>{profiles.length === 0 ? '暂无模型目录' : '没有匹配的目录'}</h3>
-          {profiles.length > 0 ? (
+          {profiles.length === 0 ? (
+            <>
+              <p>为 Codex 配置可选模型、上下文窗口与思考强度。</p>
+              <button type="button" className="btn btn-primary" onClick={() => go(AGENT_CONFIG_PATHS.codexNew)}>
+                <Icon name="plus" size={14} /> 新建目录
+              </button>
+            </>
+          ) : (
             <button type="button" className="btn" onClick={() => setKeyword('')}>
               清空搜索
             </button>
-          ) : null}
+          )}
         </EmptyState>
       ) : (
         <div className="table-wrap">

@@ -307,10 +307,11 @@ export default function OmpConfigEditor({ id }: { id: string }) {
                 />
               </FormField>
               {isNew ? (
-                <FormField label="ID（可选）" htmlFor="omp-config-id">
+                <FormField label="ID（留空自动生成）" htmlFor="omp-config-id">
                   <input
                     id="omp-config-id"
                     className="input mono"
+                    placeholder="留空自动生成"
                     value={newId}
                     onChange={(event) => {
                       setNewId(event.target.value);

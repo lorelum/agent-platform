@@ -156,10 +156,39 @@ export function EmptyState({
 }) {
   return (
     <div className={`empty-state${compact ? ' empty-state-compact' : ''}`}>
-      <div className="empty-state-icon" aria-hidden="true">
-        <Icon name={icon} size={20} />
-      </div>
-      {children}
+      {compact ? (
+        <div className="empty-state-icon" aria-hidden="true">
+          <Icon name={icon} size={20} />
+        </div>
+      ) : (
+        <div className="empty-state-deck" aria-hidden="true">
+          <div className="empty-ghost-card is-back-left">
+            <span className="empty-ghost-dot" />
+            <span className="empty-ghost-lines">
+              <span className="empty-ghost-bar is-lg" />
+              <span className="empty-ghost-bar is-sm" />
+            </span>
+          </div>
+          <div className="empty-ghost-card is-back-right">
+            <span className="empty-ghost-dot" />
+            <span className="empty-ghost-lines">
+              <span className="empty-ghost-bar is-md" />
+              <span className="empty-ghost-bar is-sm" />
+            </span>
+          </div>
+          <div className="empty-ghost-card is-front">
+            <span className="empty-state-icon">
+              <Icon name={icon} size={20} weight="duotone" />
+            </span>
+            <span className="empty-ghost-lines">
+              <span className="empty-ghost-bar is-lg" />
+              <span className="empty-ghost-bar is-md" />
+            </span>
+            <span className="empty-ghost-pill" />
+          </div>
+        </div>
+      )}
+      <div className="empty-state-content">{children}</div>
     </div>
   );
 }

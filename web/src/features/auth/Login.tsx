@@ -36,7 +36,7 @@ export default function Login() {
       <section className="login-panel">
         <div className="login-brand">
           <span className="brand-mark">
-            <BrandMark size={18} />
+            <BrandMark size={20} />
           </span>
           <span>AgentPlatform</span>
         </div>
@@ -47,7 +47,7 @@ export default function Login() {
         </div>
 
         <form
-          className="stack"
+          className="stack login-form"
           onSubmit={async (event) => {
             event.preventDefault();
             if (busy) return;

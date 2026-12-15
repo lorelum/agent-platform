@@ -12,11 +12,11 @@ import { useUnsavedChanges } from '@/components/Overlay';
 import { SelectMenu } from '@/components/SelectMenu';
 import { AGENT_CONFIG_PATHS } from '@/features/agent-config/AgentConfigTabs';
 import {
-  providedBindings as gatewayProtocolUpstreams,
   providedBindings as gatewayUpstreams,
   providedModels as listUpstreamModels,
 } from '@/features/agent-config/provided-models';
 import { PROTOCOLS, PROTOCOL_LABEL } from '@/lib/protocols';
+import { slugifyId } from '@/lib/slug';
 import { createProfile, getProfile, updateProfile } from './api';
 import { ActivateDialog } from './CatalogActivateDialog';
 import {
@@ -25,7 +25,6 @@ import {
   formatContextWindow,
   modelRowsFromData,
   newModelEntryRow,
-  rowsToData,
   sortReasoningLevels,
   validateModelRows,
   type ModelEntryRow,
@@ -135,7 +134,6 @@ function ProfileForm({
   const [rows, setRows] = useState<ModelEntryRow[]>(
     () => modelRowsFromData(profile?.data ?? null) ?? [newModelEntryRow()],
   );
-  const [previewOpen, setPreviewOpen] = useState(false);
   const [dirty, setDirty] = useState(isNew);
   const [error, setError] = useState<unknown>(null);
   const [formError, setFormError] = useState<string | null>(null);
@@ -206,13 +204,9 @@ function ProfileForm({
     setFormError(null);
     setError(null);
     const cleanName = name.trim();
-    const cleanId = id.trim();
+    const cleanId = id.trim() || (isNew ? slugifyId(cleanName, 'codex') : '');
     if (cleanName === '') {
       setFormError('名称必填。');
-      return;
-    }
-    if (isNew && cleanId === '') {
-      setFormError('ID 必填。');
       return;
     }
     const result = validateModelRows(rows);
@@ -307,10 +301,11 @@ function ProfileForm({
               />
             </label>
             <label className="form-field">
-              <span className="form-label-row">ID{isNew ? '' : '（不可修改）'}</span>
+              <span className="form-label-row">ID{isNew ? '（留空自动生成）' : '（不可修改）'}</span>
               <input
                 className="input mono"
                 value={id}
+                placeholder={isNew ? '留空按名称自动生成' : undefined}
                 onChange={(event) => {
                   setId(event.target.value);
                   setDirty(true);
@@ -360,18 +355,6 @@ function ProfileForm({
           onAdd={addRow}
           onRemove={removeRow}
         />
-
-        <details
-          className="disclosure"
-          onToggle={(event) => setPreviewOpen(event.currentTarget.open)}
-        >
-          <summary className="disclosure-trigger">data JSON</summary>
-          {previewOpen ? (
-            <div className="disclosure-content">
-              <pre className="code-block">{JSON.stringify(rowsToData(rows), null, 2)}</pre>
-            </div>
-          ) : null}
-        </details>
 
         {formError !== null ? <FeedbackBanner tone="danger">{formError}</FeedbackBanner> : null}
         <ErrorBanner error={error} />
@@ -504,7 +487,7 @@ function ModelRowsEditor({
 
   const protocolUpstreams = useQuery({
     queryKey: KEY.protocolUpstreams(protocol),
-    queryFn: () => withNetworkGuard(() => gatewayProtocolUpstreams(protocol)),
+    queryFn: () => withNetworkGuard(() => gatewayUpstreams(protocol)),
     staleTime: 15_000,
   });
   const modelsQuery = useQuery({

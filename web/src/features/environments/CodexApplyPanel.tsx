@@ -8,24 +8,20 @@ import { ErrorBanner } from '@/components/Feedback';
 import { Icon } from '@/components/Icon';
 import { SectionCard } from '@/components/Layout';
 import { SelectMenu } from '@/components/SelectMenu';
-import { getCatalogActivationStatus, listProfiles } from '@/features/agent-config/codex/api';
-import { ActivateDialog, ActivationEvidence } from '@/features/agent-config/codex/CatalogActivateDialog';
-import { providedBindings as gatewayUpstreams } from '@/features/agent-config/provided-models';
+import { activateProfile, getCatalogActivationStatus, listProfiles } from '@/features/agent-config/codex/api';
+import { ActivationEvidence } from '@/features/agent-config/codex/CatalogActivateDialog';
 
 export function CodexApplyPanel({ detail }: { detail: Schemas['ContainerDetail'] }) {
   const [profileId, setProfileId] = useState('');
-  const [confirming, setConfirming] = useState(false);
   const [operationId, setOperationId] = useState<string>();
+  const [busy, setBusy] = useState(false);
+  const [applyError, setApplyError] = useState<unknown>(null);
   const feedback = useAssemblyFeedback();
+  const processing = feedback.pending(detail.id);
   const tracking = feedback.pending(detail.id, 'catalog');
   const profiles = useQuery({
     queryKey: queryKeys.agentConfig.catalogProfiles('codex'),
     queryFn: async () => (await withNetworkGuard(listProfiles)).items.filter((item) => item.framework === 'codex'),
-    retry: false,
-  });
-  const upstreams = useQuery({
-    queryKey: queryKeys.agentConfig.providedBindings('responses'),
-    queryFn: () => withNetworkGuard(gatewayUpstreams),
     retry: false,
   });
   const status = useQuery({
@@ -36,6 +32,26 @@ export function CodexApplyPanel({ detail }: { detail: Schemas['ContainerDetail']
     refetchInterval: (query) => (query.state.data?.status === 'activating' ? 2000 : false),
   });
   const profile = profiles.data?.find((item) => item.id === (profileId || status.data?.profileId));
+
+  async function onApply() {
+    if (!profile || busy || processing) return;
+    setBusy(true);
+    setApplyError(null);
+    try {
+      const receipt = await withNetworkGuard(() => activateProfile(detail.id, profile.id));
+      feedback.track({
+        kind: 'catalog',
+        workerId: receipt.containerId,
+        workerName: detail.name,
+        operationId: receipt.operationId,
+      });
+      setOperationId(receipt.operationId);
+    } catch (err) {
+      setApplyError(err);
+    } finally {
+      setBusy(false);
+    }
+  }
 
   return (
     <SectionCard
@@ -52,7 +68,7 @@ export function CodexApplyPanel({ detail }: { detail: Schemas['ContainerDetail']
       }
     >
       <div className="stack">
-        <ErrorBanner error={profiles.error} />
+        <ErrorBanner error={applyError ?? profiles.error} />
         {tracking ? (
           <p className="muted small">已受理，后台处理中</p>
         ) : (
@@ -65,9 +81,10 @@ export function CodexApplyPanel({ detail }: { detail: Schemas['ContainerDetail']
           <SelectMenu
             ariaLabel="选择 Codex 模型目录"
             value={profile?.id ?? profileId}
+            disabled={busy || tracking}
             onChange={(value) => {
               setProfileId(value);
-              setConfirming(false);
+              setApplyError(null);
             }}
             placeholder="选择模型目录"
             searchable
@@ -75,30 +92,17 @@ export function CodexApplyPanel({ detail }: { detail: Schemas['ContainerDetail']
           />
         </div>
         {profile ? (
-          confirming ? (
-            <ActivateDialog
-              key={profile.id}
-              profile={profile}
-              targetContainer={detail}
-              activeAlias={upstreams.data?.activeAlias ?? null}
-              onCancel={() => setConfirming(false)}
-              onAccepted={(operation) => {
-                setOperationId(operation);
-                setConfirming(false);
-              }}
-            />
-          ) : (
-            <div className="row">
-              <button
-                type="button"
-                className="btn btn-primary"
-                onClick={() => setConfirming(true)}
-                disabled={tracking || detail.status !== 'running'}
-              >
-                <Icon name="power" size={14} /> 开始应用模型目录
-              </button>
-            </div>
-          )
+          <div className="row">
+            <button
+              type="button"
+              className="btn btn-primary"
+              onClick={() => void onApply()}
+              disabled={busy || processing || detail.status !== 'running'}
+            >
+              <Icon name={busy ? 'refresh' : 'power'} size={14} className={busy ? 'spin' : undefined} />
+              {busy ? '提交中…' : processing ? '后台处理中' : '应用模型目录'}
+            </button>
+          </div>
         ) : null}
       </div>
     </SectionCard>

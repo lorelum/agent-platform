@@ -70,7 +70,7 @@ export const router = createHashRouter([
       { path: '/gateway', element: <Gateway /> },
       { path: '/external-cli', element: <ExternalCLI /> },
       { path: '/runtime-assets', element: <RuntimeAssets /> },
-      { path: '/execution-environments', element: <RuntimeAssets initialTab="execution" /> },
+      { path: '/execution-environments', element: <Navigate to="/runtime-assets?tab=execution" replace /> },
       {
         path: '*',
         element: (

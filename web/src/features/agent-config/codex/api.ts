@@ -1,5 +1,8 @@
 import type { AuthenticatedRequest, Schemas } from '@/api/client';
 import { authedFetch, expectNoContent, readJson } from '@/api/client';
+import { providedModels } from '@/features/agent-config/provided-models';
+import { slugifyId } from '@/lib/slug';
+import { DEFAULT_CONTEXT_WINDOW, DEFAULT_REASONING_LEVELS } from './catalog-model';
 
 // ---- catalog ----
 
@@ -73,5 +76,32 @@ export async function getCatalogActivationStatus(
   const query = operationId ? `?operationId=${encodeURIComponent(operationId)}` : '';
   const res = await authedFetch(`/v1/containers/${encodeURIComponent(containerId)}/catalog-profile${query}`, init);
   return readJson(res);
+}
+
+/**
+ * One-click helper for newcomers: pull available models from the active responses
+ * gateway upstream and create a ready-to-use default Codex catalog profile.
+ */
+export async function createDefaultCodexCatalog(activeAlias: string): Promise<Schemas['CatalogProfile']> {
+  const { models } = await providedModels(activeAlias, 'responses');
+  const uniqueIds = [...new Set(models.map((m) => m.id.trim()).filter(Boolean))].slice(0, 12);
+  if (uniqueIds.length === 0) {
+    throw new Error('当前网关上游尚未返回可用模型，请先手动新建目录或检查上游配置。');
+  }
+  const entries = uniqueIds.map((model) => ({
+    model,
+    displayName: model,
+    contextWindow: DEFAULT_CONTEXT_WINDOW,
+    reasoningLevels: [...DEFAULT_REASONING_LEVELS],
+    defaultReasoning: 'high',
+    supportsImages: true,
+  }));
+  return createProfile({
+    id: slugifyId(`codex-${activeAlias}`, 'codex'),
+    framework: 'codex',
+    name: `${activeAlias} 默认目录`,
+    upstreamAlias: activeAlias,
+    data: { entries },
+  });
 }
 

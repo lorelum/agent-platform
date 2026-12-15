@@ -7,11 +7,11 @@ import { Icon } from '@/components/Icon';
 import { Dialog } from '@/components/Overlay';
 import { formatNativeLogin } from './native-login';
 
-export function ConnectionInfo({ id }: { id: string }) {
+export function ConnectionInfo({ id, primary = false }: { id: string; primary?: boolean }) {
   const [open, setOpen] = useState(false);
   return (
     <>
-      <button type="button" className="btn" onClick={() => setOpen(true)}>
+      <button type="button" className={primary ? 'btn btn-primary' : 'btn'} onClick={() => setOpen(true)}>
         <Icon name="external" size={14} /> 连接信息
       </button>
       {open ? <ConnectionDialog key={id} id={id} close={() => setOpen(false)} /> : null}
