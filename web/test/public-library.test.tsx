@@ -330,10 +330,62 @@ it('renders update button from inline publicCopyStatus with zero eager public-co
         body: { revision: 1, versionId: 'public-v2', confirmed: true, binding: {} },
       },
     ]);
-    // Parent list query was invalidated and refetched
+    // Parent list query was invalidated and refetched, with NO redundant post-update GET /v1/public-copies/...
     expect(requests.filter((r) => r.method === 'GET' && r.path === '/v1/instructions').length).toBeGreaterThanOrEqual(2);
+    expect(requests.filter((r) => r.method === 'GET' && r.path.startsWith('/v1/public-copies/'))).toHaveLength(1);
     // Update button is gone once refreshed publicCopyStatus has updateAvailable: false
     expect([...host.querySelectorAll<HTMLButtonElement>('button')].filter((b) => b.textContent?.trim() === '更新')).toHaveLength(0);
+  } finally {
+    await act(async () => root.unmount());
+    router.dispose(); client.clear(); host.remove(); vi.unstubAllGlobals();
+  }
+});
+
+it('shows clear fallback message and refreshes list when lazy public copy check finds update withdrawn', async () => {
+  let listCalls = 0;
+  vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => {
+    const path = new URL(typeof input === 'string' ? input : input.toString(), 'http://localhost').pathname;
+    if (path === '/v1/instructions') {
+      listCalls += 1;
+      return Response.json({
+        items: [
+          {
+            id: 'ins-withdrawn',
+            name: '已下架新版副本',
+            agent: 'codex',
+            revision: 1,
+            content: 'old',
+            publicCopyStatus: { copyOf: 'public-v1', appliedVersion: 1, updateAvailable: listCalls === 1 },
+          },
+        ],
+      });
+    }
+    if (path === '/v1/public-copies/instruction/ins-withdrawn') {
+      return Response.json({ revision: 1, appliedVersion: 1 });
+    }
+    throw new Error(`Unexpected request: ${path}`);
+  }));
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  client.setQueryData(['session'], { id: 'user-1', admin: false });
+  const router = createMemoryRouter([{ path: '/instructions', element: <Instructions /> }], {
+    initialEntries: ['/instructions'],
+  });
+  const host = document.createElement('div');
+  document.body.append(host);
+  const root = createRoot(host);
+  try {
+    await act(async () => root.render(<QueryClientProvider client={client}><RouterProvider router={router} /></QueryClientProvider>));
+    await vi.waitFor(async () => {
+      await act(async () => { await delay(10); });
+      expect(host.textContent).toContain('已下架新版副本');
+    });
+    const updateBtn = [...host.querySelectorAll<HTMLButtonElement>('button')].find((b) => b.textContent?.trim() === '更新')!;
+    await act(async () => updateBtn.click());
+    await vi.waitFor(async () => {
+      await act(async () => { await delay(10); });
+      expect(host.querySelector('[role="dialog"]')?.textContent).toContain('当前已是最新版本，或新版公共资源已下架');
+    });
+    expect(listCalls).toBeGreaterThanOrEqual(2);
   } finally {
     await act(async () => root.unmount());
     router.dispose(); client.clear(); host.remove(); vi.unstubAllGlobals();

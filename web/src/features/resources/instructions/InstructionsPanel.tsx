@@ -56,8 +56,11 @@ export function InstructionsPanel({
         ? 1000
         : false,
   });
+  const trackingGlobally = Boolean(useGlobalActivity && feedback?.pending(id, 'instructions'));
   const blocked =
     !running ||
+    busy ||
+    trackingGlobally ||
     progress.pending ||
     progress.state === 'unknown' ||
     (!lockedInstruction && current.data?.items.some((item) => ['accepted', 'dispatched'].includes(item.status)));
@@ -82,8 +85,26 @@ export function InstructionsPanel({
           await authedFetch(path, { ...init, body: JSON.stringify({ ...request, confirmation }) }),
         );
         if (operation.id) localOpIdRef.current = operation.id;
-        progress.start(operation);
-        if (!['accepted', 'dispatched'].includes(operation.status) && !lockedInstruction) void current.refetch();
+        const agentTitle = agent === 'omp' ? 'OMP' : 'Codex';
+        const actionLabel = request.clear ? `清除 ${agentTitle} 用户指令` : `${agentTitle} 用户指令`;
+        if (
+          useGlobalActivity &&
+          feedback &&
+          operation.id &&
+          (['accepted', 'dispatched'].includes(operation.status) || operation.status === 'unknown')
+        ) {
+          feedback.track({
+            kind: 'instructions',
+            workerId: id,
+            workerName,
+            operationId: operation.id,
+            label: actionLabel,
+          });
+          if (!lockedInstruction) void current.refetch();
+        } else {
+          progress.start(operation);
+          if (!['accepted', 'dispatched'].includes(operation.status) && !lockedInstruction) void current.refetch();
+        }
       } catch (err) {
         if (!useGlobalActivity) setError(err);
         const isUncertain = !(err instanceof ApiError && err.status >= 400 && err.status < 500 && err.status !== 408);
@@ -179,22 +200,6 @@ export function InstructionsPanel({
           reason,
           operation: progress.operation && 'reload' in progress.operation ? progress.operation : undefined,
         },
-        onReread:
-          status === 'unknown' && progress.canReadBack
-            ? () => {
-                setUncertain(false);
-                if (!progress.readBack()) {
-                  feedback.report({
-                    kind: 'instructions',
-                    workerId: id,
-                    workerName,
-                    operationId: opId,
-                    label: actionLabel,
-                    outcome: { status: 'unknown', reason: '无法回读本次操作状态，请前往环境核实。' },
-                  });
-                }
-              }
-            : undefined,
       });
       return;
     }
@@ -386,14 +391,19 @@ export function InstructionsPanel({
         </div>
       ) : null}
 
-      {!useGlobalActivity && progress.state === 'unknown' ? (
+      {(!useGlobalActivity && progress.state === 'unknown') || (useGlobalActivity && uncertain) ? (
         <div>
           <button
             type="button"
             className="btn btn-small"
             disabled={current.isFetching}
-            onClick={() => {
-              if (!progress.readBack()) void current.refetch();
+            onClick={async () => {
+              if (!uncertain && progress.readBack()) return;
+              const result = await current.refetch();
+              if (!result.isError) {
+                setUncertain(false);
+                setError(null);
+              }
             }}
           >
             {current.isFetching ? '回读中…' : '回读文件与操作状态'}

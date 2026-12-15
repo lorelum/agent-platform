@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { useQuery } from '@tanstack/react-query';
 import type { Agent, Schemas } from '@/api/client';
@@ -58,132 +58,30 @@ export function MCPPanel({
   const reportedTerminalRef = useRef<string | null>(null);
   const operation = state.data?.operation;
 
-  const makeReread = useCallback(
-    function createReread(opId: string, label: string | undefined, clearing: boolean): () => void {
-      return () => {
-        void (async () => {
-          try {
-            const [latest] = await Promise.all([
-              state.refetch(),
-              running ? native.refetch() : Promise.resolve(null),
-            ]);
-            if (!feedback) return;
-            if (latest.isError) {
-              feedback.report({
-                kind: 'mcp',
-                workerId: id,
-                workerName,
-                operationId: opId,
-                label,
-                outcome: { status: 'unknown', reason: 'MCP 状态查询失败，请稍后重试。' },
-                onReread: createReread(opId, label, clearing),
-              });
-              return;
-            }
-            const latestOp = latest.data?.operation;
-            if (!latestOp || latestOp.id !== opId) {
-              feedback.report({
-                kind: 'mcp',
-                workerId: id,
-                workerName,
-                operationId: opId,
-                label,
-                outcome: { status: 'unknown', reason: '未找到本次 MCP 操作的结果。' },
-                onReread: createReread(opId, label, clearing),
-              });
-              return;
-            }
-            if (latestOp.status === 'accepted' || latestOp.status === 'dispatched') {
-              feedback.report({
-                kind: 'mcp',
-                workerId: id,
-                workerName,
-                operationId: opId,
-                label,
-                outcome: { status: 'unknown', reason: 'MCP 操作仍在处理中，请稍后再次回读。' },
-                onReread: createReread(opId, label, clearing),
-              });
-              return;
-            }
-            const nextStatus =
-              latestOp.status === 'completed'
-                ? 'succeeded'
-                : latestOp.status === 'partial'
-                  ? 'partial'
-                  : 'unknown';
-            reportedTerminalRef.current = `${latestOp.id}:${latestOp.status}`;
-            feedback.report({
-              kind: 'mcp',
-              workerId: id,
-              workerName,
-              operationId: opId,
-              label,
-              outcome: {
-                status: nextStatus,
-                reason: mcpOutcomeReason(latestOp, clearing),
-              },
-              onReread: nextStatus === 'unknown' ? createReread(opId, label, clearing) : undefined,
-            });
-          } catch {
-            feedback?.report({
-              kind: 'mcp',
-              workerId: id,
-              workerName,
-              operationId: opId,
-              label,
-              outcome: { status: 'unknown', reason: 'MCP 状态查询失败，请稍后重试。' },
-              onReread: createReread(opId, label, clearing),
-            });
-          }
-        })();
-      };
-    },
-    [feedback, id, native, running, state, workerName],
-  );
-
   useEffect(() => {
     if (!operation || previousOperation.current === operation) return;
     const previous = previousOperation.current;
     previousOperation.current = operation;
     if (
-      running && (previous || operation.id === receipt?.id) &&
+      running &&
+      (previous || operation.id === receipt?.id) &&
       !['accepted', 'dispatched'].includes(operation.status) &&
       (previous?.id !== operation.id || previous?.status !== operation.status)
     ) {
       void native.refetch({ cancelRefetch: false });
       const terminalKey = `${operation.id}:${operation.status}`;
       if (
+        !feedback &&
         operation.id === receipt?.id &&
         reportedTerminalRef.current !== terminalKey &&
         (!previous || previous.id !== operation.id || ['accepted', 'dispatched'].includes(previous.status))
       ) {
         reportedTerminalRef.current = terminalKey;
-        const mapped =
-          operation.status === 'completed'
-            ? 'succeeded'
-            : operation.status === 'partial'
-              ? 'partial'
-              : 'unknown';
-        if (feedback) {
-          const opId = operation.id || `local-mcp-${Date.now()}`;
-          feedback.report({
-            kind: 'mcp',
-            workerId: id,
-            workerName,
-            operationId: opId,
-            outcome: {
-              status: mapped,
-              reason: mcpOutcomeReason(operation, false),
-            },
-            onReread: operation.id && mapped === 'unknown' ? makeReread(operation.id, undefined, false) : undefined,
-          });
-        } else {
-          if (operation.status === 'completed') toast.success('MCP 应用已完成');
-          else if (operation.status === 'partial' || operation.status === 'unknown') toast.warning('MCP 应用结果待核实');
-        }
+        if (operation.status === 'completed') toast.success('MCP 应用已完成');
+        else if (operation.status === 'partial' || operation.status === 'unknown') toast.warning('MCP 应用结果待核实');
       }
     }
-  }, [feedback, id, makeReread, running, operation, receipt?.id, native, toast, workerName]);
+  }, [feedback, running, operation, receipt?.id, native, toast]);
 
   const target = draft?.target ?? installed[0] ?? 'codex';
   const targets = target === 'both' ? installed : installed.filter((agent) => agent === target);
@@ -249,20 +147,27 @@ export function MCPPanel({
       }
       if (feedback) {
         const label = clearing ? '清空托管 MCP' : 'MCP 配置';
-        feedback.report({
-          kind: 'mcp',
-          workerId: id,
-          workerName,
-          operationId: opId,
-          label,
-          outcome: status
-            ? {
-                status,
-                reason: mcpOutcomeReason(nextReceipt, clearing),
-              }
-            : undefined,
-          onReread: nextReceipt.id && status === 'unknown' ? makeReread(nextReceipt.id, label, clearing) : undefined,
-        });
+        if (nextReceipt.id && (!status || status === 'unknown')) {
+          feedback.track({
+            kind: 'mcp',
+            workerId: id,
+            workerName,
+            operationId: nextReceipt.id,
+            label,
+          });
+        } else {
+          feedback.report({
+            kind: 'mcp',
+            workerId: id,
+            workerName,
+            operationId: opId,
+            label,
+            outcome: {
+              status: status ?? 'unknown',
+              reason: mcpOutcomeReason(nextReceipt, clearing),
+            },
+          });
+        }
       } else {
         if (nextReceipt.status === 'completed') toast.success(clearing ? '已清空托管 MCP' : '已应用 MCP');
         else if (nextReceipt.status === 'partial' || nextReceipt.status === 'unknown') toast.warning('MCP 应用结果待确认');

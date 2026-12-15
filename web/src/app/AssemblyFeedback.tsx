@@ -18,9 +18,9 @@ const labels = {
   omp: 'OMP 配置',
 };
 export type AssemblyKind = keyof typeof labels;
-type Ticket = { kind: AssemblyKind; workerId: string; workerName: string; operationId: string };
+type Ticket = { kind: AssemblyKind; workerId: string; workerName?: string; operationId: string; label?: string };
 type Scope = NonNullable<AuthenticatedRequest['scope']>;
-type Tracked = Ticket & { scope: Scope; startedAt: number };
+type Tracked = Omit<Ticket, 'workerName'> & { workerName: string; scope: Scope; startedAt: number };
 export type AssemblyOutcome = {
   status: 'succeeded' | 'failed' | 'partial' | 'unknown';
   reason?: string;
@@ -211,6 +211,11 @@ export function AssemblyFeedback({
       const { kind, workerId } = ticket;
       if (kind === 'skills') {
         void pageClient.invalidateQueries({ queryKey: queryKeys.resources.workerSkills(workerId) });
+      } else if (kind === 'instructions') {
+        void pageClient.invalidateQueries({ queryKey: queryKeys.resources.workerInstructions(workerId) });
+      } else if (kind === 'mcp') {
+        void pageClient.invalidateQueries({ queryKey: queryKeys.resources.workerMcp(workerId) });
+        void pageClient.invalidateQueries({ queryKey: queryKeys.resources.workerMcpNative(workerId) });
       } else if (kind === 'catalog' || kind === 'omp') {
         void pageClient.invalidateQueries({
           queryKey:
@@ -238,6 +243,7 @@ export function AssemblyFeedback({
       const opId = ticket.operationId || `${ticket.kind}-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
       const entry: Entry = {
         ...ticket,
+        workerName: ticket.workerName || ticket.workerId,
         operationId: opId,
         scope,
         startedAt: Date.now(),
@@ -256,6 +262,8 @@ export function AssemblyFeedback({
       const opId = input.operationId || `${input.kind}-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
       if (input.onReread) {
         rereadCallbacksRef.current.set(opId, input.onReread);
+      } else {
+        rereadCallbacksRef.current.delete(opId);
       }
       const nextEntry: Entry = {
         kind: input.kind,
@@ -629,7 +637,12 @@ function Watch({ ticket, onFinish }: { ticket: Tracked; onFinish: (ticket: Track
     refetchOnWindowFocus: false,
     refetchOnReconnect: false,
     refetchIntervalInBackground: true,
-    refetchInterval: ({ state }) => (state.data?.status === 'pending' ? (ticket.kind === 'skills' ? 1000 : 2000) : false),
+    refetchInterval: ({ state }) =>
+      state.data?.status === 'pending'
+        ? ticket.kind === 'skills' || ticket.kind === 'instructions' || ticket.kind === 'mcp'
+          ? 1000
+          : 2000
+        : false,
   });
   useEffect(() => {
     if (result.isError) {
@@ -655,6 +668,37 @@ async function readStatus(ticket: Tracked, signal: AbortSignal): Promise<Result>
     if (operation?.id !== operationId) return { status: 'unknown', reason: '未找到本次操作的结果。' };
     if (operation.status === 'accepted' || operation.status === 'dispatched') return { status: 'pending' };
     return { status: operation.status === 'completed' ? 'succeeded' : operation.status, operation };
+  }
+  if (kind === 'instructions') {
+    const { items } = await readJson<{ items?: Schemas['InjectionOperation'][] }>(
+      await authedFetch(`/v1/containers/${encodeURIComponent(workerId)}/instructions`, init),
+    );
+    const operation = items?.find((item) => item.id === operationId);
+    if (!operation) return { status: 'unknown', reason: '未找到本次操作的结果。' };
+    if (operation.status === 'accepted' || operation.status === 'dispatched') return { status: 'pending' };
+    const status =
+      operation.file === 'succeeded' || operation.status === 'completed'
+        ? 'succeeded'
+        : operation.file === 'failed' || operation.status === 'failed'
+          ? 'failed'
+          : 'unknown';
+    return { status, reason: operation.reason, operation };
+  }
+  if (kind === 'mcp') {
+    const { operation } = await readJson<{ operation?: Schemas['MCPOperation'] }>(
+      await authedFetch(`/v1/containers/${encodeURIComponent(workerId)}/mcp`, init),
+    );
+    if (!operation || operation.id !== operationId) return { status: 'unknown', reason: '未找到本次操作的结果。' };
+    if (operation.status === 'accepted' || operation.status === 'dispatched') return { status: 'pending' };
+    const status =
+      operation.status === 'completed' ? 'succeeded' : operation.status === 'partial' ? 'partial' : 'unknown';
+    const reason =
+      operation.status === 'completed'
+        ? '托管 MCP 配置已应用。'
+        : operation.status === 'partial'
+          ? '部分 Agent 或连接未就绪，请进入环境查看详情。'
+          : '结果未知，请回读核实后再操作。';
+    return { status, reason };
   }
   if (kind !== 'catalog' && kind !== 'omp') {
     throw new Error(`Unsupported tracked assembly kind: ${kind}`);

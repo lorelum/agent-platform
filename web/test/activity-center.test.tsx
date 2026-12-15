@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { act } from 'react';
+import { act, useState } from 'react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { clearStoredActivity, useAssemblyFeedback, useOptionalAssemblyFeedback } from '@/app/AssemblyFeedback';
 import { useToast } from '@/components/Feedback';
@@ -286,4 +286,91 @@ it('hides dead reread actions for restored caller-managed unknown entries and ke
   const remaining = [...app.host.querySelectorAll('.assembly-toast')].map((el) => el.textContent);
   expect(remaining).toHaveLength(1);
   expect(remaining[0]).toContain('清除 OMP 用户指令');
+});
+
+it('tracks instructions and mcp operations in background after caller unmounts and clears stale onReread on re-report', async () => {
+  vi.stubGlobal(
+    'fetch',
+    vi.fn(async (input: RequestInfo | URL) => {
+      const path = new URL(typeof input === 'string' ? input : input.toString(), 'http://localhost').pathname;
+      if (path === '/v1/containers/env-1/instructions') {
+        return Response.json({
+          items: [{ id: 'op-ins-bg', status: 'completed', file: 'succeeded', reload: true, reloadStatus: 'reloaded' }],
+        });
+      }
+      if (path === '/v1/containers/env-1/mcp') {
+        return Response.json({
+          operation: { id: 'op-mcp-bg', status: 'completed' },
+        });
+      }
+      throw new Error(`Unexpected request: ${path}`);
+    }),
+  );
+
+  function TrackAndUnmount() {
+    const feedback = useAssemblyFeedback()!;
+    const [mounted, setMounted] = useState(true);
+    if (!mounted) return <div data-testid="unmounted" />;
+    return (
+      <div>
+        <button
+          type="button"
+          onClick={() => {
+            feedback.track({ kind: 'instructions', workerId: 'env-1', workerName: 'core-api', operationId: 'op-ins-bg', label: 'Codex 用户指令' });
+            feedback.track({ kind: 'mcp', workerId: 'env-1', workerName: 'core-api', operationId: 'op-mcp-bg', label: 'MCP 配置' });
+            setMounted(false);
+          }}
+        >
+          start-and-unmount
+        </button>
+        <button
+          type="button"
+          onClick={() =>
+            feedback.report({
+              kind: 'plugins',
+              workerId: 'env-1',
+              workerName: 'core-api',
+              operationId: 'op-stale-cb',
+              outcome: { status: 'unknown', reason: '初次未知' },
+              onReread: () => undefined,
+            })
+          }
+        >
+          report-with-cb
+        </button>
+        <button
+          type="button"
+          onClick={() =>
+            feedback.report({
+              kind: 'plugins',
+              workerId: 'env-1',
+              workerName: 'core-api',
+              operationId: 'op-stale-cb',
+              outcome: { status: 'unknown', reason: '无回调更新' },
+            })
+          }
+        >
+          report-without-cb
+        </button>
+      </div>
+    );
+  }
+
+  const app = await mountRoute(<TrackAndUnmount />, { withActivity: true, withToast: true });
+  cleanup = app.unmount;
+
+  await clickElement(findButton('report-with-cb', app.host));
+  await clickElement(findButton('report-without-cb', app.host));
+  // Stale onReread must be cleared when subsequent report omits it
+  expect([...app.host.querySelectorAll('button')].some((btn) => btn.textContent?.trim() === '回读状态')).toBe(false);
+
+  await clickElement(findButton('start-and-unmount', app.host));
+  await vi.waitFor(() => {
+    const trigger = app.host.querySelector('.activity-trigger');
+    expect(trigger?.textContent).toContain('待确认 1');
+  });
+  await clickElement(app.host.querySelector<HTMLButtonElement>('.activity-trigger')!);
+  const panelText = app.host.querySelector('.activity-panel')?.textContent ?? '';
+  expect(panelText).toContain('Codex 用户指令');
+  expect(panelText).toContain('托管 MCP 配置已应用');
 });

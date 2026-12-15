@@ -46,7 +46,7 @@ export function SkillsPanel({
   const [error, setError] = useState<unknown>(null);
   const [busy, setBusy] = useState(false);
   const [uncertain, setUncertain] = useState(false);
-  const processing = feedback.pending(id);
+  const processing = feedback.pending(id, 'skills');
   const blocked = !running || busy || processing || uncertain;
   const path = `/v1/containers/${encodeURIComponent(id)}/skills`;
   const init = { scope: feedback.scope, method: 'POST', headers: { 'Content-Type': 'application/json' } };

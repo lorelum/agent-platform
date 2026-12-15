@@ -715,20 +715,25 @@ function PublicCopyUpdateDialog({
   const toast = useToast();
   const client = useQueryClient();
   const path = `/v1/public-copies/${kind}/${encodeURIComponent(id)}`;
-  const check = useQuery({
-    queryKey: ['public-copy', kind, id],
-    queryFn: async () => readJson<Schemas['PublicCopy']>(await authedFetch(path)),
-    enabled: open,
-    gcTime: 0,
-    refetchOnWindowFocus: false,
-    refetchOnReconnect: false,
-  });
   const [binding, setBinding] = useState<Binding>({});
   const [busy, setBusy] = useState(false);
   const [updated, setUpdated] = useState(false);
   const [error, setError] = useState<unknown>(null);
+  const check = useQuery({
+    queryKey: ['public-copy', kind, id],
+    queryFn: async () => readJson<Schemas['PublicCopy']>(await authedFetch(path)),
+    enabled: open && !updated,
+    gcTime: 0,
+    refetchOnWindowFocus: false,
+    refetchOnReconnect: false,
+  });
   const state = check.data;
   const next = state?.update;
+
+  useEffect(() => {
+    if (!open || updated || check.isFetching || check.isError || !state || next) return;
+    void Promise.all(copyQueryKeys[kind].map((key) => client.invalidateQueries({ queryKey: [key] })));
+  }, [check.isError, check.isFetching, client, kind, next, open, state, updated]);
 
   async function apply() {
     if (!state || !next || busy || !bindingComplete(next, binding)) return;
@@ -742,10 +747,7 @@ function PublicCopyUpdateDialog({
       setBinding({});
       setUpdated(true);
       toast.success(`已更新私人副本「${name}」`);
-      await Promise.all([
-        client.invalidateQueries({ queryKey: ['public-copy', kind, id] }),
-        ...copyQueryKeys[kind].map((key) => client.invalidateQueries({ queryKey: [key] })),
-      ]);
+      await Promise.all(copyQueryKeys[kind].map((key) => client.invalidateQueries({ queryKey: [key] })));
     } catch (err) {
       setError(err);
     } finally {
@@ -756,7 +758,7 @@ function PublicCopyUpdateDialog({
   return (
     <Dialog title={`更新私人副本 · ${name}`} onDismiss={onClose} dismissDisabled={busy}>
       <div className="stack">
-        <ErrorBanner error={error ?? check.error} />
+        <ErrorBanner error={error ?? (updated ? null : check.error)} />
         {updated ? (
           <FeedbackBanner tone="success">私人副本已更新，环境未变更。</FeedbackBanner>
         ) : check.isFetching ? (
@@ -777,6 +779,8 @@ function PublicCopyUpdateDialog({
             {next.plugin ? <Field label="新版来源"><span className="mono">{next.plugin.url}</span></Field> : null}
             {next.files?.length ? <Field label="新版文件">{next.files.map((file) => file.path).join('、')}</Field> : null}
           </>
+        ) : state ? (
+          <FeedbackBanner tone="info">当前已是最新版本，或新版公共资源已下架。</FeedbackBanner>
         ) : null}
         <div className="dialog-actions">
           <button type="button" className="btn" disabled={busy} onClick={onClose}>关闭</button>
