@@ -51,8 +51,7 @@ export default function ExecutionEnvironments({ embedded = false }: { embedded?:
       item.image.toLowerCase().includes(search.trim().toLowerCase()),
   );
 
-  const registerButton =
-    environments.data?.items.length !== 0 ? (
+  const registerButton = environments.data?.items.length ? (
       <button
         type="button"
         className={embedded ? 'btn btn-primary btn-small' : 'btn btn-primary'}

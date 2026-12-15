@@ -146,7 +146,12 @@ export function SkillImportDialog({
   }
 
   return (
-    <Dialog title="导入 Skill" onDismiss={onClose} dismissDisabled={busy} wide>
+    <Dialog
+      title="导入 Skill"
+      onDismiss={onClose}
+      dismissDisabled={busy}
+      size={remaining.length > 0 ? 'default' : 'compact'}
+    >
       <div className="stack">
         <div>
           <SegmentedControl

@@ -61,9 +61,11 @@ export default function OmpConfigs() {
       <PageHeader
         title="原生 Agent 配置"
         actions={
-          <button type="button" className="btn btn-primary" onClick={() => go(AGENT_CONFIG_PATHS.ompNew)}>
-            <Icon name="plus" size={15} /> 新建配置
-          </button>
+          configs.length > 0 ? (
+            <button type="button" className="btn btn-primary" onClick={() => go(AGENT_CONFIG_PATHS.ompNew)}>
+              <Icon name="plus" size={15} /> 新建配置
+            </button>
+          ) : null
         }
       />
       <AgentConfigTabs active="omp" />

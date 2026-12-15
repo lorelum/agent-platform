@@ -92,7 +92,7 @@ export function GatewayUpstreamsTab() {
           >
             <Icon name="refresh" size={14} className={groupsQuery.isFetching ? 'spin' : undefined} />
           </button>
-          {groups.length > 0 || groupsQuery.data === undefined ? (
+          {groups.length > 0 ? (
             <button
               type="button"
               className="btn btn-primary btn-small"

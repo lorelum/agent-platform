@@ -78,9 +78,11 @@ export default function CatalogList() {
       <PageHeader
         title="原生 Agent 配置"
         actions={
-          <button type="button" className="btn btn-primary" onClick={() => go(AGENT_CONFIG_PATHS.codexNew)}>
-            <Icon name="plus" size={15} /> 新建目录
-          </button>
+          profiles.length > 0 ? (
+            <button type="button" className="btn btn-primary" onClick={() => go(AGENT_CONFIG_PATHS.codexNew)}>
+              <Icon name="plus" size={15} /> 新建目录
+            </button>
+          ) : null
         }
       />
       <AgentConfigTabs active="codex" />

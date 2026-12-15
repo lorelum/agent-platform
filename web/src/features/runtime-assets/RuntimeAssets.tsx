@@ -143,7 +143,7 @@ export default function RuntimeAssets({ initialTab = 'resident' }: { initialTab?
             <SectionCard
               title="常驻运行组合"
               actions={
-                candidate.data || !candidate.isSuccess ? (
+                candidate.data ? (
                   <button
                     type="button"
                     className="btn btn-primary btn-small"

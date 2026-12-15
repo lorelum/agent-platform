@@ -37,9 +37,11 @@ export default function Catalog() {
               <Icon name={railOpen ? 'sidebar-right' : 'layers'} size={15} />
               {railOpen ? '收起可用能力' : '可用能力'}
             </button>
-            <Link className="btn btn-primary" to="/custom-agents/new">
-              <Icon name="plus" size={15} />新建配置
-            </Link>
+            {list.data?.length ? (
+              <Link className="btn btn-primary" to="/custom-agents/new">
+                <Icon name="plus" size={15} />新建配置
+              </Link>
+            ) : null}
           </>
         }
       />
@@ -109,7 +111,11 @@ export default function Catalog() {
                 <h3>{needle ? '无匹配配置' : '暂无配置'}</h3>
                 {needle ? (
                   <button type="button" className="btn btn-small" onClick={() => setSearch('')}>清空搜索</button>
-                ) : null}
+                ) : (
+                  <Link className="btn btn-primary" to="/custom-agents/new">
+                    <Icon name="plus" size={14} />新建配置
+                  </Link>
+                )}
               </EmptyState>
             ) : null}
           </div>

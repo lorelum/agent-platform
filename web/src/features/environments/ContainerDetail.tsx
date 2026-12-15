@@ -216,9 +216,15 @@ export default function ContainerDetail({ id }: { id: string }) {
       </div>
 
       {management ? (
-        <InfoBanner title="管理员维护">
-          所有者：{detail ? <OwnerBadge ownerUserId={detail.ownerUserId} username={detail.ownerUsername} /> : '读取中…'}
-        </InfoBanner>
+        <div className="env-management-bar" role="status">
+          <span className="env-management-bar-title">
+            <Icon name="shield" size={15} />
+            管理员维护
+          </span>
+          <span className="env-management-bar-sep" aria-hidden="true" />
+          <span className="muted">所有者</span>
+          {detail ? <OwnerBadge ownerUserId={detail.ownerUserId} username={detail.ownerUsername} /> : <span className="muted">读取中…</span>}
+        </div>
       ) : null}
       {detail?.restorePending ? (
         <InfoBanner title="账号禁用恢复待处理">
