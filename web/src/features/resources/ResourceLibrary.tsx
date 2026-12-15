@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { Link, Navigate, useSearchParams } from 'react-router-dom';
-import { useQuery, useQueryClient, type UseQueryResult } from '@tanstack/react-query';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { ApiError, authedFetch, expectNoContent, readJson, type Schemas } from '@/api/client';
 import { getSession } from '@/api/auth';
 import { useOptionalAssemblyFeedback, type AssemblyKind } from '@/app/AssemblyFeedback';
@@ -674,32 +674,55 @@ const copyQueryKeys: Record<PublicKind, string[]> = {
   mcp: ['mcp-sources'], plugin: ['plugin-sources'], skill: ['skills', 'skill', 'skill-templates'], instruction: ['instructions'],
 };
 
-export function PublicCopyUpdate({ kind, id, name }: { kind: PublicKind; id: string; name: string }) {
+export function PublicCopyUpdate({
+  kind,
+  id,
+  name,
+  copyStatus,
+}: {
+  kind: PublicKind;
+  id: string;
+  name: string;
+  copyStatus?: Schemas['PublicCopyStatus'];
+}) {
   const [open, setOpen] = useState(false);
-  const path = `/v1/public-copies/${kind}/${encodeURIComponent(id)}`;
-  const check = useQuery({
-    queryKey: ['public-copy', kind, id],
-    queryFn: async () => readJson<Schemas['PublicCopy']>(await authedFetch(path)),
-    gcTime: 0,
-    refetchOnWindowFocus: false,
-    refetchOnReconnect: false,
-  });
-  const available = check.isSuccess && !!check.data.update;
+  if (!copyStatus?.updateAvailable && !open) return null;
   return (
     <>
-      {available ? (
+      {copyStatus?.updateAvailable ? (
         <button type="button" className="btn btn-ghost btn-small" aria-label={`更新 · ${name}`} onClick={() => setOpen(true)}>
           <Icon name="refresh" size={14} />更新
         </button>
       ) : null}
-      {open ? <PublicCopyUpdateDialog kind={kind} id={id} name={name} path={path} check={check} onClose={() => setOpen(false)} /> : null}
+      {open ? <PublicCopyUpdateDialog kind={kind} id={id} name={name} open={open} onClose={() => setOpen(false)} /> : null}
     </>
   );
 }
 
-function PublicCopyUpdateDialog({ kind, id, name, path, check, onClose }: { kind: PublicKind; id: string; name: string; path: string; check: UseQueryResult<Schemas['PublicCopy']>; onClose: () => void }) {
+function PublicCopyUpdateDialog({
+  kind,
+  id,
+  name,
+  open,
+  onClose,
+}: {
+  kind: PublicKind;
+  id: string;
+  name: string;
+  open: boolean;
+  onClose: () => void;
+}) {
   const toast = useToast();
   const client = useQueryClient();
+  const path = `/v1/public-copies/${kind}/${encodeURIComponent(id)}`;
+  const check = useQuery({
+    queryKey: ['public-copy', kind, id],
+    queryFn: async () => readJson<Schemas['PublicCopy']>(await authedFetch(path)),
+    enabled: open,
+    gcTime: 0,
+    refetchOnWindowFocus: false,
+    refetchOnReconnect: false,
+  });
   const [binding, setBinding] = useState<Binding>({});
   const [busy, setBusy] = useState(false);
   const [updated, setUpdated] = useState(false);

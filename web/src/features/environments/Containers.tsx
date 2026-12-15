@@ -20,7 +20,7 @@ import { listGitHubConfigs } from '@/features/external-cli/api';
 import { GitHubAuthorizationDialog } from '@/features/external-cli/ExternalCLI';
 import { wakeContainer } from './api';
 import { formatPaseoConnectionUrl } from './native-login';
-import { OwnerBadge, useOwnerNames } from './OwnerBadge';
+import { OwnerBadge } from './OwnerBadge';
 
 const STATUS_OPTIONS = [
   { value: '', label: '全部状态' },
@@ -39,7 +39,6 @@ export default function Containers() {
   const q = searchParams.get('q') ?? '';
   const session = useQuery({ queryKey: queryKeys.session(), queryFn: getSession, staleTime: Infinity });
   const management = searchParams.get('scope') === 'management';
-  const ownerNames = useOwnerNames(management);
   const status = searchParams.get('status') ?? '';
   const agent = searchParams.get('agent') ?? '';
   const [queryInput, setQueryInput] = useState(q);
@@ -249,7 +248,6 @@ export default function Containers() {
                     key={environment.id}
                     environment={environment}
                     management={management}
-                    ownerNames={ownerNames}
                   />
                 ))}
               </tbody>
@@ -289,11 +287,9 @@ export default function Containers() {
 function EnvironmentRow({
   environment,
   management,
-  ownerNames,
 }: {
   environment: Schemas['ContainerSummary'];
   management: boolean;
-  ownerNames: ReadonlyMap<string, string>;
 }) {
   const navigate = useNavigate();
   const queryClient = useQueryClient();
@@ -368,7 +364,7 @@ function EnvironmentRow({
       </td>
       {management ? (
         <td>
-          <OwnerBadge ownerId={environment.ownerUserId} names={ownerNames} />
+          <OwnerBadge ownerUserId={environment.ownerUserId} username={environment.ownerUsername} />
         </td>
       ) : null}
       <td>

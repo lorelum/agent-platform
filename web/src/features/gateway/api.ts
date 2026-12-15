@@ -1,5 +1,5 @@
 import type { GatewayProtocol, Schemas } from '@/api/client';
-import { ApiError, authedFetch, isRecord, parseErrorResponse, readJson } from '@/api/client';
+import { ApiError, apiGet, authedFetch, isRecord, parseErrorResponse, readJson } from '@/api/client';
 
 /**
  * 模型名单（控制面代理，id 最小投影）。protocol 缺省 = responses；alias 缺省或空 = 该协议默认槽，
@@ -19,6 +19,11 @@ export async function listUpstreamModels(
 }
 
 // ---- gateway（GET 只读 + #144 上游写两端点）----
+
+/** 一次获取共享预置上游组与全部协议槽视图。 */
+export function getGatewayOverview(): Promise<Schemas['GatewayOverview']> {
+  return apiGet<Schemas['GatewayOverview']>('/v1/gateway/overview');
+}
 
 
 export async function updateGatewayProtocolConfig(

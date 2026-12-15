@@ -182,7 +182,7 @@ export default function MCP() {
                   <td className="mono muted">v{source.revision}</td>
                   <td className="col-actions">
                     <div className="table-actions">
-                      {source.id && source.publicCopy ? <PublicCopyUpdate kind="mcp" id={source.id} name={source.name} /> : null}
+                      {source.id ? <PublicCopyUpdate kind="mcp" id={source.id} name={source.name} copyStatus={source.publicCopyStatus} /> : null}
                       <button type="button" className="btn btn-ghost btn-small" onClick={() => setApplying(source)}>
                         <Icon name="upload" size={14} /> 应用
                       </button>

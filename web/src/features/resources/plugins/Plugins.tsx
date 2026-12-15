@@ -193,7 +193,7 @@ export default function Plugins() {
                     </td>
                     <td className="col-actions">
                       <div className="table-actions">
-                        {source.id.startsWith('copy-') ? <PublicCopyUpdate kind="plugin" id={source.id} name={plugin.name} /> : null}
+                        <PublicCopyUpdate kind="plugin" id={source.id} name={plugin.name} copyStatus={source.publicCopyStatus} />
                         <button type="button" className="btn btn-ghost btn-small" onClick={() => setApplying({ source, plugin })}>
                           <Icon name="upload" size={14} />应用
                         </button>

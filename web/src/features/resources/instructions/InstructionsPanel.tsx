@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
-import type { Schemas } from '@/api/client';
+import type { Agent, Schemas } from '@/api/client';
 import { ApiError, authedFetch, readJson } from '@/api/client';
 import { listInstructions } from './api';
 import { ActionButton } from '@/components/Button';
@@ -12,8 +12,6 @@ import { SelectMenu } from '@/components/SelectMenu';
 import { assemblyReloadSummary } from '@/features/resources/AssemblyReload';
 import { useOptionalAssemblyFeedback } from '@/app/AssemblyFeedback';
 import { useInjectionProgress } from '@/features/resources/useInjectionProgress';
-
-type Agent = 'codex' | 'omp';
 
 export function InstructionsPanel({
   id,

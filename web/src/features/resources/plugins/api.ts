@@ -1,7 +1,7 @@
 import { authedFetch, expectNoContent, readJson } from '@/api/client';
-import type { Schemas } from '@/api/client';
+import type { Agent, Schemas } from '@/api/client';
 
-export type Agent = 'codex' | 'omp';
+export type { Agent };
 export type NativePluginRequest = Schemas['NativePluginRequest'];
 export type NativePluginResult = Schemas['NativePluginResult'];
 export type NativePluginInventory = Schemas['NativePluginInventory'];
@@ -9,7 +9,7 @@ export type NativeHookReview = Schemas['NativeHookReview'];
 export type PluginSource = Schemas['PluginSource'];
 export type PluginEntry = Schemas['PluginEntry'];
 
-export async function listPluginSources(agent: Agent): Promise<{ items: PluginSource[] }> {
+export async function listPluginSources(agent: Agent): Promise<Schemas['PluginSourceList']> {
   return readJson(await authedFetch(`/v1/plugin-sources?agent=${agent}`));
 }
 export async function addPluginSource(agent: Agent, url: string): Promise<PluginSource> {

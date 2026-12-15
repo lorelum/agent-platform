@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import type { Schemas } from '@/api/client';
+import type { Agent, Schemas } from '@/api/client';
 import { ApiError, authedFetch, isRecord, readJson, withNetworkGuard } from '@/api/client';
 import { getContainer } from '@/api/containers';
 import { queryKeys } from '@/api/queryKeys';
@@ -47,13 +47,11 @@ const RESOURCE_PRESETS: ReadonlyArray<{ id: string; title: string; spec: string;
 
 const DEFAULT_RESOURCES: ResourceSpec = RESOURCE_PRESETS[1].values;
 
-type AgentName = 'codex' | 'omp';
-
 export default function CreateEnvironment() {
   const queryClient = useQueryClient();
   const navigate = useNavigate();
   const [name, setName] = useState('');
-  const [agents, setAgents] = useState<AgentName[]>(['codex']);
+  const [agents, setAgents] = useState<Agent[]>(['codex']);
   const [showMore, setShowMore] = useState(false);
   const [ompConfigId, setOmpConfigId] = useState('');
   const [customEnabled, setCustomEnabled] = useState(false);
@@ -136,7 +134,7 @@ export default function CreateEnvironment() {
     }
   }, [singleOmpConfigId, ompConfigId]);
 
-  function toggleAgent(agent: AgentName, checked: boolean) {
+  function toggleAgent(agent: Agent, checked: boolean) {
     setFormError(null);
     setInstructions({});
     setAgents((current) =>

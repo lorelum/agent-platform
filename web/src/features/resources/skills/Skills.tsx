@@ -241,9 +241,7 @@ export default function Skills() {
                   </strong>
                 </Link>
                 <div className="skill-card-actions skill-actions">
-                  {skill.id.startsWith('copy-') ? (
-                    <PublicCopyUpdate kind="skill" id={skill.id} name={skill.name} />
-                  ) : null}
+                  <PublicCopyUpdate kind="skill" id={skill.id} name={skill.name} copyStatus={skill.publicCopyStatus} />
                   <ActionButton
                     icon="trash"
                     label="删除"

@@ -52,6 +52,14 @@ type PublicCopy struct {
 	Update         *PublicVersion `json:"update,omitempty"`
 }
 
+type PublicCopyStatus struct {
+	CopyOf          string `json:"copyOf"`
+	AppliedVersion  int64  `json:"appliedVersion,omitempty"`
+	UpdateAvailable bool   `json:"updateAvailable"`
+	LatestVersionID string `json:"latestVersionId,omitempty"`
+	LatestVersion   int64  `json:"latestVersion,omitempty"`
+}
+
 // PublicLibrary coordinates the four existing owners; it does not execute effects.
 type PublicLibrary interface {
 	ListPublicVersions(ctx context.Context, kind string) ([]PublicVersion, error)
@@ -60,5 +68,6 @@ type PublicLibrary interface {
 	WithdrawPublicVersion(context.Context, string) error
 	CopyPublicVersion(context.Context, string, string) (string, error)
 	CheckPublicCopy(context.Context, string, string) (PublicCopy, error)
+	ListPublicCopyStatuses(ctx context.Context, kind string) (map[string]PublicCopyStatus, error)
 	UpdatePublicCopy(context.Context, string, string, string, int64) error
 }

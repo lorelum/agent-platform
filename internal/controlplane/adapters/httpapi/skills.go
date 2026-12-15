@@ -6,6 +6,7 @@ import (
 	"github.com/lorelum/agent-platform/internal/controlplane/adapters/github"
 	"github.com/lorelum/agent-platform/internal/controlplane/assembly/skills"
 	"github.com/lorelum/agent-platform/internal/controlplane/support/apperr"
+	"github.com/lorelum/agent-platform/internal/controlplane/usecase"
 	"net/http"
 )
 
@@ -41,7 +42,20 @@ func (s *Server) handleListSkills(w http.ResponseWriter, r *http.Request) {
 		writeMappedAPIError(w, err)
 		return
 	}
-	writeJSON(w, 200, map[string]any{"items": items})
+	statuses, err := s.listPublicCopyStatuses(r.Context(), "skill", len(items))
+	if err != nil {
+		writeMappedAPIError(w, err)
+		return
+	}
+	type listItem struct {
+		skills.Skill
+		PublicCopyStatus *usecase.PublicCopyStatus `json:"publicCopyStatus,omitempty"`
+	}
+	views := make([]listItem, len(items))
+	for i, item := range items {
+		views[i] = listItem{Skill: item, PublicCopyStatus: publicCopyStatusPtr(statuses, item.ID)}
+	}
+	writeJSON(w, 200, map[string]any{"items": views})
 }
 func (s *Server) handleSkill(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("skillID")

@@ -7,7 +7,7 @@ import { Icon } from '@/components/Icon';
 import { Loading } from '@/components/Layout';
 import { injectionTargets } from '@/api/containers';
 import {
-  profileList, profileRoute, profileWorkers, revisionLabel, sourceLabel, useAssignment, workerProfiles, workerRoute, workerRuntime,
+  catalog, profileList, profileRoute, profileWorkers, revisionLabel, sourceLabel, useAssignment, workerProfiles, workerRoute,
   type Assignment, type Profile, type Runtime,
 } from './api';
 import Automation from './Automation';
@@ -146,9 +146,10 @@ const runtimeTones: Record<Runtime['state'], string> = {
 };
 
 export function WorkerAgents({ workerId }: { workerId: string }) {
-  const runtime = useQuery(workerRuntime(workerId));
+  const capabilitiesQuery = useQuery(catalog(workerId));
+  const runtime = capabilitiesQuery.data?.runtime;
   const assigned = useQuery(workerProfiles(workerId));
-  const list = useQuery({ ...profileList(), enabled: !!runtime.data?.enabled });
+  const list = useQuery({ ...profileList(), enabled: !!runtime?.enabled });
   const edit = useAssignmentsEditor();
   const assignedIds = new Set(assigned.data?.map((a) => a.profileId));
   const rows = (assigned.data ?? []).map((a) => (
@@ -162,7 +163,7 @@ export function WorkerAgents({ workerId }: { workerId: string }) {
       onSelect={() => edit.remove(a)}
     />
   ));
-  if (runtime.isSuccess && runtime.data.enabled && list.isSuccess && assigned.isSuccess) {
+  if (capabilitiesQuery.isSuccess && runtime?.enabled && list.isSuccess && assigned.isSuccess) {
     for (const p of list.data) {
       if (!assignedIds.has(p.id)) {
         rows.push(
@@ -185,10 +186,10 @@ export function WorkerAgents({ workerId }: { workerId: string }) {
         <header className="section-head">
           <div className="row">
             <h3>自定义助手</h3>
-            {runtime.data ? (
-              <span className={`badge ${runtimeTones[runtime.data.state]}`}>
+            {runtime ? (
+              <span className={`badge ${runtimeTones[runtime.state]}`}>
                 <span className="badge-dot" aria-hidden="true" />
-                {runtimeLabels[runtime.data.state]}
+                {runtimeLabels[runtime.state]}
               </span>
             ) : null}
           </div>
@@ -196,15 +197,15 @@ export function WorkerAgents({ workerId }: { workerId: string }) {
             配置库<Icon name="arrow-right" size={14} />
           </Link>
         </header>
-        <ErrorBanner error={runtime.error ?? assigned.error ?? list.error ?? edit.error} />
-        {runtime.data?.state === 'incompatible' && runtime.data.reason ? (
-          <p className="muted small">{runtime.data.reason}</p>
+        <ErrorBanner error={capabilitiesQuery.error ?? assigned.error ?? list.error ?? edit.error} />
+        {runtime?.state === 'incompatible' && runtime.reason ? (
+          <p className="muted small">{runtime.reason}</p>
         ) : null}
         <SelectionList
           label="此 Worker 的助手"
           rows={rows}
-          loading={assigned.isPending || runtime.isPending || (!!runtime.data?.enabled && list.isPending)}
-          empty={assigned.isSuccess && runtime.isSuccess && (!runtime.data.enabled || list.isSuccess)}
+          loading={assigned.isPending || capabilitiesQuery.isPending || (!!runtime?.enabled && list.isPending)}
+          empty={assigned.isSuccess && capabilitiesQuery.isSuccess && (!runtime?.enabled || list.isSuccess)}
         />
       </section>
       <Capabilities workerId={workerId} />

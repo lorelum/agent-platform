@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"github.com/lorelum/agent-platform/internal/controlplane/assembly/mcp"
+	"github.com/lorelum/agent-platform/internal/controlplane/usecase"
 	"github.com/lorelum/agent-platform/internal/workercontract/mcpprojection"
 )
 
@@ -20,13 +21,23 @@ func (s *Server) handleMCPSources(w http.ResponseWriter, r *http.Request) {
 			writeMappedAPIError(w, err)
 			return
 		}
+		statuses, err := s.listPublicCopyStatuses(r.Context(), "mcp", len(items))
+		if err != nil {
+			writeMappedAPIError(w, err)
+			return
+		}
 		type listItem struct {
 			mcpprojection.Source
-			PublicCopy bool `json:"publicCopy,omitempty"`
+			PublicCopy       bool                      `json:"publicCopy,omitempty"`
+			PublicCopyStatus *usecase.PublicCopyStatus `json:"publicCopyStatus,omitempty"`
 		}
 		views := make([]listItem, len(items))
 		for i, item := range items {
-			views[i] = listItem{Source: item, PublicCopy: item.CopyOf != ""}
+			views[i] = listItem{
+				Source:           item,
+				PublicCopy:       item.CopyOf != "",
+				PublicCopyStatus: publicCopyStatusPtr(statuses, item.ID),
+			}
 		}
 		writeJSON(w, 200, map[string]any{"items": views})
 		return

@@ -20,7 +20,7 @@ import { SkillsPanel } from '@/features/resources/skills/SkillsPanel';
 import { purgeContainer, releaseContainer, restartContainer, wakeContainer } from './api';
 import { CodexApplyPanel } from './CodexApplyPanel';
 import { ConnectionInfo } from './ConnectionInfo';
-import { OwnerBadge, useOwnerNames } from './OwnerBadge';
+import { OwnerBadge } from './OwnerBadge';
 import { RuntimeUpdatePanel } from './RuntimeUpdatePanel';
 
 const WorkerAgents = lazy(() =>
@@ -55,7 +55,6 @@ export default function ContainerDetail({ id }: { id: string }) {
   const creation =
     isRecord(state) && isRecord(state.creation) && state.creation.containerId === id ? state.creation : null;
   const management = searchParams.get('scope') === 'management';
-  const ownerNames = useOwnerNames(management);
   const rawTab = searchParams.get('tab');
   const tab: Tab = TABS.includes(rawTab as Tab) ? (rawTab as Tab) : 'overview';
   const [accepted, setAccepted] = useState<{ title: string; note: string } | null>(() =>
@@ -200,7 +199,7 @@ export default function ContainerDetail({ id }: { id: string }) {
 
       {management ? (
         <InfoBanner title="管理员维护">
-          所有者：{detail ? <OwnerBadge ownerId={detail.ownerUserId} names={ownerNames} /> : '读取中…'}
+          所有者：{detail ? <OwnerBadge ownerUserId={detail.ownerUserId} username={detail.ownerUsername} /> : '读取中…'}
         </InfoBanner>
       ) : null}
       {detail?.restorePending ? (
@@ -314,7 +313,8 @@ export default function ContainerDetail({ id }: { id: string }) {
           {tab === 'agents' ? <AgentsTab detail={detail} /> : null}
           {tab === 'agents' &&
           !management &&
-          ownerNames.has(detail.ownerUserId) &&
+          Boolean(session.data?.id) &&
+          session.data?.id === detail.ownerUserId &&
           (detail.framework === 'omp' || detail.agents?.includes('omp')) ? (
             <Suspense fallback={<Loading />}>
               <WorkerAgents workerId={id} />

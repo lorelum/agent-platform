@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 
+	"github.com/lorelum/agent-platform/internal/controlplane/accounts"
 	"github.com/lorelum/agent-platform/internal/controlplane/support/apperr"
 	"github.com/lorelum/agent-platform/internal/controlplane/usecase"
 )
@@ -61,6 +62,42 @@ func copyState(ctx context.Context, q queryer, kind, id string) (usecase.PublicC
 
 func (s *Store) CheckPublicCopy(ctx context.Context, kind, id string) (out usecase.PublicCopy, err error) {
 	return copyState(ctx, s.db, kind, id)
+}
+
+func (s *Store) ListPublicCopyStatuses(ctx context.Context, kind string) (map[string]usecase.PublicCopyStatus, error) {
+	table := copyTable(kind)
+	if table == "" {
+		return nil, apperr.ErrInvalid
+	}
+	owner := accounts.OwnerID(ctx)
+	query := `SELECT t.id, t.public_copy_version, base.version, COALESCE(cur.id, ''), COALESCE(cur.version, 0)
+		FROM ` + table + ` t
+		JOIN public_versions base ON base.id = t.public_copy_version
+		LEFT JOIN public_versions cur ON cur.resource_id = base.resource_id
+			AND cur.version = (SELECT MAX(latest.version) FROM public_versions latest WHERE latest.resource_id = base.resource_id)
+			AND NOT cur.withdrawn
+			AND cur.version > base.version
+		WHERE (? = '' OR t.owner_user_id = ?)
+			AND t.public_copy_version IS NOT NULL
+			AND t.public_copy_version != ''`
+	rows, err := s.db.QueryContext(ctx, query, owner, owner)
+	if err != nil {
+		return nil, fmt.Errorf("list public copy statuses: %w", err)
+	}
+	defer rows.Close()
+	out := make(map[string]usecase.PublicCopyStatus)
+	for rows.Next() {
+		var id string
+		var st usecase.PublicCopyStatus
+		if err := rows.Scan(&id, &st.CopyOf, &st.AppliedVersion, &st.LatestVersionID, &st.LatestVersion); err != nil {
+			return nil, fmt.Errorf("scan public copy status: %w", err)
+		}
+		if st.LatestVersionID != "" {
+			st.UpdateAvailable = true
+		}
+		out[id] = st
+	}
+	return out, rows.Err()
 }
 
 func requireCopyUpdate(ctx context.Context, q queryer, kind, id, version string, revision int64) (usecase.PublicVersion, error) {

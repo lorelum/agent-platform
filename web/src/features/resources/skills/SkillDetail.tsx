@@ -23,7 +23,7 @@ function SkillContent({ id }: { id: string }) {
     queryKey: ['skill', id],
     queryFn: async () => {
       if (!shared) {
-        return readJson<{ skill: Schemas['Skill']; files: SkillFile[] }>(
+        return readJson<Schemas['SkillDetailResponse']>(
           await authedFetch(`/v1/skills/${encodeURIComponent(id)}`),
         );
       }

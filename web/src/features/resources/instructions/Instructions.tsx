@@ -170,9 +170,7 @@ export default function Instructions() {
                   </td>
                   <td className="col-actions">
                     <div className="table-actions">
-                      {item.id.startsWith('copy-') ? (
-                        <PublicCopyUpdate kind="instruction" id={item.id} name={item.name} />
-                      ) : null}
+                      <PublicCopyUpdate kind="instruction" id={item.id} name={item.name} copyStatus={item.publicCopyStatus} />
                       <button type="button" className="btn btn-ghost btn-small" onClick={() => setInjecting(item)}>
                         <Icon name="upload" size={14} /> 注入
                       </button>

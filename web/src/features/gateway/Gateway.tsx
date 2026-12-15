@@ -5,8 +5,7 @@ import type { GatewayProtocol, Schemas } from '@/api/client';
 import { withNetworkGuard } from '@/api/client';
 import {
   activateGatewayProtocolUpstream,
-  gatewayProtocolConfig,
-  gatewayProtocolUpstreams,
+  getGatewayOverview,
   listUpstreamModels,
   updateGatewayProtocolConfig,
 } from './api';
@@ -19,16 +18,14 @@ import { Field, PageHeader, PageShell } from '@/components/Layout';
 import { Dialog } from '@/components/Overlay';
 import { SelectMenu } from '@/components/SelectMenu';
 import { GatewayUpstreamsTab } from './GatewayUpstreamGroups';
-import type { GatewayConfigView, GatewayGroup } from './gateway-helpers';
+import type { GatewayConfigView, GatewayGroup, GatewayProtocolOverview } from './gateway-helpers';
 import {
   PROTOCOLS,
   PROTOCOL_LABEL,
   gatewayKeys,
   isUnknownWrite,
   normalizeOrigin,
-  useGatewayGroups,
-  useProtocolConfig,
-  useProtocolUpstreams,
+  useGatewayOverview,
   validateOrigin,
 } from './gateway-helpers';
 
@@ -81,12 +78,13 @@ function tabFrom(value: string | null): Tab {
 }
 
 function RoutesTab() {
-  const groupsQuery = useGatewayGroups();
+  const overviewQuery = useGatewayOverview();
   const [switchError, setSwitchError] = useState<unknown>(null);
+  const overview = overviewQuery.data;
 
   return (
     <div className="stack">
-      <ErrorBanner error={groupsQuery.error} />
+      <ErrorBanner error={overviewQuery.error} />
       <ErrorBanner error={switchError} />
       <div className="table-wrap">
         <table className="table">
@@ -105,8 +103,12 @@ function RoutesTab() {
               <ProtocolRow
                 key={protocol}
                 protocol={protocol}
-                groups={groupsQuery.data?.groups ?? []}
-                groupsReady={groupsQuery.data !== undefined}
+                slot={overview?.protocols[protocol]}
+                groups={overview?.groups ?? []}
+                groupsReady={overview !== undefined}
+                isPending={overviewQuery.isPending}
+                isError={overviewQuery.isError}
+                onRetry={() => void overviewQuery.refetch()}
                 onError={setSwitchError}
               />
             ))}
@@ -119,25 +121,31 @@ function RoutesTab() {
 
 function ProtocolRow({
   protocol,
+  slot,
   groups,
   groupsReady,
+  isPending,
+  isError,
+  onRetry,
   onError,
 }: {
   protocol: GatewayProtocol;
+  slot?: GatewayProtocolOverview;
   groups: GatewayGroup[];
   groupsReady: boolean;
+  isPending: boolean;
+  isError: boolean;
+  onRetry: () => void;
   onError: (error: unknown) => void;
 }) {
   const toast = useToast();
-  const configQuery = useProtocolConfig(protocol);
-  const upstreamsQuery = useProtocolUpstreams(protocol);
   const [editing, setEditing] = useState(false);
   const [activating, setActivating] = useState(false);
-  const config = configQuery.data;
+  const config = slot?.config;
   const label = PROTOCOL_LABEL[protocol];
   const fingerprint = config?.apiKey.configured ? config.apiKey.fingerprint : null;
   const configured = !!config?.upstreamBaseURL && !!config.apiKey.configured;
-  const activeAlias = upstreamsQuery.data?.activeAlias ?? null;
+  const activeAlias = slot?.activeAlias ?? null;
   const matchedActiveAlias =
     activeAlias !== null && groups.some((group) => group.alias === activeAlias) ? activeAlias : '';
 
@@ -152,18 +160,18 @@ function ProtocolRow({
     <>
       <tr>
         <td style={{ whiteSpace: 'nowrap', fontWeight: 500 }}>{label}</td>
-        {configQuery.isPending && config === undefined ? (
+        {isPending && config === undefined ? (
           <td colSpan={5}>
             <span className="muted">读取中…</span>
           </td>
-        ) : configQuery.isError && config === undefined ? (
+        ) : isError && config === undefined ? (
           <td colSpan={5}>
             <span className="row" style={{ gap: 8, color: 'var(--danger)', fontSize: 'var(--text-xs)' }}>
               <span>配置读取失败</span>
               <button
                 type="button"
                 className="btn btn-ghost btn-small"
-                onClick={() => void configQuery.refetch()}
+                onClick={onRetry}
               >
                 重试
               </button>
@@ -172,20 +180,7 @@ function ProtocolRow({
         ) : (
           <>
             <td style={{ whiteSpace: 'nowrap' }}>
-              {upstreamsQuery.isPending && upstreamsQuery.data === undefined ? (
-                <span className="muted">读取中…</span>
-              ) : upstreamsQuery.isError && upstreamsQuery.data === undefined ? (
-                <span className="row" style={{ gap: 6, color: 'var(--danger)', fontSize: 'var(--text-xs)' }}>
-                  <span>读取失败</span>
-                  <button
-                    type="button"
-                    className="btn btn-ghost btn-small"
-                    onClick={() => void upstreamsQuery.refetch()}
-                  >
-                    重试
-                  </button>
-                </span>
-              ) : matchedActiveAlias ? (
+              {matchedActiveAlias ? (
                 <span className="chip mono">{matchedActiveAlias}</span>
               ) : configured ? (
                 <span className="muted small">自定义覆盖</span>
@@ -331,7 +326,17 @@ function SlotEditDialog({
   const mutation = useMutation({
     mutationFn: (request: Schemas['GatewayConfigUpdate']) => updateGatewayProtocolConfig(protocol, request),
     onSuccess: (next) => {
-      queryClient.setQueryData(gatewayKeys.config(protocol), next);
+      queryClient.setQueryData<Schemas['GatewayOverview']>(gatewayKeys.overview, (current) =>
+        current
+          ? {
+              ...current,
+              protocols: {
+                ...current.protocols,
+                [protocol]: { ...current.protocols[protocol], config: next },
+              },
+            }
+          : current,
+      );
       void queryClient.invalidateQueries({ queryKey: ['gateway'] });
       void queryClient.invalidateQueries({ queryKey: ['provided'] });
       setApiKey('');
@@ -379,11 +384,11 @@ function SlotEditDialog({
     setReadError(null);
     try {
       const next = await queryClient.fetchQuery({
-        queryKey: gatewayKeys.config(protocol),
-        queryFn: () => withNetworkGuard(() => gatewayProtocolConfig(protocol)),
+        queryKey: gatewayKeys.overview,
+        queryFn: getGatewayOverview,
         staleTime: 0,
       });
-      setCompare(next);
+      setCompare(next.protocols[protocol].config);
     } catch (error) {
       setReadError(error);
     } finally {
@@ -525,7 +530,17 @@ function ActivatePresetDialog({
   const mutation = useMutation({
     mutationFn: (nextAlias: string) => activateGatewayProtocolUpstream(protocol, nextAlias),
     onSuccess: (next, nextAlias) => {
-      queryClient.setQueryData(gatewayKeys.config(protocol), next);
+      queryClient.setQueryData<Schemas['GatewayOverview']>(gatewayKeys.overview, (current) =>
+        current
+          ? {
+              ...current,
+              protocols: {
+                ...current.protocols,
+                [protocol]: { config: next, activeAlias: nextAlias },
+              },
+            }
+          : current,
+      );
       void queryClient.invalidateQueries({ queryKey: ['gateway'] });
       void queryClient.invalidateQueries({ queryKey: ['provided'] });
       onSaved(nextAlias);
@@ -537,19 +552,13 @@ function ActivatePresetDialog({
     setReading(true);
     setReadError(null);
     try {
-      const [nextConfig, nextUpstreams] = await Promise.all([
-        queryClient.fetchQuery({
-          queryKey: gatewayKeys.config(protocol),
-          queryFn: () => withNetworkGuard(() => gatewayProtocolConfig(protocol)),
-          staleTime: 0,
-        }),
-        queryClient.fetchQuery({
-          queryKey: gatewayKeys.upstreams(protocol),
-          queryFn: () => withNetworkGuard(() => gatewayProtocolUpstreams(protocol)),
-          staleTime: 0,
-        }),
-      ]);
-      setCompare({ config: nextConfig, activeAlias: nextUpstreams.activeAlias ?? null });
+      const next = await queryClient.fetchQuery({
+        queryKey: gatewayKeys.overview,
+        queryFn: getGatewayOverview,
+        staleTime: 0,
+      });
+      const slot = next.protocols[protocol];
+      setCompare({ config: slot.config, activeAlias: slot.activeAlias ?? null });
     } catch (error) {
       setReadError(error);
     } finally {

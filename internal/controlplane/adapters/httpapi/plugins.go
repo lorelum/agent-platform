@@ -7,6 +7,7 @@ import (
 
 	"github.com/lorelum/agent-platform/internal/controlplane/assembly/plugins"
 	"github.com/lorelum/agent-platform/internal/controlplane/support/apperr"
+	"github.com/lorelum/agent-platform/internal/controlplane/usecase"
 )
 
 func (s *Server) handleNativePlugins(w http.ResponseWriter, r *http.Request) {
@@ -69,9 +70,22 @@ func (s *Server) handlePluginSources(w http.ResponseWriter, r *http.Request) {
 			writeMappedAPIError(w, err)
 			return
 		}
+		statuses, err := s.listPublicCopyStatuses(r.Context(), "plugin", len(items))
+		if err != nil {
+			writeMappedAPIError(w, err)
+			return
+		}
+		type listItem struct {
+			plugins.LibrarySource
+			PublicCopyStatus *usecase.PublicCopyStatus `json:"publicCopyStatus,omitempty"`
+		}
+		views := make([]listItem, len(items))
+		for i, item := range items {
+			views[i] = listItem{LibrarySource: item, PublicCopyStatus: publicCopyStatusPtr(statuses, item.ID)}
+		}
 		writeJSON(w, 200, struct {
-			Items []plugins.LibrarySource `json:"items"`
-		}{items})
+			Items []listItem `json:"items"`
+		}{views})
 		return
 	}
 	var req struct {

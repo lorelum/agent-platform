@@ -33,7 +33,7 @@ export function SkillsPanel({
   const inventory = useQuery({
     queryKey: ['worker-skill-inventory', id],
     queryFn: async ({ signal }) =>
-      readJson<{ items: string[] }>(
+      readJson<Schemas['WorkerSkillInventory']>(
         await authedFetch(`/v1/containers/${encodeURIComponent(id)}/skills/inventory`, {
           scope: feedback.scope,
           signal: AbortSignal.any([signal, AbortSignal.timeout(10_000)]),

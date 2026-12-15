@@ -15,7 +15,7 @@ import { PluginPanel } from '@/features/resources/plugins/PluginPanel';
 import YamlEditor from '@/components/YamlEditorImpl';
 import { EditorView } from '@codemirror/view';
 import { undo } from '@codemirror/commands';
-import { gatewayKeys, PROTOCOLS } from '@/features/gateway/gateway-helpers';
+import { gatewayKeys } from '@/features/gateway/gateway-helpers';
 
 // Only replace visual primitives; forms, routing, queries and HTTP parsing stay real.
 vi.mock('@/components/YamlEditor', () => ({
@@ -35,6 +35,14 @@ let router: ReturnType<typeof createMemoryRouter> | undefined;
 let gatewayWrites: Array<Record<string, string>>;
 const slot = { upstreamBaseURL: 'https://a.example', generation: 1, apiKey: { configured: true, fingerprint: 'fixture' } };
 let activeSlot = slot;
+const makeOverview = (responsesSlot = activeSlot) => ({
+  groups: [],
+  protocols: {
+    responses: { config: responsesSlot, activeAlias: null },
+    chat: { config: slot, activeAlias: null },
+    messages: { config: slot, activeAlias: null },
+  },
+});
 
 beforeEach(() => {
   Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
@@ -55,20 +63,13 @@ beforeEach(() => {
       activeSlot = { ...activeSlot, upstreamBaseURL: request.upstreamBaseURL ?? activeSlot.upstreamBaseURL, generation: activeSlot.generation + 1 };
       return Response.json(activeSlot);
     }
-    const route = /^\/v1\/gateway\/protocols\/(responses|chat|messages)\/(config|upstreams)$/.exec(path);
-    if ((!init?.method || init.method === 'GET') && (route || path === '/v1/gateway/upstreams')) {
-      return Response.json(route?.[2] === 'config'
-        ? (route[1] === 'responses' ? activeSlot : slot)
-        : { groups: [], activeAlias: null });
+    if ((!init?.method || init.method === 'GET') && path === '/v1/gateway/overview') {
+      return Response.json(makeOverview(activeSlot));
     }
     throw new Error(`Unexpected request: ${init?.method ?? 'GET'} ${path}`);
   }));
   client.setQueryData(['environment', 'example'], { id: 'example', name: 'Example', framework: 'codex', status: 'running', version: 1 });
-  client.setQueryData(gatewayKeys.groups, { groups: [], activeAlias: null });
-  for (const protocol of PROTOCOLS) {
-    client.setQueryData(gatewayKeys.config(protocol), slot);
-    client.setQueryData(gatewayKeys.upstreams(protocol), { groups: [], activeAlias: null });
-  }
+  client.setQueryData(gatewayKeys.overview, makeOverview(slot));
 });
 
 afterEach(async () => {
@@ -171,7 +172,7 @@ it.each([200, 503])('reads back only the changed Hook Agent after HTTP %i and st
 async function refreshSlot() {
   activeSlot = { ...slot, upstreamBaseURL: 'https://b.example', generation: 2 };
   await act(async () => {
-    client.setQueryData(gatewayKeys.config('responses'), activeSlot);
+    client.setQueryData(gatewayKeys.overview, makeOverview(activeSlot));
   });
   await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)); });
 }
@@ -185,7 +186,6 @@ it('applies a private MCP with reload once and does not offer resend after an un
   const path = '/v1/containers/example/mcp';
   const posts: Array<{ path: string; body: unknown }> = [];
   vi.stubGlobal('fetch', async (url: string, init?: RequestInit) => {
-    if (url === `/v1/public-copies/mcp/${source.id}`) return Response.json({});
     if (init?.method === 'POST' && (url === `${path}/preview` || url === path)) {
       posts.push({ path: url, body: JSON.parse(String(init.body)) });
       if (url === `${path}/preview`) return Response.json({ confirmation: 'private-token' });
@@ -395,6 +395,18 @@ describe('lifecycle & gateway draft safety', () => {
     expect(host.querySelector('[role="alert"]')?.textContent).toContain('Worker operation in progress');
     expect(host.textContent).not.toContain('休眠已受理');
     expect(button('休眠', host).disabled).toBe(false);
+  });
+
+  it('loads the gateway routes tab with a single overview request', async () => {
+    client.removeQueries({ queryKey: ['gateway'] });
+    const fetchMock = vi.mocked(fetch);
+    fetchMock.mockClear();
+    await mount(<Gateway />);
+    await vi.waitFor(async () => {
+      await act(async () => { await delay(10); });
+      expect(host.textContent).toContain('https://a.example');
+    });
+    expect(fetchMock.mock.calls.map(([path]) => path)).toEqual(['/v1/gateway/overview']);
   });
 
   it('follows refreshed addresses when untouched and submits only an edited key', async () => {

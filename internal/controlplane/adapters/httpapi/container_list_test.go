@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
+	"net/http/httptest"
 	"testing"
 
 	"github.com/lorelum/agent-platform/internal/controlplane/adapters/workerops"
@@ -155,5 +156,86 @@ func TestContainerDetailPaseoURLOnlyWhenExposed(t *testing.T) {
 	}
 	if detail.PaseoURL != "" {
 		t.Fatalf("legacy id should omit paseoUrl: %q", detail.PaseoURL)
+	}
+}
+
+func TestContainerOwnerUsernameInSelfAndAdminViews(t *testing.T) {
+	s := newTestServer(t, "test-token")
+	store := fixtureStore(s)
+	ctx := context.Background()
+	admin, err := s.accounts.Administrator(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	alice := createSessionFixtureUser(t, s, ctx, "alice-owner")
+	aliceCookie := authenticatedFixtureCookie(t, s, alice)
+	adminCookie := authenticatedFixtureCookie(t, s, admin)
+
+	if err := store.RegisterEnvironment(ctx, &environment.Container{ID: "ctr-admin-own", Name: "admin-worker", Framework: "omp", Status: "running", OwnerUserID: admin.ID}); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.RegisterEnvironment(ctx, &environment.Container{ID: "ctr-alice-own", Name: "alice-worker", Framework: "omp", Status: "running", OwnerUserID: alice.ID}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Self-owned list & detail for member.
+	rec := serveSession(s, http.MethodGet, "/v1/containers", aliceCookie, "")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("alice list = %d %s", rec.Code, rec.Body.String())
+	}
+	var selfList decodedContainerList
+	if err := json.Unmarshal(rec.Body.Bytes(), &selfList); err != nil {
+		t.Fatal(err)
+	}
+	if len(selfList.Items) != 1 || selfList.Items[0].ID != "ctr-alice-own" || selfList.Items[0].OwnerUsername != alice.Username {
+		t.Fatalf("self list ownerUsername = %+v, want %q", selfList.Items, alice.Username)
+	}
+	rec = serveSession(s, http.MethodGet, "/v1/containers/ctr-alice-own", aliceCookie, "")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("alice detail = %d %s", rec.Code, rec.Body.String())
+	}
+	var selfDetail ContainerDetailView
+	if err := json.Unmarshal(rec.Body.Bytes(), &selfDetail); err != nil {
+		t.Fatal(err)
+	}
+	if selfDetail.OwnerUsername != alice.Username {
+		t.Fatalf("self detail ownerUsername = %q, want %q", selfDetail.OwnerUsername, alice.Username)
+	}
+
+	// Admin management list & detail viewing another user's container.
+	req := httptest.NewRequest(http.MethodGet, "/v1/containers", nil)
+	req.AddCookie(adminCookie)
+	req.Header.Set("X-AP-Context", "management")
+	mgmtRec := httptest.NewRecorder()
+	s.Handler().ServeHTTP(mgmtRec, req)
+	if mgmtRec.Code != http.StatusOK {
+		t.Fatalf("admin mgmt list = %d %s", mgmtRec.Code, mgmtRec.Body.String())
+	}
+	var mgmtList decodedContainerList
+	if err := json.Unmarshal(mgmtRec.Body.Bytes(), &mgmtList); err != nil {
+		t.Fatal(err)
+	}
+	gotOwners := map[string]string{}
+	for _, item := range mgmtList.Items {
+		gotOwners[item.ID] = item.OwnerUsername
+	}
+	if gotOwners["ctr-admin-own"] != admin.Username || gotOwners["ctr-alice-own"] != alice.Username {
+		t.Fatalf("admin mgmt list ownerUsernames = %+v, want admin=%q alice=%q", gotOwners, admin.Username, alice.Username)
+	}
+
+	detailReq := httptest.NewRequest(http.MethodGet, "/v1/containers/ctr-alice-own", nil)
+	detailReq.AddCookie(adminCookie)
+	detailReq.Header.Set("X-AP-Context", "management")
+	detailRec := httptest.NewRecorder()
+	s.Handler().ServeHTTP(detailRec, detailReq)
+	if detailRec.Code != http.StatusOK {
+		t.Fatalf("admin mgmt detail = %d %s", detailRec.Code, detailRec.Body.String())
+	}
+	var mgmtDetail ContainerDetailView
+	if err := json.Unmarshal(detailRec.Body.Bytes(), &mgmtDetail); err != nil {
+		t.Fatal(err)
+	}
+	if mgmtDetail.OwnerUsername != alice.Username {
+		t.Fatalf("admin mgmt detail ownerUsername = %q, want %q", mgmtDetail.OwnerUsername, alice.Username)
 	}
 }

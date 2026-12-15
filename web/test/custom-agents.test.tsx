@@ -242,11 +242,13 @@ it('separates actual Worker evidence from unconfirmed declarations, without offe
   let configured = false;
   const weekly = { ...initial, id: 'weekly', name: '周报' };
   request = (path) => {
-    if (path === '/v1/containers/A/custom-agent-runtime') return Response.json({ enabled: true, state: 'ready', observedVersion: 'runner-v1' });
-    if (path === '/v1/containers/A/custom-agent-runtime/capabilities') return Response.json({ capabilities: [
-      { kind: 'tool', name: 'save_report', version: 'v1', status: 'installed', policy: 'allow' },
-      { kind: 'mcp', name: 'lookup', version: configured ? '2025-03-26' : 'undetermined-protocol', status: configured ? 'configured' : 'unconfigured', policy: 'allow' },
-    ] });
+    if (path === '/v1/containers/A/custom-agent-runtime/capabilities') return Response.json({
+      runtime: { enabled: true, state: 'ready', observedVersion: 'runner-v1' },
+      capabilities: [
+        { kind: 'tool', name: 'save_report', version: 'v1', status: 'installed', policy: 'allow' },
+        { kind: 'mcp', name: 'lookup', version: configured ? '2025-03-26' : 'undetermined-protocol', status: configured ? 'configured' : 'unconfigured', policy: 'allow' },
+      ],
+    });
     if (path === '/v1/containers/A/custom-agent-profiles') return Response.json([{ workerId: 'A', workerName: 'A', profileId: initial.id, name: initial.name, source: initial.source, revision: 1 }]);
     if (path === `${base}?source=all`) return Response.json([weekly, initial]);
   };
@@ -256,6 +258,10 @@ it('separates actual Worker evidence from unconfirmed declarations, without offe
     const choices = [...host.querySelectorAll('ul[aria-label="此 Worker 的助手"] button')];
     expect(choices.map(el => [el.getAttribute('aria-label'), el.getAttribute('aria-pressed')])).toEqual([['移除 日报', 'true'], ['添加 周报', 'false']]);
   });
+  const initialRuntimeCalls = vi.mocked(fetch).mock.calls
+    .map(([path]) => String(path))
+    .filter(path => path.includes('/custom-agent-runtime'));
+  expect(initialRuntimeCalls).toEqual(['/v1/containers/A/custom-agent-runtime/capabilities']);
   const observed = host.querySelector('[aria-label="Worker 实测能力"]')!;
   expect(observed.querySelector('[aria-label="自定义工具"]')?.textContent).toContain('save_report');
   expect(observed.querySelector('[aria-label="MCP"]')).toBeNull();
@@ -302,12 +308,14 @@ it('keeps the official resource rail available across catalog filters and suppor
 it.each(['disabled', 'failed assignment read'] as const)('never offers additions on a %s Worker view', async mode => {
   const enabled = mode !== 'disabled';
   request = path => {
-    if (path === '/v1/containers/A/custom-agent-runtime') return Response.json({ enabled, state: enabled ? 'ready' : 'disabled' });
     if (path === '/v1/containers/A/custom-agent-profiles') return enabled
       ? Response.json({ error: { message: '无法读取分配' } }, { status: 503 })
       : Response.json([{ profileId: initial.id, name: initial.name, workerId: 'A', source: 'mine', revision: 1 }]);
     if (path === `${base}?source=all`) return Response.json([initial]);
-    if (path === '/v1/containers/A/custom-agent-runtime/capabilities') return Response.json({ capabilities: [] });
+    if (path === '/v1/containers/A/custom-agent-runtime/capabilities') return Response.json({
+      runtime: { enabled, state: enabled ? 'ready' : 'disabled' },
+      capabilities: [],
+    });
   };
   await mount('/worker');
   expect(host.querySelector('button[aria-label^="添加 "]')).toBeNull();

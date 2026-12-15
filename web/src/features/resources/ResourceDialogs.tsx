@@ -1,5 +1,5 @@
 import type { FormEvent, ReactNode } from 'react';
-import type { Schemas } from '@/api/client';
+import type { Agent, Schemas } from '@/api/client';
 import { ErrorBanner } from '@/components/Feedback';
 import { ToggleSwitch } from '@/components/Switch';
 import { Icon } from '@/components/Icon';
@@ -12,8 +12,8 @@ type InstructionValue = Schemas['InstructionWrite'] & { id?: string };
 export type ValuePair = { key: string; value: string };
 type MCPSource = Schemas['MCPSource'];
 
-export const mcpAgents = ['codex', 'omp'] as const;
-export type MCPAgent = (typeof mcpAgents)[number];
+export const mcpAgents: readonly Agent[] = ['codex', 'omp'];
+export type MCPAgent = Agent;
 const mcpAgentLabels: Record<MCPAgent, string> = { codex: 'Codex', omp: 'OMP' };
 
 export function MCPAgentChoices({ agents, selected, onChange, disabled }: {

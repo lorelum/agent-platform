@@ -18,7 +18,7 @@ import { EmptyState, Field, Loading } from '@/components/Layout';
 import { Dialog } from '@/components/Overlay';
 import { SelectMenu } from '@/components/SelectMenu';
 import type { GatewayGroup } from './gateway-helpers';
-import { PROTOCOLS, PROTOCOL_LABEL, useGatewayGroups, validateOrigin } from './gateway-helpers';
+import { PROTOCOLS, PROTOCOL_LABEL, useGatewayOverview, validateOrigin } from './gateway-helpers';
 
 type Notice = { title: string; tone: 'info' | 'warn'; details?: string[] };
 
@@ -29,7 +29,7 @@ type SaveResult =
 export function GatewayUpstreamsTab() {
   const queryClient = useQueryClient();
   const toast = useToast();
-  const groupsQuery = useGatewayGroups();
+  const groupsQuery = useGatewayOverview();
   const [creating, setCreating] = useState(false);
   const [editing, setEditing] = useState<GatewayGroup | null>(null);
   const [probing, setProbing] = useState<GatewayGroup | null>(null);

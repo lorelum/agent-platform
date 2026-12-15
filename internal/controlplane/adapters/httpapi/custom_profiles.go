@@ -204,7 +204,13 @@ func (s *Server) customProfileRoutes() {
 			scope := agentrun.Scope{Owner: r.owner, WorkerID: id}
 			state, caps := s.agentRuns.ObserveCustomRuntime(r.Context(), scope, enabled)
 			if includeCapabilities {
-				return s.agentRuns.RuntimeCatalog(r.Context(), scope, state, caps), nil
+				return struct {
+					customruntime.ResourceCatalog
+					Runtime *agentrun.CustomRuntimeState `json:"runtime,omitempty"`
+				}{
+					ResourceCatalog: s.agentRuns.RuntimeCatalog(r.Context(), scope, state, caps),
+					Runtime:         &state,
+				}, nil
 			}
 			return state, nil
 		}

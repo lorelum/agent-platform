@@ -115,35 +115,46 @@ func TestCustomProfileHTTPRevisionAssignmentAndProbe(t *testing.T) {
 	if err := json.Unmarshal(request(cookie, "GET", runtime, nil, 200), &state); err != nil || state.State != "incompatible" || state.ObservedVersion != pods.runtimeVersion {
 		t.Fatalf("mismatched observed version: %+v, %v", state, err)
 	}
-	capability := func(path, kind string) customruntime.Capability {
+	capabilityWithRuntime := func(path, kind string) (customruntime.Capability, *agentrun.CustomRuntimeState) {
 		t.Helper()
-		var catalog customruntime.ResourceCatalog
-		if err := json.Unmarshal(request(cookie, "GET", path, nil, 200), &catalog); err != nil {
+		var payload struct {
+			customruntime.ResourceCatalog
+			Runtime *agentrun.CustomRuntimeState `json:"runtime"`
+		}
+		if err := json.Unmarshal(request(cookie, "GET", path, nil, 200), &payload); err != nil {
 			t.Fatal(err)
 		}
-		for _, c := range catalog.Capabilities {
+		for _, c := range payload.Capabilities {
 			if c.Kind == kind {
-				return c
+				return c, payload.Runtime
 			}
 		}
 		t.Fatalf("missing %s entry for %s", kind, path)
-		return customruntime.Capability{}
+		return customruntime.Capability{}, payload.Runtime
 	}
-	if tool := capability(runtime+"/capabilities", "tool"); tool.Status != "unconfirmed" {
-		t.Fatalf("unverified tool: %+v", tool)
+	capability := func(path, kind string) customruntime.Capability {
+		t.Helper()
+		c, _ := capabilityWithRuntime(path, kind)
+		return c
+	}
+	if tool, rt := capabilityWithRuntime(runtime+"/capabilities", "tool"); tool.Status != "unconfirmed" || rt == nil || rt.State != "incompatible" || rt.ObservedVersion != pods.runtimeVersion {
+		t.Fatalf("unverified tool/runtime: tool=%+v runtime=%+v", tool, rt)
 	}
 	pods.uids[worker] = "unavailable-pod"
-	if tool := capability(runtime+"/capabilities", "tool"); tool.Status != "unconfirmed" {
-		t.Fatalf("unreachable Worker confirmed tool: %+v", tool)
+	if tool, rt := capabilityWithRuntime(runtime+"/capabilities", "tool"); tool.Status != "unconfirmed" || rt == nil || rt.State != "waiting_for_worker" {
+		t.Fatalf("unreachable Worker confirmed tool/runtime: tool=%+v runtime=%+v", tool, rt)
 	}
 	pods.uids[worker] = ""
 	pods.runtimeVersion = customruntime.Version
 	if err := json.Unmarshal(request(cookie, "GET", runtime, nil, 200), &state); err != nil || state.State != "ready" || state.ObservedVersion != customruntime.Version {
 		t.Fatalf("matching observed version: %+v, %v", state, err)
 	}
-	tool := capability(runtime+"/capabilities", "tool")
+	tool, rt := capabilityWithRuntime(runtime+"/capabilities", "tool")
 	if tool.Status != "installed" || tool.Policy != "allow" || capability(runtime+"/capabilities", "mcp").Status != "unconfigured" {
 		t.Fatal("installed report tool and unverified MCP config must remain distinct")
+	}
+	if rt == nil || !rt.Enabled || rt.State != "ready" || rt.ObservedVersion != customruntime.Version {
+		t.Fatalf("capabilities probe did not return live runtime state: %+v", rt)
 	}
 	var declared customruntime.ResourceCatalog
 	if err := json.Unmarshal(request(cookie, "GET", "/v1/custom-agent-runtime/catalog", nil, 200), &declared); err != nil {

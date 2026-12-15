@@ -51,6 +51,7 @@ export const queryKeys = {
   },
 
   gateway: {
+    overview: () => ['gateway', 'overview'] as const,
     config: (protocol?: GatewayProtocol) =>
       protocol ? (['gateway', 'protocol-config', protocol] as const) : (['gateway', 'protocol-config'] as const),
     upstreams: (protocol?: GatewayProtocol) =>

@@ -211,3 +211,131 @@ it('keeps a public MCP selected for its Agent and confirms clear with zero match
     router.dispose(); client.clear(); host.remove(); vi.unstubAllGlobals();
   }
 });
+
+it('renders update button from inline publicCopyStatus with zero eager public-copy requests and lazily fetches on click', async () => {
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+  let updated = false;
+  const requests: Array<{ path: string; method: string; body?: unknown }> = [];
+  vi.stubGlobal('fetch', vi.fn(async (path: string, init?: RequestInit) => {
+    const method = init?.method ?? 'GET';
+    requests.push({ path, method, ...(init?.body ? { body: JSON.parse(String(init.body)) } : {}) });
+    if (path === '/v1/instructions') {
+      return Response.json({
+        items: [
+          {
+            id: 'ins-outdated',
+            name: '团队规范副本',
+            agent: 'codex',
+            content: 'old content',
+            revision: updated ? 2 : 1,
+            publicCopyStatus: {
+              copyOf: 'pub-res-1',
+              appliedVersion: updated ? 2 : 1,
+              updateAvailable: !updated,
+              latestVersionId: 'public-v2',
+              latestVersion: 2,
+            },
+          },
+          {
+            id: 'copy-current',
+            name: '已最新副本',
+            agent: 'codex',
+            content: 'latest content',
+            revision: 2,
+            publicCopyStatus: {
+              copyOf: 'pub-res-2',
+              appliedVersion: 2,
+              updateAvailable: false,
+              latestVersionId: 'public-v2',
+              latestVersion: 2,
+            },
+          },
+        ],
+      });
+    }
+    if (path === '/v1/public-copies/instruction/ins-outdated' && method === 'GET') {
+      return Response.json({
+        revision: updated ? 2 : 1,
+        appliedVersion: updated ? 2 : 1,
+        ...(updated
+          ? {}
+          : {
+              update: {
+                id: 'public-v2',
+                resourceId: 'pub-res-1',
+                kind: 'instruction',
+                name: '团队规范',
+                authorId: 'author',
+                author: 'Author',
+                version: 2,
+                sourceId: 'src',
+                sourceRevision: 2,
+                publishedAt: '2026-12-01T00:00:00Z',
+                withdrawn: false,
+                current: true,
+                instruction: { id: 'public-v2', name: '团队规范', agent: 'codex', revision: 2, content: 'new content' },
+              },
+            }),
+      });
+    }
+    if (path === '/v1/public-copies/instruction/ins-outdated' && method === 'POST') {
+      updated = true;
+      return new Response(null, { status: 204 });
+    }
+    throw new Error(`Unexpected request: ${method} ${path}`);
+  }));
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  client.setQueryData(['session'], { id: 'user-1', admin: false });
+  const router = createMemoryRouter([{ path: '/instructions', element: <Instructions /> }], {
+    initialEntries: ['/instructions'],
+  });
+  const host = document.createElement('div');
+  document.body.append(host);
+  const root = createRoot(host);
+  try {
+    await act(async () => root.render(<QueryClientProvider client={client}><RouterProvider router={router} /></QueryClientProvider>));
+    await vi.waitFor(async () => {
+      await act(async () => { await delay(10); });
+      expect(host.textContent).toContain('团队规范副本');
+    });
+    // Zero eager GET /v1/public-copies/... requests on mount!
+    expect(requests.filter((r) => r.path.startsWith('/v1/public-copies/'))).toEqual([]);
+    const updateButtons = [...host.querySelectorAll<HTMLButtonElement>('button')].filter((b) => b.textContent?.trim() === '更新');
+    expect(updateButtons).toHaveLength(1);
+    expect(updateButtons[0].getAttribute('aria-label')).toBe('更新 · 团队规范副本');
+
+    // Clicking 更新 lazily fetches GET /v1/public-copies/instruction/ins-outdated
+    await act(async () => updateButtons[0].click());
+    await vi.waitFor(async () => {
+      await act(async () => { await delay(10); });
+      expect(host.querySelector('[role="dialog"]')?.textContent).toContain('new content');
+    });
+    expect(requests.filter((r) => r.method === 'GET' && r.path.startsWith('/v1/public-copies/'))).toEqual([
+      { path: '/v1/public-copies/instruction/ins-outdated', method: 'GET' },
+    ]);
+
+    // Confirming submits POST and invalidates ['instructions'] so publicCopyStatus refreshes
+    const confirmButton = [...host.querySelectorAll<HTMLButtonElement>('[role="dialog"] button')].find(
+      (b) => b.textContent?.trim() === '确认覆盖并更新',
+    )!;
+    await act(async () => confirmButton.click());
+    await vi.waitFor(async () => {
+      await act(async () => { await delay(10); });
+      expect(host.querySelector('[role="dialog"]')?.textContent).toContain('私人副本已更新');
+    });
+    expect(requests.filter((r) => r.method === 'POST')).toEqual([
+      {
+        path: '/v1/public-copies/instruction/ins-outdated',
+        method: 'POST',
+        body: { revision: 1, versionId: 'public-v2', confirmed: true, binding: {} },
+      },
+    ]);
+    // Parent list query was invalidated and refetched
+    expect(requests.filter((r) => r.method === 'GET' && r.path === '/v1/instructions').length).toBeGreaterThanOrEqual(2);
+    // Update button is gone once refreshed publicCopyStatus has updateAvailable: false
+    expect([...host.querySelectorAll<HTMLButtonElement>('button')].filter((b) => b.textContent?.trim() === '更新')).toHaveLength(0);
+  } finally {
+    await act(async () => root.unmount());
+    router.dispose(); client.clear(); host.remove(); vi.unstubAllGlobals();
+  }
+});

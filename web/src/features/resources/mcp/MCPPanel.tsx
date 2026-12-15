@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { useQuery } from '@tanstack/react-query';
-import type { Schemas } from '@/api/client';
+import type { Agent, Schemas } from '@/api/client';
 import { ApiError, authedFetch, readJson } from '@/api/client';
 import { StatusBadge } from '@/components/Badge';
 import { ErrorBanner, useToast } from '@/components/Feedback';
@@ -14,7 +14,6 @@ import { listMCPSources } from './api';
 import { assemblyReloadSummary } from '@/features/resources/AssemblyReload';
 import { useOptionalAssemblyFeedback } from '@/app/AssemblyFeedback';
 
-type Agent = 'codex' | 'omp';
 type Target = Agent | 'both';
 type Draft = { target: Target; changes: Record<string, boolean> };
 const AGENT_LABELS: Record<Agent, string> = { codex: 'Codex', omp: 'OMP' };

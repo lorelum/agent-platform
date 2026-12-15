@@ -11,16 +11,24 @@ import { clickElement, createTestQueryClient, findButton, flush, mountRoute, set
 let host: HTMLDivElement;
 let client: QueryClient;
 let app: MountedApp | null = null;
-const slot = { upstreamBaseURL: 'https://upstream.example', generation: 1,
-  apiKey: { configured: true, fingerprint: 'fixture' } };
+const slot: { upstreamBaseURL: string; generation: number; apiKey: { configured: boolean; fingerprint: string | null } } = {
+  upstreamBaseURL: 'https://upstream.example',
+  generation: 1,
+  apiKey: { configured: true, fingerprint: 'fixture' },
+};
+const makeOverview = (overrides?: Partial<Record<'responses' | 'chat' | 'messages', typeof slot>>) => ({
+  groups: [],
+  protocols: {
+    responses: { config: overrides?.responses ?? slot, activeAlias: null },
+    chat: { config: overrides?.chat ?? slot, activeAlias: null },
+    messages: { config: overrides?.messages ?? slot, activeAlias: null },
+  },
+});
 
 beforeEach(() => {
   client = createTestQueryClient();
-  client.setQueryData(['gateway', 'config'], slot);
-  client.setQueryData(['gateway', 'upstreams'], { groups: [], activeAlias: null });
+  client.setQueryData(gatewayKeys.overview, makeOverview());
   for (const protocol of PROTOCOLS) {
-    client.setQueryData(gatewayKeys.config(protocol), slot);
-    client.setQueryData(gatewayKeys.upstreams(protocol), { groups: [], activeAlias: null });
     client.setQueryData(['provided', 'bindings', protocol], { groups: [], activeAlias: null });
   }
   vi.stubGlobal('fetch', vi.fn(async (path: string) => {
@@ -148,7 +156,8 @@ it('follows the associated upstream and clears old model results before loading 
 });
 
 it('shows per-protocol discovery results without calling retired diagnostics or an unconfigured slot', async () => {
-  client.setQueryData(gatewayKeys.config('chat'), { ...slot, upstreamBaseURL: '', apiKey: { configured: false } });
+  const unconfiguredChat = { ...slot, upstreamBaseURL: '', apiKey: { configured: false, fingerprint: null } };
+  client.setQueryData(gatewayKeys.overview, makeOverview({ chat: unconfiguredChat }));
   const fetchMock = vi.fn(async (path: string) => path.includes('protocol=messages')
     ? Response.json({ error: { code: 'UPSTREAM_UNREACHABLE', message: 'unreachable' } }, {status: 502})
     : Response.json({ models: [{id: 'one'}] }));
@@ -167,7 +176,7 @@ it('shows per-protocol discovery results without calling retired diagnostics or 
     '/v1/catalog/upstream-models?protocol=messages', '/v1/catalog/upstream-models?protocol=responses',
   ]);
   fetchMock.mockImplementation(async () => Response.json({error: {code: 'UPSTREAM_UNREACHABLE', message: 'unreachable'}}, {status: 502}));
-  await act(async () => client.setQueryData(gatewayKeys.config('responses'), {...slot, generation: 2})); await flush(); await flush();
+  await act(async () => client.setQueryData(gatewayKeys.overview, makeOverview({ chat: unconfiguredChat, responses: { ...slot, generation: 2 } }))); await flush(); await flush();
   expect(row('Responses').textContent).toContain('待探测');
   expect(fetchMock.mock.calls.filter(([path]) => path.startsWith('/v1/catalog/upstream-models'))).toHaveLength(2);
   await click(probe('Responses')); await flush();
