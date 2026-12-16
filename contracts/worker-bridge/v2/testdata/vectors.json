@@ -27,6 +27,9 @@
       {"from":"worker","text":{"type":"STDERR_EOF"}},
       {"from":"worker","text":{"type":"FINISHED","reason":"terminated","signal":9}}
     ],
+    "ompCatalogStart": [
+      {"from":"central","text":{"type":"START","podUid":"fixture-pod","cwd":"/workspace","launch":"omp-rpc-ui","omp":{"noSession":true,"noSkills":true,"noTitle":true}}}
+    ],
     "lossBeforeFinished": {"outcome":"unknown"}
   }
 }

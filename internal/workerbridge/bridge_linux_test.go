@@ -46,6 +46,14 @@ func TestOMPLaunchPrompt(t *testing.T) {
 	if _, err := ompArgs(ompStart{AppendSystemPrompt: "invalid\x00prompt"}); err == nil {
 		t.Fatal("accepted NUL in native argv")
 	}
+	catalogArgs, err := ompArgs(ompStart{NoSession: true, NoSkills: true, NoTitle: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantCatalog := []string{"--mode", "rpc-ui", "--approval-mode", "yolo", "--extension", ompExtension, "--no-session", "--no-skills", "--no-title"}
+	if !slices.Equal(catalogArgs, wantCatalog) {
+		t.Fatalf("catalog argv = %q, want %q", catalogArgs, wantCatalog)
+	}
 }
 
 func TestBridge(t *testing.T) {
