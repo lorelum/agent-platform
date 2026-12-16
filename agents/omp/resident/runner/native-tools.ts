@@ -12,7 +12,7 @@ import { BashTool } from '@oh-my-pi/pi-coding-agent/tools/bash';
 import { ReadTool } from '@oh-my-pi/pi-coding-agent/tools/read';
 import { WriteTool } from '@oh-my-pi/pi-coding-agent/tools/write';
 import { createReadonlyLsp } from './native-lsp';
-import { webSearchTool } from './native-web-search';
+import { webFetchTool, webSearchTool } from './native-web-search';
 
 const work = '/run/agent/work';
 
@@ -44,6 +44,7 @@ export function nativeTools(
 ): CustomTool[] {
   return names.map(name => {
     if (name === 'web_search') return webSearchTool(execute);
+    if (name === 'web_fetch') return webFetchTool(execute);
     const tool = sdkTool(name);
     return {
       name, label: tool.label, description: tool.description, parameters: tool.parameters,

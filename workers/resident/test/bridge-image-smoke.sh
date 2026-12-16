@@ -61,8 +61,9 @@ JSON
 digest=$(sha256sum "$snapshot" | cut -d' ' -f1)
 mv "$snapshot" "$fixture/platform-mcp/$digest.json"
 printf '%s\n' "$digest" > "$fixture/codex-config/mcp-digest"
-mkdir -p "$fixture/custom-mcp"
+mkdir -p "$fixture/custom-mcp" "$fixture/web-search"
 printf '%s\n' '{"url":"http://127.0.0.1:18766/custom","headers":{"X-Smoke-Fixture":"custom-only"}}' > "$fixture/custom-mcp/source.json"
+printf '%s\n' '{"providers":[{"provider":"tavily","apiKey":"smoke-tavily-secret","endpoint":"http://127.0.0.1:18766/tavily"},{"provider":"exa","apiKey":"smoke-exa-secret","endpoint":"http://127.0.0.1:18766/exa"}]}' > "$fixture/web-search/config.json"
 cp workers/resident/test/bridge-image-probe.mjs "$fixture/probe.mjs"
 cp workers/resident/test/agent-run-image-probe.mjs "$fixture/run-probe.mjs"
 cat > "$fixture/codex" <<'SH'
@@ -72,6 +73,7 @@ touch /workspace/native-spawned
 test "$#" -eq 1 && test "$1" = app-server
 test -z "${IPC_TOKEN_FILE:-}${WORKER_BRIDGE_TLS_KEY:-}"
 test ! -e /etc/worker-bridge/custom-mcp/source.json
+test ! -e /etc/worker-bridge/web-search/config.json
 test "$(pwd)" = /workspace
 namespace=$(readlink /proc/self/ns/pid)
 test "$namespace" = "$(readlink /proc/1/ns/pid)"
@@ -133,9 +135,9 @@ start_worker() {
     --mount "type=bind,src=$fixture/codex-config,dst=/etc/codex-config,readonly" \
     --mount "type=bind,src=$fixture/platform-mcp,dst=/etc/platform-mcp,readonly" \
     --mount "type=bind,src=$fixture/custom-mcp,dst=/etc/worker-bridge/custom-mcp,readonly" \
+    --mount "type=bind,src=$fixture/web-search,dst=/etc/worker-bridge/web-search,readonly" \
     --mount "type=bind,src=$fixture,dst=/fixture,readonly" \
     --mount "$programs,readonly" \
-    -e SEARXNG_ENDPOINT=http://127.0.0.1:18766 \
     -e IPC_TOKEN_FILE=/fixture/ipc-token \
     -e "WORKER_BRIDGE_POD_UID=$uid" -e WORKER_BRIDGE_TLS_CERT=/fixture/worker.pem \
     -e WORKER_TERMINAL_LISTEN=127.0.0.1:4602 -e PASEO_WORKER_HOST=ctr-000000000001.fixture.test \

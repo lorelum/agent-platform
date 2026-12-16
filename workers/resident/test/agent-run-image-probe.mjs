@@ -82,7 +82,7 @@ const profileCases = {
   'fixture-c': [],
   'fixture-d': [],
   'fixture-search': ['glob', 'grep', 'ast_grep'],
-  'fixture-web': ['web_search'],
+  'fixture-web': ['web_search', 'web_fetch'],
   'fixture-navigation': ['lsp'],
   'fixture-native-isolation': ['read', 'write', 'edit', 'bash', 'save_report'],
 };
@@ -93,7 +93,7 @@ const profileSelections = {
   'fixture-c': {},
   'fixture-d': { skills: { 'handoff-summary': '' } },
   'fixture-search': { nativeTools: ['glob', 'grep', 'ast_grep'] },
-  'fixture-web': { nativeTools: ['web_search'] },
+  'fixture-web': { nativeTools: ['web_search', 'web_fetch'] },
   'fixture-navigation': { nativeTools: ['lsp'] },
   'fixture-native-isolation': { nativeTools: ['read', 'write', 'edit', 'bash'],
     tools: ['save_report'], toolPolicies: { save_report: 'allow' } },
@@ -115,11 +115,26 @@ let sessionDeletes = 0;
 let managedLookupRevoked = false;
 const mcp = createServer(async (req, res) => {
   const url = new URL(req.url, 'http://localhost');
-  if (url.pathname === '/search') {
-    assert.equal(url.searchParams.get('format'), 'json');
-    assert.equal(url.searchParams.get('q'), 'release search fixture');
+  if (url.pathname === '/tavily/search') {
+    assert.equal(req.method, 'POST');
+    assert.equal(req.headers.authorization, 'Bearer smoke-tavily-secret');
+    let bodyText = '';
+    for await (const chunk of req) bodyText += chunk;
+    const payload = JSON.parse(bodyText);
+    assert.equal(payload.query, 'release search fixture');
     res.setHeader('content-type', 'application/json');
     res.end(JSON.stringify({ results: [{ title: 'Release evidence', url: 'https://example.org/evidence', content: 'release-marker-51' }] }));
+    return;
+  }
+  if (url.pathname === '/tavily/extract') {
+    assert.equal(req.method, 'POST');
+    assert.equal(req.headers.authorization, 'Bearer smoke-tavily-secret');
+    let bodyText = '';
+    for await (const chunk of req) bodyText += chunk;
+    const payload = JSON.parse(bodyText);
+    assert.deepEqual(payload.urls, ['https://example.org/evidence']);
+    res.setHeader('content-type', 'application/json');
+    res.end(JSON.stringify({ results: [{ url: 'https://example.org/evidence', raw_content: '# Evidence\nfetch-marker-529' }] }));
     return;
   }
   if (!['/mcp', '/custom'].includes(req.url)) { res.writeHead(404).end(); return; }
@@ -229,6 +244,12 @@ async function profileReply(res, body, run) {
       return modelToolCall(res, body.model, 'web_search', { query: 'release search fixture' });
     }
     assert.match(result('web_search'), /release-marker-51/);
+    assert.doesNotMatch(result('web_search'), /smoke-tavily-secret|18766/);
+    if (result('web_fetch') === undefined) {
+      return modelToolCall(res, body.model, 'web_fetch', { url: 'https://example.org/evidence' });
+    }
+    assert.match(result('web_fetch'), /fetch-marker-529/);
+    assert.doesNotMatch(result('web_fetch'), /smoke-tavily-secret|18766/);
   }
   if (definitionId === 'fixture-search') {
     if (result('glob') === undefined) {
