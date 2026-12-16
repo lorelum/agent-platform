@@ -9,6 +9,7 @@ import { FormField } from '@/components/Form';
 import { Icon } from '@/components/Icon';
 import { EmptyState, Loading, PageHeader, PageShell, SectionCard } from '@/components/Layout';
 import { SelectMenu } from '@/components/SelectMenu';
+import { Tooltip } from '@/components/Tooltip';
 import { AGENT_CONFIG_PATHS } from '@/features/agent-config/AgentConfigTabs';
 import {
   providedBindings as gatewayUpstreams,
@@ -282,11 +283,12 @@ function ProfileForm({
         />
 
         <SectionCard compact>
-          <div className="kv-grid">
+          <div className="catalog-meta-grid">
             <label className="form-field">
               <span className="form-label-row">名称</span>
               <input
                 className="input"
+                placeholder="如 OpenAI 主力目录"
                 value={name}
                 onChange={(event) => {
                   setName(event.target.value);
@@ -296,7 +298,12 @@ function ProfileForm({
               />
             </label>
             <label className="form-field">
-              <span className="form-label-row">ID{isNew ? '（留空自动生成）' : '（不可修改）'}</span>
+              <span className="form-label-row">
+                <span>ID</span>
+                <span className="muted small" style={{ fontWeight: 400 }}>
+                  {isNew ? '留空自动生成' : '不可修改'}
+                </span>
+              </span>
               <input
                 className="input mono"
                 value={id}
@@ -310,15 +317,26 @@ function ProfileForm({
               />
             </label>
             <FormField
-              label="关联上游"
+              label={
+                <span className="row" style={{ gap: 5 }}>
+                  <span>关联上游</span>
+                  <Tooltip content="绑定只存别名，凭据保存在模型网关 Secret 中。">
+                    <button
+                      type="button"
+                      className="catalog-field-tip"
+                      aria-label="绑定只存别名，凭据保存在模型网关 Secret 中。"
+                    >
+                      <Icon name="info" size={13} />
+                    </button>
+                  </Tooltip>
+                </span>
+              }
               hint={
-                aliasOptions === undefined
-                  ? '读取预置组…'
-                  : aliasOptions === null
-                    ? '预置组读取失败；保留当前绑定，保存不受影响。'
-                    : aliasOptions.length === 0
-                      ? '还没有预置上游组。'
-                      : '绑定只存别名，凭据在网关 Secret。'
+                aliasOptions === null
+                  ? '预置组读取失败；保留当前绑定，保存不受影响。'
+                  : aliasOptions !== undefined && aliasOptions.length === 0
+                    ? '还没有预置上游组。'
+                    : undefined
               }
             >
               <SelectMenu
@@ -328,7 +346,7 @@ function ProfileForm({
                   setAlias(value);
                   setDirty(true);
                 }}
-                placeholder="未关联"
+                placeholder={aliasOptions === undefined ? '读取预置组…' : '未关联'}
                 disabled={busy || aliasOptions === null}
                 options={[
                   { value: '', label: '未关联', note: '不绑定预置组' },
@@ -367,7 +385,12 @@ function ReasoningInput({
   onEdit: () => void;
 }) {
   const [draft, setDraft] = useState('');
-  const [overlap, setOverlap] = useState(0);
+  const [metrics, setMetrics] = useState({
+    overlap: 0,
+    slotWidth: 0,
+    peekWidth: 0,
+    focusWidth: 0,
+  });
   const slotRef = useRef<HTMLDivElement>(null);
   const boxRef = useRef<HTMLDivElement>(null);
 
@@ -379,21 +402,30 @@ function ReasoningInput({
     const measure = () => {
       const slotWidth = slot.clientWidth;
       const tokens = box.querySelectorAll<HTMLElement>('.reasoning-token');
-      if (slotWidth <= 0 || tokens.length <= 1) {
-        setOverlap(0);
-        return;
-      }
+      if (slotWidth <= 0) return;
       let sumWidths = 0;
       for (const token of tokens) sumWidths += token.offsetWidth;
       const gap = 4;
-      const available = slotWidth - 24;
-      const natural = sumWidths + gap * (tokens.length - 1);
-      if (natural <= available) {
-        setOverlap(0);
-        return;
-      }
-      const next = Math.min(34, Math.ceil((natural - available) / (tokens.length - 1)));
-      setOverlap(next);
+      const paddingX = 14;
+      const natural = tokens.length > 0 ? sumWidths + gap * (tokens.length - 1) : 0;
+      const available = slotWidth - paddingX - 18;
+      const overlap =
+        tokens.length <= 1 || natural <= available
+          ? 0
+          : Math.min(34, Math.ceil((natural - available) / (tokens.length - 1)));
+      const peekWidth =
+        overlap > 4
+          ? Math.min(360, Math.max(slotWidth, natural - overlap * (tokens.length - 2) + paddingX + 8))
+          : slotWidth;
+      const focusWidth = Math.min(360, Math.max(slotWidth, natural + paddingX + 68));
+      setMetrics((prev) =>
+        prev.overlap === overlap &&
+        prev.slotWidth === slotWidth &&
+        prev.peekWidth === peekWidth &&
+        prev.focusWidth === focusWidth
+          ? prev
+          : { overlap, slotWidth, peekWidth, focusWidth },
+      );
     };
 
     measure();
@@ -403,7 +435,17 @@ function ReasoningInput({
     return () => observer.disconnect();
   }, [value]);
 
-  const stacked = overlap > 4;
+  const stacked = metrics.overlap > 4;
+  const styleVars =
+    metrics.slotWidth > 0
+      ? ({
+          '--reasoning-overlap': metrics.overlap > 0 ? `-${metrics.overlap}px` : '0px',
+          '--reasoning-collapsed-w': `${metrics.slotWidth}px`,
+          '--reasoning-peek-w': `${metrics.peekWidth}px`,
+          '--reasoning-focus-w': `${metrics.focusWidth}px`,
+        } as CSSProperties)
+      : undefined;
+
   function commit() {
     const level = draft.trim();
     if (level !== '' && !value.includes(level)) onChange(sortReasoningLevels([...value, level]));
@@ -414,7 +456,7 @@ function ReasoningInput({
       <div
         ref={boxRef}
         className={`reasoning-input${stacked ? ' is-stacked' : ''}`}
-        style={overlap > 0 ? ({ '--reasoning-overlap': `-${overlap}px` } as CSSProperties) : undefined}
+        style={styleVars}
       >
         {value.map((level, index) => (
           <span
@@ -474,6 +516,7 @@ function ModelRowsEditor({
   const [protocol, setProtocol] = useState<GatewayProtocol>('responses');
   const [group, setGroup] = useState(alias ?? '');
   const [source, setSource] = useState<{ alias: string; protocol: GatewayProtocol } | null>(null);
+  const [importOpen, setImportOpen] = useState(false);
   useEffect(() => {
     setGroup(alias ?? '');
     setSource(null);
@@ -483,6 +526,7 @@ function ModelRowsEditor({
     queryKey: KEY.protocolUpstreams(protocol),
     queryFn: () => withNetworkGuard(() => gatewayUpstreams(protocol)),
     staleTime: 15_000,
+    enabled: importOpen,
   });
   const modelsQuery = useQuery({
     queryKey: KEY.upstreamModels(source?.alias ?? '', source?.protocol ?? 'responses'),
@@ -492,10 +536,11 @@ function ModelRowsEditor({
       );
       return [...new Set(result.models.map((model) => model.id))];
     },
-    enabled: source !== null,
+    enabled: importOpen && source !== null,
   });
 
   const modelIds = source === null ? [] : (modelsQuery.data ?? []);
+  const unaddedModels = modelIds.filter((model) => !rows.some((row) => row.model.trim() === model));
   const groupOptions = [
     {
       value: '',
@@ -511,136 +556,89 @@ function ModelRowsEditor({
 
   return (
     <SectionCard
-      title="模型映射"
+      title={
+        <span className="row" style={{ gap: 8 }}>
+          <span>模型映射</span>
+          <span className="chip">{rows.length} 项</span>
+        </span>
+      }
       actions={
-        <button type="button" className="btn btn-small" onClick={() => onAdd()}>
-          <Icon name="plus" size={14} /> 添加模型
+        <button
+          type="button"
+          className={`btn btn-small${importOpen ? ' is-active' : ''}`}
+          aria-expanded={importOpen}
+          onClick={() => setImportOpen((open) => !open)}
+        >
+          <Icon name="download" size={14} /> 从上游导入
         </button>
       }
     >
       <div className="stack">
-        {rows.length === 0 ? (
-          <p className="muted small">暂无条目，请添加模型。</p>
-        ) : (
-          <div className="catalog-model-table">
-            <div className="catalog-model-head" aria-hidden="true">
-              <span>菜单显示名</span>
-              <span>实际请求模型</span>
-              <span>上下文</span>
-              <span>思考等级声明</span>
-              <span>默认思考</span>
-              <span className="catalog-col-center">图片</span>
-              <span />
-            </div>
-            {rows.map((row, index) => (
-              <div
-                className="catalog-model-row"
-                key={row.key}
-                role="group"
-                aria-label={`模型映射 ${index + 1}`}
-              >
-                <input
-                  className="input"
-                  aria-label="菜单显示名"
-                  placeholder="显示名称"
-                  value={row.displayName}
-                  onChange={(event) => onUpdate(index, { displayName: event.target.value })}
-                />
-                <input
-                  className="input mono"
-                  aria-label="实际请求模型"
-                  placeholder="provider/model"
-                  value={row.model}
-                  onChange={(event) => onUpdate(index, { model: event.target.value })}
-                />
-                <input
-                  className="input mono"
-                  aria-label="上下文窗口"
-                  placeholder="400k"
-                  value={row.contextWindow}
-                  onChange={(event) => onUpdate(index, { contextWindow: event.target.value })}
-                />
-                <ReasoningInput
-                  value={row.reasoningLevels}
-                  onChange={(reasoningLevels) => onUpdate(index, { reasoningLevels })}
-                  onEdit={() => onUpdate(index, {})}
+        {importOpen ? (
+          <div className="catalog-import-tray stack-sm">
+            <div className="catalog-import-bar">
+              <div className="row" style={{ gap: 8, flex: 1 }}>
+                <SelectMenu
+                  ariaLabel="上游协议"
+                  disabled={disabled}
+                  value={protocol}
+                  onChange={(value) => {
+                    const next = PROTOCOLS.find((item) => item === value);
+                    if (next !== undefined) {
+                      setProtocol(next);
+                      setSource(null);
+                    }
+                  }}
+                  options={PROTOCOLS.map((item) => ({ value: item, label: PROTOCOL_LABEL[item] }))}
                 />
                 <SelectMenu
-                  ariaLabel="默认思考等级"
-                  className="catalog-reasoning-select"
-                  popupClassName="picker-popup-compact"
-                  value={row.defaultReasoning}
+                  ariaLabel="上游来源"
                   disabled={disabled}
-                  onChange={(value) => onUpdate(index, { defaultReasoning: value })}
-                  options={[
-                    { value: '', label: '未设置' },
-                    ...row.reasoningLevels.map((level) => ({ value: level, label: level })),
-                  ]}
+                  value={group}
+                  onChange={(value) => {
+                    setGroup(value);
+                    setSource(null);
+                  }}
+                  options={groupOptions}
+                  searchable
                 />
-                <label className="catalog-image-toggle" title="支持图片输入">
-                  <input
-                    type="checkbox"
-                    checked={row.supportsImages}
-                    disabled={disabled}
-                    onChange={(event) => onUpdate(index, { supportsImages: event.target.checked })}
-                  />
-                  <span className="sr-only">支持图片输入</span>
-                </label>
                 <button
                   type="button"
-                  className="btn btn-danger-ghost btn-icon-only btn-small"
-                  onClick={() => onRemove(index)}
-                  title="删除模型"
-                  aria-label={`删除模型 ${row.model || '空白条目'}`}
+                  className="btn btn-primary btn-small"
+                  disabled={modelsQuery.isFetching}
+                  onClick={() => setSource({ alias: group, protocol })}
                 >
-                  <Icon name="trash" size={14} />
+                  <Icon name={modelsQuery.isFetching ? 'spinner' : 'download'} size={13} className={modelsQuery.isFetching ? 'spin' : undefined} />
+                  {modelsQuery.isFetching ? '拉取中…' : '拉取名单'}
                 </button>
+                {unaddedModels.length > 1 ? (
+                  <button
+                    type="button"
+                    className="btn btn-ghost btn-small"
+                    disabled={disabled}
+                    onClick={() => {
+                      for (const model of unaddedModels) onAdd({ displayName: model, model });
+                    }}
+                  >
+                    <Icon name="plus" size={13} /> 全部添加（{unaddedModels.length}）
+                  </button>
+                ) : null}
               </div>
-            ))}
-          </div>
-        )}
-
-        <details className="disclosure">
-          <summary className="disclosure-trigger">导入上游模型</summary>
-          <div className="disclosure-content stack-sm">
-            <div className="row">
-              <SelectMenu
-                ariaLabel="上游协议"
-                disabled={disabled}
-                value={protocol}
-                onChange={(value) => {
-                  const next = PROTOCOLS.find((item) => item === value);
-                  if (next !== undefined) {
-                    setProtocol(next);
-                    setSource(null);
-                  }
-                }}
-                options={PROTOCOLS.map((item) => ({ value: item, label: PROTOCOL_LABEL[item] }))}
-              />
-              <SelectMenu
-                ariaLabel="上游来源"
-                disabled={disabled}
-                value={group}
-                onChange={(value) => {
-                  setGroup(value);
-                  setSource(null);
-                }}
-                options={groupOptions}
-                searchable
-              />
-              <button
-                type="button"
-                className="btn btn-small"
-                disabled={modelsQuery.isFetching}
-                onClick={() => setSource({ alias: group, protocol })}
-              >
-                <Icon name="download" size={14} /> {modelsQuery.isFetching ? '读取中…' : '拉取名单'}
-              </button>
+              <Tooltip content="收起上游导入">
+                <button
+                  type="button"
+                  className="btn btn-ghost btn-icon-only btn-small"
+                  aria-label="收起上游导入"
+                  onClick={() => setImportOpen(false)}
+                >
+                  <Icon name="x" size={14} />
+                </button>
+              </Tooltip>
             </div>
             <ErrorBanner error={protocolUpstreams.error} />
             <ErrorBanner error={modelsQuery.error} />
             {modelIds.length > 0 ? (
-              <div className="cap-chip-grid config-chips" style={{ maxHeight: 200, overflowY: 'auto' }}>
+              <div className="cap-chip-grid config-chips" style={{ maxHeight: 196, overflowY: 'auto' }}>
                 {modelIds.map((model) => {
                   const added = rows.some((row) => row.model.trim() === model);
                   return (
@@ -663,10 +661,126 @@ function ModelRowsEditor({
             !modelsQuery.isFetching &&
             modelsQuery.data !== undefined &&
             modelIds.length === 0 ? (
-              <p className="muted small">名单为空。</p>
+              <p className="muted small">当前上游未返回可用模型。</p>
             ) : null}
           </div>
-        </details>
+        ) : null}
+
+        <div className="catalog-model-table">
+          {rows.length > 0 ? (
+            <>
+              <div className="catalog-model-head" aria-hidden="true">
+                <span>菜单显示名</span>
+                <span>实际请求模型</span>
+                <span>上下文</span>
+                <span>思考等级声明</span>
+                <span>默认思考</span>
+                <span className="catalog-col-center">图片</span>
+                <span />
+              </div>
+              {rows.map((row, index) => (
+                <div
+                  className="catalog-model-row"
+                  key={row.key}
+                  role="group"
+                  aria-label={`模型映射 ${index + 1}`}
+                >
+                  <div className="catalog-row-mobile-head">
+                    <span className="muted small mono">模型 #{index + 1}</span>
+                  </div>
+                  <div className="catalog-cell" data-label="菜单显示名">
+                    <input
+                      className="input"
+                      aria-label="菜单显示名"
+                      placeholder="显示名称"
+                      value={row.displayName}
+                      onChange={(event) => onUpdate(index, { displayName: event.target.value })}
+                    />
+                  </div>
+                  <div className="catalog-cell" data-label="实际请求模型">
+                    <input
+                      className="input mono"
+                      aria-label="实际请求模型"
+                      placeholder="provider/model"
+                      value={row.model}
+                      onChange={(event) => onUpdate(index, { model: event.target.value })}
+                    />
+                  </div>
+                  <div className="catalog-cell catalog-cell-ctx" data-label="上下文">
+                    <input
+                      className="input mono"
+                      aria-label="上下文窗口"
+                      placeholder="400k"
+                      value={row.contextWindow}
+                      onChange={(event) => onUpdate(index, { contextWindow: event.target.value })}
+                    />
+                  </div>
+                  <div className="catalog-cell catalog-cell-reasoning" data-label="思考等级声明">
+                    <ReasoningInput
+                      value={row.reasoningLevels}
+                      onChange={(reasoningLevels) => onUpdate(index, { reasoningLevels })}
+                      onEdit={() => onUpdate(index, {})}
+                    />
+                  </div>
+                  <div className="catalog-cell catalog-cell-default" data-label="默认思考">
+                    <SelectMenu
+                      ariaLabel="默认思考等级"
+                      className="catalog-reasoning-select"
+                      popupClassName="picker-popup-compact"
+                      value={row.defaultReasoning}
+                      disabled={disabled}
+                      onChange={(value) => onUpdate(index, { defaultReasoning: value })}
+                      options={[
+                        { value: '', label: '未设置' },
+                        ...row.reasoningLevels.map((level) => ({ value: level, label: level })),
+                      ]}
+                    />
+                  </div>
+                  <Tooltip
+                    content={row.supportsImages ? '支持图片输入（已开启）' : '支持图片输入（未开启）'}
+                  >
+                    <label
+                      className={`catalog-image-toggle${row.supportsImages ? ' is-checked' : ''}`}
+                    >
+                      <input
+                        type="checkbox"
+                        className="sr-only"
+                        checked={row.supportsImages}
+                        disabled={disabled}
+                        onChange={(event) => onUpdate(index, { supportsImages: event.target.checked })}
+                      />
+                      <Icon name="image" size={15} weight={row.supportsImages ? 'duotone' : 'regular'} />
+                      <span className="catalog-image-toggle-text">支持图片输入</span>
+                    </label>
+                  </Tooltip>
+                  <Tooltip content="删除模型">
+                    <button
+                      type="button"
+                      className="btn btn-danger-ghost btn-icon-only btn-small catalog-row-remove"
+                      onClick={() => onRemove(index)}
+                      aria-label={`删除模型 ${row.model || '空白条目'}`}
+                    >
+                      <Icon name="trash" size={14} />
+                    </button>
+                  </Tooltip>
+                </div>
+              ))}
+            </>
+          ) : (
+            <div className="catalog-model-empty">
+              <span className="muted small">暂无模型条目，点击下方添加或从上游导入。</span>
+            </div>
+          )}
+          <button
+            type="button"
+            className="catalog-add-row"
+            disabled={disabled}
+            onClick={() => onAdd()}
+          >
+            <Icon name="plus" size={14} />
+            <span>添加模型</span>
+          </button>
+        </div>
       </div>
     </SectionCard>
   );

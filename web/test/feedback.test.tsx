@@ -52,7 +52,7 @@ const input = setInputValue;
 it.each([false, true])('imports into only an untouched blank mapping (edited=%s)', async (edited) => {
   await mount(<CatalogProfileEditor id="new" />);
   if (edited) await input(host.querySelector<HTMLInputElement>('[aria-label="上下文窗口"]')!, '1M');
-  await click([...host.querySelectorAll<HTMLElement>('summary')].find(x => x.textContent === '导入上游模型')!);
+  await click(button('从上游导入'));
   await click(button('拉取名单')); await flush(); await click(button('model-a'));
   const models = [...host.querySelectorAll<HTMLInputElement>('[aria-label="实际请求模型"]')].map(x => x.value);
   expect(models).toEqual(edited ? ['', 'model-a'] : ['model-a']);
@@ -142,7 +142,7 @@ it('follows the associated upstream and clears old model results before loading 
   const groups = { groups: [{ alias: 'upstream-a' }], activeAlias: 'default-a' };
   client.setQueryData(['provided', 'bindings', 'responses'], groups);
   await mount(<CatalogProfileEditor id="new" />);
-  await click([...host.querySelectorAll<HTMLElement>('summary')].find(x => x.textContent === '导入上游模型')!);
+  await click(button('从上游导入'));
   expect(host.querySelector('[aria-label="上游来源"]')!.textContent).toContain('default-a');
   await click(button('拉取名单')); await flush();
   expect(host.querySelector('.config-chips')!.textContent).toContain('model-a');
