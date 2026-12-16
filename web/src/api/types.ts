@@ -231,23 +231,6 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/v1/agent-definitions/{definitionId}/versions": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        put?: never;
-        /** @description Publish the next immutable revision of an account-owned definition. */
-        post: operations["publishAgentRunDefinition"];
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
     "/v1/agent-runs": {
         parameters: {
             query?: never;
@@ -2191,7 +2174,7 @@ export interface components {
             skills?: components["schemas"]["CustomAgentSkills"];
             mcpTools?: components["schemas"]["CustomAgentMCPTools"];
         };
-        /** @description Omitted capability fields preserve the base revision's selections. Explicit empty selections clear them. A legacy MCP tool must be explicitly selected to become callable by the model in v2. */
+        /** @description Omitted capability fields preserve the base revision's selections. Explicit empty selections clear them. */
         CustomAgentProfileUpdate: {
             name: string;
             model: string;
@@ -2241,35 +2224,6 @@ export interface components {
             /** @enum {string} */
             source: "official" | "mine" | "legacy";
             revision: number;
-        };
-        AgentRunDefinition: {
-            /** @description OMP provider/model in the Worker's model projection. */
-            model: string;
-            /** @description At most 32768 UTF-8 bytes. */
-            systemInstructions: string;
-            tools: "save_report"[];
-            /** @description Required for each selected tool. Entries for unselected tools are invalid. */
-            toolPolicies?: {
-                /** @enum {string} */
-                save_report?: "allow" | "ask" | "deny";
-            };
-            /** @description Revision-scoped text skills invoked with /skill:<name>. Names follow the definition ID syntax. Names and bodies together may use 32768 UTF-8 bytes. */
-            skills?: {
-                [key: string]: string;
-            };
-            /** @description Revision-scoped explicit MCP tool references. Each sourceId/toolName pair must be unique. Only the Worker's accepted enabled OMP HTTP sources are usable; stdio is unsupported. These tools are never registered with the model. */
-            mcpTools?: {
-                sourceId: string;
-                toolName: string;
-                /** @enum {string} */
-                policy: "allow" | "ask" | "deny";
-            }[];
-        };
-        AgentRunDefinitionVersion: components["schemas"]["AgentRunDefinition"] & {
-            definitionId: string;
-            revision: number;
-            /** @description SHA-256 identity of the published content. */
-            contentId: string;
         };
         AgentRunSubmission: {
             definitionId: string;
@@ -4417,36 +4371,6 @@ export interface operations {
             404: components["responses"]["NotFound"];
             409: components["responses"]["Conflict"];
             422: components["responses"]["InvalidArgument"];
-        };
-    };
-    publishAgentRunDefinition: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                definitionId: string;
-            };
-            cookie?: never;
-        };
-        requestBody: {
-            content: {
-                /** @description Register only save_report with an explicit allow, ask, or deny policy. Omit policies for tools []. Use mcpTools for explicit, revision-bound MCP commands, not model tools. */
-                "application/json": components["schemas"]["AgentRunDefinition"];
-            };
-        };
-        responses: {
-            /** @description Published revision. */
-            201: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["AgentRunDefinitionVersion"];
-                };
-            };
-            400: components["responses"]["InvalidArgument"];
-            422: components["responses"]["InvalidArgument"];
-            default: components["responses"]["Internal"];
         };
     };
     listAgentRuns: {

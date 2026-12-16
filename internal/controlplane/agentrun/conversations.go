@@ -52,7 +52,7 @@ var (
 )
 
 type RunCapabilities struct {
-	Report, Commands     bool
+	Report               bool
 	CommandsV2           bool
 	ThinkingLevel        bool
 	PolicyOverrides      bool
@@ -266,7 +266,7 @@ func (s *Service) Definitions(ctx context.Context, scope Scope) ([]DefinitionSum
 		}
 		if d.RuntimeVersion != "" && !customruntime.Compatible(d.RuntimeVersion, capabilities.CustomRuntimeVersion) ||
 			d.NeedsReport && !capabilities.Report ||
-			d.NeedsSkills && !capabilities.Commands && !capabilities.CommandsV2 ||
+			d.NeedsSkills && !capabilities.CommandsV2 ||
 			d.NeedsMCP && !capabilities.CommandsV2 {
 			continue
 		}

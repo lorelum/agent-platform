@@ -31,7 +31,6 @@ import (
 const (
 	residentState       = "/var/lib/omp-state"
 	customRunnerDir     = "/opt/agents/omp-custom/runner"
-	legacyRunnerDir     = "/opt/agents/omp/runner"
 	runnerEntryFilename = "run.ts"
 	capacity            = 8
 )
@@ -67,67 +66,57 @@ type Host struct {
 	ctx                 context.Context
 	uid, root, assetDir string
 	command             func(context.Context, string, string) *exec.Cmd
-	nativeCommand       func(context.Context, string, string) *exec.Cmd
 	nativeWorkerCommand func(context.Context, string, bool, bool) *exec.Cmd
 	mu                  sync.Mutex // serializes durable claims and the process registry
 	active              map[string]*activeRun
 	work                sync.WaitGroup
-	reportTool          bool
-	runCommands         bool
-	runCommandsV2       bool
-	thinkingLevel       bool
-	nativeToolWorker    bool
 	customBundle        *customBundle
 	draining            bool
 }
 
-// SetNativeWorkerCommand configures the per-Run pooled native tool sandbox launcher.
-func (h *Host) SetNativeWorkerCommand(fn func(context.Context, string, bool, bool) *exec.Cmd) {
-	h.nativeWorkerCommand = fn
+func (h *Host) supportsCustomRuntime() bool {
+	return h.customBundle != nil && h.customBundle.Version == customruntime.Version
 }
 
 type record struct {
 	wire.Observation
-	Fingerprint    string `json:"fingerprint"`
-	ConversationID string `json:"conversationId,omitempty"`
-	VolumeUID      string `json:"volumeUid,omitempty"`
+	Fingerprint      string `json:"fingerprint"`
+	ConversationID   string `json:"conversationId,omitempty"`
+	VolumeUID        string `json:"volumeUid,omitempty"`
 	PrePromptControl string `json:"prePromptControl,omitempty"`
 }
 
-// ResolveRunnerDir returns the first candidate directory containing run.ts,
-// preferring the split ImageVolume mount over the legacy in-tree copy.
+// ResolveRunnerDir returns the custom runner directory when run.ts is present.
 func ResolveRunnerDir() (string, error) {
-	return resolveRunnerDir(customRunnerDir, legacyRunnerDir)
+	return resolveRunnerDir(customRunnerDir)
 }
 
-func resolveRunnerDir(candidates ...string) (string, error) {
-	for _, dir := range candidates {
-		_, err := os.Stat(filepath.Join(dir, runnerEntryFilename))
-		if err == nil {
-			return dir, nil
-		}
-		if !errors.Is(err, os.ErrNotExist) {
-			return "", fmt.Errorf("check resident Run entry: %w", err)
-		}
+func resolveRunnerDir(dir string) (string, error) {
+	_, err := os.Stat(filepath.Join(dir, runnerEntryFilename))
+	if err == nil {
+		return dir, nil
+	}
+	if !errors.Is(err, os.ErrNotExist) {
+		return "", fmt.Errorf("check resident Run entry: %w", err)
 	}
 	return "", nil
 }
 
 // Resident opens the Run host only on a Worker with the OMP assets and state.
-func Resident(ctx context.Context, uid string, command, nativeCommand func(context.Context, string, string) *exec.Cmd) (*Host, error) {
+func Resident(ctx context.Context, uid string, command func(context.Context, string, string) *exec.Cmd, nativeWorkerCommand func(context.Context, string, bool, bool) *exec.Cmd) (*Host, error) {
 	assetDir, err := ResolveRunnerDir()
 	if err != nil || assetDir == "" {
 		return nil, err
 	}
-	return ResidentAt(ctx, uid, assetDir, command, nativeCommand)
+	return ResidentAt(ctx, uid, assetDir, command, nativeWorkerCommand)
 }
 
 // ResidentAt opens the Run host using a runner asset directory already resolved at startup.
-func ResidentAt(ctx context.Context, uid, assetDir string, command, nativeCommand func(context.Context, string, string) *exec.Cmd) (*Host, error) {
-	return residentAt(ctx, uid, residentState, assetDir, command, nativeCommand)
+func ResidentAt(ctx context.Context, uid, assetDir string, command func(context.Context, string, string) *exec.Cmd, nativeWorkerCommand func(context.Context, string, bool, bool) *exec.Cmd) (*Host, error) {
+	return residentAt(ctx, uid, residentState, assetDir, command, nativeWorkerCommand)
 }
 
-func residentAt(ctx context.Context, uid, stateDir, assetDir string, command, nativeCommand func(context.Context, string, string) *exec.Cmd) (*Host, error) {
+func residentAt(ctx context.Context, uid, stateDir, assetDir string, command func(context.Context, string, string) *exec.Cmd, nativeWorkerCommand func(context.Context, string, bool, bool) *exec.Cmd) (*Host, error) {
 	root := filepath.Join(stateDir, "agent-runs")
 	if err := os.Mkdir(root, 0700); err != nil && !errors.Is(err, os.ErrExist) {
 		return nil, fmt.Errorf("open agent run state on OMP volume: %w", err)
@@ -135,19 +124,15 @@ func residentAt(ctx context.Context, uid, stateDir, assetDir string, command, na
 	if info, err := os.Lstat(root); err != nil || !info.IsDir() {
 		return nil, fmt.Errorf("agent run state is not a directory")
 	}
-	report, _ := os.ReadFile(filepath.Join(assetDir, "save-report-v1"))
-	commands, _ := os.ReadFile(filepath.Join(assetDir, "run-commands-v1"))
-	commandsV2, _ := os.ReadFile(filepath.Join(assetDir, "run-commands-v2"))
-	thinking, _ := os.ReadFile(filepath.Join(assetDir, "thinking-level-v1"))
-	nativeWorker, _ := os.ReadFile(filepath.Join(assetDir, "native-tool-worker-v1"))
-	h := &Host{ctx: ctx, uid: uid, root: root, assetDir: assetDir, command: command, active: make(map[string]*activeRun),
-		nativeCommand:    nativeCommand,
-		thinkingLevel:    string(thinking) == "thinking_level/v1\n",
-		nativeToolWorker: string(nativeWorker) == "native_tool_worker/v1\n",
-		reportTool: string(report) == "save_report/v1\n", runCommands: string(commands) == "run_commands/v1\n",
-		runCommandsV2: string(commandsV2) == "run_commands/v2\n"}
-	if h.reportTool && h.runCommands && h.runCommandsV2 {
-		h.customBundle = installedBundle(assetDir)
+	h := &Host{
+		ctx:                 ctx,
+		uid:                 uid,
+		root:                root,
+		assetDir:            assetDir,
+		command:             command,
+		nativeWorkerCommand: nativeWorkerCommand,
+		active:              make(map[string]*activeRun),
+		customBundle:        installedBundle(assetDir),
 	}
 	if err := h.loadDrain(); err != nil {
 		return nil, fmt.Errorf("read Pod drain marker: %w", err)
@@ -177,12 +162,12 @@ func (h *Host) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if suffix != "" {
-		if r.Method == http.MethodGet && suffix == "mcp-tools" && h.customBundle != nil && h.customBundle.Version == customruntime.Version {
+		if r.Method == http.MethodGet && suffix == "mcp-tools" && h.supportsCustomRuntime() {
 			w.Header().Set("Content-Type", "application/json")
 			_ = json.NewEncoder(w).Encode(configuredManagedMCP(customMCPFile, h.customBundle.MCPTools))
 			return
 		}
-		if r.Method == http.MethodPost && suffix == "mcp-tools" && h.customBundle != nil && h.customBundle.Version == customruntime.Version {
+		if r.Method == http.MethodPost && suffix == "mcp-tools" && h.supportsCustomRuntime() {
 			r.Body = http.MaxBytesReader(w, r.Body, 16<<10)
 			var requested []wire.MCPToolRef
 			dec := json.NewDecoder(r.Body)
@@ -211,25 +196,14 @@ func (h *Host) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	switch r.Method {
 	case http.MethodHead:
 		w.Header().Set("X-AP-Agent-Conversations", "1")
-		if h.reportTool {
+		if h.supportsCustomRuntime() {
 			w.Header().Set(wire.ReportCapability, "1")
-		}
-		if h.runCommands {
-			w.Header().Set(wire.RunCommandsCapability, "1")
-		}
-		if h.runCommandsV2 {
 			w.Header().Set(wire.RunCommandsV2Capability, "1")
-		}
-		if h.thinkingLevel {
 			w.Header().Set(wire.ThinkingLevelCapability, "1")
-		}
-		if h.customBundle != nil {
 			w.Header().Set(wire.CustomRuntimeCapability, h.customBundle.Version)
-			if h.customBundle.Version == customruntime.Version {
-				w.Header().Set(wire.PolicyOverridesCapability, "1")
-				if len(h.customBundle.SkillDirs) != 0 {
-					w.Header().Set(wire.SkillDirsCapability, "1")
-				}
+			w.Header().Set(wire.PolicyOverridesCapability, "1")
+			if len(h.customBundle.SkillDirs) != 0 {
+				w.Header().Set(wire.SkillDirsCapability, "1")
 			}
 			if len(configuredManagedMCP(customMCPFile, h.customBundle.MCPTools)) != 0 {
 				w.Header().Set(wire.CustomMCPCapability, "1")
@@ -282,18 +256,18 @@ func (h *Host) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		var m wire.Manifest
 		dec := json.NewDecoder(r.Body)
 		dec.DisallowUnknownFields()
+		ready := h.supportsCustomRuntime()
 		if err := dec.Decode(&m); err != nil || dec.Decode(new(json.RawMessage)) != io.EOF ||
 			m.RunID != id || !wire.ValidID(m.ConversationID) || m.DefinitionID == "" || m.Revision <= 0 || m.ContentID == "" ||
 			(m.PreviousRunID != "" && (!wire.ValidID(m.PreviousRunID) || m.PreviousRunID == id)) ||
 			m.Model == "" || m.SystemInstructions == "" || m.Input == "" || !wire.ValidTools(m.Tools, m.ToolPolicies) ||
 			(m.RuntimeVersion != customruntime.Version && !wire.ValidLegacyTools(m.Tools, m.ToolPolicies)) ||
-			(m.ThinkingLevel != "" && (m.RuntimeVersion == "" || !h.thinkingLevel || !wire.ValidThinkingLevel(m.ThinkingLevel))) ||
+			(m.ThinkingLevel != "" && (m.RuntimeVersion == "" || !ready || !wire.ValidThinkingLevel(m.ThinkingLevel))) ||
 			!selectRuntime(h.customBundle, &m) ||
-			(!h.runCommands && m.RequiresRunCommands()) ||
-			(!h.runCommandsV2 && m.RequiresRunCommandsV2()) ||
+			(!ready && m.RequiresRunCommandsV2()) ||
 			!wire.ValidMCPTools(m.MCPTools) ||
 			(m.ToolPolicies[wire.ReportTool] != "" && m.Mode != wire.Interactive && m.Mode != wire.Unattended) ||
-			(wire.ReportVolumeRequired(m.RuntimeVersion, m.ToolPolicies[wire.ReportTool], m.Mode) && (!h.reportTool || m.VolumeUID == "")) {
+			(wire.ReportVolumeRequired(m.RuntimeVersion, m.ToolPolicies[wire.ReportTool], m.Mode) && (!ready || m.VolumeUID == "")) {
 			http.Error(w, "invalid Agent Run manifest", http.StatusUnprocessableEntity)
 			return
 		}
@@ -634,7 +608,7 @@ func (h *Host) execute(ctx context.Context, dir string, m wire.Manifest, run *ac
 		go func() {
 			defer close(modelDone)
 			var pool *nativeToolPool
-			if h.nativeToolWorker && h.nativeWorkerCommand != nil {
+			if h.nativeWorkerCommand != nil {
 				pool = newNativeToolPool(mcpCtx, filepath.Join(state, "work"), slices.Contains(m.NativeTools, "lsp"), h.nativeWorkerCommand)
 				defer pool.Close()
 			}
@@ -649,7 +623,7 @@ func (h *Host) execute(ctx context.Context, dir string, m wire.Manifest, run *ac
 					var reply runnerToolReply
 					var unknown bool
 					if frame.Type == "native_call" {
-						reply = h.executeNativeToolWithPool(mcpCtx, state, m, frame, pool)
+						reply = h.executeNativeTool(mcpCtx, m, frame, pool)
 					} else {
 						reply, unknown = h.executeRunnerTool(mcpCtx, dir, run, m, frame, customMCPFile, managedDigests[[2]string{frame.SourceID, frame.ToolName}])
 					}

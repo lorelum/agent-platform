@@ -1,11 +1,9 @@
 package sqlite
 
 import (
-	"errors"
 	"testing"
 
 	"github.com/lorelum/agent-platform/internal/controlplane/agentrun"
-	"github.com/lorelum/agent-platform/internal/controlplane/support/apperr"
 	"github.com/lorelum/agent-platform/internal/workercontract/customruntime"
 )
 
@@ -42,9 +40,6 @@ func checkManagedRunBinding(t *testing.T, report bool, wantVolume string) {
 	second, err := store.PublishProfile(ctx, owner, id, 1, p)
 	if err != nil {
 		t.Fatal(err)
-	}
-	if _, err := store.PublishRunDefinition(ctx, owner, id, agentrun.Definition{Model: p.Model, Tools: []string{}, SystemInstructions: "legacy override"}); !errors.Is(err, apperr.ErrConflict) {
-		t.Fatalf("legacy API overwrote managed profile: %v", err)
 	}
 	j := agentrun.Job{Owner: owner, Run: agentrun.Run{Receipt: first, WorkerID: worker, DefinitionID: id, VolumeUID: "original-volume", ObservedRuntimeVersion: "older-on-worker"}}
 	version, bound, err := store.BindAgentRun(ctx, j, "original-pod")

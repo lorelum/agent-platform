@@ -140,9 +140,6 @@ func TestCustomProfileMigrationPreservesOMPVisibilityAndBoundRun(t *testing.T) {
 	if _, err := reopened.GetProfile(ctx, "b", "private", 0); !errors.Is(err, apperr.ErrNotFound) {
 		t.Fatalf("deletion did not persist: %v", err)
 	}
-	if _, err := reopened.PublishRunDefinition(ctx, "b", "private", agentrun.Definition{Model: "offline/raw", SystemInstructions: "recreate"}); !errors.Is(err, apperr.ErrConflict) {
-		t.Fatalf("legacy publisher recreated a deleted profile: %v", err)
-	}
 	retained, err := reopened.GetAgentRun(ctx, "b", "retiring-run")
 	if err != nil || retained.Revision != 1 || retained.ContentID != "digest-bob" || retained.Report != "retained report" ||
 		len(retained.Artifacts) != 1 || retained.Artifacts[0].SHA256 != "retained-digest" {
@@ -208,7 +205,7 @@ func TestCustomProfileOfficialUpgradeIsExplicitAndAccountScoped(t *testing.T) {
 	}
 }
 
-func TestCustomProfileV1CapabilityMigrationAndRollback(t *testing.T) {
+func TestCustomProfileMigration49UpgradeAndDowngradeGuard(t *testing.T) {
 	ctx := t.Context()
 	path := filepath.Join(t.TempDir(), "profiles.db")
 	db, err := sql.Open("sqlite", path)
@@ -225,7 +222,7 @@ func TestCustomProfileV1CapabilityMigrationAndRollback(t *testing.T) {
 	}
 	if _, err := db.Exec(`INSERT INTO accounts(id,username,password_hash,admin,enabled,credential_revision) VALUES('a','alice','',0,1,1);
 		INSERT INTO agent_run_definitions(owner_user_id,definition_id,revision,model,system_instructions,content_id,profile_name,runtime_version,thinking_level)
-		VALUES('a','legacy',1,'offline/old','original text','bound-content','Legacy','ap-custom/v1','high');`); err != nil {
+		VALUES('a','historical',1,'offline/old','original text','bound-content','Historical','ap-custom/v1','high');`); err != nil {
 		t.Fatal(err)
 	}
 	s, err := Open(ctx, path)
@@ -233,31 +230,27 @@ func TestCustomProfileV1CapabilityMigrationAndRollback(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer s.Close()
-	p, err := s.GetProfile(ctx, "a", "legacy", 1)
-	if err != nil || p.ContentID != "bound-content" || p.ThinkingLevel != "high" || p.RuntimeVersion != customruntime.LegacyVersion ||
-		p.ToolPolicies[wire.ReportTool] != "allow" || !reflect.DeepEqual(p.MCPTools, customruntime.LegacyInventory().MCPTools) {
-		t.Fatalf("v1 effective revision changed: %+v, %v", p, err)
+	p, err := s.GetProfile(ctx, "a", "historical", 1)
+	if err != nil || p.ContentID != "bound-content" || p.ThinkingLevel != "high" || p.SystemInstructions != "original text" {
+		t.Fatalf("migration changed pre-49 row: %+v, %v", p, err)
 	}
 	if err := goose.DownTo(db, "migrations", 48); err != nil {
 		t.Fatal(err)
 	}
 	var runtime, content, thinking, text string
-	if err := db.QueryRow(`SELECT runtime_version,content_id,thinking_level,system_instructions FROM agent_run_definitions WHERE definition_id='legacy'`).
-		Scan(&runtime, &content, &thinking, &text); err != nil || runtime != customruntime.LegacyVersion || content != "bound-content" || thinking != "high" || text != "original text" {
-		t.Fatalf("rollback changed v1 row: %q %q %q %q, %v", runtime, content, thinking, text, err)
+	if err := db.QueryRow(`SELECT runtime_version,content_id,thinking_level,system_instructions FROM agent_run_definitions WHERE definition_id='historical'`).
+		Scan(&runtime, &content, &thinking, &text); err != nil || runtime != "ap-custom/v1" || content != "bound-content" || thinking != "high" || text != "original text" {
+		t.Fatalf("rollback changed pre-49 row: %q %q %q %q, %v", runtime, content, thinking, text, err)
 	}
 	if err := goose.UpTo(db, "migrations", 49); err != nil {
 		t.Fatal(err)
 	}
-	draft := agentrun.ProfileContent{Name: "Edited", Model: p.Model, ThinkingLevel: p.ThinkingLevel, SystemInstructions: p.SystemInstructions}
-	v1, err := s.PublishProfile(ctx, "a", p.ID, p.Revision, draft)
-	if err != nil || v1.RuntimeVersion != customruntime.LegacyVersion || !reflect.DeepEqual(v1.MCPTools, p.MCPTools) {
-		t.Fatalf("omitted edit changed legacy behavior: %+v, %v", v1, err)
-	}
-	draft.NativeTools = []string{"read"}
-	v2, err := s.PublishProfile(ctx, "a", p.ID, v1.Revision, draft)
-	if err != nil || v2.RuntimeVersion != customruntime.Version || len(v2.MCPTools) != 0 || v2.ToolPolicies[wire.ReportTool] != "allow" {
-		t.Fatalf("explicit v2 edit did not preserve report or implicitly granted MCP: %+v, %v", v2, err)
+	v2, err := s.CreateProfile(ctx, "a", "modern", "", agentrun.ProfileContent{
+		Name: "Modern", Model: "offline/new", SystemInstructions: "new text",
+		ProfileCapabilities: agentrun.ProfileCapabilities{NativeTools: []string{"read"}},
+	})
+	if err != nil || v2.RuntimeVersion != customruntime.Version {
+		t.Fatalf("create v2 profile after upgrade: %+v, %v", v2, err)
 	}
 	if err := goose.DownTo(db, "migrations", 48); err == nil {
 		t.Fatal("downgrade silently discarded published v2 capability state")

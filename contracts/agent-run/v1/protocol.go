@@ -30,7 +30,6 @@ const (
 	MaxArtifacts              = 8
 	ReportTool                = "save_report"
 	ReportCapability          = "X-AP-Save-Report"
-	RunCommandsCapability     = "X-AP-Run-Commands"
 	RunCommandsV2Capability   = "X-AP-Run-Commands-V2"
 	CustomRuntimeCapability   = "X-AP-Custom-Runtime-Version"
 	CustomMCPCapability       = "X-AP-Custom-MCP-Configured"
@@ -95,11 +94,6 @@ func ValidThinkingLevel(level string) bool {
 	}
 }
 
-// RequiresRunCommands matches features older runners reject or send as text.
-func (m Manifest) RequiresRunCommands() bool {
-	return len(m.Skills) != 0 || m.Input == "/compact" || len(m.Tools) != 0 && explicitReport.MatchString(m.Input)
-}
-
 const ManagedSelectionVersion = "ap-custom/v2"
 
 func ToolAvailableForMode(policy, mode string) bool {
@@ -113,17 +107,21 @@ func ReportVolumeRequired(runtimeVersion, reportPolicy, mode string) bool {
 	return reportPolicy != ""
 }
 
-// RequiresRunCommandsV2 covers every reserved command, including malformed input.
+// RequiresRunCommandsV2 covers skills, active MCP bindings, and every reserved
+// command (including malformed input).
 func (m Manifest) RequiresRunCommandsV2() bool {
+	if len(m.Skills) != 0 || ReservedRunCommand(m.Input) {
+		return true
+	}
 	if m.RuntimeVersion != ManagedSelectionVersion {
-		return len(m.MCPTools) != 0 || ReservedRunCommand(m.Input)
+		return len(m.MCPTools) != 0
 	}
 	for _, ref := range m.MCPTools {
 		if ToolAvailableForMode(ref.Policy, m.Mode) {
 			return true
 		}
 	}
-	return ReservedRunCommand(m.Input)
+	return false
 }
 
 type MCPToolRef struct {
@@ -232,9 +230,6 @@ func ParseRunCommand(input string) (RunCommand, error) {
 	}
 	return RunCommand{}, ErrInvalidRunCommand
 }
-
-// Match the runner's ECMAScript whitespace semantics.
-var explicitReport = regexp.MustCompile("^/tool:save_report[\\t\\n\\v\\f\\r\\p{Zs}\\x{2028}\\x{2029}\\x{FEFF}]+[^\\t\\n\\v\\f\\r\\p{Zs}\\x{2028}\\x{2029}\\x{FEFF}]")
 
 var customToolName = regexp.MustCompile(`^[a-z][a-z0-9_]{0,63}$`)
 

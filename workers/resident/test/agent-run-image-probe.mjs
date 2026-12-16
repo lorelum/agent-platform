@@ -894,23 +894,38 @@ try {
   nextScenario('managed runtime and thinking levels');
 
   const caps = (await call('HEAD', path(first.runId))).headers;
+  assert.equal(caps['x-ap-save-report'], '1');
+  assert.equal(caps['x-ap-run-commands'], undefined);
+  assert.equal(caps['x-ap-run-commands-v2'], '1');
   assert.equal(caps['x-ap-custom-runtime-version'], 'ap-custom/v2');
   assert.equal(caps['x-ap-custom-skill-dirs'], '1');
   assert.equal(caps['x-ap-thinking-level'], '1');
+  assert.equal(caps['x-ap-tool-policy-overrides'], '1');
   assert.equal(caps['x-ap-custom-mcp-configured'], '1');
   const managedRun = input => ({ ...first, runId: randomUUID(), conversationId: randomUUID(), input,
-    runtimeVersion: 'ap-custom/v1', mode: 'unattended', volumeUid: 'fixture-volume' });
-  const managedSkill = managedRun(`/skill:daily-report ${skillInput}`);
-  for (const override of [{ runtimeVersion: 'absent' }, { skills: { 'daily-report': 'override' } }, { nativeTools: ['read'] }]) {
+    runtimeVersion: 'ap-custom/v2', mode: 'unattended', volumeUid: 'fixture-volume' });
+  const managedSkill = {
+    ...managedRun(`/skill:daily-report ${skillInput}`),
+    tools: ['save_report'], toolPolicies: { save_report: 'allow' }, skills: { 'daily-report': '' },
+  };
+  for (const override of [
+    { runtimeVersion: 'absent' },
+    { runtimeVersion: 'ap-custom/v1', tools: [], toolPolicies: undefined, skills: undefined },
+    { skills: { 'daily-report': 'override' } },
+    { nativeTools: ['unknown-native'] },
+  ]) {
     assert.equal((await call('POST', path(managedSkill.runId), { body: { ...managedSkill, ...override } })).status, 422);
   }
   await startMCP(managedSkill);
   const applied = await terminal(managedSkill);
   assert.equal(applied.status, 'succeeded', JSON.stringify(applied));
   assert.equal(applied.runtimeVersion, managedSkill.runtimeVersion);
-  assert.match(JSON.stringify(commandPrompts.at(-1).messages.at(-1)), /Separate completed work, blockers and next actions/);
+  assert.match(JSON.stringify(commandPrompts.at(-1).messages.at(-1)), /Separate completed work, blockers, and next actions/);
   assert.deepEqual(commandPrompts.at(-1).tools.map(t => t.function.name), ['save_report']);
-  const saved = managedRun('/tool:save_report ap-save-report-managed');
+  const saved = {
+    ...managedRun('/tool:save_report ap-save-report-managed'),
+    tools: ['save_report'], toolPolicies: { save_report: 'allow' },
+  };
   await startMCP(saved);
   assertReportTool(await runReports(saved, '# managed\n你好\n'), 'call_managed', 'completed');
   // CP binds no report PVC when a v2 Profile denies save_report.
@@ -923,7 +938,11 @@ try {
   assert.match(blockedReportDone.report, /Tool save_report not found/);
   assert.equal(blockedReportDone.artifacts, undefined);
   assert.ok(!blockedReportDone.events.some(event => event.type === 'permission' || event.toolName === 'save_report'));
-  const lookup = managedRun('/mcp:mcp-000000000000000000000492:lookup {"label":"custom"}');
+  const lookup = {
+    ...managedRun('/mcp:mcp-000000000000000000000492:lookup {"label":"custom"}'),
+    volumeUid: undefined,
+    mcpTools: [{ sourceId: managedSource, toolName: 'lookup', policy: 'allow' }],
+  };
   await startMCP(lookup);
   const lookedUp = await successfulMCP(lookup, 'custom');
   assert.doesNotMatch(JSON.stringify([lookedUp, mcpPrompts.at(-1)]), /custom-only|18766/);
@@ -948,7 +967,7 @@ try {
     assert.ok(done.events.some(e => e.usage?.thinkingLevel === effective), JSON.stringify(done.events));
     const reasoning = commandPrompts.at(-1).reasoning;
     assert.doesNotMatch(JSON.stringify(commandPrompts.at(-1).messages.filter(message => message.role === 'system')),
-      /Separate completed work, blockers and next actions|next owner's first action/);
+      /Separate completed work, blockers,? and next actions|next owner's first action/);
     if (level === 'off') assert.equal(reasoning?.enabled, false, 'provider did not receive an explicit disable');
     else assert.equal(reasoning?.effort, effective);
     prior = m;

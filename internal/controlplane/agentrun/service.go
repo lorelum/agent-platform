@@ -70,19 +70,6 @@ func New(store Store, workers Workers, logger *slog.Logger) *Service {
 		changes: conversationChanges{next: make(chan struct{})}}
 }
 
-func (s *Service) Publish(ctx context.Context, owner, id string, definition Definition) (Version, error) {
-	if definition.RuntimeVersion != "" {
-		return Version{}, fmt.Errorf("runtimeVersion is reserved for managed profiles: %w", apperr.ErrInvalid)
-	}
-	if len(definition.NativeTools) != 0 {
-		return Version{}, fmt.Errorf("nativeTools require a managed profile: %w", apperr.ErrInvalid)
-	}
-	if err := definition.Validate(id); err != nil {
-		return Version{}, err
-	}
-	return s.store.PublishRunDefinition(ctx, owner, id, definition)
-}
-
 func (s *Service) Submit(ctx context.Context, owner string, input Submission) (Receipt, error) {
 	if err := input.Validate(); err != nil {
 		return Receipt{}, err
@@ -323,7 +310,7 @@ func (s *Service) stepWithObserve(parent, obsParent context.Context, activeObser
 				return true, s.recordAgentRun(parent, job, Failed, "", FailureThinkingLevelUnavailable)
 			}
 		}
-		if job.RequiresReport && (!version.NeedsReportVolume(job.Mode) || version.RuntimeVersion != customruntime.LegacyVersion && version.ToolPolicies[wire.ReportTool] != "allow") {
+		if job.RequiresReport && (!version.NeedsReportVolume(job.Mode) || version.ToolPolicies[wire.ReportTool] != "allow") {
 			return true, s.recordAgentRun(parent, job, Failed, "", FailureSaveReportUnavailable)
 		}
 		if commandErr == nil {
@@ -361,12 +348,6 @@ func (s *Service) stepWithObserve(parent, obsParent context.Context, activeObser
 				return true, s.recordAgentRun(parent, job, Failed, "", FailureSaveReportUnavailable)
 			}
 			manifest.VolumeUID = job.VolumeUID
-		}
-		if manifest.RequiresRunCommands() {
-			capable, ok := target.(interface{ SupportsRunCommands() bool })
-			if !supportsRunCommandsV2(target) && (!ok || !capable.SupportsRunCommands()) {
-				return true, s.recordAgentRun(parent, job, Failed, "", FailureRunCommandsUnavailable)
-			}
 		}
 		if manifest.RuntimeVersion == customruntime.Version && len(manifest.Skills) != 0 {
 			capable, ok := target.(interface{ SupportsSkillDirs() bool })

@@ -15,8 +15,7 @@ RUN chmod +x /opt/agent-assets/omp/node_modules/@oh-my-pi/pi-coding-agent/src/cl
 # The ordinary Worker mounts only /opt/agent-assets/omp as its program volume.
 COPY agents/omp/resident/runner/lsp-server/package*.json /opt/agent-assets/omp-custom/runner/lsp-server/
 RUN npm ci --prefix /opt/agent-assets/omp-custom/runner/lsp-server --omit=dev --ignore-scripts --registry=https://registry.npmmirror.com
-COPY --chmod=0444 agents/omp/resident/runner/run.ts agents/omp/resident/runner/save-report-v1 agents/omp/resident/runner/run-commands-v1 agents/omp/resident/runner/run-commands-v2 /opt/agent-assets/omp-custom/runner/
-COPY --chmod=0444 agents/omp/resident/runner/thinking-level-v1 agents/omp/resident/runner/native-tool-worker-v1 agents/omp/resident/runner/native-tools.ts /opt/agent-assets/omp-custom/runner/
+COPY --chmod=0444 agents/omp/resident/runner/run.ts agents/omp/resident/runner/native-tools.ts /opt/agent-assets/omp-custom/runner/
 COPY --chmod=0444 agents/omp/resident/runner/native-lsp.ts agents/omp/resident/runner/native-web-search.ts /opt/agent-assets/omp-custom/runner/
 COPY --chmod=0444 internal/workercontract/customruntime/custom-runtime.json /opt/agent-assets/omp-custom/runner/custom-runtime.json
 COPY --chmod=0444 agents/omp/resident/runner/tools/save-report.ts /opt/agent-assets/omp-custom/runner/tools/

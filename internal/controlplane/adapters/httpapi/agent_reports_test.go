@@ -183,8 +183,10 @@ func TestAgentArtifactDownloadIsRunScopedAndKeepsTextWhenWorkerIsOffline(t *test
 	fixture := &reportReadFixture{contents: []byte("# 原件\n")}
 	svc := agentrun.New(store, fixture, slog.New(slog.DiscardHandler))
 	s.agentRuns = svc
-	d := agentrun.Definition{Model: "offline/summary", SystemInstructions: "Summarize", Tools: []string{wire.ReportTool}, ToolPolicies: map[string]string{wire.ReportTool: "allow"}}
-	if _, err := svc.Publish(ctx, owner.ID, "daily", d); err != nil {
+	if _, err := store.CreateProfile(ctx, owner.ID, "daily", "", agentrun.ProfileContent{
+		Name: "Daily", Model: "offline/summary", SystemInstructions: "Summarize",
+		ProfileCapabilities: agentrun.ProfileCapabilities{Tools: []string{wire.ReportTool}, ToolPolicies: map[string]string{wire.ReportTool: "allow"}},
+	}); err != nil {
 		t.Fatal(err)
 	}
 	assignHTTPTestProfile(t, store, owner.ID, worker, "daily")

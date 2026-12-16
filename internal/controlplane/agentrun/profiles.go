@@ -132,27 +132,23 @@ func (level *ProfileThinkingLevel) UnmarshalJSON(b []byte) error {
 }
 
 func (p ProfileContent) Definition(id string) (Definition, error) {
-	return p.DefinitionForVersion(id, customruntime.Version)
-}
-
-func (p ProfileContent) DefinitionForVersion(id, version string) (Definition, error) {
 	c := p.ProfileCapabilities.Explicit()
-	d := Definition{Model: p.Model, ThinkingLevel: string(p.ThinkingLevel), SystemInstructions: p.SystemInstructions, Tools: c.Tools, NativeTools: c.NativeTools, ToolPolicies: c.ToolPolicies, Skills: c.Skills, MCPTools: c.MCPTools, RuntimeVersion: version}
-	if version == customruntime.LegacyVersion {
-		d.Tools, d.NativeTools, d.ToolPolicies, d.Skills, d.MCPTools = []string{}, nil, nil, nil, nil
-	} else {
-		inventory := customruntime.Inventory()
-		if !inventory.Allows(wire.Manifest{NativeTools: d.NativeTools, Tools: d.Tools, ToolPolicies: d.ToolPolicies, Skills: d.Skills, MCPTools: d.MCPTools}) {
-			return Definition{}, fmt.Errorf("profile selects an unregistered capability or policy: %w", apperr.ErrInvalid)
-		}
-		if len(d.Skills) != 0 {
-			d.Skills = make(map[string]string, len(c.Skills))
-			for name := range c.Skills {
-				if inventory.HasSkillDir(name) {
-					d.Skills[name] = customruntime.SkillDirMarker(name)
-				} else {
-					d.Skills[name] = inventory.Skills[name]
-				}
+	d := Definition{
+		Model: p.Model, ThinkingLevel: string(p.ThinkingLevel), SystemInstructions: p.SystemInstructions,
+		Tools: c.Tools, NativeTools: c.NativeTools, ToolPolicies: c.ToolPolicies, Skills: c.Skills, MCPTools: c.MCPTools,
+		RuntimeVersion: customruntime.Version,
+	}
+	inventory := customruntime.Inventory()
+	if !inventory.Allows(wire.Manifest{NativeTools: d.NativeTools, Tools: d.Tools, ToolPolicies: d.ToolPolicies, Skills: d.Skills, MCPTools: d.MCPTools}) {
+		return Definition{}, fmt.Errorf("profile selects an unregistered capability or policy: %w", apperr.ErrInvalid)
+	}
+	if len(d.Skills) != 0 {
+		d.Skills = make(map[string]string, len(c.Skills))
+		for name := range c.Skills {
+			if inventory.HasSkillDir(name) {
+				d.Skills[name] = customruntime.SkillDirMarker(name)
+			} else {
+				d.Skills[name] = inventory.Skills[name]
 			}
 		}
 	}

@@ -48,9 +48,8 @@ func TestBoundReleaseSelections(t *testing.T) {
 	if err != nil || b.Version != Version {
 		t.Fatalf("current asset: %v, %s", err, b.Version)
 	}
-	old := LegacyInventory()
-	if old.Version != LegacyVersion || Compatible(Version, old.Version) || !Compatible(old.Version, Version) {
-		t.Fatal("legacy runtime compatibility is directional")
+	if !Compatible(Version, Version) || Compatible(Version, "ap-custom/v1") || Compatible("ap-custom/v1", Version) {
+		t.Fatal("runtime compatibility must require exact version match")
 	}
 	for _, m := range []wire.Manifest{
 		{NativeTools: []string{"read"}, Skills: map[string]string{SkillName: ""}},
@@ -77,9 +76,6 @@ func TestBoundReleaseSelections(t *testing.T) {
 			t.Fatalf("unauthorized selection admitted: %+v", m)
 		}
 	}
-	if old.Allows(wire.Manifest{NativeTools: []string{"read"}}) || old.Allows(wire.Manifest{Skills: map[string]string{"handoff-summary": ""}}) {
-		t.Fatal("new release entries leaked into v1")
-	}
 	b.NativeTools = slices.Delete(b.NativeTools, 0, 1)
 	other, err := json.Marshal(b)
 	if err != nil {
@@ -87,5 +83,8 @@ func TestBoundReleaseSelections(t *testing.T) {
 	}
 	if _, err = ParseInstalled(other); err == nil {
 		t.Fatal("incompatible Worker asset accepted under same release ID")
+	}
+	if _, err = ParseInstalled([]byte(`{"version":"ap-custom/v1"}`)); err == nil {
+		t.Fatal("retired v1 asset accepted")
 	}
 }

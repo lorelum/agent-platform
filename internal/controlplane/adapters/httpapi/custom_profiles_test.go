@@ -90,9 +90,6 @@ func TestCustomProfileHTTPRevisionAssignmentAndProbe(t *testing.T) {
 	update := map[string]any{"baseRevision": 1, "name": original.Name, "model": original.Model, "systemInstructions": original.SystemInstructions}
 	request(cookie, "POST", profile+"/versions", update, 201)
 	request(cookie, "POST", profile+"/versions", update, 409)
-	raw := agentrun.Definition{Model: "offline/raw", Tools: []string{}, SystemInstructions: "replace using raw API"}
-	request(cookie, "POST", "/v1/agent-definitions/"+id+"/versions", raw, 409)
-	request(cookie, "POST", "/v1/agent-definitions/ap-daily-report/versions", raw, 409)
 	var historical agentrun.Profile
 	if err := json.Unmarshal(request(cookie, "GET", profile+"/versions/1", nil, 200), &historical); err != nil || historical.ContentID != original.ContentID || historical.SystemInstructions != original.SystemInstructions || historical.Name != original.Name || historical.ThinkingLevel != "high" {
 		t.Fatalf("revision overwritten: %+v, %v", historical, err)

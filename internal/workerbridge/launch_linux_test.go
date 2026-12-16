@@ -25,51 +25,20 @@ func hasArgSeq(args []string, seq ...string) bool {
 
 func TestIsolatedRunCommandMountLayout(t *testing.T) {
 	ctx := t.Context()
-
-	t.Run("split custom ImageVolume runner", func(t *testing.T) {
-		cmd := isolatedRunCommandFor(ctx, bridgeBwrap, ompProgramDir, "/opt/agents/omp-custom/runner", "/var/lib/omp-state/run-1", "")
-		if hasArgSeq(cmd.Args, "--ro-bind", "/opt/agents/omp", "/opt/agents/omp") {
-			t.Fatalf("split layout must not ro-bind /opt/agents/omp as a single read-only mountpoint: %q", cmd.Args)
-		}
-		for _, want := range [][]string{
-			{"--dir", "/opt/agents/omp"},
-			{"--ro-bind", "/opt/agents/omp/bin", "/opt/agents/omp/bin"},
-			{"--ro-bind", "/opt/agents/omp/node_modules", "/opt/agents/omp/node_modules"},
-			{"--ro-bind", "/opt/agents/omp/package.json", "/opt/agents/omp/package.json"},
-			{"--ro-bind", "/opt/agents/omp-custom/runner", "/opt/agents/omp/runner"},
-			{"/opt/agents/omp/bin/bun", "run", "--no-env-file", "/opt/agents/omp/runner/run.ts", "/run/agent/history"},
-		} {
-			if !hasArgSeq(cmd.Args, want...) {
-				t.Fatalf("missing expected bwrap args %q in %q", want, cmd.Args)
-			}
-		}
-	})
-
-	t.Run("legacy in-tree runner copy", func(t *testing.T) {
-		cmd := isolatedRunCommandFor(ctx, bridgeBwrap, ompProgramDir, ompLegacyRunnerDir, "/var/lib/omp-state/run-1", "")
-		if !hasArgSeq(cmd.Args, "--ro-bind", "/opt/agents/omp", "/opt/agents/omp") {
-			t.Fatalf("legacy layout must keep --ro-bind /opt/agents/omp /opt/agents/omp: %q", cmd.Args)
-		}
-		if hasArgSeq(cmd.Args, "--dir", "/opt/agents/omp") {
-			t.Fatalf("legacy layout should not use split --dir mount: %q", cmd.Args)
-		}
-	})
-}
-
-func TestIsolatedNativeToolCommandBindsResolvedRunner(t *testing.T) {
-	ctx := t.Context()
-	for _, runnerDir := range []string{"/opt/agents/omp-custom/runner", ompLegacyRunnerDir} {
-		cmd := isolatedNativeToolCommandFor(ctx, bridgeBwrap, ompProgramDir, runnerDir, "/run/work", "grep")
-		for _, want := range [][]string{
-			{"--ro-bind", "/opt/agents/omp/bin/bun", "/opt/agents/omp/bin/bun"},
-			{"--ro-bind", "/opt/agents/omp/node_modules", "/opt/agents/omp/node_modules"},
-			{"--ro-bind", runnerDir, "/opt/agents/omp/runner"},
-			{"--ro-bind", "/run/work", "/run/agent/work"},
-			{"/opt/agents/omp/bin/bun", "run", "--no-env-file", "/opt/agents/omp/runner/native-tools.ts"},
-		} {
-			if !hasArgSeq(cmd.Args, want...) {
-				t.Fatalf("runnerDir=%q missing expected bwrap args %q in %q", runnerDir, want, cmd.Args)
-			}
+	cmd := isolatedRunCommandFor(ctx, bridgeBwrap, ompProgramDir, "/opt/agents/omp-custom/runner", "/var/lib/omp-state/run-1", "")
+	if hasArgSeq(cmd.Args, "--ro-bind", "/opt/agents/omp", "/opt/agents/omp") {
+		t.Fatalf("split layout must not ro-bind /opt/agents/omp as a single read-only mountpoint: %q", cmd.Args)
+	}
+	for _, want := range [][]string{
+		{"--dir", "/opt/agents/omp"},
+		{"--ro-bind", "/opt/agents/omp/bin", "/opt/agents/omp/bin"},
+		{"--ro-bind", "/opt/agents/omp/node_modules", "/opt/agents/omp/node_modules"},
+		{"--ro-bind", "/opt/agents/omp/package.json", "/opt/agents/omp/package.json"},
+		{"--ro-bind", "/opt/agents/omp-custom/runner", "/opt/agents/omp/runner"},
+		{"/opt/agents/omp/bin/bun", "run", "--no-env-file", "/opt/agents/omp/runner/run.ts", "/run/agent/history"},
+	} {
+		if !hasArgSeq(cmd.Args, want...) {
+			t.Fatalf("missing expected bwrap args %q in %q", want, cmd.Args)
 		}
 	}
 }
@@ -124,7 +93,7 @@ func TestSplitOMPMountProjectionWithRealBwrap(t *testing.T) {
 		"--ro-bind", filepath.Join(ompDir, "bin"), ompProgramDir+"/bin",
 		"--ro-bind", filepath.Join(ompDir, "node_modules"), ompProgramDir+"/node_modules",
 		"--ro-bind", filepath.Join(ompDir, "package.json"), ompProgramDir+"/package.json",
-		"--ro-bind", runnerDir, ompLegacyRunnerDir,
+		"--ro-bind", runnerDir, ompSandboxRunnerDir,
 		"--", "/bin/sh", "-c",
 		"cat /opt/agents/omp/package.json /opt/agents/omp/runner/run.ts /opt/agents/omp/node_modules/pkg/index.js && (! touch /opt/agents/omp/runner/write-check 2>/dev/null)",
 	)
@@ -150,6 +119,8 @@ func TestIsolatedNativeToolWorkerCommandArgs(t *testing.T) {
 		cmd := isolatedNativeToolWorkerCommandFor(ctx, bridgeBwrap, ompProgramDir, "/opt/agents/omp-custom/runner", "/run/work", true, true)
 		for _, want := range [][]string{
 			{"--unshare-user", "--unshare-pid", "--die-with-parent", "--unshare-net", "--unshare-ipc", "--disable-userns"},
+			{"--ro-bind", "/opt/agents/omp/bin/bun", "/opt/agents/omp/bin/bun"},
+			{"--ro-bind", "/opt/agents/omp/node_modules", "/opt/agents/omp/node_modules"},
 			{"--ro-bind", "/opt/agents/omp-custom/runner", "/opt/agents/omp/runner"},
 			{"--ro-bind", "/run/work", "/run/agent/work"},
 			{"--ro-bind", "/usr/local/bin/node", "/usr/local/bin/node"},
@@ -162,7 +133,7 @@ func TestIsolatedNativeToolWorkerCommandArgs(t *testing.T) {
 	})
 
 	t.Run("RO worker without node", func(t *testing.T) {
-		cmd := isolatedNativeToolWorkerCommandFor(ctx, bridgeBwrap, ompProgramDir, ompLegacyRunnerDir, "/run/work", true, false)
+		cmd := isolatedNativeToolWorkerCommandFor(ctx, bridgeBwrap, ompProgramDir, "/opt/agents/omp-custom/runner", "/run/work", true, false)
 		if !hasArgSeq(cmd.Args, "--ro-bind", "/run/work", "/run/agent/work") {
 			t.Fatalf("missing ro work bind in %q", cmd.Args)
 		}
@@ -191,10 +162,9 @@ func TestIsolatedNativeToolWorkerCommandArgs(t *testing.T) {
 			{HostPath: skillDir, Directory: "daily-report"},
 		})
 		for name, cmd := range map[string]*exec.Cmd{
-			"run":        isolatedRunCommandFor(skillCtx, bridgeBwrap, ompProgramDir, runnerDir, "/run/state", ""),
-			"native-one": isolatedNativeToolCommandFor(skillCtx, bridgeBwrap, ompProgramDir, runnerDir, "/run/work", "read"),
-			"pool-ro":    isolatedNativeToolWorkerCommandFor(skillCtx, bridgeBwrap, ompProgramDir, runnerDir, "/run/work", true, false),
-			"pool-rw":    isolatedNativeToolWorkerCommandFor(skillCtx, bridgeBwrap, ompProgramDir, runnerDir, "/run/work", false, false),
+			"run":     isolatedRunCommandFor(skillCtx, bridgeBwrap, ompProgramDir, runnerDir, "/run/state", ""),
+			"pool-ro": isolatedNativeToolWorkerCommandFor(skillCtx, bridgeBwrap, ompProgramDir, runnerDir, "/run/work", true, false),
+			"pool-rw": isolatedNativeToolWorkerCommandFor(skillCtx, bridgeBwrap, ompProgramDir, runnerDir, "/run/work", false, false),
 		} {
 			if !hasArgSeq(cmd.Args, "--tmpfs", "/opt/agents/omp/runner/skills") {
 				t.Fatalf("%s missing tmpfs mask for /opt/agents/omp/runner/skills in %q", name, cmd.Args)

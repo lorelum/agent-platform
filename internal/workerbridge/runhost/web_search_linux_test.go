@@ -131,7 +131,7 @@ func TestWebSearchAndFetchTavilyAndExa(t *testing.T) {
 
 	h := &Host{}
 	call := func(names []string, tool, args string) runnerToolReply {
-		return h.executeNativeTool(t.Context(), "", wire.Manifest{NativeTools: names}, runnerFrame{ToolName: tool, CallID: "c1", Arguments: json.RawMessage(args)})
+		return h.executeNativeTool(t.Context(), wire.Manifest{NativeTools: names}, runnerFrame{ToolName: tool, CallID: "c1", Arguments: json.RawMessage(args)}, nil)
 	}
 
 	// Missing config fails closed without panicking or leaking internals.
@@ -277,7 +277,7 @@ func TestWebFallbackRedirectAndEmptyResults(t *testing.T) {
 	setTestWebConfig(t, `{"providers":[{"provider":"tavily","apiKey":"tvly-key-never-leak","endpoint":"`+tavily.URL+`"},{"provider":"exa","apiKey":"exa-key-never-leak","endpoint":"`+exa.URL+`"}]}`)
 	h := &Host{}
 	call := func(tool, args string) runnerToolReply {
-		return h.executeNativeTool(t.Context(), "", wire.Manifest{NativeTools: []string{"web_search", "web_fetch"}}, runnerFrame{ToolName: tool, CallID: "fb1", Arguments: json.RawMessage(args)})
+		return h.executeNativeTool(t.Context(), wire.Manifest{NativeTools: []string{"web_search", "web_fetch"}}, runnerFrame{ToolName: tool, CallID: "fb1", Arguments: json.RawMessage(args)}, nil)
 	}
 
 	// 429 on Tavily falls back to Exa.

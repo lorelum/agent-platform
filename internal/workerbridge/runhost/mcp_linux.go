@@ -12,7 +12,6 @@ import (
 	"time"
 
 	wire "github.com/lorelum/agent-platform/contracts/agent-run/v1"
-	"github.com/lorelum/agent-platform/internal/workercontract/customruntime"
 	"github.com/lorelum/agent-platform/internal/workercontract/mcpprojection"
 )
 
@@ -145,9 +144,6 @@ func prepareMCP(m wire.Manifest, command wire.RunCommand, customPath string) (mc
 	}
 	if m.RuntimeVersion != "" {
 		source, digest, failure := customMCPSource(customPath, command.SourceID)
-		if m.RuntimeVersion == customruntime.LegacyVersion && failure == wire.MCPSourceInvalid {
-			failure = wire.MCPSourceUnavailable
-		}
 		return mcpInvocation{source: source, digest: digest, policy: policy, customPath: customPath}, failure
 	}
 	source, digest, failure := projectedMCPSource(mcpProjection, mcpDescriptor, command.SourceID)

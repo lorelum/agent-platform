@@ -284,7 +284,7 @@ func TestPaseoUnselectedNativeToolMTLS(t *testing.T) {
 		}
 		runtimeVersion := pods.runtimeVersion
 		if definition == daily {
-			pods.runtimeVersion = customruntime.LegacyVersion
+			pods.runtimeVersion = "incompatible-runtime"
 		}
 		defer func() { pods.runtimeVersion = runtimeVersion }()
 		call(worker, pod, "", firstBody, http.StatusAccepted, &replay)
@@ -298,18 +298,6 @@ func TestPaseoUnselectedNativeToolMTLS(t *testing.T) {
 	}
 	for _, command := range commands {
 		accept(daily, "selected-"+command.key, command.input)
-	}
-	pods.runtimeVersion, pods.commandsV2 = customruntime.LegacyVersion, false
-	for _, legacy := range []struct{ name, version string }{{"ordinary-v1", customruntime.LegacyVersion}, {"ordinary-legacy", ""}} {
-		if _, err := store.PublishRunDefinition(ctx, owner.ID, legacy.name, agentrun.Definition{
-			Model: "offline/smoke", SystemInstructions: "Summarize", Tools: []string{}, RuntimeVersion: legacy.version,
-		}); err != nil {
-			t.Fatal(err)
-		}
-		assignHTTPTestProfile(t, store, owner.ID, worker, legacy.name)
-		for _, command := range commands {
-			accept(legacy.name, legacy.name+"-"+command.key, command.input)
-		}
 	}
 
 	pods.runtimeVersion, pods.commandsV2 = customruntime.Version, true

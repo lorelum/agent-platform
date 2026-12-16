@@ -14,15 +14,10 @@ import (
 const (
 	// Version is the CP/Worker compatibility ID, not a repository revision or resource release.
 	Version            = wire.ManagedSelectionVersion
-	LegacyVersion      = "ap-custom/v1"
 	SkillName          = "daily-report"
-	SkillVersion       = "daily-report/v1"
-	ReportVersion      = "save_report/v1"
 	MCPProtocolVersion = "2025-03-26"
-	ReportPolicy       = "allow"
 	MCPSourceID        = "mcp-000000000000000000000492"
 	MCPToolName        = "lookup"
-	MCPPolicy          = "allow"
 )
 
 type Capability struct {
@@ -41,9 +36,6 @@ type ResourceCatalog struct {
 
 //go:embed custom-runtime.json
 var installed []byte
-
-//go:embed legacy-v1.json
-var legacy []byte
 
 type Bundle struct {
 	Version      string            `json:"version"`
@@ -87,8 +79,7 @@ func decode(data []byte) Bundle {
 	return b
 }
 
-func Inventory() Bundle       { return decode(installed) }
-func LegacyInventory() Bundle { return decode(legacy) }
+func Inventory() Bundle { return decode(installed) }
 
 var policyDefaults = Inventory()
 
@@ -108,9 +99,6 @@ func RequiresPolicyOverrides(policies map[string]string, refs []wire.MCPToolRef)
 }
 
 func ParseInstalled(data []byte) (Bundle, error) {
-	if bytes.Equal(data, legacy) {
-		return LegacyInventory(), nil
-	}
 	if !bytes.Equal(data, installed) {
 		return Bundle{}, errors.New("installed custom runtime differs from bridge inventory")
 	}
@@ -118,7 +106,7 @@ func ParseInstalled(data []byte) (Bundle, error) {
 }
 
 func Compatible(required, observed string) bool {
-	return required == observed || required == LegacyVersion && observed == Version
+	return required == observed
 }
 
 // Allows validates definition-owned selectors against the bound asset release.
@@ -135,8 +123,7 @@ func (b Bundle) Allows(m wire.Manifest) bool {
 	}
 	for _, name := range m.Tools {
 		policy := m.ToolPolicies[name]
-		if seen[name] || !slices.Contains(b.Tools, name) || !wire.ValidToolPolicy(policy) ||
-			(b.Version == LegacyVersion && policy != b.ToolPolicies[name]) {
+		if seen[name] || !slices.Contains(b.Tools, name) || !wire.ValidToolPolicy(policy) {
 			return false
 		}
 		seen[name] = true
@@ -157,7 +144,7 @@ func (b Bundle) Allows(m wire.Manifest) bool {
 		return false
 	}
 	for _, ref := range m.MCPTools {
-		if !wire.RegisteredMCPTool(b.MCPTools, ref) || (b.Version == LegacyVersion && !slices.Contains(b.MCPTools, ref)) {
+		if !wire.RegisteredMCPTool(b.MCPTools, ref) {
 			return false
 		}
 	}

@@ -6,13 +6,11 @@ import (
 	"net/http"
 	"strconv"
 
-	wire "github.com/lorelum/agent-platform/contracts/agent-run/v1"
 	"github.com/lorelum/agent-platform/internal/controlplane/agentrun"
 	"github.com/lorelum/agent-platform/internal/controlplane/support/apperr"
 )
 
 func (s *Server) agentRunRoutes() {
-	s.mux.Handle("/v1/agent-definitions/{definitionId}/versions", s.requireUser(methodHandler(http.MethodPost, s.publishAgentDefinition)))
 	s.mux.Handle("/v1/agent-runs", s.requireUser(methodHandlers(map[string]http.HandlerFunc{
 		http.MethodGet:  s.listAgentRuns,
 		http.MethodPost: s.submitAgentRun,
@@ -21,30 +19,6 @@ func (s *Server) agentRunRoutes() {
 	s.mux.Handle("/v1/agent-runs/{runId}/artifacts/{artifactId}", s.requireUser(methodHandler(http.MethodGet, s.downloadAgentArtifact)))
 	s.customProfileRoutes()
 	s.agentTriggerRoutes()
-}
-
-func (s *Server) publishAgentDefinition(w http.ResponseWriter, r *http.Request) {
-	var input struct {
-		Model              string            `json:"model"`
-		SystemInstructions string            `json:"systemInstructions"`
-		Tools              []string          `json:"tools"`
-		ToolPolicies       map[string]string `json:"toolPolicies"`
-		Skills             map[string]string `json:"skills"`
-		MCPTools           []wire.MCPToolRef `json:"mcpTools"`
-	}
-	if err := decodeJSON(w, r, &input); err != nil {
-		writeAPIError(w, http.StatusBadRequest, "INVALID", "invalid Agent definition JSON")
-		return
-	}
-	version, err := s.agentRuns.Publish(r.Context(), currentAccount(r).ID, r.PathValue("definitionId"), agentrun.Definition{
-		Model: input.Model, SystemInstructions: input.SystemInstructions, Tools: input.Tools,
-		ToolPolicies: input.ToolPolicies, Skills: input.Skills, MCPTools: input.MCPTools,
-	})
-	if err != nil {
-		writeMappedAPIError(w, err)
-		return
-	}
-	writeJSON(w, http.StatusCreated, version)
 }
 
 func (s *Server) submitAgentRun(w http.ResponseWriter, r *http.Request) {

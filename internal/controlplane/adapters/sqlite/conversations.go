@@ -49,11 +49,10 @@ func policyOverrideArgs(args ...any) []any {
 const supportedPolicyOverrides = `(:policyOverrides OR NOT ` + definitionRequiresPolicyOverrides + `)`
 
 const observedRuntimeDefinition = `(d.thinking_level='' OR :thinking)
-	AND (d.runtime_version='' OR d.runtime_version=:runtime
-		OR (d.runtime_version='` + customruntime.LegacyVersion + `' AND :runtime='` + customruntime.Version + `'))
+	AND (d.runtime_version='' OR d.runtime_version=:runtime)
 	AND (d.runtime_version<>'` + customruntime.Version + `' OR (
 		(NOT EXISTS (SELECT 1 FROM json_each(d.tools) WHERE value='save_report' AND json_extract(d.tool_policies,'$.save_report')<>'deny') OR :report)
-		AND (NOT EXISTS (SELECT 1 FROM json_each(d.skills)) OR :commands OR :commandsV2)
+		AND (NOT EXISTS (SELECT 1 FROM json_each(d.skills)) OR :commandsV2)
 		AND (:skillDirs OR NOT EXISTS (SELECT 1 FROM json_each(d.skills) WHERE key NOT IN ('daily-report','handoff-summary')))
 		AND (NOT EXISTS (SELECT 1 FROM json_each(d.mcp_tools) WHERE json_extract(value,'$.policy')<>'deny') OR :commandsV2)))
 	AND (:skill='' OR d.runtime_version<>'` + customruntime.Version + `' OR NOT :checkSelection
@@ -72,7 +71,7 @@ const observedDefinition = observedRuntimeDefinition + ` AND ` + supportedPolicy
 func observedDefinitionArgs(scope agentrun.Scope, checkSelection bool, args ...any) []any {
 	c := scope.RunCapabilities
 	return policyOverrideArgs(append(args, sql.Named("thinking", c.ThinkingLevel), sql.Named("runtime", c.CustomRuntimeVersion),
-		sql.Named("report", c.Report), sql.Named("commands", c.Commands), sql.Named("commandsV2", c.CommandsV2), sql.Named("skillDirs", c.SkillDirs),
+		sql.Named("report", c.Report), sql.Named("commandsV2", c.CommandsV2), sql.Named("skillDirs", c.SkillDirs),
 		sql.Named("customTool", scope.RequiredCustomTool),
 		sql.Named("skill", scope.RequiredSkill),
 		sql.Named("mcpSource", scope.RequiredMCPSource), sql.Named("mcpTool", scope.RequiredMCPTool), sql.Named("checkSelection", checkSelection),
@@ -326,21 +325,6 @@ func (s *Store) RunDefinitions(ctx context.Context, scope agentrun.Scope) ([]age
 		var native, tools, policies, skills, mcpTools []byte
 		if err := rows.Scan(&d.DefinitionID, &d.Model, &d.ThinkingLevel, &d.RuntimeVersion, &native, &tools, &policies, &skills, &mcpTools); err != nil {
 			return nil, fmt.Errorf("read Run definition: %w", err)
-		}
-		if d.RuntimeVersion == customruntime.LegacyVersion {
-			d.NeedsReport, d.NeedsSkills = true, true
-			d.Commands = []agentrun.Command{
-				{Name: "compact", Kind: "command", Description: "Compact the conversation history."},
-				{Name: "skill:" + customruntime.SkillName, Kind: "skill", Description: "Apply the daily report skill.", ArgumentHint: "[input]"},
-			}
-			if customruntime.ReportPolicy != "deny" {
-				d.Commands = append(d.Commands, agentrun.Command{Name: "tool:" + wire.ReportTool, Kind: "command", Description: "Write and save a Markdown report.", ArgumentHint: "<instructions>"})
-			}
-			if scope.RunCapabilities.CustomMCPConfigured && customruntime.MCPPolicy != "deny" {
-				d.Commands = append(d.Commands, agentrun.Command{Name: "mcp:" + customruntime.MCPSourceID + ":" + customruntime.MCPToolName, Kind: "command", Description: "Invoke the managed lookup tool.", ArgumentHint: "[JSON object]"})
-			}
-			out = append(out, d)
-			continue
 		}
 		var toolNames, skillNames []string
 		if err := json.Unmarshal(tools, &toolNames); err != nil {

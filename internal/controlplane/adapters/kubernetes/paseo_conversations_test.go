@@ -22,11 +22,10 @@ import (
 	"github.com/lorelum/agent-platform/internal/controlplane/adapters/runworker"
 	storage "github.com/lorelum/agent-platform/internal/controlplane/adapters/sqlite"
 	"github.com/lorelum/agent-platform/internal/controlplane/agentrun"
-	"github.com/lorelum/agent-platform/internal/controlplane/assembly/mcp"
 	"github.com/lorelum/agent-platform/internal/controlplane/environment"
+	"github.com/lorelum/agent-platform/internal/controlplane/support/apperr"
 	"github.com/lorelum/agent-platform/internal/controlplane/usecase"
 	"github.com/lorelum/agent-platform/internal/workercontract/customruntime"
-	"github.com/lorelum/agent-platform/internal/workercontract/mcpprojection"
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -71,9 +70,9 @@ func TestPaseoAgentConversationTwoIdleTabsClientGoRequests(t *testing.T) {
 	pair := bridgeMust(tls.X509KeyPair(certData[bridgeCertKey], certData[bridgePrivateKey]))
 	var bridgeProbes atomic.Int64
 	var dispatching atomic.Bool
-	var runCommands atomic.Bool
 	var runCommandsV2 atomic.Bool
 	var customVersion atomic.Bool
+	var customMCP atomic.Bool
 	var thinkingLevel atomic.Bool
 	var pauseVolumeRead atomic.Bool
 	var pvcReads, starts atomic.Int64
@@ -87,15 +86,22 @@ func TestPaseoAgentConversationTwoIdleTabsClientGoRequests(t *testing.T) {
 				w.Header().Set(wire.ReportCapability, "1")
 				if customVersion.Load() {
 					w.Header().Set(wire.CustomRuntimeCapability, customruntime.Version)
+					w.Header().Set(wire.SkillDirsCapability, "1")
+				}
+				if customMCP.Load() {
+					w.Header().Set(wire.CustomMCPCapability, "1")
 				}
 				if thinkingLevel.Load() {
 					w.Header().Set(wire.ThinkingLevelCapability, "1")
 				}
-				if runCommands.Load() {
-					w.Header().Set(wire.RunCommandsCapability, "1")
-				}
 				if runCommandsV2.Load() {
 					w.Header().Set(wire.RunCommandsV2Capability, "1")
+				}
+			case http.MethodGet:
+				if strings.HasSuffix(r.URL.Path, "/mcp-tools") {
+					w.Header().Set("Content-Type", "application/json")
+					_ = json.NewEncoder(w).Encode([]wire.MCPToolRef{{SourceID: customruntime.MCPSourceID, ToolName: "search", Policy: "ask"}})
+					return
 				}
 			case http.MethodPost:
 				var manifest wire.Manifest
@@ -191,7 +197,7 @@ func TestPaseoAgentConversationTwoIdleTabsClientGoRequests(t *testing.T) {
 	admission := bridgeMust(usecase.NewPaseoAdmission(ctx, env, store, operator, "example.test", ns))
 	runs := agentrun.New(store, runworker.New(store, operator), logger)
 	admission.SetAgentConversations(runs)
-	bridgeMust(runs.Publish(ctx, owner.ID, "summary", agentrun.Definition{Model: "offline/demo", SystemInstructions: "summarize", Tools: []string{}}))
+	bridgeMust(store.CreateProfile(ctx, owner.ID, "summary", "", agentrun.ProfileContent{Name: "Summary", Model: "offline/demo", SystemInstructions: "summarize"}))
 	assign := func(profile string) {
 		t.Helper()
 		if err := store.SetProfileAssignment(ctx, owner.ID, id, profile, true); err != nil {
@@ -199,7 +205,8 @@ func TestPaseoAgentConversationTwoIdleTabsClientGoRequests(t *testing.T) {
 		}
 	}
 	assign("summary")
-	workerScope := agentrun.Scope{Owner: owner.ID, WorkerID: id, PodUID: uid}
+	workerScope := agentrun.Scope{Owner: owner.ID, WorkerID: id, PodUID: uid,
+		RunCapabilities: agentrun.RunCapabilities{CustomRuntimeVersion: customruntime.Version}}
 	const polls = 10
 	var tabs [2]agentrun.Snapshot
 	for i := range tabs {
@@ -246,14 +253,16 @@ func TestPaseoAgentConversationTwoIdleTabsClientGoRequests(t *testing.T) {
 	if optimized >= baseline || optimizedBridge != 0 || baselineBridge != int64(polls*len(tabs)) {
 		t.Fatal("idle reads still probe the Worker or did not reduce Kubernetes requests")
 	}
-	bridgeMust(runs.Publish(ctx, owner.ID, "report", agentrun.Definition{
-		Model: "offline/demo", SystemInstructions: "write a report", Tools: []string{wire.ReportTool},
-		ToolPolicies: map[string]string{wire.ReportTool: "allow"},
+	bridgeMust(store.CreateProfile(ctx, owner.ID, "report", "", agentrun.ProfileContent{
+		Name: "Report", Model: "offline/demo", SystemInstructions: "write a report",
+		ProfileCapabilities: agentrun.ProfileCapabilities{Tools: []string{wire.ReportTool}, ToolPolicies: map[string]string{wire.ReportTool: "allow"}},
 	}))
 	assign("report")
 	t.Run("report dispatch recovers from PVC lookup timeout", func(t *testing.T) {
 		pauseVolumeRead.Store(true)
 		defer pauseVolumeRead.Store(false)
+		customVersion.Store(true)
+		defer customVersion.Store(false)
 		dispatching.Store(true)
 		defer dispatching.Store(false)
 		submission := agentrun.Submission{WorkerID: id, DefinitionID: "report", RequestKey: "volume-retry", Input: "work"}
@@ -299,35 +308,29 @@ func TestPaseoAgentConversationTwoIdleTabsClientGoRequests(t *testing.T) {
 	t.Run("old bridge or OMP assets do not poison conversation history", func(t *testing.T) {
 		dispatching.Store(true)
 		defer dispatching.Store(false)
+		customVersion.Store(true)
+		defer customVersion.Store(false)
+		customMCP.Store(true)
+		defer customMCP.Store(false)
 		dispatchCtx, stop := context.WithTimeout(t.Context(), 10*time.Second)
 		done := make(chan struct{})
 		go func() { defer close(done); runs.Serve(dispatchCtx) }()
 		defer func() { stop(); <-done }()
-		plain := agentrun.Definition{Model: "offline/demo", SystemInstructions: "summarize", Tools: []string{}}
+		plain := agentrun.ProfileContent{Name: "Summary", Model: "offline/demo", SystemInstructions: "summarize"}
 		skills := plain
-		skills.Skills = map[string]string{"brief": "Be brief."}
-		bridgeMust(runs.Publish(ctx, owner.ID, "with-skills", skills))
+		skills.Skills = map[string]string{customruntime.SkillName: ""}
+		bridgeMust(store.CreateProfile(ctx, owner.ID, "with-skills", "", skills))
 		assign("with-skills")
-		const sourceID = "mcp-aaaaaaaaaaaaaaaaaaaaaaaa"
-		const missingID = "mcp-bbbbbbbbbbbbbbbbbbbbbbbb"
-		ownerCtx := accounts.WithAccess(ctx, accounts.Access{ActorID: owner.ID, OwnerID: owner.ID})
-		source := bridgeMust(store.SaveMCPSource(ownerCtx, mcpprojection.Source{ID: sourceID, Name: "fixture-mcp", Enabled: true, Transport: "http", URL: "https://example.invalid/mcp"}))
-		state := mcp.State{Digest: mcp.Digest([]byte("fixture")), Snapshot: mcpprojection.Snapshot{Agents: map[string][]mcpprojection.Source{"omp": {source}}}}
-		worker := bridgeMust(store.GetContainer(ctx, id))
-		if err := store.AcceptMCP(ownerCtx, id, state, worker.DesiredRevision); err != nil {
-			t.Fatal(err)
-		}
+		const sourceID = customruntime.MCPSourceID
 		withMCP := plain
 		withMCP.MCPTools = []wire.MCPToolRef{
-			{SourceID: sourceID, ToolName: "lookup", Policy: "ask"},
-			{SourceID: sourceID, ToolName: "denied", Policy: "deny"},
-			{SourceID: missingID, ToolName: "not_accepted", Policy: "allow"},
+			{SourceID: sourceID, ToolName: "search", Policy: "ask"},
 		}
-		bridgeMust(runs.Publish(ctx, owner.ID, "with-mcp", withMCP))
+		bridgeMust(store.CreateProfile(ctx, owner.ID, "with-mcp", "", withMCP))
 		assign("with-mcp")
 		mcpRun := func(key string) agentrun.Receipt {
 			return bridgeMust(runs.Submit(ctx, owner.ID, agentrun.Submission{
-				WorkerID: id, DefinitionID: "with-mcp", RequestKey: key, Input: "/mcp:" + sourceID + ":lookup",
+				WorkerID: id, DefinitionID: "with-mcp", RequestKey: key, Input: "/mcp:" + sourceID + ":search",
 			}))
 		}
 		catalog := func() []agentrun.DefinitionSummary {
@@ -365,7 +368,7 @@ func TestPaseoAgentConversationTwoIdleTabsClientGoRequests(t *testing.T) {
 			DefinitionID: "summary", WorkspaceID: "workspace", MessageID: "first", Input: "hello",
 		}))
 		await(first, agentrun.Succeeded, "")
-		if m := <-started; m.RunID != first.RunID || m.Skills != nil || m.Input != "hello" {
+		if m := <-started; m.RunID != first.RunID || len(m.Skills) != 0 || m.Input != "hello" {
 			t.Fatalf("old runner plain manifest = %+v", m)
 		}
 		before := starts.Load()
@@ -379,12 +382,12 @@ func TestPaseoAgentConversationTwoIdleTabsClientGoRequests(t *testing.T) {
 			WorkerID: id, DefinitionID: "report", RequestKey: "old-forced-report", Input: "/tool:save_report\u00a0write a report",
 		}))
 		await(forced, agentrun.Failed, agentrun.FailureRunCommandsUnavailable)
-		version := bridgeMust(runs.Publish(ctx, owner.ID, "summary", skills))
-		rejected := follow("old-assets", "continue")
-		if r := await(rejected, agentrun.Failed, agentrun.FailureRunCommandsUnavailable); r.Revision != version.Revision || starts.Load() != before {
-			t.Fatalf("old runner received a command or skills manifest: %+v, starts %d -> %d", r, before, starts.Load())
+		version := bridgeMust(store.PublishProfile(ctx, owner.ID, "summary", 1, skills))
+		if _, err := runs.StartConversation(dispatchCtx, workerScope, first.ConversationID, agentrun.ConversationInput{
+			MessageID: "old-assets-admit", Input: "continue",
+		}); !errors.Is(err, apperr.ErrConflict) {
+			t.Fatalf("non-V2 admission of skills revision = %v, want conflict", err)
 		}
-		runCommands.Store(true)
 		runCommandsV2.Store(true)
 		_, commandScope, err := admission.AgentConversations(dispatchCtx, id, uid, false)
 		if err != nil {
@@ -393,34 +396,42 @@ func TestPaseoAgentConversationTwoIdleTabsClientGoRequests(t *testing.T) {
 		// The authorized write probe saw V2, but the bound target probe must
 		// independently refuse the downgrade before Start.
 		runCommandsV2.Store(false)
-		stale := bridgeMust(runs.StartCommandConversation(dispatchCtx, commandScope, first.ConversationID, agentrun.ConversationInput{
-			MessageID: "stale-mcp", Input: "/mcp:" + sourceID + ":lookup",
+		rejected := bridgeMust(runs.StartConversation(dispatchCtx, commandScope, first.ConversationID, agentrun.ConversationInput{
+			MessageID: "old-assets", Input: "continue",
+		}))
+		if r := await(rejected, agentrun.Failed, agentrun.FailureRunCommandsUnavailable); r.Revision != version.Revision || starts.Load() != before {
+			t.Fatalf("old runner received a command or skills manifest: %+v, starts %d -> %d", r, before, starts.Load())
+		}
+		stale := bridgeMust(runs.StartCommandConversation(dispatchCtx, commandScope, "", agentrun.ConversationInput{
+			DefinitionID: "with-mcp", WorkspaceID: "workspace", MessageID: "stale-mcp", Input: "/mcp:" + sourceID + ":search",
 		}))
 		await(stale, agentrun.Failed, agentrun.FailureRunCommandsUnavailable)
 		if starts.Load() != before {
-			t.Fatal("stale command was delivered to a V1 Worker")
+			t.Fatal("stale command was delivered to a non-V2 Worker")
 		}
 		await(mcpRun("v1-mcp"), agentrun.Failed, agentrun.FailureRunCommandsUnavailable)
-		runCommands.Store(false)
 		runCommandsV2.Store(true)
 		defs := catalog()
 		if len(defs) != 4 || defs[1].DefinitionID != "summary" || len(defs[1].Commands) != 2 ||
-			defs[2].DefinitionID != "with-mcp" || len(defs[2].Commands) != 2 || defs[2].Commands[1].Name != "mcp:"+sourceID+":lookup" ||
-			defs[1].Commands[0].Name != "compact" || defs[1].Commands[1].Name != "skill:brief" {
+			defs[2].DefinitionID != "with-mcp" || len(defs[2].Commands) != 2 || defs[2].Commands[1].Name != "mcp:"+sourceID+":search" ||
+			defs[1].Commands[0].Name != "compact" || defs[1].Commands[1].Name != "skill:"+customruntime.SkillName {
 			t.Fatalf("upgraded runner catalog = %+v", defs)
 		}
 		if defs[0].DefinitionID != "report" || len(defs[0].Commands) != 2 || defs[0].Commands[1].Name != "tool:save_report" {
 			t.Fatalf("report command missing from upgraded runner catalog: %+v", defs[0])
 		}
 		compact, skill, report, remote := defs[1].Commands[0], defs[1].Commands[1], defs[0].Commands[1], defs[2].Commands[1]
-		if compact.Description == "" || !strings.Contains(skill.Description, "brief") || strings.Contains(skill.Description, skills.Skills["brief"]) ||
+		wantSkillMarker := customruntime.SkillDirMarker(customruntime.SkillName)
+		if compact.Description == "" || !strings.Contains(skill.Description, customruntime.SkillName) ||
+			strings.Contains(skill.Description, wantSkillMarker) || strings.Contains(skill.Description, "Separate completed work") ||
 			skill.ArgumentHint != "[input]" || report.Description == "" || report.ArgumentHint != "<instructions>" ||
-			!strings.Contains(remote.Description, "lookup") || strings.Contains(remote.Description, sourceID) || remote.ArgumentHint != "[JSON object]" {
+			!strings.Contains(remote.Description, "search") || strings.Contains(remote.Description, sourceID) || remote.ArgumentHint != "[JSON object]" {
 			t.Fatalf("invalid command metadata: compact=%+v skill=%+v report=%+v MCP=%+v", compact, skill, report, remote)
 		}
-		next := follow("new-assets", "/skill:brief next")
+		workerScope.RunCapabilities.CommandsV2 = true
+		next := follow("new-assets", "/skill:"+customruntime.SkillName+" next")
 		await(next, agentrun.Succeeded, "")
-		if m := <-started; m.RunID != next.RunID || m.PreviousRunID != first.RunID || m.Skills["brief"] != "Be brief." {
+		if m := <-started; m.RunID != next.RunID || m.PreviousRunID != first.RunID || m.Skills[customruntime.SkillName] != wantSkillMarker {
 			t.Fatalf("new runner received incorrect history or revision: %+v", m)
 		}
 		mcpReceipt := mcpRun("v2-mcp")
@@ -442,6 +453,7 @@ func TestPaseoAgentConversationTwoIdleTabsClientGoRequests(t *testing.T) {
 			}))
 		}
 		before = starts.Load()
+		customVersion.Store(false)
 		incompatible := await(submit("missing-bundle"), agentrun.Failed, agentrun.FailureCustomRuntimeUnavailable)
 		if incompatible.RequiredRuntimeVersion != customruntime.Version || incompatible.ObservedRuntimeVersion != "" || starts.Load() != before {
 			t.Fatalf("unavailable runtime received Start or false evidence: %+v", incompatible)

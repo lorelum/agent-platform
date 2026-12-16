@@ -14,6 +14,7 @@ import (
 	wire "github.com/lorelum/agent-platform/contracts/agent-run/v1"
 	"github.com/lorelum/agent-platform/internal/controlplane/agentrun"
 	"github.com/lorelum/agent-platform/internal/controlplane/support/apperr"
+	"github.com/lorelum/agent-platform/internal/workercontract/customruntime"
 	"github.com/pressly/goose/v3"
 )
 
@@ -21,8 +22,9 @@ func TestAgentConversationPlacementReplayAndFixedSnapshot(t *testing.T) {
 	store := openTestStore(t)
 	ctx := context.Background()
 	const owner = "conversation-owner"
-	a := agentrun.Scope{Owner: owner, WorkerID: "ctr-000000000001", PodUID: "pod-accepted"}
-	b := agentrun.Scope{Owner: owner, WorkerID: "ctr-000000000002", PodUID: "pod-b"}
+	caps := agentrun.RunCapabilities{CustomRuntimeVersion: customruntime.Version}
+	a := agentrun.Scope{Owner: owner, WorkerID: "ctr-000000000001", PodUID: "pod-accepted", RunCapabilities: caps}
+	b := agentrun.Scope{Owner: owner, WorkerID: "ctr-000000000002", PodUID: "pod-b", RunCapabilities: caps}
 	if _, err := store.db.Exec(`INSERT INTO accounts(id,username,password_hash,admin,enabled,credential_revision) VALUES (?,?,'',0,1,1)`, owner, owner); err != nil {
 		t.Fatal(err)
 	}
@@ -32,8 +34,8 @@ func TestAgentConversationPlacementReplayAndFixedSnapshot(t *testing.T) {
 		}
 	}
 	svc := agentrun.New(store, &lostRunStart{}, slog.New(slog.DiscardHandler))
-	definition := agentrun.Definition{Model: "offline/summary", SystemInstructions: "summarize v1", Tools: []string{}}
-	if _, err := svc.Publish(ctx, owner, "summary", definition); err != nil {
+	profile := agentrun.ProfileContent{Name: "Summary", Model: "offline/summary", SystemInstructions: "summarize v1"}
+	if _, err := store.CreateProfile(ctx, owner, "summary", "", profile); err != nil {
 		t.Fatal(err)
 	}
 	assignTestProfile(t, store, owner, a.WorkerID, "summary")
@@ -95,8 +97,8 @@ func TestAgentConversationPlacementReplayAndFixedSnapshot(t *testing.T) {
 	if _, err := svc.StartConversation(ctx, a, first.ConversationID, follow); !errors.Is(err, apperr.ErrConflict) {
 		t.Fatalf("second active Run = %v", err)
 	}
-	definition.SystemInstructions = "summarize v2"
-	if _, err := svc.Publish(ctx, owner, "summary", definition); err != nil {
+	profile.SystemInstructions = "summarize v2"
+	if _, err := store.PublishProfile(ctx, owner, "summary", 1, profile); err != nil {
 		t.Fatal(err)
 	}
 	jobs, err := store.PendingAgentRuns(ctx)
@@ -419,10 +421,19 @@ func TestAgentRunCancelReceiptFencesStaleMissingClaim(t *testing.T) {
 					t.Fatal(err)
 				}
 			} else {
-				if _, err := svc.Publish(ctx, scope.Owner, "summary", definition); err != nil {
+				content := agentrun.ProfileContent{
+					Name: "Summary", Model: definition.Model, SystemInstructions: definition.SystemInstructions,
+					ProfileCapabilities: agentrun.ProfileCapabilities{
+						Tools:        []string{wire.ReportTool},
+						ToolPolicies: map[string]string{wire.ReportTool: "allow"},
+						Skills:       map[string]string{customruntime.SkillName: ""},
+					},
+				}
+				if _, err := store.CreateProfile(ctx, scope.Owner, "summary", "", content); err != nil {
 					t.Fatal(err)
 				}
 				assignTestProfile(t, store, scope.Owner, scope.WorkerID, "summary")
+				scope.RunCapabilities = agentrun.RunCapabilities{Report: true, CommandsV2: true, CustomRuntimeVersion: customruntime.Version}
 			}
 			var first agentrun.Receipt
 			var err error
@@ -572,7 +583,8 @@ func TestConversationTextDeltaNegotiationAndLegacyMaterialization(t *testing.T) 
 	store := openTestStore(t)
 	ctx := t.Context()
 	const owner = "delta-owner"
-	scope := agentrun.Scope{Owner: owner, WorkerID: "ctr-000000000010", PodUID: "pod-delta"}
+	scope := agentrun.Scope{Owner: owner, WorkerID: "ctr-000000000010", PodUID: "pod-delta",
+		RunCapabilities: agentrun.RunCapabilities{CustomRuntimeVersion: customruntime.Version}}
 	if _, err := store.db.Exec(`INSERT INTO accounts(id,username,password_hash,admin,enabled,credential_revision) VALUES (?,?,'',0,1,1)`, owner, owner); err != nil {
 		t.Fatal(err)
 	}
@@ -580,8 +592,8 @@ func TestConversationTextDeltaNegotiationAndLegacyMaterialization(t *testing.T) 
 		t.Fatal(err)
 	}
 	svc := agentrun.New(store, &lostRunStart{}, slog.New(slog.DiscardHandler))
-	if _, err := svc.Publish(ctx, owner, "summary", agentrun.Definition{
-		Model: "offline/summary", SystemInstructions: "summarize", Tools: []string{},
+	if _, err := store.CreateProfile(ctx, owner, "summary", "", agentrun.ProfileContent{
+		Name: "Summary", Model: "offline/summary", SystemInstructions: "summarize",
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -737,7 +749,8 @@ func TestLegacyMaterializationHandlesJSONEscapedItemID(t *testing.T) {
 	store := openTestStore(t)
 	ctx := context.Background()
 	const owner = "escaped-id-owner"
-	scope := agentrun.Scope{Owner: owner, WorkerID: "ctr-000000000098", PodUID: "pod-escaped"}
+	scope := agentrun.Scope{Owner: owner, WorkerID: "ctr-000000000098", PodUID: "pod-escaped",
+		RunCapabilities: agentrun.RunCapabilities{CustomRuntimeVersion: customruntime.Version}}
 	if _, err := store.db.Exec(`INSERT INTO accounts(id,username,password_hash,admin,enabled,credential_revision) VALUES (?,?,'',0,1,1)`, owner, owner); err != nil {
 		t.Fatal(err)
 	}
@@ -745,7 +758,7 @@ func TestLegacyMaterializationHandlesJSONEscapedItemID(t *testing.T) {
 		t.Fatal(err)
 	}
 	svc := agentrun.New(store, &lostRunStart{}, slog.New(slog.DiscardHandler))
-	if _, err := svc.Publish(ctx, owner, "summary", agentrun.Definition{Model: "offline/summary", SystemInstructions: "s", Tools: []string{}}); err != nil {
+	if _, err := store.CreateProfile(ctx, owner, "summary", "", agentrun.ProfileContent{Name: "Summary", Model: "offline/summary", SystemInstructions: "s"}); err != nil {
 		t.Fatal(err)
 	}
 	assignTestProfile(t, store, owner, scope.WorkerID, "summary")
