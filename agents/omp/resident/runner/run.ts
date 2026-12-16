@@ -82,13 +82,79 @@ function textOf(message: AssistantMessage) {
   return message.content.flatMap(part => part.type === 'text' ? [part.text] : []).join('\n');
 }
 
-const skillName = /^[a-z0-9][a-z0-9_-]*$/;
+const skillName = /^[a-z0-9][a-z0-9._-]{0,62}$/;
+const maxInlineSkillMDBytes = 32 * 1024;
+const maxTotalInlineSkillMDBytes = 64 * 1024;
 const reservedCommand = /^(?:\/(?:skill|tool|mcp):|\/compact(?:\s|$))/;
 type FactoryContext = { conversationId: string; runId: string; send: typeof send };
 type FactoryTool = { tool: CustomTool; decide?: ReportTool['decide'] };
 type ToolFactory = (context: FactoryContext) => FactoryTool;
 type ToolDecision = { decision: string; reason?: string };
 type MCPReply = { result?: string; error?: string };
+type LoadedSkillDir = { directory: string; name: string; description: string; content: string };
+
+function truncateUtf8(text: string, maxBytes: number): { text: string; truncated: boolean } {
+  if (maxBytes <= 0) return { text: '', truncated: text.length > 0 };
+  const buf = Buffer.from(text, 'utf8');
+  if (buf.length <= maxBytes) return { text, truncated: false };
+  let end = maxBytes;
+  while (end > 0 && (buf[end] & 0xc0) === 0x80) end--;
+  return { text: buf.subarray(0, end).toString('utf8'), truncated: true };
+}
+
+function parseSkillFrontmatter(markdown: string, fallbackName: string): { name: string; description: string } {
+  const normalized = markdown.replace(/^\ufeff/, '').replace(/\r\n/g, '\n');
+  if (!normalized.startsWith('---\n')) return { name: fallbackName, description: '' };
+  const close = normalized.indexOf('\n---', 4);
+  if (close === -1) return { name: fallbackName, description: '' };
+  try {
+    const parsed: unknown = Bun.YAML.parse(normalized.slice(4, close));
+    if (!object(parsed)) return { name: fallbackName, description: '' };
+    const name = typeof parsed.name === 'string' && parsed.name.trim() ? parsed.name.trim() : fallbackName;
+    const description = typeof parsed.description === 'string' ? parsed.description.trim() : '';
+    return { name, description };
+  } catch {
+    return { name: fallbackName, description: '' };
+  }
+}
+
+export function buildSkillDirPromptSections(skills: readonly LoadedSkillDir[], hasReadTool: boolean): string[] {
+  if (skills.length === 0) return [];
+  if (hasReadTool) {
+    return skills.map(s => {
+      const summary = s.description || s.name || s.directory;
+      return `Skill ${s.directory} (path: /run/agent/skills/${s.directory}/SKILL.md): ${summary}\nUse the read tool on /run/agent/skills/${s.directory}/SKILL.md and any referenced files under /run/agent/skills/${s.directory}/ when this skill applies.`;
+    });
+  }
+  const sections: string[] = [];
+  let remaining = maxTotalInlineSkillMDBytes;
+  for (const s of skills) {
+    const limit = Math.min(maxInlineSkillMDBytes, remaining);
+    const { text, truncated } = truncateUtf8(s.content, limit);
+    remaining -= Buffer.byteLength(text, 'utf8');
+    const suffix = truncated ? '\n\n[SKILL.md truncated due to inline prompt budget]' : '';
+    sections.push(`Skill ${s.directory}:\n${text}${suffix}`);
+    if (remaining <= 0) break;
+  }
+  return sections;
+}
+
+export function formatExplicitSkillDirPrompt(skill: LoadedSkillDir, hasReadTool: boolean, userInput?: string): string {
+  const { text, truncated } = truncateUtf8(skill.content, maxInlineSkillMDBytes);
+  const parts = [`Apply the approved skill ${skill.directory}:\n\n${text}`];
+  if (truncated) {
+    parts.push(hasReadTool
+      ? `[SKILL.md truncated at 32 KiB; use the read tool on /run/agent/skills/${skill.directory}/SKILL.md for the full content.]`
+      : '[SKILL.md truncated at 32 KiB.]');
+  }
+  if (hasReadTool) {
+    parts.push(`Additional files for this skill (references, scripts, assets) are mounted read-only under /run/agent/skills/${skill.directory}/.`);
+  }
+  if (userInput) {
+    parts.push(`User input:\n${userInput}`);
+  }
+  return parts.join('\n\n');
+}
 
 export const registeredTools: Readonly<Record<string, ToolFactory>> = {
   save_report: ({ conversationId, runId, send }) => reportTool(conversationId, runId, send),
@@ -164,7 +230,7 @@ function managedMCP(selection: unknown) {
   return { tools, calls };
 }
 
-export async function run(factories = registeredTools) {
+export async function run(factories = registeredTools, skillDirsRoot = '/run/agent/skills') {
   const frames = createInterface({ input: process.stdin, crlfDelay: Infinity });
   const lines = frames[Symbol.asyncIterator]();
   let failure = 'sdk_setup_failed';
@@ -189,6 +255,31 @@ export async function run(factories = registeredTools) {
         (!object(skills) || Object.entries(skills).some(([name, body]) =>
           !skillName.test(name) || typeof body !== 'string' || !body.trim()))) {
       throw new Error('invalid inline skills');
+    }
+    const rawSkillDirs = manifest.skillDirs;
+    const loadedSkillDirs: LoadedSkillDir[] = [];
+    const skillDirByName = new Map<string, LoadedSkillDir>();
+    if (rawSkillDirs !== undefined) {
+      if (!capabilitySelection || !Array.isArray(rawSkillDirs)) {
+        throw new Error('invalid skill directories');
+      }
+      for (const dir of rawSkillDirs) {
+        if (typeof dir !== 'string' || !skillName.test(dir) ||
+            skillDirByName.has(dir) || (object(skills) && Object.hasOwn(skills, dir))) {
+          throw new Error('invalid skill directory entry');
+        }
+        let content: string;
+        try {
+          content = await readFile(join(skillDirsRoot, dir, 'SKILL.md'), 'utf8');
+        } catch {
+          failure = 'skill_directory_unavailable';
+          throw new Error(`missing mounted SKILL.md for ${dir}`);
+        }
+        const meta = parseSkillFrontmatter(content, dir);
+        const loaded: LoadedSkillDir = { directory: dir, name: meta.name, description: meta.description, content };
+        loadedSkillDirs.push(loaded);
+        skillDirByName.set(dir, loaded);
+      }
     }
     let reportDecision: ReportTool['decide'] | undefined;
     const selectedCustomTools: CustomTool[] = [];
@@ -234,9 +325,14 @@ export async function run(factories = registeredTools) {
     const toolNames = customTools.map(tool => tool.name);
     const selectedNames = new Set(toolNames);
     if (selectedNames.size !== toolNames.length) throw new Error('duplicate runner tool selection');
-    const systemPrompt = capabilitySelection && object(skills)
-      ? [manifest.systemInstructions, ...Object.entries(skills).map(([id, text]) => `Skill ${id}:\n${text}`)].join('\n\n')
-      : manifest.systemInstructions;
+    const hasReadTool = nativeTools.includes('read');
+    const inlineSkillSections = capabilitySelection && object(skills)
+      ? Object.entries(skills).map(([id, text]) => `Skill ${id}:\n${text}`)
+      : [];
+    const dirSkillSections = capabilitySelection
+      ? buildSkillDirPromptSections(loadedSkillDirs, hasReadTool)
+      : [];
+    const systemPrompt = [manifest.systemInstructions, ...inlineSkillSections, ...dirSkillSections].join('\n\n');
     const separator = manifest.model.indexOf('/');
     const provider = manifest.model.slice(0, separator);
     const modelId = manifest.model.slice(separator + 1);
@@ -309,9 +405,10 @@ export async function run(factories = registeredTools) {
         const manualCompact = input === '/compact';
         const toolCommand = /^\/tool:([a-z0-9][a-z0-9_-]*)\s+(\S[\s\S]*)$/.exec(input);
         const forced = toolCommand && selectedNames.has(toolCommand[1]) && !mcpNames.has(toolCommand[1]) ? toolCommand : undefined;
-        const skill = /^\/skill:([a-z0-9][a-z0-9_-]*)(?:\s+([\s\S]*))?$/.exec(input);
+        const skill = /^\/skill:([a-z0-9][a-z0-9._-]{0,62})(?:\s+([\s\S]*))?$/.exec(input);
         const body = skill && object(skills) && Object.hasOwn(skills, skill[1]) ? skills[skill[1]] : undefined;
-        if (reservedCommand.test(input) && !manualCompact && !forced && typeof body !== 'string') {
+        const dirSkill = skill ? skillDirByName.get(skill[1]) : undefined;
+        if (reservedCommand.test(input) && !manualCompact && !forced && typeof body !== 'string' && !dirSkill) {
           failure = 'run_command_not_selected';
           throw new Error('reserved command was not authorized by the bridge');
         }
@@ -321,7 +418,9 @@ export async function run(factories = registeredTools) {
             type: 'text' as const,
             text: forced ? forced[2] : skill && typeof body === 'string'
               ? `Apply the approved skill ${skill[1]}:\n\n${body}${skill[2] ? `\n\nUser input:\n${skill[2]}` : ''}`
-              : input,
+              : skill && dirSkill
+                ? formatExplicitSkillDirPrompt(dirSkill, hasReadTool, skill[2])
+                : input,
           }],
           timestamp: Date.now(),
         };

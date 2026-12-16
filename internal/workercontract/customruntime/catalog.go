@@ -6,7 +6,6 @@ import (
 	_ "embed"
 	"encoding/json"
 	"errors"
-	"maps"
 	"slices"
 
 	wire "github.com/lorelum/agent-platform/contracts/agent-run/v1"
@@ -50,10 +49,17 @@ type Bundle struct {
 	Version      string            `json:"version"`
 	NativeTools  []string          `json:"nativeTools,omitempty"`
 	Skills       map[string]string `json:"skills"`
+	SkillDirs    []string          `json:"skillDirs,omitempty"`
 	Tools        []string          `json:"tools"`
 	ToolPolicies map[string]string `json:"toolPolicies"`
 	MCPTools     []wire.MCPToolRef `json:"mcpTools"`
 }
+
+// SkillDirMarker is the stable revision value recorded in Definition.Skills for
+// repository-managed directory skills under agents/omp/resident/runner/skills/.
+func SkillDirMarker(name string) string { return "dir:" + name }
+
+func (b Bundle) HasSkillDir(name string) bool { return slices.Contains(b.SkillDirs, name) }
 
 func decode(data []byte) Bundle {
 	var b Bundle
@@ -118,6 +124,12 @@ func (b Bundle) Allows(m wire.Manifest) bool {
 		seen[name] = true
 	}
 	for name, text := range m.Skills {
+		if b.HasSkillDir(name) {
+			if text != "" && text != SkillDirMarker(name) {
+				return false
+			}
+			continue
+		}
 		body, ok := b.Skills[name]
 		if !ok || text != "" && text != body {
 			return false
@@ -146,7 +158,14 @@ func (b Bundle) Catalog() ResourceCatalog {
 	for _, name := range b.NativeTools {
 		add("nativeTool", name, b.Version, "", "")
 	}
-	for _, name := range slices.Sorted(maps.Keys(b.Skills)) {
+	skillNames := slices.Clone(b.SkillDirs)
+	for name := range b.Skills {
+		if !slices.Contains(skillNames, name) {
+			skillNames = append(skillNames, name)
+		}
+	}
+	slices.Sort(skillNames)
+	for _, name := range skillNames {
 		add("skill", name, name+"/v1", "", "")
 	}
 	for _, name := range b.Tools {

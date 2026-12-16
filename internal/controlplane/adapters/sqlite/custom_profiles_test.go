@@ -293,8 +293,8 @@ func TestCustomProfileSelectionsShapeDirectoryAndBoundRevision(t *testing.T) {
 			t.Fatalf("profile %s lost its revision selection: %+v, %v", tc.id, saved, err)
 		}
 		for name := range tc.caps.Skills {
-			if saved.Skills[name] == "" || saved.Skills[name] != inventory.Skills[name] {
-				t.Fatalf("profile %s did not freeze skill %s", tc.id, name)
+			if saved.Skills[name] != customruntime.SkillDirMarker(name) {
+				t.Fatalf("profile %s did not freeze skill %s: %q", tc.id, name, saved.Skills[name])
 			}
 		}
 		assignTestProfile(t, s, owner, worker, tc.id)
@@ -325,7 +325,7 @@ func TestCustomProfileSelectionsShapeDirectoryAndBoundRevision(t *testing.T) {
 		t.Fatalf("accept A: %+v, %v", receipt, err)
 	}
 	version, bound, err := s.BindAgentRun(ctx, agentrun.Job{Run: agentrun.Run{Receipt: receipt, DefinitionID: "a", WorkerID: worker}, Owner: owner}, "pod")
-	if err != nil || !bound || !reflect.DeepEqual(version.NativeTools, []string{"read"}) || version.Skills["daily-report"] != inventory.Skills["daily-report"] ||
+	if err != nil || !bound || !reflect.DeepEqual(version.NativeTools, []string{"read"}) || version.Skills["daily-report"] != customruntime.SkillDirMarker("daily-report") ||
 		len(version.Tools) != 0 || len(version.MCPTools) != 0 {
 		t.Fatalf("A received another revision's authority: %+v, %v", version, err)
 	}

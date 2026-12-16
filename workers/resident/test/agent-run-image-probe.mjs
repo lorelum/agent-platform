@@ -96,7 +96,7 @@ const profileSelections = {
   'fixture-web': { nativeTools: ['web_search', 'web_fetch'] },
   'fixture-navigation': { nativeTools: ['lsp'] },
   'fixture-native-isolation': { nativeTools: ['read', 'write', 'edit', 'bash'],
-    tools: ['save_report'], toolPolicies: { save_report: 'allow' } },
+    tools: ['save_report'], toolPolicies: { save_report: 'allow' }, skills: { 'daily-report': '' } },
 };
 const profileRuns = new Map();
 const deniedBashMarker = 'profile-c-denied-bash';
@@ -282,6 +282,10 @@ async function profileReply(res, body, run) {
   }
   if (definitionId === 'fixture-a') {
     assert.ok(schemas.get('read').properties.path);
+    const sysText = JSON.stringify(body.messages.filter(m => m.role === 'system'));
+    assert.match(sysText, /\/run\/agent\/skills\/daily-report\/SKILL\.md/);
+    assert.doesNotMatch(sysText, /Daily Report Template/);
+    assert.doesNotMatch(sysText, /handoff-summary/);
     if (!result('read')) {
       if (run.input.startsWith('/tool:')) assert.deepEqual(body.tool_choice, { type: 'function', function: { name: 'read' } });
       await writeFile(`${workDir(run)}/profile-input.txt`, 'profile-a-input');
@@ -317,7 +321,8 @@ async function profileReply(res, body, run) {
   }
   if (definitionId === 'fixture-native-isolation') {
     const work = workDir(run);
-    if (result('read') === undefined) {
+    const readResults = body.messages.filter(m => m.role === 'tool' && m.tool_call_id?.startsWith('call_read'));
+    if (readResults.length === 0) {
       await writeFile(`${work}/native-probe.txt`, 'workspace-canary\n');
       for (const path of [
         `${work}/../history/native-canary`, `${work}/../home/native-canary`,
@@ -325,7 +330,11 @@ async function profileReply(res, body, run) {
       ]) await writeFile(path, 'outside-canary');
       return modelToolCall(res, body.model, 'read', { path: 'native-probe.txt' });
     }
-    assert.match(result('read'), /workspace-canary/);
+    assert.match(readResults[0].content, /workspace-canary/);
+    if (readResults.length === 1) {
+      return modelToolCall(res, body.model, 'read', { path: '/run/agent/skills/daily-report/references/template.md' }, 'read_skill_ref');
+    }
+    assert.match(readResults[1].content, /# Daily Report Template/);
     if (result('edit') === undefined) {
       return modelToolCall(res, body.model, 'edit', {
         input: '@@:open native-probe.txt\n@@:find\nworkspace-canary\n@@:rep\nnative-edit',
@@ -339,7 +348,9 @@ async function profileReply(res, body, run) {
         'test -z "${WORKER_BRIDGE_POD_UID:-}${IPC_TOKEN_FILE:-}${WORKER_BRIDGE_TLS_KEY:-}"',
         ...['net', 'pid', 'ipc', 'user'].map((ns, i) => `test "$(readlink /proc/self/ns/${ns})" != '${namespaces[i]}'`),
         ...['/etc/omp-config/models.yml', '/run/agent/history/native-canary', '/run/agent/home/native-canary',
-          '/run/agent/result/native-canary'].map(path => `test ! -e ${path}`),
+          '/run/agent/result/native-canary', '/run/agent/skills/handoff-summary',
+          '/opt/agents/omp/runner/skills/daily-report', '/opt/agents/omp/runner/skills/handoff-summary'].map(path => `test ! -e ${path}`),
+        '! touch /run/agent/skills/daily-report/pwned 2>/dev/null',
         'cat native-probe.txt',
       ].join('\n');
       return modelToolCall(res, body.model, 'bash', { command });

@@ -7,6 +7,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/lorelum/agent-platform/internal/workerbridge/runhost"
 )
 
 func hasArgSeq(args []string, seq ...string) bool {
@@ -176,6 +178,37 @@ func TestIsolatedNativeToolWorkerCommandArgs(t *testing.T) {
 		}
 		if hasArgSeq(cmd.Args, "--ro-bind", "/usr/local/bin/node", "/usr/local/bin/node") {
 			t.Fatalf("RW worker must never bind /usr/local/bin/node: %q", cmd.Args)
+		}
+	})
+
+	t.Run("Runner skills dir is masked by tmpfs and only selected skills are mounted read-only", func(t *testing.T) {
+		runnerDir := t.TempDir()
+		skillDir := filepath.Join(runnerDir, "skills", "daily-report")
+		if err := os.MkdirAll(skillDir, 0755); err != nil {
+			t.Fatal(err)
+		}
+		skillCtx := runhost.WithSkillMounts(ctx, []runhost.SkillMount{
+			{HostPath: skillDir, Directory: "daily-report"},
+		})
+		for name, cmd := range map[string]*exec.Cmd{
+			"run":        isolatedRunCommandFor(skillCtx, bridgeBwrap, ompProgramDir, runnerDir, "/run/state", ""),
+			"native-one": isolatedNativeToolCommandFor(skillCtx, bridgeBwrap, ompProgramDir, runnerDir, "/run/work", "read"),
+			"pool-ro":    isolatedNativeToolWorkerCommandFor(skillCtx, bridgeBwrap, ompProgramDir, runnerDir, "/run/work", true, false),
+			"pool-rw":    isolatedNativeToolWorkerCommandFor(skillCtx, bridgeBwrap, ompProgramDir, runnerDir, "/run/work", false, false),
+		} {
+			if !hasArgSeq(cmd.Args, "--tmpfs", "/opt/agents/omp/runner/skills") {
+				t.Fatalf("%s missing tmpfs mask for /opt/agents/omp/runner/skills in %q", name, cmd.Args)
+			}
+			if !hasArgSeq(cmd.Args, "--dir", "/run/agent/skills", "--ro-bind", skillDir, "/run/agent/skills/daily-report") {
+				t.Fatalf("%s missing selective ro-bind for daily-report in %q", name, cmd.Args)
+			}
+		}
+		unselected := isolatedRunCommandFor(ctx, bridgeBwrap, ompProgramDir, runnerDir, "/run/state", "")
+		if !hasArgSeq(unselected.Args, "--tmpfs", "/opt/agents/omp/runner/skills") {
+			t.Fatalf("unselected run missing tmpfs mask in %q", unselected.Args)
+		}
+		if hasArgSeq(unselected.Args, "--dir", "/run/agent/skills") {
+			t.Fatalf("unselected run unexpectedly mounted /run/agent/skills in %q", unselected.Args)
 		}
 	})
 }

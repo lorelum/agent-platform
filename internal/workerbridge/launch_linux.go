@@ -129,6 +129,9 @@ func isolatedRunCommandFor(ctx context.Context, bwrap, ompDir, hostRunnerDir, di
 			"--ro-bind", hostRunnerDir, ompLegacyRunnerDir,
 		)
 	}
+	if info, err := os.Stat(filepath.Join(hostRunnerDir, "skills")); err == nil && info.IsDir() {
+		args = append(args, "--tmpfs", ompLegacyRunnerDir+"/skills")
+	}
 	args = append(args,
 		"--ro-bind", "/etc/omp-config", "/etc/omp-config",
 		"--bind", filepath.Join(dir, "work"), "/run/agent/work",
@@ -137,6 +140,12 @@ func isolatedRunCommandFor(ctx context.Context, bwrap, ompDir, hostRunnerDir, di
 	)
 	if result != "" {
 		args = append(args, "--bind", result, "/run/agent/result")
+	}
+	if mounts := runhost.SkillMountsFromContext(ctx); len(mounts) != 0 {
+		args = append(args, "--dir", "/run/agent/skills")
+		for _, m := range mounts {
+			args = append(args, "--ro-bind", m.HostPath, "/run/agent/skills/"+m.Directory)
+		}
 	}
 	args = append(args, "--chdir", "/run/agent/work", "--",
 		ompProgramDir+"/bin/bun", "run", "--no-env-file", ompLegacyRunnerDir+"/run.ts", "/run/agent/history",
@@ -189,8 +198,17 @@ func nativeToolSandboxCommandFor(ctx context.Context, bwrap, ompDir, hostRunnerD
 		"--ro-bind", hostRunnerDir, ompLegacyRunnerDir,
 		workspaceBind, work, "/run/agent/work",
 	)
+	if info, err := os.Stat(filepath.Join(hostRunnerDir, "skills")); err == nil && info.IsDir() {
+		args = append(args, "--tmpfs", ompLegacyRunnerDir+"/skills")
+	}
 	if readOnly && withNode {
 		args = append(args, "--ro-bind", "/usr/local/bin/node", "/usr/local/bin/node")
+	}
+	if mounts := runhost.SkillMountsFromContext(ctx); len(mounts) != 0 {
+		args = append(args, "--dir", "/run/agent/skills")
+		for _, m := range mounts {
+			args = append(args, "--ro-bind", m.HostPath, "/run/agent/skills/"+m.Directory)
+		}
 	}
 	args = append(args,
 		"--chdir", "/run/agent/work", "--",

@@ -36,9 +36,36 @@ const (
 	capacity            = 8
 )
 
+// SkillMount describes one read-only repository skill directory bound into a
+// Run's sandboxes at /run/agent/skills/<Directory>.
+type SkillMount struct {
+	HostPath  string
+	Directory string
+}
+
+type skillMountsKey struct{}
+
+// WithSkillMounts attaches per-Run read-only skill mounts to a sandbox launch context.
+func WithSkillMounts(ctx context.Context, mounts []SkillMount) context.Context {
+	if len(mounts) == 0 {
+		return ctx
+	}
+	copied := append([]SkillMount(nil), mounts...)
+	return context.WithValue(ctx, skillMountsKey{}, copied)
+}
+
+// SkillMountsFromContext returns the per-Run read-only skill mounts, if any.
+func SkillMountsFromContext(ctx context.Context) []SkillMount {
+	if ctx == nil {
+		return nil
+	}
+	mounts, _ := ctx.Value(skillMountsKey{}).([]SkillMount)
+	return mounts
+}
+
 type Host struct {
 	ctx                 context.Context
-	uid, root           string
+	uid, root, assetDir string
 	command             func(context.Context, string, string) *exec.Cmd
 	nativeCommand       func(context.Context, string, string) *exec.Cmd
 	nativeWorkerCommand func(context.Context, string, bool, bool) *exec.Cmd
@@ -113,7 +140,7 @@ func residentAt(ctx context.Context, uid, stateDir, assetDir string, command, na
 	commandsV2, _ := os.ReadFile(filepath.Join(assetDir, "run-commands-v2"))
 	thinking, _ := os.ReadFile(filepath.Join(assetDir, "thinking-level-v1"))
 	nativeWorker, _ := os.ReadFile(filepath.Join(assetDir, "native-tool-worker-v1"))
-	h := &Host{ctx: ctx, uid: uid, root: root, command: command, active: make(map[string]*activeRun),
+	h := &Host{ctx: ctx, uid: uid, root: root, assetDir: assetDir, command: command, active: make(map[string]*activeRun),
 		nativeCommand:    nativeCommand,
 		thinkingLevel:    string(thinking) == "thinking_level/v1\n",
 		nativeToolWorker: string(nativeWorker) == "native_tool_worker/v1\n",
@@ -553,7 +580,25 @@ func (h *Host) execute(ctx context.Context, dir string, m wire.Manifest, run *ac
 			return wire.Failed, "", "report_directory_unavailable"
 		}
 	}
-	cmd := h.command(ctx, state, result)
+	var skillDirs []string
+	var skillMounts []SkillMount
+	if m.RuntimeVersion == customruntime.Version && command.Kind != "mcp" && h.customBundle != nil && len(m.Skills) != 0 {
+		for name := range m.Skills {
+			if h.customBundle.HasSkillDir(name) {
+				skillDirs = append(skillDirs, name)
+			}
+		}
+		slices.Sort(skillDirs)
+		for _, dirName := range skillDirs {
+			hostPath := filepath.Join(h.assetDir, "skills", dirName)
+			if info, statErr := os.Stat(filepath.Join(hostPath, "SKILL.md")); statErr != nil || info.IsDir() {
+				return wire.Failed, "", "skill_directory_unavailable"
+			}
+			skillMounts = append(skillMounts, SkillMount{HostPath: hostPath, Directory: dirName})
+		}
+	}
+	runCtx := WithSkillMounts(ctx, skillMounts)
+	cmd := h.command(runCtx, state, result)
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true, Pdeathsig: syscall.SIGKILL}
 	cmd.Cancel = func() error { return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL) }
 	cmd.WaitDelay = 2 * time.Second
@@ -579,7 +624,7 @@ func (h *Host) execute(ctx context.Context, dir string, m wire.Manifest, run *ac
 	modelMCP := m.RuntimeVersion == customruntime.Version && command.Kind != "mcp"
 	if modelMCP {
 		var mcpCtx context.Context
-		mcpCtx, cancelMCP = context.WithCancel(ctx)
+		mcpCtx, cancelMCP = context.WithCancel(runCtx)
 		modelCalls = make(chan runnerFrame, maxRunnerRequests)
 		modelReplies = make(chan runnerToolReply)
 		modelDone = make(chan struct{})
@@ -653,6 +698,7 @@ func (h *Host) execute(ctx context.Context, dir string, m wire.Manifest, run *ac
 		LegacyHistory   bool            `json:"legacyHistory,omitempty"`
 		EventDelta      bool            `json:"eventDelta,omitempty"`
 		NativeTools     *[]string       `json:"nativeTools,omitempty"`
+		SkillDirs       []string        `json:"skillDirs,omitempty"`
 		ManagedMCPTools []runnerMCPTool `json:"managedMCPTools,omitempty"`
 	}{Manifest: m, LegacyHistory: legacy, EventDelta: true, ManagedMCPTools: managedTools}
 	if m.RuntimeVersion == customruntime.Version {
@@ -662,12 +708,25 @@ func (h *Host) execute(ctx context.Context, dir string, m wire.Manifest, run *ac
 			native = []string{}
 		}
 		bootstrap.NativeTools = &native
+		if len(skillDirs) != 0 {
+			bootstrap.SkillDirs = skillDirs
+			var remaining map[string]string
+			for name, body := range m.Skills {
+				if !slices.Contains(skillDirs, name) {
+					if remaining == nil {
+						remaining = make(map[string]string)
+					}
+					remaining[name] = body
+				}
+			}
+			bootstrap.Skills = remaining
+		}
 	}
 	bootstrap.Input = ""
 	bootstrap.MCPTools = nil // The SDK never sees MCP configuration or tool bindings.
 	if command.Kind == "mcp" {
 		// Untrusted result text must not induce a different tool invocation.
-		bootstrap.Tools, bootstrap.ToolPolicies, bootstrap.Skills = []string{}, nil, nil
+		bootstrap.Tools, bootstrap.ToolPolicies, bootstrap.Skills, bootstrap.SkillDirs = []string{}, nil, nil, nil
 	}
 	if err := encoder.Encode(bootstrap); err != nil {
 		return wire.Failed, "", "runner_bootstrap_failed"

@@ -20,8 +20,10 @@ COPY --chmod=0444 agents/omp/resident/runner/thinking-level-v1 agents/omp/reside
 COPY --chmod=0444 agents/omp/resident/runner/native-lsp.ts agents/omp/resident/runner/native-web-search.ts /opt/agent-assets/omp-custom/runner/
 COPY --chmod=0444 internal/workercontract/customruntime/custom-runtime.json /opt/agent-assets/omp-custom/runner/custom-runtime.json
 COPY --chmod=0444 agents/omp/resident/runner/tools/save-report.ts /opt/agent-assets/omp-custom/runner/tools/
+COPY agents/omp/resident/runner/skills/ /opt/agent-assets/omp-custom/runner/skills/
 # COPY sets asset file modes; directories also need execute permission for non-root readers.
-RUN chmod 0555 /opt/agent-assets/omp-custom/runner /opt/agent-assets/omp-custom/runner/tools
+RUN chmod 0555 /opt/agent-assets/omp-custom/runner /opt/agent-assets/omp-custom/runner/tools \
+    && chmod -R a+rX,a-w /opt/agent-assets/omp-custom/runner/skills
 
 # Share the pinned resident-worker Node base layers while discarding builder npm cache
 # and intermediate overlay copies; keep omp and omp-custom in separate layers for cache reuse.

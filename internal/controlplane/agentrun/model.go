@@ -71,7 +71,7 @@ func (d Definition) Validate(id string) error {
 	size := 0
 	for name, text := range d.Skills {
 		size += len(name) + len(text)
-		if !definitionID.MatchString(name) || (d.RuntimeVersion != customruntime.Version && strings.TrimSpace(text) == "") || size > MaxInstructions || len(d.Skills) > 32 {
+		if !wire.ValidSkillName(name) || (d.RuntimeVersion != customruntime.Version && strings.TrimSpace(text) == "") || size > MaxInstructions || len(d.Skills) > 32 {
 			return fmt.Errorf("invalid definition-scoped skill: %w", apperr.ErrInvalid)
 		}
 	}
