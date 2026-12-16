@@ -36,6 +36,15 @@ func installedBundle(dir string) *customBundle {
 	if tool, err := os.Stat(filepath.Join(dir, "tools", "save-report.ts")); err != nil || !tool.Mode().IsRegular() || tool.Size() == 0 {
 		return nil
 	}
+	for _, skillDir := range b.SkillDirs {
+		if !wire.ValidSkillName(skillDir) {
+			return nil
+		}
+		info, err := os.Stat(filepath.Join(dir, "skills", skillDir, "SKILL.md"))
+		if err != nil || !info.Mode().IsRegular() || info.Size() == 0 {
+			return nil
+		}
+	}
 	return &b
 }
 
@@ -57,7 +66,11 @@ func selectRuntime(b *customBundle, m *wire.Manifest) bool {
 		if len(m.Skills) != 0 {
 			skills := make(map[string]string, len(m.Skills))
 			for name := range m.Skills {
-				skills[name] = b.Skills[name]
+				if b.HasSkillDir(name) {
+					skills[name] = customruntime.SkillDirMarker(name)
+				} else {
+					skills[name] = b.Skills[name]
+				}
 			}
 			m.Skills = skills
 		}

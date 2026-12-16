@@ -184,6 +184,8 @@ func (t *target) SupportsThinkingLevel() bool { return t.capabilities.ThinkingLe
 
 func (t *target) SupportsPolicyOverrides() bool { return t.capabilities.PolicyOverrides }
 
+func (t *target) SupportsSkillDirs() bool { return t.capabilities.SkillDirs }
+
 func (t *target) probe(ctx context.Context, id string, interactive bool) error {
 	resp, err := t.exchange(ctx, http.MethodHead, id, nil)
 	if err != nil {
@@ -199,6 +201,7 @@ func (t *target) probe(ctx context.Context, id string, interactive bool) error {
 		CommandsV2:           resp.Header.Get(wire.RunCommandsV2Capability) == "1",
 		ThinkingLevel:        resp.Header.Get(wire.ThinkingLevelCapability) == "1",
 		PolicyOverrides:      resp.Header.Get(wire.PolicyOverridesCapability) == "1",
+		SkillDirs:            resp.Header.Get(wire.SkillDirsCapability) == "1",
 		CustomRuntimeVersion: resp.Header.Get(wire.CustomRuntimeCapability),
 		CustomMCPConfigured:  resp.Header.Get(wire.CustomMCPCapability) == "1",
 	}

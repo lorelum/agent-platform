@@ -293,8 +293,8 @@ func TestCustomProfileSelectionsShapeDirectoryAndBoundRevision(t *testing.T) {
 			t.Fatalf("profile %s lost its revision selection: %+v, %v", tc.id, saved, err)
 		}
 		for name := range tc.caps.Skills {
-			if saved.Skills[name] == "" || saved.Skills[name] != inventory.Skills[name] {
-				t.Fatalf("profile %s did not freeze skill %s", tc.id, name)
+			if saved.Skills[name] != customruntime.SkillDirMarker(name) {
+				t.Fatalf("profile %s did not freeze skill %s: %q", tc.id, name, saved.Skills[name])
 			}
 		}
 		assignTestProfile(t, s, owner, worker, tc.id)
@@ -325,7 +325,7 @@ func TestCustomProfileSelectionsShapeDirectoryAndBoundRevision(t *testing.T) {
 		t.Fatalf("accept A: %+v, %v", receipt, err)
 	}
 	version, bound, err := s.BindAgentRun(ctx, agentrun.Job{Run: agentrun.Run{Receipt: receipt, DefinitionID: "a", WorkerID: worker}, Owner: owner}, "pod")
-	if err != nil || !bound || !reflect.DeepEqual(version.NativeTools, []string{"read"}) || version.Skills["daily-report"] != inventory.Skills["daily-report"] ||
+	if err != nil || !bound || !reflect.DeepEqual(version.NativeTools, []string{"read"}) || version.Skills["daily-report"] != customruntime.SkillDirMarker("daily-report") ||
 		len(version.Tools) != 0 || len(version.MCPTools) != 0 {
 		t.Fatalf("A received another revision's authority: %+v, %v", version, err)
 	}
@@ -356,5 +356,40 @@ func TestCustomProfileSelectionsShapeDirectoryAndBoundRevision(t *testing.T) {
 	if err != nil || runErr != nil || !bound || version.ContentID != p.ContentID || version.ToolPolicies[wire.ReportTool] != "deny" ||
 		!reflect.DeepEqual(version.MCPTools, []wire.MCPToolRef{denied}) || run.VolumeUID != "" {
 		t.Fatalf("bound denied selections or report volume = %+v, %+v; %v, %v", version, run, err, runErr)
+	}
+}
+
+func TestLegacyV2InlineSkillsRemainEditableAndNormalizeToDirMarker(t *testing.T) {
+	s := openTestStore(t)
+	ctx := t.Context()
+	const owner = "u-legacy-v2"
+	const legacyBody = "Write a concise daily report from the supplied work record. Separate completed work, blockers and next actions. Mark missing evidence explicitly; do not invent activity."
+	if _, err := s.db.ExecContext(ctx, `INSERT INTO accounts(id,username,password_hash,admin,enabled,credential_revision) VALUES(?,'alice','',0,1,1)`, owner); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.db.ExecContext(ctx, `INSERT INTO agent_run_definitions(owner_user_id,definition_id,revision,profile_name,model,system_instructions,content_id,runtime_version,native_tools,tools,tool_policies,skills,mcp_tools)
+		VALUES(?,'legacy-v2',1,'Legacy V2','offline/model','Original.','old-digest','ap-custom/v2','["read"]','[]','{}',?,'[]')`,
+		owner, `{"daily-report":"`+legacyBody+`"}`); err != nil {
+		t.Fatal(err)
+	}
+
+	// Case 1: PublishProfile omitting skills (inherits legacy inline body via WithDefaults).
+	r2, err := s.PublishProfile(ctx, owner, "legacy-v2", 1, agentrun.ProfileContent{
+		Name: "Legacy V2", Model: "offline/model-2", SystemInstructions: "Updated instructions.",
+	})
+	if err != nil || r2.Revision != 2 || r2.Skills["daily-report"] != customruntime.SkillDirMarker("daily-report") {
+		t.Fatalf("omitted skills edit on legacy v2 inline row failed: %+v, err=%v", r2, err)
+	}
+
+	// Case 2: Web UI editing Profile and submitting back the original legacy inline body.
+	r3, err := s.PublishProfile(ctx, owner, "legacy-v2", 2, agentrun.ProfileContent{
+		Name: "Legacy V2 Web", Model: "offline/model-3", SystemInstructions: "Web save.",
+		ProfileCapabilities: agentrun.ProfileCapabilities{
+			NativeTools: []string{"read"},
+			Skills:      map[string]string{"daily-report": legacyBody},
+		},
+	})
+	if err != nil || r3.Revision != 3 || r3.Skills["daily-report"] != customruntime.SkillDirMarker("daily-report") {
+		t.Fatalf("explicit legacy v2 inline body submit failed: %+v, err=%v", r3, err)
 	}
 }

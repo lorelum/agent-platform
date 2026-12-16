@@ -23,3 +23,17 @@ func TestRunCommandDoesNotFallThroughOnInvalidMCPArguments(t *testing.T) {
 		t.Errorf("ordinary prompt parsed as %+v, %v", got, err)
 	}
 }
+
+func TestParseRunCommandSkillAllowsDotUnderscoreAndLeadingDigit(t *testing.T) {
+	for _, name := range []string{"01-audit", "code_review", "api.v2", "daily-report"} {
+		got, err := ParseRunCommand("/skill:" + name + " check this")
+		if err != nil || got.Kind != "skill" || got.Name != name || got.Text != "check this" {
+			t.Fatalf("/skill:%s parsed as %+v, err=%v", name, got, err)
+		}
+	}
+	for _, bad := range []string{"/skill:.", "/skill:..", "/skill:.hidden", "/skill:_lead", "/skill:-lead", "/skill:Upper"} {
+		if _, err := ParseRunCommand(bad); !errors.Is(err, ErrInvalidRunCommand) {
+			t.Fatalf("%q should be invalid, got err=%v", bad, err)
+		}
+	}
+}

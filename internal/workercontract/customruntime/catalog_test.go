@@ -2,11 +2,46 @@ package customruntime
 
 import (
 	"encoding/json"
+	"os"
+	"path/filepath"
 	"slices"
 	"testing"
 
 	wire "github.com/lorelum/agent-platform/contracts/agent-run/v1"
 )
+
+func TestSkillDirsMatchRepositoryRunnerSkills(t *testing.T) {
+	b := Inventory()
+	skillsRoot := filepath.Join("..", "..", "..", "agents", "omp", "resident", "runner", "skills")
+	entries, err := os.ReadDir(skillsRoot)
+	if err != nil {
+		t.Fatalf("read repository runner skills dir: %v", err)
+	}
+	var repoDirs []string
+	for _, entry := range entries {
+		if !entry.IsDir() {
+			continue
+		}
+		name := entry.Name()
+		if !wire.ValidSkillName(name) {
+			t.Fatalf("invalid runner skill directory name %q", name)
+		}
+		info, err := os.Stat(filepath.Join(skillsRoot, name, "SKILL.md"))
+		if err != nil || info.IsDir() || info.Size() == 0 {
+			t.Fatalf("runner skill %q missing non-empty SKILL.md: %v", name, err)
+		}
+		repoDirs = append(repoDirs, name)
+	}
+	slices.Sort(repoDirs)
+	want := slices.Clone(b.SkillDirs)
+	slices.Sort(want)
+	if !slices.Equal(repoDirs, want) {
+		t.Fatalf("custom-runtime.json skillDirs = %v, repo runner/skills = %v", want, repoDirs)
+	}
+	if len(b.Skills) != 0 {
+		t.Fatalf("v2 custom-runtime.json must not embed inline skill bodies: %v", b.Skills)
+	}
+}
 
 func TestBoundReleaseSelections(t *testing.T) {
 	b, err := ParseInstalled(installed)
@@ -19,6 +54,9 @@ func TestBoundReleaseSelections(t *testing.T) {
 	}
 	for _, m := range []wire.Manifest{
 		{NativeTools: []string{"read"}, Skills: map[string]string{SkillName: ""}},
+		{Skills: map[string]string{SkillName: SkillDirMarker(SkillName)}},
+		{Skills: map[string]string{SkillName: legacyV2InlineSkills[SkillName]}},
+		{Skills: map[string]string{"handoff-summary": legacyV2InlineSkills["handoff-summary"]}},
 		{NativeTools: []string{"bash"}, Tools: []string{wire.ReportTool}, ToolPolicies: map[string]string{wire.ReportTool: "allow"}, MCPTools: []wire.MCPToolRef{{SourceID: MCPSourceID, ToolName: MCPToolName, Policy: "allow"}}},
 		{}, {Skills: map[string]string{"handoff-summary": ""}},
 		{MCPTools: []wire.MCPToolRef{{SourceID: MCPSourceID, ToolName: "search", Policy: "allow"}}},

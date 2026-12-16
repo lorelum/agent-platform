@@ -1067,3 +1067,73 @@ func TestConversationEventHubWakeupLostRaceCleanupCapAndWorkerIsolation(t *testi
 		}
 	})
 }
+
+type skillDirsRollingWorker struct {
+	missingClaimWorker
+	supportsSkillDirs bool
+	lastManifest      wire.Manifest
+}
+
+func (w *skillDirsRollingWorker) Target(context.Context, Job) (Target, error) { return w, nil }
+func (*skillDirsRollingWorker) CustomRuntimeVersion() string                  { return customruntime.Version }
+func (*skillDirsRollingWorker) SupportsRunCommandsV2() bool                   { return true }
+func (*skillDirsRollingWorker) SupportsPolicyOverrides() bool                 { return true }
+func (w *skillDirsRollingWorker) SupportsSkillDirs() bool                     { return w.supportsSkillDirs }
+func (w *skillDirsRollingWorker) Start(_ context.Context, m wire.Manifest) (wire.Observation, error) {
+	w.starts++
+	w.lastManifest = m
+	return wire.Observation{
+		RunID: m.RunID, PodUID: w.PodUID(), Revision: m.Revision, ContentID: m.ContentID,
+		RuntimeVersion: m.RuntimeVersion, Status: wire.Succeeded, Report: "ok",
+	}, nil
+}
+
+func TestRollingUpgradeSkillDirsDowngradeAndRefusal(t *testing.T) {
+	t.Run("legacy built-in skill downgrades dir marker to empty string on older v2 worker", func(t *testing.T) {
+		store := &dispatchResultStore{definition: Definition{
+			RuntimeVersion: customruntime.Version,
+			Skills:         map[string]string{customruntime.SkillName: customruntime.SkillDirMarker(customruntime.SkillName)},
+		}}
+		worker := &skillDirsRollingWorker{supportsSkillDirs: false}
+		svc := New(store, worker, slog.New(slog.DiscardHandler))
+		job := Job{Run: Run{Status: Accepted}, Input: "hello", AcceptedAt: time.Now()}
+		if _, err := svc.step(t.Context(), job); err != nil {
+			t.Fatalf("unexpected err: %v", err)
+		}
+		if worker.starts != 1 || worker.lastManifest.Skills[customruntime.SkillName] != "" {
+			t.Fatalf("expected wire downgrade to empty string for older v2 worker: starts=%d skills=%#v", worker.starts, worker.lastManifest.Skills)
+		}
+	})
+
+	t.Run("newer directory-only skill fails before Start on older v2 worker", func(t *testing.T) {
+		store := &dispatchResultStore{definition: Definition{
+			RuntimeVersion: customruntime.Version,
+			Skills:         map[string]string{"future-audit": customruntime.SkillDirMarker("future-audit")},
+		}}
+		worker := &skillDirsRollingWorker{supportsSkillDirs: false}
+		svc := New(store, worker, slog.New(slog.DiscardHandler))
+		job := Job{Run: Run{Status: Accepted}, Input: "hello", AcceptedAt: time.Now()}
+		if _, err := svc.step(t.Context(), job); err != nil {
+			t.Fatalf("unexpected err: %v", err)
+		}
+		if worker.starts != 0 || store.status != Failed || store.failure != FailureSkillDirsUnavailable {
+			t.Fatalf("expected pre-Start %s, got starts=%d status=%s failure=%s", FailureSkillDirsUnavailable, worker.starts, store.status, store.failure)
+		}
+	})
+
+	t.Run("modern worker receives dir marker untouched", func(t *testing.T) {
+		store := &dispatchResultStore{definition: Definition{
+			RuntimeVersion: customruntime.Version,
+			Skills:         map[string]string{customruntime.SkillName: customruntime.SkillDirMarker(customruntime.SkillName)},
+		}}
+		worker := &skillDirsRollingWorker{supportsSkillDirs: true}
+		svc := New(store, worker, slog.New(slog.DiscardHandler))
+		job := Job{Run: Run{Status: Accepted}, Input: "hello", AcceptedAt: time.Now()}
+		if _, err := svc.step(t.Context(), job); err != nil {
+			t.Fatalf("unexpected err: %v", err)
+		}
+		if worker.starts != 1 || worker.lastManifest.Skills[customruntime.SkillName] != customruntime.SkillDirMarker(customruntime.SkillName) {
+			t.Fatalf("modern worker did not keep dir marker: starts=%d skills=%#v", worker.starts, worker.lastManifest.Skills)
+		}
+	})
+}

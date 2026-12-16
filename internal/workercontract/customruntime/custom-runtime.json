@@ -1,10 +1,8 @@
 {
   "version": "ap-custom/v2",
   "nativeTools": ["read", "write", "edit", "bash", "glob", "grep", "web_search", "web_fetch", "ast_grep", "lsp"],
-  "skills": {
-    "daily-report": "Write a concise daily report from the supplied work record. Separate completed work, blockers and next actions. Mark missing evidence explicitly; do not invent activity.",
-    "handoff-summary": "Summarize the supplied handoff notes. Identify completed work, open questions, and the next owner's first action."
-  },
+  "skills": {},
+  "skillDirs": ["daily-report", "handoff-summary"],
   "tools": ["save_report"],
   "toolPolicies": {"save_report": "allow"},
   "mcpTools": [

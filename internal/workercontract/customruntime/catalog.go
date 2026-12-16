@@ -6,7 +6,6 @@ import (
 	_ "embed"
 	"encoding/json"
 	"errors"
-	"maps"
 	"slices"
 
 	wire "github.com/lorelum/agent-platform/contracts/agent-run/v1"
@@ -50,10 +49,35 @@ type Bundle struct {
 	Version      string            `json:"version"`
 	NativeTools  []string          `json:"nativeTools,omitempty"`
 	Skills       map[string]string `json:"skills"`
+	SkillDirs    []string          `json:"skillDirs,omitempty"`
 	Tools        []string          `json:"tools"`
 	ToolPolicies map[string]string `json:"toolPolicies"`
 	MCPTools     []wire.MCPToolRef `json:"mcpTools"`
 }
+
+// SkillDirMarker is the stable revision value recorded in Definition.Skills for
+// repository-managed directory skills under agents/omp/resident/runner/skills/.
+func SkillDirMarker(name string) string { return "dir:" + name }
+
+// Pre-directory v2 revisions persisted these exact inline bodies in SQLite.
+// Retaining them here keeps existing revisions executable and editable across
+// upgrades and lets CP downgrade wire selectors to "" for older v2 Workers.
+var legacyV2InlineSkills = map[string]string{
+	"daily-report":    "Write a concise daily report from the supplied work record. Separate completed work, blockers and next actions. Mark missing evidence explicitly; do not invent activity.",
+	"handoff-summary": "Summarize the supplied handoff notes. Identify completed work, open questions, and the next owner's first action.",
+}
+
+func IsLegacyV2InlineSkill(name string) bool {
+	_, ok := legacyV2InlineSkills[name]
+	return ok
+}
+
+func MatchesLegacyV2InlineSkill(name, text string) bool {
+	body, ok := legacyV2InlineSkills[name]
+	return ok && text == body
+}
+
+func (b Bundle) HasSkillDir(name string) bool { return slices.Contains(b.SkillDirs, name) }
 
 func decode(data []byte) Bundle {
 	var b Bundle
@@ -118,6 +142,12 @@ func (b Bundle) Allows(m wire.Manifest) bool {
 		seen[name] = true
 	}
 	for name, text := range m.Skills {
+		if b.HasSkillDir(name) {
+			if text != "" && text != SkillDirMarker(name) && !MatchesLegacyV2InlineSkill(name, text) {
+				return false
+			}
+			continue
+		}
 		body, ok := b.Skills[name]
 		if !ok || text != "" && text != body {
 			return false
@@ -146,7 +176,14 @@ func (b Bundle) Catalog() ResourceCatalog {
 	for _, name := range b.NativeTools {
 		add("nativeTool", name, b.Version, "", "")
 	}
-	for _, name := range slices.Sorted(maps.Keys(b.Skills)) {
+	skillNames := slices.Clone(b.SkillDirs)
+	for name := range b.Skills {
+		if !slices.Contains(skillNames, name) {
+			skillNames = append(skillNames, name)
+		}
+	}
+	slices.Sort(skillNames)
+	for _, name := range skillNames {
 		add("skill", name, name+"/v1", "", "")
 	}
 	for _, name := range b.Tools {

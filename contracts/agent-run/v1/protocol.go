@@ -36,6 +36,7 @@ const (
 	CustomMCPCapability       = "X-AP-Custom-MCP-Configured"
 	ThinkingLevelCapability   = "X-AP-Thinking-Level"
 	PolicyOverridesCapability = "X-AP-Tool-Policy-Overrides"
+	SkillDirsCapability       = "X-AP-Custom-Skill-Dirs"
 	ThinkingLevelUnsupported  = "thinking_level_unsupported"
 	RunCommandInvalid         = "run_command_invalid"
 	RunCommandNotSelected     = "run_command_not_selected"
@@ -146,7 +147,9 @@ func ValidToolPolicy(policy string) bool {
 
 var mcpSourceID = regexp.MustCompile(`^mcp-[0-9a-f]{24}$`)
 var mcpToolName = regexp.MustCompile(`^[A-Za-z0-9_.-]{1,128}$`)
-var skillName = regexp.MustCompile(`^[a-z][a-z0-9-]{0,62}$`)
+var skillName = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]{0,62}$`)
+
+func ValidSkillName(name string) bool { return skillName.MatchString(name) }
 
 const MaxMCPTools = 32
 

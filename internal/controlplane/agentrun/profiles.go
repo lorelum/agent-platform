@@ -148,7 +148,11 @@ func (p ProfileContent) DefinitionForVersion(id, version string) (Definition, er
 		if len(d.Skills) != 0 {
 			d.Skills = make(map[string]string, len(c.Skills))
 			for name := range c.Skills {
-				d.Skills[name] = inventory.Skills[name]
+				if inventory.HasSkillDir(name) {
+					d.Skills[name] = customruntime.SkillDirMarker(name)
+				} else {
+					d.Skills[name] = inventory.Skills[name]
+				}
 			}
 		}
 	}
