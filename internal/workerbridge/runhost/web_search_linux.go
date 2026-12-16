@@ -30,6 +30,7 @@ const (
 	webFetchMaxMaxChars        = 64000
 	webFetchMaxURLLen          = 2048
 	exaHighlightMaxChars       = 1200
+	exaFetchTruncationHeadroom = 64
 
 	tavilyDefaultBaseURL = "https://api.tavily.com"
 	exaDefaultBaseURL    = "https://api.exa.ai"
@@ -437,7 +438,8 @@ func fetchTavily(ctx context.Context, p webProvider, targetURL string) (string, 
 func fetchExa(ctx context.Context, p webProvider, targetURL string, maxChars int) (string, string, bool) {
 	payload := map[string]any{
 		"urls": []string{targetURL},
-		"text": map[string]any{"maxCharacters": maxChars},
+		// Request slightly above maxChars so server-side truncation still triggers local rune slicing and [Truncated].
+		"text": map[string]any{"maxCharacters": maxChars + exaFetchTruncationHeadroom},
 	}
 	data, ok := postProviderJSON(ctx, p, "contents", payload, webFetchMaxBodyBytes)
 	if !ok {

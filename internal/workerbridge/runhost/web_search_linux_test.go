@@ -108,10 +108,20 @@ func TestWebSearchAndFetchTavilyAndExa(t *testing.T) {
 			if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 				t.Errorf("decode exa contents: %v", err)
 			}
-			if len(body.URLs) != 1 || body.URLs[0] != "https://docs.example.org/a" || body.Text.MaxCharacters != 2000 {
+			if len(body.URLs) != 1 || body.Text.MaxCharacters != 2000+exaFetchTruncationHeadroom {
 				t.Errorf("unexpected exa contents body: %+v", body)
 			}
-			_, _ = w.Write([]byte(`{"results":[{"url":"https://docs.example.org/a","title":"Exa Title","text":"Clean extracted body"}]}`))
+			switch body.URLs[0] {
+			case "https://docs.example.org/a":
+				_, _ = w.Write([]byte(`{"results":[{"url":"https://docs.example.org/a","title":"Exa Title","text":"Clean extracted body"}]}`))
+			case "https://docs.example.org/long":
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"results": []map[string]string{{"url": "https://docs.example.org/long", "title": "Long Exa", "text": strings.Repeat("E", 2000+exaFetchTruncationHeadroom)}},
+				})
+			default:
+				t.Errorf("unexpected exa contents url: %s", body.URLs[0])
+				w.WriteHeader(http.StatusBadRequest)
+			}
 		default:
 			t.Errorf("unexpected exa path: %s", r.URL.Path)
 			w.WriteHeader(http.StatusNotFound)
@@ -219,8 +229,14 @@ func TestWebSearchAndFetchTavilyAndExa(t *testing.T) {
 		!strings.Contains(fetchOut.Result.Content[0].Text, "# Exa Title\nURL: https://docs.example.org/a\n\nClean extracted body") {
 		t.Fatalf("exa fetch = %+v", exaFetch)
 	}
-	if exaHits.Load() != 2 {
-		t.Fatalf("exa hits = %d, want 2", exaHits.Load())
+	exaLongFetch := call([]string{"web_fetch"}, "web_fetch", `{"url":"https://docs.example.org/long","max_chars":2000}`)
+	if exaLongFetch.Error != "" || json.Unmarshal([]byte(exaLongFetch.Result), &fetchOut) != nil ||
+		fetchOut.Result.Details.Provider != "exa" || !fetchOut.Result.Details.Truncated ||
+		!strings.HasSuffix(fetchOut.Result.Content[0].Text, "\n\n[Truncated]") {
+		t.Fatalf("exa long fetch = %+v", exaLongFetch)
+	}
+	if exaHits.Load() != 3 {
+		t.Fatalf("exa hits = %d, want 3", exaHits.Load())
 	}
 }
 
