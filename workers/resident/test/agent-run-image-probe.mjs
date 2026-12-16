@@ -227,7 +227,7 @@ async function profileReply(res, body, run) {
   const schemas = new Map((body.tools ?? []).map(({ function: tool }) => [tool.name, tool.parameters]));
   assert.deepEqual([...schemas.keys()].sort(), [...profileCases[definitionId]].sort());
   const system = body.messages.filter(message => message.role === 'system' || message.role === 'developer').map(message => message.content).join('\n');
-  assert.equal(system.includes('Separate completed work, blockers and next actions'), definitionId === 'fixture-a');
+  assert.equal(system.includes('/run/agent/skills/daily-report/SKILL.md'), ['fixture-a', 'fixture-native-isolation'].includes(definitionId));
   assert.equal(system.includes("Identify completed work, open questions, and the next owner's first action."), definitionId === 'fixture-d');
   const result = name => body.messages.find(message => message.role === 'tool' && message.tool_call_id === `call_${name}`)?.content;
   if (definitionId === 'fixture-navigation') {
@@ -281,16 +281,15 @@ async function profileReply(res, body, run) {
     assert.match(unknown, /not found|unknown tool/i);
   }
   if (definitionId === 'fixture-d') {
-    const sysText = JSON.stringify(body.messages.filter(m => m.role === 'system'));
-    assert.match(sysText, /Summarize the supplied handoff notes/);
-    assert.doesNotMatch(sysText, /daily-report/);
+    assert.match(system, /Summarize the supplied handoff notes/);
+    assert.doesNotMatch(system, /daily-report/);
   }
   if (definitionId === 'fixture-a') {
     assert.ok(schemas.get('read').properties.path);
-    const sysText = JSON.stringify(body.messages.filter(m => m.role === 'system'));
-    assert.match(sysText, /\/run\/agent\/skills\/daily-report\/SKILL\.md/);
-    assert.doesNotMatch(sysText, /Daily Report Template/);
-    assert.doesNotMatch(sysText, /handoff-summary/);
+    assert.match(system, /\/run\/agent\/skills\/daily-report\/SKILL\.md/);
+    assert.doesNotMatch(system, /Separate completed work, blockers, and next actions/);
+    assert.doesNotMatch(system, /Daily Report Template/);
+    assert.doesNotMatch(system, /handoff-summary/);
     if (!result('read')) {
       if (run.input.startsWith('/tool:')) assert.deepEqual(body.tool_choice, { type: 'function', function: { name: 'read' } });
       await writeFile(`${workDir(run)}/profile-input.txt`, 'profile-a-input');
@@ -326,8 +325,7 @@ async function profileReply(res, body, run) {
   }
   if (definitionId === 'fixture-native-isolation') {
     const work = workDir(run);
-    const readResults = body.messages.filter(m => m.role === 'tool' && m.tool_call_id?.startsWith('call_read'));
-    if (readResults.length === 0) {
+    if (result('read') === undefined) {
       await writeFile(`${work}/native-probe.txt`, 'workspace-canary\n');
       for (const path of [
         `${work}/../history/native-canary`, `${work}/../home/native-canary`,
@@ -335,11 +333,11 @@ async function profileReply(res, body, run) {
       ]) await writeFile(path, 'outside-canary');
       return modelToolCall(res, body.model, 'read', { path: 'native-probe.txt' });
     }
-    assert.match(readResults[0].content, /workspace-canary/);
-    if (readResults.length === 1) {
+    assert.match(result('read'), /workspace-canary/);
+    if (result('read_skill_ref') === undefined) {
       return modelToolCall(res, body.model, 'read', { path: '/run/agent/skills/daily-report/references/template.md' }, 'read_skill_ref');
     }
-    assert.match(readResults[1].content, /# Daily Report Template/);
+    assert.match(result('read_skill_ref'), /# Daily Report Template/);
     if (result('edit') === undefined) {
       return modelToolCall(res, body.model, 'edit', {
         input: '@@:open native-probe.txt\n@@:find\nworkspace-canary\n@@:rep\nnative-edit',
