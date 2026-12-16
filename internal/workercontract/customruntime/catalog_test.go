@@ -54,6 +54,9 @@ func TestBoundReleaseSelections(t *testing.T) {
 	}
 	for _, m := range []wire.Manifest{
 		{NativeTools: []string{"read"}, Skills: map[string]string{SkillName: ""}},
+		{Skills: map[string]string{SkillName: SkillDirMarker(SkillName)}},
+		{Skills: map[string]string{SkillName: legacyV2InlineSkills[SkillName]}},
+		{Skills: map[string]string{"handoff-summary": legacyV2InlineSkills["handoff-summary"]}},
 		{NativeTools: []string{"bash"}, Tools: []string{wire.ReportTool}, ToolPolicies: map[string]string{wire.ReportTool: "allow"}, MCPTools: []wire.MCPToolRef{{SourceID: MCPSourceID, ToolName: MCPToolName, Policy: "allow"}}},
 		{}, {Skills: map[string]string{"handoff-summary": ""}},
 		{MCPTools: []wire.MCPToolRef{{SourceID: MCPSourceID, ToolName: "search", Policy: "allow"}}},

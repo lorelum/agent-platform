@@ -280,6 +280,11 @@ async function profileReply(res, body, run) {
     }
     assert.match(unknown, /not found|unknown tool/i);
   }
+  if (definitionId === 'fixture-d') {
+    const sysText = JSON.stringify(body.messages.filter(m => m.role === 'system'));
+    assert.match(sysText, /Summarize the supplied handoff notes/);
+    assert.doesNotMatch(sysText, /daily-report/);
+  }
   if (definitionId === 'fixture-a') {
     assert.ok(schemas.get('read').properties.path);
     const sysText = JSON.stringify(body.messages.filter(m => m.role === 'system'));
@@ -892,6 +897,7 @@ try {
 
   const caps = (await call('HEAD', path(first.runId))).headers;
   assert.equal(caps['x-ap-custom-runtime-version'], 'ap-custom/v2');
+  assert.equal(caps['x-ap-custom-skill-dirs'], '1');
   assert.equal(caps['x-ap-thinking-level'], '1');
   assert.equal(caps['x-ap-custom-mcp-configured'], '1');
   const managedRun = input => ({ ...first, runId: randomUUID(), conversationId: randomUUID(), input,

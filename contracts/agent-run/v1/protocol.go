@@ -36,6 +36,7 @@ const (
 	CustomMCPCapability       = "X-AP-Custom-MCP-Configured"
 	ThinkingLevelCapability   = "X-AP-Thinking-Level"
 	PolicyOverridesCapability = "X-AP-Tool-Policy-Overrides"
+	SkillDirsCapability       = "X-AP-Custom-Skill-Dirs"
 	ThinkingLevelUnsupported  = "thinking_level_unsupported"
 	RunCommandInvalid         = "run_command_invalid"
 	RunCommandNotSelected     = "run_command_not_selected"

@@ -5,6 +5,8 @@ package runhost
 import (
 	"context"
 	"encoding/json"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -46,6 +48,10 @@ func TestRuntimeSelectionKeepsLegacyAndSelectedScopes(t *testing.T) {
 		len(manifest.Skills) != 1 || manifest.Skills["handoff-summary"] != customruntime.SkillDirMarker("handoff-summary") ||
 		len(manifest.Tools) != 0 || len(manifest.MCPTools) != 0 {
 		t.Fatalf("installed capabilities escaped selection: %#v", manifest)
+	}
+	manifest.Skills["handoff-summary"] = "Summarize the supplied handoff notes. Identify completed work, open questions, and the next owner's first action."
+	if !selectRuntime(&inventory, &manifest) || manifest.Skills["handoff-summary"] != customruntime.SkillDirMarker("handoff-summary") {
+		t.Fatalf("legacy v2 inline skill body was not accepted and normalized: %#v", manifest.Skills)
 	}
 	manifest.Skills["handoff-summary"] = "not installed"
 	if selectRuntime(&inventory, &manifest) {
@@ -147,6 +153,16 @@ func TestResolveRunnerDirAndResidentCapabilities(t *testing.T) {
 	if !h.reportTool || !h.runCommands || !h.runCommandsV2 || !h.thinkingLevel || h.customBundle == nil || h.customBundle.Version != customruntime.Version {
 		t.Fatalf("residentAt did not read capabilities from custom runner dir: report=%v cmd=%v cmdV2=%v thinking=%v bundle=%+v",
 			h.reportTool, h.runCommands, h.runCommandsV2, h.thinkingLevel, h.customBundle)
+	}
+	req := httptest.NewRequest(http.MethodHead, wire.Path+"00000000-0000-0000-0000-000000000000", nil)
+	req.Header.Set(wire.PodHeader, "pod-uid-1")
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusNoContent || rec.Header().Get(wire.SkillDirsCapability) != "1" {
+		t.Fatalf("HEAD did not advertise %s=1: status=%d header=%q", wire.SkillDirsCapability, rec.Code, rec.Header().Get(wire.SkillDirsCapability))
+	}
+	if got := failureCode("skill_directory_unavailable"); got != "skill_directory_unavailable" {
+		t.Fatalf("failureCode(skill_directory_unavailable) = %q", got)
 	}
 }
 

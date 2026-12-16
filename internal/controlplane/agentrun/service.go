@@ -40,6 +40,9 @@ const FailureThinkingLevelUnavailable = "worker_thinking_level_unavailable"
 
 const FailurePolicyOverridesUnavailable = "worker_tool_policy_overrides_unavailable"
 
+// FailureSkillDirsUnavailable is recorded by CP before Start when a Worker lacks directory skill support.
+const FailureSkillDirsUnavailable = "worker_skill_dirs_unavailable"
+
 type Target interface {
 	PodUID() string
 	Start(context.Context, wire.Manifest) (wire.Observation, error)
@@ -365,6 +368,20 @@ func (s *Service) stepWithObserve(parent, obsParent context.Context, activeObser
 				return true, s.recordAgentRun(parent, job, Failed, "", FailureRunCommandsUnavailable)
 			}
 		}
+		if manifest.RuntimeVersion == customruntime.Version && len(manifest.Skills) != 0 {
+			capable, ok := target.(interface{ SupportsSkillDirs() bool })
+			if !ok || !capable.SupportsSkillDirs() {
+				downgraded := make(map[string]string, len(manifest.Skills))
+				for name := range manifest.Skills {
+					if !customruntime.IsLegacyV2InlineSkill(name) {
+						return true, s.recordAgentRun(parent, job, Failed, "", FailureSkillDirsUnavailable)
+					}
+					// Older v2 Workers accept "" for legacy built-in skills and reject "dir:<name>".
+					downgraded[name] = ""
+				}
+				manifest.Skills = downgraded
+			}
+		}
 		// Only the Start RPC owns this budget. Target discovery and the binding
 		// transaction must not leave a persisted dispatch with no time to send.
 		ctx, cancel = context.WithTimeout(parent, phaseTimeout)
@@ -583,7 +600,7 @@ func (s *Service) recordObservation(parent context.Context, job Job, obs wire.Ob
 			committed, err = s.store.RecordRunObservation(parent, job, Succeeded, obs.Report, "", obs.Events, obs.Artifacts...)
 		case wire.Failed, wire.Unknown, wire.Cancelled:
 			switch obs.Failure {
-			case FailureThinkingLevelUnavailable, FailureCustomRuntimeUnavailable, FailureStartUnclaimed, FailureSaveReportUnavailable, FailureRunCommandsUnavailable, FailureReleaseUnclaimed, FailureClaimUnconfirmed, FailureObservationUnavailable:
+			case FailureThinkingLevelUnavailable, FailureCustomRuntimeUnavailable, FailureStartUnclaimed, FailureSaveReportUnavailable, FailureRunCommandsUnavailable, FailureReleaseUnclaimed, FailureClaimUnconfirmed, FailureObservationUnavailable, FailureSkillDirsUnavailable:
 				obs.Failure = "runner_failed"
 			}
 			committed, err = s.store.RecordRunObservation(parent, job, obs.Status, "", obs.Failure, obs.Events, obs.Artifacts...)

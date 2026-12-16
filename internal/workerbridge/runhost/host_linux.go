@@ -227,6 +227,9 @@ func (h *Host) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			w.Header().Set(wire.CustomRuntimeCapability, h.customBundle.Version)
 			if h.customBundle.Version == customruntime.Version {
 				w.Header().Set(wire.PolicyOverridesCapability, "1")
+				if len(h.customBundle.SkillDirs) != 0 {
+					w.Header().Set(wire.SkillDirsCapability, "1")
+				}
 			}
 			if len(configuredManagedMCP(customMCPFile, h.customBundle.MCPTools)) != 0 {
 				w.Header().Set(wire.CustomMCPCapability, "1")
@@ -873,7 +876,7 @@ func (h *Host) execute(ctx context.Context, dir string, m wire.Manifest, run *ac
 
 func failureCode(code string) string {
 	switch code {
-	case "native_tool_unsupported", "custom_tool_unsupported":
+	case "native_tool_unsupported", "custom_tool_unsupported", "skill_directory_unavailable":
 		return code
 	case "model_not_configured", "thinking_classification_failed", "sdk_setup_failed", "sdk_tools_present", "model_request_failed", "empty_report", "report_too_large", "history_write_failed", "history_unavailable", "history_incompatible", "report_directory_unavailable", "compaction_failed":
 		return code

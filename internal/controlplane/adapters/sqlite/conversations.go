@@ -54,6 +54,7 @@ const observedRuntimeDefinition = `(d.thinking_level='' OR :thinking)
 	AND (d.runtime_version<>'` + customruntime.Version + `' OR (
 		(NOT EXISTS (SELECT 1 FROM json_each(d.tools) WHERE value='save_report' AND json_extract(d.tool_policies,'$.save_report')<>'deny') OR :report)
 		AND (NOT EXISTS (SELECT 1 FROM json_each(d.skills)) OR :commands OR :commandsV2)
+		AND (:skillDirs OR NOT EXISTS (SELECT 1 FROM json_each(d.skills) WHERE key NOT IN ('daily-report','handoff-summary')))
 		AND (NOT EXISTS (SELECT 1 FROM json_each(d.mcp_tools) WHERE json_extract(value,'$.policy')<>'deny') OR :commandsV2)))
 	AND (:skill='' OR d.runtime_version<>'` + customruntime.Version + `' OR NOT :checkSelection
 		OR EXISTS (SELECT 1 FROM json_each(d.skills) WHERE key=:skill))
@@ -71,7 +72,7 @@ const observedDefinition = observedRuntimeDefinition + ` AND ` + supportedPolicy
 func observedDefinitionArgs(scope agentrun.Scope, checkSelection bool, args ...any) []any {
 	c := scope.RunCapabilities
 	return policyOverrideArgs(append(args, sql.Named("thinking", c.ThinkingLevel), sql.Named("runtime", c.CustomRuntimeVersion),
-		sql.Named("report", c.Report), sql.Named("commands", c.Commands), sql.Named("commandsV2", c.CommandsV2),
+		sql.Named("report", c.Report), sql.Named("commands", c.Commands), sql.Named("commandsV2", c.CommandsV2), sql.Named("skillDirs", c.SkillDirs),
 		sql.Named("customTool", scope.RequiredCustomTool),
 		sql.Named("skill", scope.RequiredSkill),
 		sql.Named("mcpSource", scope.RequiredMCPSource), sql.Named("mcpTool", scope.RequiredMCPTool), sql.Named("checkSelection", checkSelection),
@@ -149,7 +150,7 @@ func acceptConversationRunTx(ctx context.Context, tx *sql.Tx, scope agentrun.Sco
 		const eligible = ` FROM agent_conversations c LEFT JOIN agent_runs r ON r.rowid=(
 		  SELECT rowid FROM agent_runs WHERE conversation_id=c.id
 		  AND NOT (
-		    (status='failed' AND ((revision IS NULL AND dispatch_at IS NULL) OR failure IN (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)))
+		    (status='failed' AND ((revision IS NULL AND dispatch_at IS NULL) OR failure IN (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)))
 		    OR (status='cancelled' AND ((revision IS NULL AND dispatch_at IS NULL AND failure='release') OR failure IN (?,?)))
 		  )
 		  ORDER BY rowid DESC LIMIT 1
@@ -163,7 +164,7 @@ func acceptConversationRunTx(ctx context.Context, tx *sql.Tx, scope agentrun.Sco
 		match := []any{
 			agentrun.FailureStartUnclaimed, agentrun.FailureSaveReportUnavailable, agentrun.FailureRunCommandsUnavailable, agentrun.FailureCustomRuntimeUnavailable,
 			agentrun.FailureThinkingLevelUnavailable, wire.ThinkingLevelUnsupported,
-			agentrun.FailurePolicyOverridesUnavailable, wire.ReportApprovalRequiredBeforePrompt,
+			agentrun.FailurePolicyOverridesUnavailable, agentrun.FailureSkillDirsUnavailable, wire.ReportApprovalRequiredBeforePrompt,
 			wire.RunCommandInvalid, wire.RunCommandNotSelected, wire.UnsupportedTransport, wire.MCPSourceUnavailable, wire.MCPSourceInvalid,
 			wire.MCPToolNotSelected, wire.MCPPolicyDenied, wire.MCPApprovalDenied, wire.MCPConnectionFailed,
 			wire.MCPToolUnavailable, wire.MCPCallFailed, wire.MCPEventUnavailable,

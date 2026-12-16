@@ -103,12 +103,18 @@ function truncateUtf8(text: string, maxBytes: number): { text: string; truncated
 }
 
 function parseSkillFrontmatter(markdown: string, fallbackName: string): { name: string; description: string } {
-  const normalized = markdown.replace(/^\ufeff/, '').replace(/\r\n/g, '\n');
-  if (!normalized.startsWith('---\n')) return { name: fallbackName, description: '' };
-  const close = normalized.indexOf('\n---', 4);
-  if (close === -1) return { name: fallbackName, description: '' };
+  const lines = markdown.replace(/^\ufeff/, '').replace(/\r\n/g, '\n').split('\n');
+  if (lines[0] !== '---') return { name: fallbackName, description: '' };
+  let closeLine = -1;
+  for (let i = 1; i < lines.length; i++) {
+    if (lines[i] === '---') {
+      closeLine = i;
+      break;
+    }
+  }
+  if (closeLine === -1) return { name: fallbackName, description: '' };
   try {
-    const parsed: unknown = Bun.YAML.parse(normalized.slice(4, close));
+    const parsed: unknown = Bun.YAML.parse(lines.slice(1, closeLine).join('\n'));
     if (!object(parsed)) return { name: fallbackName, description: '' };
     const name = typeof parsed.name === 'string' && parsed.name.trim() ? parsed.name.trim() : fallbackName;
     const description = typeof parsed.description === 'string' ? parsed.description.trim() : '';

@@ -56,6 +56,7 @@ type RunCapabilities struct {
 	CommandsV2           bool
 	ThinkingLevel        bool
 	PolicyOverrides      bool
+	SkillDirs            bool
 	CustomRuntimeVersion string
 	CustomMCPConfigured  bool
 }
