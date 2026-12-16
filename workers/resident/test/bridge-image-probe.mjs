@@ -29,6 +29,21 @@ async function waitForIPC() {
   }
 }
 
+async function openBridgeWebSocket(url, protocols, options) {
+  const deadline = performance.now() + 10_000;
+  for (;;) {
+    const socket = new WebSocket(url, protocols, options);
+    try {
+      await once(socket, 'open');
+      return socket;
+    } catch (error) {
+      socket.terminate();
+      if (error?.code !== 'ECONNREFUSED' || performance.now() >= deadline) throw error;
+      await sleep();
+    }
+  }
+}
+
 async function rpc(socket, lines, id, method, params) {
   socket.write(`${JSON.stringify({ id, method, params })}\n`);
   const { value, done } = await lines.next();
@@ -65,10 +80,9 @@ assert.equal(existsSync('/opt/worker-deps/node_modules/@getpaseo/server'), false
 console.log('authenticated IPC, verified file write and failed native connection; Paseo listener absent');
 
 const denied = process.env.BRIDGE_TEST_DENIED === '1';
-const ws = new WebSocket('wss://127.0.0.1:4601/v1/process', 'ap-worker-bridge.v2', {
+const ws = await openBridgeWebSocket('wss://127.0.0.1:4601/v1/process', 'ap-worker-bridge.v2', {
   cert: read('central.pem'), key: read('central.key'), ca: read('worker-ca.pem'),
 });
-await once(ws, 'open');
 const inbox = on(ws, 'message', { close: ['close'] });
 let started = false;
 let initialized = false;
