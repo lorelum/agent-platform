@@ -459,13 +459,12 @@ it('F3: displays amber partial status for Instructions reload partial without au
   expect(panelText).not.toContain('目录写入结果未知');
 });
 
-it('F4: tracks ApplyMCPDialog and ApplyPublic in background after dialog closes and clears pending on completion', async () => {
-  function PendingProbe({ workerId, kind }: { workerId: string; kind: 'mcp' | 'instructions' }) {
-    const feedback = useAssemblyFeedback();
-    return <span data-testid="pending-flag">{String(feedback.pending(workerId, kind))}</span>;
-  }
+function PendingProbe({ workerId, kind }: { workerId: string; kind: 'mcp' | 'instructions' }) {
+  const feedback = useAssemblyFeedback();
+  return <span data-testid="pending-flag">{String(feedback.pending(workerId, kind))}</span>;
+}
 
-  // 1) Real ApplyMCPDialog via MCP page
+it('F4: tracks ApplyMCPDialog in background after dialog closes and clears pending on completion', async () => {
   const mcpClient = createTestQueryClient();
   mcpClient.setQueryData(['session'], { id: 'u1', admin: false });
   mcpClient.setQueryData(['mcp-sources'], {
@@ -540,11 +539,9 @@ it('F4: tracks ApplyMCPDialog and ApplyPublic in background after dialog closes 
     expect(app.host.querySelector('.activity-trigger')?.textContent).toContain('已完成 1');
   });
   expect(app.host.querySelector('.assembly-toast')?.textContent).toContain('托管 MCP 配置已应用');
+});
 
-  await app.unmount();
-  cleanup = null;
-
-  // 2) Real ApplyPublic via ResourceWorkspace
+it('F4: tracks ApplyPublic in background after dialog closes and clears pending on completion', async () => {
   const pubClient = createTestQueryClient();
   pubClient.setQueryData(['session'], { id: 'u1', admin: false });
   pubClient.setQueryData(['containers', 'injection-targets'], [
