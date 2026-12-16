@@ -24,13 +24,14 @@ func TestCustomMCPProjectionPreservesTLSOnlyWorker(t *testing.T) {
 	}
 	mergeVolumesInto(&legacy, current) // an explicit template replacement
 	projection := legacy[0].Projected
-	if projection == nil || projection.DefaultMode == nil || *projection.DefaultMode != 0400 || len(projection.Sources) != 2 {
+	if projection == nil || projection.DefaultMode == nil || *projection.DefaultMode != 0400 || len(projection.Sources) != 3 {
 		t.Fatal("template replacement did not deliver private credentials")
 	}
-	tls, source := projection.Sources[0].Secret, projection.Sources[1].Secret
+	tls, source, webSearch := projection.Sources[0].Secret, projection.Sources[1].Secret, projection.Sources[2].Secret
 	if tls == nil || tls.Name != bridgeSecretName(id) || tls.Optional != nil && *tls.Optional || source == nil || source.Name != customMCPSecret ||
-		source.Optional == nil || !*source.Optional || len(source.Items) != 1 || source.Items[0].Key != "source.json" || bridgeTLSDir+"/"+source.Items[0].Path != "/etc/worker-bridge/custom-mcp/source.json" {
-		t.Fatal("the shared MCP source must be optional without relaxing the Worker's TLS identity")
+		source.Optional == nil || !*source.Optional || len(source.Items) != 1 || source.Items[0].Key != "source.json" || bridgeTLSDir+"/"+source.Items[0].Path != "/etc/worker-bridge/custom-mcp/source.json" ||
+		webSearch == nil || webSearch.Name != customWebSearchSecret || webSearch.Optional == nil || !*webSearch.Optional || len(webSearch.Items) != 1 || webSearch.Items[0].Key != "config.json" || bridgeTLSDir+"/"+webSearch.Items[0].Path != "/etc/worker-bridge/web-search/config.json" {
+		t.Fatal("shared Custom sources must be optional without relaxing the Worker's TLS identity")
 	}
 	source.Name = "another-worker-custom-mcp"
 	if !volumesDrift(legacy, current) {

@@ -14,14 +14,15 @@ import (
 )
 
 const (
-	bridgePort       = 4601
-	terminalPort     = 4602
-	bridgeVolume     = "worker-bridge-tls"
-	bridgeTLSDir     = "/etc/worker-bridge"
-	bridgeCertKey    = "worker.pem"
-	bridgePrivateKey = "worker.key"
-	bridgeClientCA   = "client-ca.pem"
-	customMCPSecret  = "ap-custom-mcp"
+	bridgePort            = 4601
+	terminalPort          = 4602
+	bridgeVolume          = "worker-bridge-tls"
+	bridgeTLSDir          = "/etc/worker-bridge"
+	bridgeCertKey         = "worker.pem"
+	bridgePrivateKey      = "worker.key"
+	bridgeClientCA        = "client-ca.pem"
+	customMCPSecret       = "ap-custom-mcp"
+	customWebSearchSecret = "ap-custom-web-search"
 )
 
 func bridgeSecretName(id string) string { return id + "-bridge-tls" }
@@ -39,13 +40,22 @@ func bridgeCredentials(id string, customEnabled bool) corev1.Volume {
 		{Secret: &corev1.SecretProjection{LocalObjectReference: corev1.LocalObjectReference{Name: name}, Items: items}},
 		{Secret: &corev1.SecretProjection{LocalObjectReference: corev1.LocalObjectReference{Name: customMCPSecret}, Optional: ptr.To(true),
 			Items: []corev1.KeyToPath{{Key: "source.json", Path: "custom-mcp/source.json"}}}},
+		{Secret: &corev1.SecretProjection{LocalObjectReference: corev1.LocalObjectReference{Name: customWebSearchSecret}, Optional: ptr.To(true),
+			Items: []corev1.KeyToPath{{Key: "config.json", Path: "web-search/config.json"}}}},
 	}}
 	return volume
 }
 
+// Pre-web-search shared Custom projection (TLS + optional shared MCP).
+func legacySharedMCPBridgeCredentials(id string) corev1.Volume {
+	v := bridgeCredentials(id, true)
+	v.Projected.Sources = v.Projected.Sources[:2]
+	return v
+}
+
 // Older Deployments projected an optional, Worker-specific source.
 func legacyCustomBridgeCredentials(id string) corev1.Volume {
-	v := bridgeCredentials(id, true)
+	v := legacySharedMCPBridgeCredentials(id)
 	source := v.Projected.Sources[1].Secret
 	source.Name = id + "-custom-mcp"
 	return v

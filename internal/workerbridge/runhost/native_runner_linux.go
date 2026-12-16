@@ -56,6 +56,9 @@ func (h *Host) executeNativeToolWithPool(ctx context.Context, state string, m wi
 	if frame.ToolName == "web_search" {
 		return executeWebSearch(ctx, reply, arguments)
 	}
+	if frame.ToolName == "web_fetch" {
+		return executeWebFetch(ctx, reply, arguments)
+	}
 	if pool != nil {
 		result, ok := pool.call(ctx, frame.ToolName, frame.CallID, arguments)
 		if !ok {

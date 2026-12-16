@@ -151,13 +151,17 @@ func matchesBridgeCredentials(live corev1.Volume, id string, allowShared bool) b
 	if !allowShared {
 		return false
 	}
-	shared := bridgeCredentials(id, true)
-	if sameBridgeVolume(live, shared) {
+	if sameBridgeVolume(live, bridgeCredentials(id, true)) {
 		return true
 	}
-	// Accept the pre-upgrade Pods, but do not retain this layout on reconcile.
-	shared.Projected.Sources[1].Secret.Optional = nil
-	return sameBridgeVolume(live, shared)
+	// Accept pre-upgrade 2-source shared Pods (optional and required MCP),
+	// without retaining those layouts on reconcile.
+	legacyShared := legacySharedMCPBridgeCredentials(id)
+	if sameBridgeVolume(live, legacyShared) {
+		return true
+	}
+	legacyShared.Projected.Sources[1].Secret.Optional = nil
+	return sameBridgeVolume(live, legacyShared)
 }
 
 func sameBridgeVolume(live, want corev1.Volume) bool {
