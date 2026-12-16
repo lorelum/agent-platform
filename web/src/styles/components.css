@@ -602,6 +602,78 @@
     flex-shrink: 0;
   }
 
+  /* ------------------------------------------------------------------
+   * Frosted Tooltip (Base UI)
+   * ------------------------------------------------------------------ */
+  .tooltip-positioner {
+    z-index: var(--z-popover);
+    pointer-events: none;
+  }
+
+  .tooltip-popup {
+    position: relative;
+    max-width: min(340px, calc(100vw - 24px));
+    padding: 6px 11px;
+    border-radius: var(--radius-md);
+    border: 1px solid var(--border-default);
+    background: color-mix(in srgb, var(--bg-elevated) 94%, transparent);
+    backdrop-filter: blur(12px);
+    -webkit-backdrop-filter: blur(12px);
+    color: var(--ink-primary);
+    font-size: var(--text-xs);
+    font-weight: var(--weight-medium);
+    line-height: 1.45;
+    text-wrap: balance;
+    box-shadow: var(--shadow-md);
+    transform-origin: var(--transform-origin);
+    transition:
+      opacity 130ms ease,
+      transform 150ms cubic-bezier(0.22, 1, 0.36, 1);
+  }
+
+  .tooltip-popup[data-starting-style],
+  .tooltip-popup[data-ending-style] {
+    opacity: 0;
+    transform: scale(0.96);
+  }
+
+  .tooltip-popup[data-instant] {
+    transition: none;
+  }
+
+  .tooltip-arrow {
+    display: flex;
+    pointer-events: none;
+  }
+
+  .tooltip-arrow[data-side='top'] {
+    bottom: -6px;
+    transform: rotate(180deg);
+  }
+
+  .tooltip-arrow[data-side='bottom'] {
+    top: -6px;
+  }
+
+  .tooltip-arrow[data-side='left'] {
+    right: -10px;
+    transform: rotate(90deg);
+  }
+
+  .tooltip-arrow[data-side='right'] {
+    left: -10px;
+    transform: rotate(-90deg);
+  }
+
+  .tooltip-arrow-fill {
+    fill: var(--bg-elevated);
+  }
+
+  .tooltip-arrow-stroke {
+    stroke: var(--border-default);
+    stroke-width: 1;
+  }
+
   /* Toggle Switch */
   .switch-field {
     display: inline-flex;
