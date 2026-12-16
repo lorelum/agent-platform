@@ -61,6 +61,8 @@ type ompStart struct {
 	Plan               string `json:"plan,omitempty"`
 	SessionFile        string `json:"sessionFile,omitempty"`
 	NoSession          bool   `json:"noSession,omitempty"`
+	NoSkills           bool   `json:"noSkills,omitempty"`
+	NoTitle            bool   `json:"noTitle,omitempty"`
 	AppendSystemPrompt string `json:"appendSystemPrompt,omitempty"`
 }
 

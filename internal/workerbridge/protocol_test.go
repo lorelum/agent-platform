@@ -24,6 +24,7 @@ type wireVector struct {
 	Alternatives struct {
 		TargetMismatch            []vectorFrame
 		TerminateWithPendingStdin []vectorFrame
+		OMPCatalogStart           []vectorFrame
 	}
 }
 
@@ -52,6 +53,16 @@ func TestWireVectors(t *testing.T) {
 	var start startRequest
 	if err := decodeControl(v.Messages[2].Text, &start); err != nil || start.Type != "START" || start.PodUID != prepare.PodUID || start.Launch != prepare.Launch || start.Launch != "codex-app-server" || start.Codex == nil || !start.Codex.Goals {
 		t.Fatalf("start vector: %+v %v", start, err)
+	}
+	var ompCatalog startRequest
+	if len(v.Alternatives.OMPCatalogStart) != 1 || decodeControl(v.Alternatives.OMPCatalogStart[0].Text, &ompCatalog) != nil ||
+		ompCatalog.Launch != "omp-rpc-ui" || ompCatalog.OMP == nil ||
+		!ompCatalog.OMP.NoSession || !ompCatalog.OMP.NoSkills || !ompCatalog.OMP.NoTitle {
+		t.Fatalf("omp catalog start vector: %+v", ompCatalog)
+	}
+	var rejected startRequest
+	if err := decodeControl([]byte(`{"type":"START","podUid":"fixture-pod","cwd":"/workspace","launch":"omp-rpc-ui","omp":{"noSession":true,"unknownFlag":true}}`), &rejected); err == nil {
+		t.Fatal("accepted unknown field in START.omp")
 	}
 	var streams [3][]byte
 	for _, frame := range v.Messages {

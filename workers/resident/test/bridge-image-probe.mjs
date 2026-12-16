@@ -220,14 +220,14 @@ if (!denied) {
   const events = on(omp, 'message', { close: ['close'] });
   const text = new TextDecoder();
   const eof = new Set();
-  let ready = false, terminal, remainder = '', errors = '';
+  let ready = false, modelsChecked = false, terminal, remainder = '', errors = '';
   omp.send(JSON.stringify({ type: 'PREPARE_START', podUid: 'fixture-pod', launch: 'omp-rpc-ui', writerKey: 'image-smoke' }));
   for await (const [packet, binary] of events) {
     if (!binary) {
       const frame = JSON.parse(packet);
       if (frame.type === 'START_PREPARED') {
         omp.send(JSON.stringify({ type: 'START', podUid: 'fixture-pod', cwd: '/workspace',
-          launch: 'omp-rpc-ui', omp: { noSession: true } }));
+          launch: 'omp-rpc-ui', omp: { noSession: true, noSkills: true, noTitle: true } }));
         continue;
       }
       if (frame.type === 'STDOUT_EOF' || frame.type === 'STDERR_EOF') eof.add(frame.type);
@@ -235,7 +235,7 @@ if (!denied) {
         assert.deepEqual(eof, new Set(['STDOUT_EOF', 'STDERR_EOF']));
         terminal = frame;
       } else {
-        assert.ok(['STARTED', 'STDOUT_EOF', 'STDERR_EOF'].includes(frame.type), JSON.stringify(frame));
+        assert.ok(['STARTED', 'STDIN_CREDIT', 'STDOUT_EOF', 'STDERR_EOF'].includes(frame.type), JSON.stringify(frame));
       }
     } else if (packet[0] === 3) {
       errors += packet.subarray(1).toString();
@@ -247,12 +247,18 @@ if (!denied) {
         remainder = remainder.slice(end + 1);
         if (!ready && native.type === 'ready') {
           ready = true;
+          omp.send(Buffer.from(`\x01${JSON.stringify({ id: 'smoke-models', type: 'get_available_models' })}\n`));
+        } else if (ready && !modelsChecked && native.type === 'response' && native.id === 'smoke-models') {
+          assert.equal(native.success, true, JSON.stringify(native));
+          assert.ok(Array.isArray(native.data?.models), JSON.stringify(native));
+          modelsChecked = true;
           omp.send(JSON.stringify({ type: 'TERMINATE' }));
         }
       }
     }
   }
   assert.ok(ready, `OMP did not report native readiness: ${errors}`);
+  assert.ok(modelsChecked, `OMP did not answer get_available_models with noSkills/noTitle: ${errors}`);
   assert.equal(terminal?.reason, 'terminated', JSON.stringify(terminal));
-  console.log('OMP launched with the packaged background-work extension and stopped cleanly');
+  console.log('OMP launched with noSkills/noTitle, answered get_available_models, and stopped cleanly');
 }

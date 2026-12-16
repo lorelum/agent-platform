@@ -244,6 +244,12 @@ func ompArgs(opts ompStart) ([]string, error) {
 		}
 		args = append(args, "--session", path)
 	}
+	if opts.NoSkills {
+		args = append(args, "--no-skills")
+	}
+	if opts.NoTitle {
+		args = append(args, "--no-title")
+	}
 	if opts.AppendSystemPrompt != "" {
 		if strings.ContainsRune(opts.AppendSystemPrompt, 0) {
 			return nil, fmt.Errorf("invalid OMP value for --append-system-prompt")
