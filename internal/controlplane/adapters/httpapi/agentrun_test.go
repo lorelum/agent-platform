@@ -5,10 +5,8 @@ import (
 	"encoding/json"
 	"log/slog"
 	"net/http"
-	"reflect"
 	"testing"
 
-	wire "github.com/lorelum/agent-platform/contracts/agent-run/v1"
 	"github.com/lorelum/agent-platform/internal/controlplane/adapters/sqlite"
 	"github.com/lorelum/agent-platform/internal/controlplane/agentrun"
 	"github.com/lorelum/agent-platform/internal/controlplane/environment"
@@ -34,36 +32,18 @@ func TestAgentRunRoutesUseAccountOwner(t *testing.T) {
 	if err := store.RegisterEnvironment(ctx, &environment.Container{ID: worker, Name: "test worker", Framework: "omp", CustomEnabled: true, Status: "running", OwnerUserID: alice.ID}); err != nil {
 		t.Fatal(err)
 	}
-	const def = "/v1/agent-definitions/handoff/versions"
-	definition := agentrun.Definition{Model: "offline/summary", SystemInstructions: "Summarize the record", Tools: []string{}}
-	for _, cookie := range []*http.Cookie{aliceCookie, bobCookie} {
-		rec := accountRequestTest(s, http.MethodPost, def, cookie, definition)
-		if rec.Code != http.StatusCreated {
-			t.Fatalf("definition publish = %d %s", rec.Code, rec.Body)
+	if rec := accountRequestTest(s, http.MethodPost, "/v1/agent-definitions/handoff/versions", aliceCookie, map[string]any{
+		"model": "offline/summary", "systemInstructions": "Summarize the record", "tools": []string{},
+	}); rec.Code != http.StatusNotFound {
+		t.Fatalf("retired definition publish route = %d %s, want 404", rec.Code, rec.Body)
+	}
+	profile := agentrun.ProfileContent{Name: "Handoff", Model: "offline/summary", SystemInstructions: "Summarize the record"}
+	for _, accountID := range []string{alice.ID, bob.ID} {
+		if _, err := store.CreateProfile(ctx, accountID, "handoff", "", profile); err != nil {
+			t.Fatal(err)
 		}
 	}
 	assignHTTPTestProfile(t, store, alice.ID, worker, "handoff")
-	for _, value := range []any{nil, []string{}, []string{"bash"}} {
-		input := map[string]any{"model": definition.Model, "systemInstructions": definition.SystemInstructions, "tools": definition.Tools, "nativeTools": value}
-		if rec := accountRequestTest(s, http.MethodPost, def, aliceCookie, input); rec.Code != http.StatusBadRequest {
-			t.Fatalf("legacy nativeTools=%#v: %d %s", value, rec.Code, rec.Body)
-		}
-	}
-	ref := wire.MCPToolRef{SourceID: "mcp-aaaaaaaaaaaaaaaaaaaaaaaa", ToolName: "lookup", Policy: "ask"}
-	definition.MCPTools = []wire.MCPToolRef{ref, ref}
-	if rec := accountRequestTest(s, http.MethodPost, def, aliceCookie, definition); rec.Code != http.StatusUnprocessableEntity {
-		t.Fatalf("duplicate MCP reference published = %d %s", rec.Code, rec.Body)
-	}
-	definition.MCPTools = definition.MCPTools[:1]
-	definition.Tools = []string{wire.ReportTool}
-	definition.ToolPolicies = map[string]string{wire.ReportTool: "ask"}
-	definition.Skills = map[string]string{"summary": "Summarize this record."}
-	published := accountRequestTest(s, http.MethodPost, def, aliceCookie, definition)
-	var version agentrun.Version
-	if published.Code != http.StatusCreated || json.Unmarshal(published.Body.Bytes(), &version) != nil ||
-		version.Revision != 2 || !reflect.DeepEqual(version.Definition, definition) || version.ContentID != definition.ContentID() {
-		t.Fatalf("published MCP revision = %d %s", published.Code, published.Body)
-	}
 	const collection = "/v1/agent-runs"
 	submission := agentrun.Submission{DefinitionID: "handoff", WorkerID: worker, RequestKey: "event", Input: "work record"}
 	if rec := accountRequestTest(s, http.MethodPost, collection, bobCookie, submission); rec.Code != http.StatusNotFound {

@@ -148,16 +148,6 @@ func (*missingClaimWorker) Observe(context.Context, string) (wire.Observation, e
 	return wire.Observation{}, ErrUnclaimed
 }
 
-func TestLegacyPublishCannotSelectManagedRuntime(t *testing.T) {
-	s := New(nil, nil, nil)
-	_, err := s.Publish(t.Context(), "owner", "mine", Definition{
-		Model: "offline/demo", SystemInstructions: "Report.", Tools: []string{}, RuntimeVersion: customruntime.Version,
-	})
-	if !errors.Is(err, apperr.ErrInvalid) {
-		t.Fatalf("legacy caller selected the managed runtime: %v", err)
-	}
-}
-
 // Both Runs share a worker. The high-volume Run must advance multiple durable
 // pages without monopolizing a pass or replaying its cursor on the next pass.
 func TestEventBacklogAndShortRunSharePass(t *testing.T) {

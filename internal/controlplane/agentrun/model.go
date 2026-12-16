@@ -50,16 +50,12 @@ type Definition struct {
 }
 
 func (d Definition) NeedsReportVolume(mode string) bool {
-	return d.RuntimeVersion == customruntime.LegacyVersion || wire.ReportVolumeRequired(d.RuntimeVersion, d.ToolPolicies[wire.ReportTool], mode)
+	return wire.ReportVolumeRequired(d.RuntimeVersion, d.ToolPolicies[wire.ReportTool], mode)
 }
 
 func (d Definition) Validate(id string) error {
-	validTools := wire.ValidLegacyTools
-	if d.RuntimeVersion == customruntime.Version {
-		validTools = wire.ValidTools
-	}
 	if !definitionID.MatchString(id) || len(d.Model) > 256 || !modelID.MatchString(d.Model) ||
-		strings.TrimSpace(d.SystemInstructions) == "" || len(d.SystemInstructions) > MaxInstructions || !validTools(d.Tools, d.ToolPolicies) {
+		strings.TrimSpace(d.SystemInstructions) == "" || len(d.SystemInstructions) > MaxInstructions || !wire.ValidTools(d.Tools, d.ToolPolicies) {
 		return fmt.Errorf("definition requires a valid ID, provider/model, systemInstructions, and explicit registered tools with policies: %w", apperr.ErrInvalid)
 	}
 	if d.ThinkingLevel != "" && (d.RuntimeVersion == "" || !wire.ValidThinkingLevel(d.ThinkingLevel)) {
@@ -162,7 +158,6 @@ type Job struct {
 
 type Store interface {
 	triggerStore
-	PublishRunDefinition(context.Context, string, string, Definition) (Version, error)
 	AcceptAgentRun(context.Context, string, Submission, bool) (Receipt, bool, error)
 	ReplayAgentRun(context.Context, string, Submission) (Receipt, error)
 	GetAgentRun(context.Context, string, string) (Run, error)

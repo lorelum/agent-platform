@@ -154,7 +154,7 @@ function ProfileForm({ profile, creating }: { profile?: Profile; creating: boole
     tools: profile?.tools ?? [],
     toolPolicies: profile?.toolPolicies ?? {},
     skills: profile?.skills ?? {},
-    mcpTools: profile?.runtimeVersion === 'ap-custom/v1' ? [] : profile?.mcpTools ?? [],
+    mcpTools: profile?.mcpTools ?? [],
   };
   const dirty = draft !== null && (
     values.id !== original.id ||
@@ -171,7 +171,7 @@ function ProfileForm({ profile, creating }: { profile?: Profile; creating: boole
         model: values.model.trim(),
         thinkingLevel: values.thinkingLevel,
         systemInstructions: values.systemInstructions,
-        ...(creating && profile?.runtimeVersion !== 'ap-custom/v1' ? selected : values.selections),
+        ...(creating ? selected : values.selections),
       };
       if (creating) return createProfile({ id: values.id.trim(), ...fields, ...(profile?.source === 'official' ? { fromPresetId: profile.id } : {}) });
       return publishVersion(values.id, { ...fields, baseRevision: values.baseRevision });
@@ -301,9 +301,6 @@ function ProfileForm({ profile, creating }: { profile?: Profile; creating: boole
                         }
                   }
                 />
-                {!readOnly && profile?.runtimeVersion === 'ap-custom/v1' ? (
-                  <p className="muted small" style={{ marginTop: 12 }}>更改能力选择会发布 v2。旧版仅供指令调用的 MCP 工具需要重新选择。</p>
-                ) : null}
               </div>
             </section>
           </aside>

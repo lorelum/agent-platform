@@ -24,7 +24,10 @@ func TestAgentScheduleTransactionsFencePauseAndRecordReleasedTarget(t *testing.T
 	if _, err := store.db.ExecContext(ctx, `INSERT INTO containers(id,name,framework,status,owner_user_id,custom_enabled) VALUES (?,'scheduler','omp','running',?,1)`, worker, owner); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := store.PublishRunDefinition(ctx, owner, "daily", agentrun.Definition{Model: "offline/demo", SystemInstructions: "Summarize", Tools: []string{wire.ReportTool}, ToolPolicies: map[string]string{wire.ReportTool: "allow"}}); err != nil {
+	if _, err := store.CreateProfile(ctx, owner, "daily", "", agentrun.ProfileContent{
+		Name: "Daily", Model: "offline/demo", SystemInstructions: "Summarize",
+		ProfileCapabilities: agentrun.ProfileCapabilities{Tools: []string{wire.ReportTool}, ToolPolicies: map[string]string{wire.ReportTool: "allow"}},
+	}); err != nil {
 		t.Fatal(err)
 	}
 	assignTestProfile(t, store, owner, worker, "daily")
@@ -154,7 +157,7 @@ func TestAgentRunReleaseIntentSurvivesControlPlaneRestart(t *testing.T) {
 	if _, err := store.db.ExecContext(ctx, `INSERT INTO containers(id,name,framework,status,owner_user_id,custom_enabled) VALUES (?,'release','omp','running',?,1)`, worker, owner); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := store.PublishRunDefinition(ctx, owner, "daily", agentrun.Definition{Model: "offline/demo", SystemInstructions: "Summarize", Tools: []string{}}); err != nil {
+	if _, err := store.CreateProfile(ctx, owner, "daily", "", agentrun.ProfileContent{Name: "Daily", Model: "offline/demo", SystemInstructions: "Summarize"}); err != nil {
 		t.Fatal(err)
 	}
 	assignTestProfile(t, store, owner, worker, "daily")
@@ -217,7 +220,10 @@ func TestAgentScheduleStartupCoalescesMissedMinutesAndRunsTheCurrentMinute(t *te
 	if _, err := store.db.ExecContext(ctx, `INSERT INTO containers(id,name,framework,status,owner_user_id,custom_enabled) VALUES (?,'scheduler','omp','running',?,1)`, worker, owner); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := store.PublishRunDefinition(ctx, owner, "daily", agentrun.Definition{Model: "offline/demo", SystemInstructions: "Summarize", Tools: []string{wire.ReportTool}, ToolPolicies: map[string]string{wire.ReportTool: "allow"}}); err != nil {
+	if _, err := store.CreateProfile(ctx, owner, "daily", "", agentrun.ProfileContent{
+		Name: "Daily", Model: "offline/demo", SystemInstructions: "Summarize",
+		ProfileCapabilities: agentrun.ProfileCapabilities{Tools: []string{wire.ReportTool}, ToolPolicies: map[string]string{wire.ReportTool: "allow"}},
+	}); err != nil {
 		t.Fatal(err)
 	}
 	assignTestProfile(t, store, owner, worker, "daily")

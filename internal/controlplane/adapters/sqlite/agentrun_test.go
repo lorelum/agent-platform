@@ -37,8 +37,8 @@ func TestAgentRunRecoversLostStartFromSQLite(t *testing.T) {
 	}
 	target := &lostRunStart{started: make(chan wire.Manifest, 1), mayComplete: make(chan struct{})}
 	svc := agentrun.New(store, target, slog.New(slog.DiscardHandler))
-	d := agentrun.Definition{Model: "offline/summary", SystemInstructions: "summarize v1", Tools: []string{}}
-	if _, err := svc.Publish(ctx, owner, "summary", d); err != nil {
+	p := agentrun.ProfileContent{Name: "Summary", Model: "offline/summary", SystemInstructions: "summarize v1"}
+	if _, err := store.CreateProfile(ctx, owner, "summary", "", p); err != nil {
 		t.Fatal(err)
 	}
 	assignTestProfile(t, store, owner, worker, "summary")
@@ -50,8 +50,8 @@ func TestAgentRunRecoversLostStartFromSQLite(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	d.SystemInstructions = "summarize v2"
-	v2, err := svc.Publish(ctx, owner, "summary", d)
+	p.SystemInstructions = "summarize v2"
+	v2, err := store.PublishProfile(ctx, owner, "summary", 1, p)
 	if err != nil || v2.Revision != 2 {
 		t.Fatalf("revised definition = %+v, %v", v2, err)
 	}
@@ -61,14 +61,14 @@ func TestAgentRunRecoversLostStartFromSQLite(t *testing.T) {
 	defer func() { stop(); <-done }()
 	select {
 	case first := <-target.started:
-		if first.RunID != receipt.RunID || first.ConversationID != receipt.ConversationID || first.Revision != v2.Revision || first.ContentID != v2.ContentID || first.SystemInstructions != d.SystemInstructions || first.Input != req.Input {
+		if first.RunID != receipt.RunID || first.ConversationID != receipt.ConversationID || first.Revision != v2.Revision || first.ContentID != v2.ContentID || first.SystemInstructions != p.SystemInstructions || first.Input != req.Input {
 			t.Fatalf("dispatched wrong binding: %+v", first)
 		}
 	case <-runCtx.Done():
 		t.Fatal("no dispatch after request ended")
 	}
-	d.SystemInstructions = "summarize v3"
-	if _, err := svc.Publish(ctx, owner, "summary", d); err != nil {
+	p.SystemInstructions = "summarize v3"
+	if _, err := store.PublishProfile(ctx, owner, "summary", 2, p); err != nil {
 		t.Fatal(err)
 	}
 	if err := store.SetProfileAssignment(ctx, owner, worker, "summary", false); err != nil {
@@ -214,7 +214,8 @@ func (w *lostRunStart) Target(_ context.Context, job agentrun.Job) (agentrun.Tar
 	}
 	return w, nil
 }
-func (*lostRunStart) PodUID() string { return "pod-accepted" }
+func (*lostRunStart) PodUID() string               { return "pod-accepted" }
+func (*lostRunStart) CustomRuntimeVersion() string { return customruntime.Version }
 func (w *lostRunStart) Start(_ context.Context, m wire.Manifest) (wire.Observation, error) {
 	w.calls.Add(1)
 	w.manifest = m
@@ -230,18 +231,16 @@ func (w *lostRunStart) Observe(ctx context.Context, id string) (wire.Observation
 		return wire.Observation{}, ctx.Err()
 	case <-w.mayComplete:
 	}
-	return wire.Observation{RunID: id, PodUID: w.PodUID(), Revision: w.manifest.Revision, ContentID: w.manifest.ContentID, Status: wire.Succeeded, Report: "verified"}, nil
+	return wire.Observation{RunID: id, PodUID: w.PodUID(), Revision: w.manifest.Revision, ContentID: w.manifest.ContentID, RuntimeVersion: w.manifest.RuntimeVersion, Status: wire.Succeeded, Report: "verified"}, nil
 }
 
 func TestConversationDispatchUsesLatestCommandSelection(t *testing.T) {
 	for _, tc := range []struct {
-		name, input          string
-		continuation, legacy bool
+		name, input  string
+		continuation bool
 	}{
-		{"revoked report on first turn", "/tool:save_report summarize", false, false},
-		{"revoked skill on continuation", "/skill:daily-report summarize", true, false},
-		{"legacy report remains executable", "/tool:save_report summarize", false, true},
-		{"legacy skill remains executable", "/skill:daily-report summarize", true, true},
+		{"revoked report on first turn", "/tool:save_report summarize", false},
+		{"revoked skill on continuation", "/skill:daily-report summarize", true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx, store := t.Context(), openTestStore(t)
@@ -255,15 +254,7 @@ func TestConversationDispatchUsesLatestCommandSelection(t *testing.T) {
 			p := agentrun.ProfileContent{Name: "Daily", Model: "offline/summary", SystemInstructions: "Summarize the record."}
 			p.Tools, p.ToolPolicies = []string{wire.ReportTool}, map[string]string{wire.ReportTool: "allow"}
 			p.Skills = map[string]string{customruntime.SkillName: ""}
-			runtime := customruntime.Version
-			if tc.legacy {
-				// The released v1 rows have no per-definition selection columns.
-				if _, err := store.db.Exec(`INSERT INTO agent_run_definitions(owner_user_id,definition_id,revision,model,system_instructions,content_id,runtime_version)
-					VALUES (?,?,1,?,?,'legacy-content',?)`, owner, id, p.Model, p.SystemInstructions, customruntime.LegacyVersion); err != nil {
-					t.Fatal(err)
-				}
-				runtime = customruntime.LegacyVersion
-			} else if _, err := store.CreateProfile(ctx, owner, id, "", p); err != nil {
+			if _, err := store.CreateProfile(ctx, owner, id, "", p); err != nil {
 				t.Fatal(err)
 			}
 			assignTestProfile(t, store, owner, worker, id)
@@ -314,25 +305,13 @@ func TestConversationDispatchUsesLatestCommandSelection(t *testing.T) {
 			if err != nil {
 				t.Fatalf("command should be accepted against its original selection: %v", err)
 			}
-			if !tc.legacy {
-				p.Tools, p.ToolPolicies, p.Skills = []string{}, map[string]string{}, map[string]string{}
-				if _, err := store.PublishProfile(ctx, owner, id, 1, p); err != nil {
-					t.Fatal(err)
-				}
+			p.Tools, p.ToolPolicies, p.Skills = []string{}, map[string]string{}, map[string]string{}
+			if _, err := store.PublishProfile(ctx, owner, id, 1, p); err != nil {
+				t.Fatal(err)
 			}
 			run := dispatch(receipt)
-			if !tc.legacy {
-				if run.Status != agentrun.Failed || run.Failure != wire.RunCommandNotSelected || run.Revision != 2 || len(target.starts) != 0 {
-					t.Fatalf("revoked command reached Worker or had wrong failure: %+v, %d Start calls", run, len(target.starts))
-				}
-				return
-			}
-			if run.Status != agentrun.Succeeded || run.Revision != 1 || len(target.starts) != 1 {
-				t.Fatalf("legacy command did not reach Worker: %+v, %d Start calls", run, len(target.starts))
-			}
-			m := <-target.starts
-			if m.RuntimeVersion != runtime || m.Input != tc.input || m.PreviousRunID != previous.RunID {
-				t.Fatalf("wrong legacy manifest: %+v", m)
+			if run.Status != agentrun.Failed || run.Failure != wire.RunCommandNotSelected || run.Revision != 2 || len(target.starts) != 0 {
+				t.Fatalf("revoked command reached Worker or had wrong failure: %+v, %d Start calls", run, len(target.starts))
 			}
 		})
 	}

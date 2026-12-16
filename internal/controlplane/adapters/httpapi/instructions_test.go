@@ -1,20 +1,12 @@
 package httpapi
 
 import (
-	"context"
 	"crypto/rand"
 	"encoding/json"
-	"github.com/lorelum/agent-platform/internal/controlplane/adapters/kubernetes/k8stest"
-	"github.com/lorelum/agent-platform/internal/controlplane/adapters/sqlite"
-	"github.com/lorelum/agent-platform/internal/controlplane/adapters/workerops"
-	"github.com/lorelum/agent-platform/internal/controlplane/assembly/instructions"
-	"github.com/lorelum/agent-platform/internal/controlplane/config"
-	"github.com/lorelum/agent-platform/internal/controlplane/environment"
-	"os"
-	"path/filepath"
 	"strings"
 	"testing"
-	"time"
+
+	"github.com/lorelum/agent-platform/internal/controlplane/assembly/instructions"
 )
 
 func TestInstructionHTTPCurrentContentAndRevision(t *testing.T) {
@@ -79,129 +71,5 @@ func TestInstructionHTTPCurrentContentAndRevision(t *testing.T) {
 	}
 	if current := readCurrent(); current != updated {
 		t.Fatalf("stale revision changed stored content: %+v", current)
-	}
-}
-
-// Opt-in final-image proof: real HTTP handlers, authenticated workerops TCP,
-// real native paths, public Paseo Reload and original persistent mounts.
-func TestInstructionsNativeHTTPChain(t *testing.T) {
-	phase := os.Getenv("AP_INSTRUCTIONS_NATIVE_PHASE")
-	if phase == "" {
-		t.Skip("isolated final-image smoke only")
-	}
-	ctx := context.Background()
-	db := filepath.Join("/var/lib/instructions-smoke-cp", "control.db")
-	var store *sqlite.Store
-	var err error
-	if phase == "install" {
-		store, err = openHTTPFixtureStore(ctx, db)
-	} else {
-		store, err = sqlite.Open(ctx, db)
-	}
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer store.Close()
-	token := rand.Text()
-	s := newServer(&config.Config{APIToken: token}, store, nil, nil, nil)
-	setHTTPTestCreator(s, newHTTPTestCreator(store, nil, nil, nil, s.cfg, s.logger))
-	fixture := k8stest.NewTokenFixture(t)
-	ipcToken, err := fixture.Source.GetOrCreate(ctx, "instructions-native")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err = os.WriteFile(os.Getenv("IPC_TOKEN_FILE"), []byte(ipcToken), 0600); err != nil {
-		t.Fatal(err)
-	}
-	manager := workerops.NewManager(s.logger, fixture.Source)
-	defer manager.Unregister(ctx, "instructions-native")
-	registerCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
-	err = manager.Register(registerCtx, "instructions-native", "127.0.0.1:4600")
-	cancel()
-	if err != nil {
-		t.Fatal(err)
-	}
-	setHTTPRuntime(s, manager)
-	if phase == "install" {
-		combination, e := store.GetResidentCandidate(ctx)
-		if e != nil {
-			t.Fatal(e)
-		}
-		// The HTTP fixture candidate is Codex-only; smoke image also contains locked OMP.
-		combination.Agents["omp"] = combination.Agents["codex"]
-		raw, _ := json.Marshal(environment.K8sRefs{Complete: true, Combination: &combination, VolumeClaims: map[string]string{"codex-home": "original-codex", "omp-state": "original-omp"}})
-		if err = registerHTTPFixtureContainer(store, ctx, &environment.Container{ID: "instructions-native", Name: "instructions-native", Framework: "codex", Status: "running", ConfigJSON: "{}", K8sRefsJSON: string(raw)}); err != nil {
-			t.Fatal(err)
-		}
-	}
-	for _, agent := range []string{"codex", "omp"} {
-		profiles, e := store.ListInstructions(ctx)
-		if e != nil {
-			t.Fatal(e)
-		}
-		v := instructions.Instruction{Name: "Native " + agent, Agent: agent, Content: "instructions336-" + agent + "-" + phase}
-		for _, existing := range profiles {
-			if existing.Agent == agent {
-				v.ID = existing.ID
-				v.Revision = existing.Revision
-			}
-		}
-		raw, _ := json.Marshal(map[string]any{"name": v.Name, "agent": v.Agent, "revision": v.Revision, "content": v.Content})
-		path := "/v1/instructions"
-		method := "POST"
-		want := 201
-		if v.ID != "" {
-			path += "/" + v.ID
-			method = "PUT"
-			want = 200
-		}
-		response := doBodyReq(t, s.Handler(), method, path, token, string(raw))
-		if response.Code != want {
-			t.Fatalf("library HTTP %d %s", response.Code, response.Body.String())
-		}
-		if err = json.Unmarshal(response.Body.Bytes(), &v); err != nil {
-			t.Fatal(err)
-		}
-		if phase == "platform-only" {
-			continue
-		}
-		req := instructions.InstructionRequest{Agent: agent, ConfigID: v.ID, Reload: phase == "reload"}
-		raw, _ = json.Marshal(req)
-		response = doBodyReq(t, s.Handler(), "POST", "/v1/containers/instructions-native/instructions/preview", token, string(raw))
-		if response.Code != 200 {
-			t.Fatalf("preview %d %s", response.Code, response.Body.String())
-		}
-		var preview instructions.InstructionPreview
-		if err = json.Unmarshal(response.Body.Bytes(), &preview); err != nil {
-			t.Fatal(err)
-		}
-		req.Confirmation = preview.Confirmation
-		raw, _ = json.Marshal(req)
-		response = doBodyReq(t, s.Handler(), "POST", "/v1/containers/instructions-native/instructions", token, string(raw))
-		if response.Code != 202 {
-			t.Fatalf("accept %d %s", response.Code, response.Body.String())
-		}
-		deadline := time.Now().Add(250 * time.Second)
-		var state instructions.ContainerInstruction
-		for {
-			state, err = store.GetContainerInstruction(ctx, "instructions-native", agent)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if state.Operation.Status != "accepted" && state.Operation.Status != "dispatched" {
-				break
-			}
-			if time.Now().After(deadline) {
-				t.Fatal("instruction operation timeout")
-			}
-			time.Sleep(25 * time.Millisecond)
-		}
-		if state.Operation.Status != "completed" || state.Operation.File != "succeeded" {
-			t.Fatalf("incorrect file result: %+v", state.Operation)
-		}
-		if phase == "reload" && state.Operation.ReloadStatus != "partial" {
-			t.Fatalf("partial targeted Reload result lost: %+v", state.Operation)
-		}
-		t.Logf("%s: real HTTP/authenticated IPC file=%s; reload=%t", agent, state.Operation.File, req.Reload)
 	}
 }

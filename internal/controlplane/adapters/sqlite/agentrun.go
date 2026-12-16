@@ -13,29 +13,6 @@ import (
 	"github.com/lorelum/agent-platform/internal/controlplane/support/apperr"
 )
 
-func (s *Store) PublishRunDefinition(ctx context.Context, owner, id string, d agentrun.Definition) (agentrun.Version, error) {
-	v := agentrun.Version{DefinitionID: id, Definition: d, ContentID: d.ContentID()}
-	tools, _ := json.Marshal(d.Tools)
-	policies, _ := json.Marshal(d.ToolPolicies)
-	skills, _ := json.Marshal(d.Skills)
-	mcpTools, _ := json.Marshal(d.MCPTools)
-	err := s.db.QueryRowContext(ctx, `INSERT INTO agent_run_definitions
-  (owner_user_id, definition_id, revision, model, system_instructions, content_id,tools,tool_policies,skills,mcp_tools)
-  SELECT ?, ?, COALESCE(MAX(revision), 0)+1, ?, ?, ?, ?, ?, ?, ? FROM agent_run_definitions
-  WHERE owner_user_id=? AND definition_id=?
-  HAVING NOT EXISTS (SELECT 1 FROM agent_run_definitions WHERE owner_user_id=? AND definition_id=? AND runtime_version<>'')
-    AND NOT EXISTS (SELECT 1 FROM custom_agent_profile_deletions WHERE owner_user_id=? AND definition_id=?)
-    AND (NOT ? OR COUNT(*)>0)
-  RETURNING revision`, owner, id, d.Model, d.SystemInstructions, v.ContentID, string(tools), string(policies), string(skills), string(mcpTools), owner, id, owner, id, owner, id, agentrun.IsOfficialProfileID(id)).Scan(&v.Revision)
-	if errors.Is(err, sql.ErrNoRows) {
-		return agentrun.Version{}, fmt.Errorf("protected or deleted profile cannot be published through the legacy definition API: %w", apperr.ErrConflict)
-	}
-	if err != nil {
-		return agentrun.Version{}, fmt.Errorf("publish Run definition: %w", err)
-	}
-	return v, nil
-}
-
 func (s *Store) AcceptAgentRun(ctx context.Context, owner string, req agentrun.Submission, policyOverrides bool) (agentrun.Receipt, bool, error) {
 	return s.acceptConversationRun(ctx, agentrun.Scope{Owner: owner, WorkerID: req.WorkerID, RunCapabilities: agentrun.RunCapabilities{PolicyOverrides: policyOverrides}}, "",
 		agentrun.ConversationInput{DefinitionID: req.DefinitionID, MessageID: req.RequestKey, Input: req.Input}, "api", true)

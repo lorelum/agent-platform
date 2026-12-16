@@ -19,19 +19,21 @@ import (
 )
 
 func TestNativeToolRejectsUnselectedOrInvalidCalls(t *testing.T) {
-	h := &Host{nativeCommand: func(context.Context, string, string) *exec.Cmd {
+	pool := newNativeToolPool(t.Context(), t.TempDir(), false, func(context.Context, string, bool, bool) *exec.Cmd {
 		t.Fatal("rejected native call launched the executor")
 		return nil
-	}}
+	})
+	defer pool.Close()
+	h := &Host{}
 	m := wire.Manifest{NativeTools: []string{"read"}}
 	for _, test := range []struct{ name, args, want string }{
 		{"bash", `{"command":"true"}`, "tool_not_selected"},
 		{"read", `[]`, wire.RunCommandInvalid},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			reply := h.executeNativeTool(t.Context(), t.TempDir(), m, runnerFrame{
+			reply := h.executeNativeTool(t.Context(), m, runnerFrame{
 				CallID: "fixture-call", ToolName: test.name, Arguments: []byte(test.args),
-			})
+			}, pool)
 			if reply.Error != test.want {
 				t.Fatalf("failure = %q, want %q", reply.Error, test.want)
 			}
@@ -136,7 +138,7 @@ func TestNativeToolPoolReusesROAndSeparatesRW(t *testing.T) {
 
 	call := func(tool string) (string, int) {
 		t.Helper()
-		reply := h.executeNativeToolWithPool(t.Context(), t.TempDir(), m, runnerFrame{
+		reply := h.executeNativeTool(t.Context(), m, runnerFrame{
 			CallID: "c-" + tool, ToolName: tool, Arguments: []byte(`{"action":"ok"}`),
 		}, pool)
 		if reply.Error != "" {
@@ -188,7 +190,7 @@ func TestNativeToolPoolRecoversFromFailures(t *testing.T) {
 
 	okCall := func() int {
 		t.Helper()
-		reply := h.executeNativeToolWithPool(t.Context(), t.TempDir(), m, runnerFrame{
+		reply := h.executeNativeTool(t.Context(), m, runnerFrame{
 			CallID: "ok", ToolName: "grep", Arguments: []byte(`{"action":"ok"}`),
 		}, pool)
 		if reply.Error != "" {
@@ -200,7 +202,7 @@ func TestNativeToolPoolRecoversFromFailures(t *testing.T) {
 
 	prevPID := okCall()
 	for _, action := range []string{"sleep", "crash", "bad_json", "wrong_id", "oversize"} {
-		reply := h.executeNativeToolWithPool(t.Context(), t.TempDir(), m, runnerFrame{
+		reply := h.executeNativeTool(t.Context(), m, runnerFrame{
 			CallID: action, ToolName: "grep", Arguments: []byte(`{"action":"` + action + `"}`),
 		}, pool)
 		if reply.Error == "" {
@@ -211,43 +213,5 @@ func TestNativeToolPoolRecoversFromFailures(t *testing.T) {
 			t.Fatalf("action %q did not replace broken worker PID %d", action, prevPID)
 		}
 		prevPID = newPID
-	}
-}
-
-func TestNativeToolWorkerCapabilityGateFallbackToOneShot(t *testing.T) {
-	// Legacy OMP assets without native-tool-worker-v1 must keep using one-shot EOF protocol.
-	legacyDir := t.TempDir()
-	hLegacy, err := residentAt(t.Context(), "pod-legacy", t.TempDir(), legacyDir, nil, func(ctx context.Context, _ string, _ string) *exec.Cmd {
-		// Simulates pre-#521 native-tools.ts that blocks on readFileSync(0) until stdin EOF.
-		return exec.CommandContext(ctx, "/bin/sh", "-c", `cat >/dev/null; printf '{"result":{"content":[{"type":"text","text":"oneshot-ok"}]}}'`)
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if hLegacy.nativeToolWorker {
-		t.Fatal("legacy assetDir without marker unexpectedly enabled nativeToolWorker")
-	}
-	hLegacy.SetNativeWorkerCommand(func(context.Context, string, bool, bool) *exec.Cmd {
-		t.Fatal("legacy assets must not spawn pooled native worker")
-		return nil
-	})
-	reply := hLegacy.executeNativeToolWithPool(t.Context(), t.TempDir(), wire.Manifest{NativeTools: []string{"read"}}, runnerFrame{
-		CallID: "legacy-1", ToolName: "read", Arguments: []byte(`{"path":"a.txt"}`),
-	}, nil)
-	if reply.Error != "" || !strings.Contains(reply.Result, "oneshot-ok") {
-		t.Fatalf("legacy one-shot fallback failed: %+v", reply)
-	}
-
-	// Assets carrying the exact marker opt into the pooled worker protocol.
-	modernDir := t.TempDir()
-	if err := os.WriteFile(modernDir+"/native-tool-worker-v1", []byte("native_tool_worker/v1\n"), 0444); err != nil {
-		t.Fatal(err)
-	}
-	hModern, err := residentAt(t.Context(), "pod-modern", t.TempDir(), modernDir, nil, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !hModern.nativeToolWorker {
-		t.Fatal("modern assetDir with native-tool-worker-v1 did not enable nativeToolWorker")
 	}
 }

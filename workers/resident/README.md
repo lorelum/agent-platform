@@ -35,7 +35,6 @@ python3 workers/resident/test/image-smoke.py \
 
 - `workers/resident/test/image-smoke.py`：默认 4 路并行验证发布基座与资产组合（`plugins`、`connectors`、发布布局与 Worker Bridge、离线 Paseo 协议夹具与恢复；加 `--identity` 额外校验身份保留）。离线 Paseo daemon 仅存在于 `workers/resident/test/paseo-fixture/`，不属于生产镜像。
 - `workers/resident/test/resident-init-smoke.py`：在生产基座验证 `resident-start` 初始化与旧平台链接迁移。
-- `workers/resident/test/instructions-smoke.py`：使用 loopback 模型夹具验证 HTTP → 认证 IPC → 原生用户/项目指令注入与恢复（不验证真实 LLM）。
 - `workers/resident/test/bridge-image-smoke.sh`：验证 Worker Bridge mTLS、原生 OMP/Codex 进程启停与独立 Agent Run。
 
 ## CI 与完整候选交付

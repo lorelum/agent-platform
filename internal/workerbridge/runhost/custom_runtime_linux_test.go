@@ -31,14 +31,13 @@ func TestCustomLookupRequiresAnExplicitHTTPSource(t *testing.T) {
 	}
 }
 
-func TestRuntimeSelectionKeepsLegacyAndSelectedScopes(t *testing.T) {
+func TestRuntimeSelectionEnforcesInstalledV2Scope(t *testing.T) {
 	inventory := customruntime.Inventory()
 	manifest := wire.Manifest{
 		RuntimeVersion: customruntime.Version, NativeTools: []string{"read"},
 		Tools: []string{}, Skills: map[string]string{"handoff-summary": ""},
 	}
-	old := customruntime.LegacyInventory()
-	if selectRuntime(&old, &manifest) || selectRuntime(nil, &manifest) {
+	if selectRuntime(nil, &manifest) {
 		t.Fatal("a host without the v2 inventory admitted v2")
 	}
 	if !selectRuntime(&inventory, &manifest) {
@@ -57,11 +56,9 @@ func TestRuntimeSelectionKeepsLegacyAndSelectedScopes(t *testing.T) {
 	if selectRuntime(&inventory, &manifest) {
 		t.Fatal("admitted caller-supplied skill text")
 	}
-	legacy := wire.Manifest{RuntimeVersion: customruntime.LegacyVersion, Tools: []string{}}
-	if !selectRuntime(&inventory, &legacy) || len(legacy.NativeTools) != 0 || len(legacy.Skills) != 1 ||
-		len(legacy.Tools) != 1 || legacy.Tools[0] != wire.ReportTool ||
-		len(legacy.MCPTools) != 1 || legacy.MCPTools[0].ToolName != "lookup" {
-		t.Fatalf("v1 capabilities changed: %#v", legacy)
+	retired := wire.Manifest{RuntimeVersion: "ap-custom/v1", Tools: []string{}}
+	if selectRuntime(&inventory, &retired) {
+		t.Fatalf("retired v1 manifest admitted: %#v", retired)
 	}
 }
 
@@ -85,47 +82,42 @@ func TestExplicitNativeToolRequiresRunSelection(t *testing.T) {
 func TestResolveRunnerDirAndResidentCapabilities(t *testing.T) {
 	root := t.TempDir()
 	customDir := filepath.Join(root, "omp-custom", "runner")
-	legacyDir := filepath.Join(root, "omp", "runner")
 
 	// Absent: Run host stays disabled.
-	if got, err := resolveRunnerDir(customDir, legacyDir); err != nil || got != "" {
+	if got, err := resolveRunnerDir(customDir); err != nil || got != "" {
 		t.Fatalf("absent runner = (%q, %v), want (\"\", nil)", got, err)
 	}
 
-	// Legacy fallback when only /opt/agents/omp/runner/run.ts exists.
-	if err := os.MkdirAll(legacyDir, 0755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(legacyDir, "run.ts"), []byte("// legacy\n"), 0444); err != nil {
-		t.Fatal(err)
-	}
-	if got, err := resolveRunnerDir(customDir, legacyDir); err != nil || got != legacyDir {
-		t.Fatalf("legacy runner = (%q, %v), want (%q, nil)", got, err, legacyDir)
-	}
-
-	// Split custom path takes precedence once /opt/agents/omp-custom/runner/run.ts exists.
 	if err := os.MkdirAll(filepath.Join(customDir, "tools"), 0755); err != nil {
 		t.Fatal(err)
 	}
-	for name, content := range map[string]string{
-		"run.ts":            "// custom\n",
-		"save-report-v1":    "save_report/v1\n",
-		"run-commands-v1":   "run_commands/v1\n",
-		"run-commands-v2":   "run_commands/v2\n",
-		"thinking-level-v1": "thinking_level/v1\n",
-	} {
-		if err := os.WriteFile(filepath.Join(customDir, name), []byte(content), 0444); err != nil {
-			t.Fatal(err)
-		}
-	}
-	if err := os.WriteFile(filepath.Join(customDir, "tools", "save-report.ts"), []byte("export {};\n"), 0444); err != nil {
+	if err := os.WriteFile(filepath.Join(customDir, "run.ts"), []byte("// custom\n"), 0444); err != nil {
 		t.Fatal(err)
+	}
+	got, err := resolveRunnerDir(customDir)
+	if err != nil || got != customDir {
+		t.Fatalf("custom runner = (%q, %v), want (%q, nil)", got, err, customDir)
 	}
 	bundleRaw, err := os.ReadFile(filepath.Join("..", "..", "workercontract", "customruntime", "custom-runtime.json"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	if err := os.WriteFile(filepath.Join(customDir, "custom-runtime.json"), bundleRaw, 0444); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(customDir, "tools", "save-report.ts"), []byte("export {};\n"), 0444); err != nil {
+		t.Fatal(err)
+	}
+	// Missing native-tools.ts must fail closed without advertising v2 capabilities.
+	incomplete, err := residentAt(t.Context(), "pod-uid-1", t.TempDir(), got, nil, nil)
+	if err != nil {
+		t.Fatalf("residentAt incomplete runner: %v", err)
+	}
+	if incomplete.supportsCustomRuntime() {
+		t.Fatal("incomplete asset dir without native-tools.ts enabled custom runtime")
+	}
+
+	if err := os.WriteFile(filepath.Join(customDir, "native-tools.ts"), []byte("export {};\n"), 0444); err != nil {
 		t.Fatal(err)
 	}
 	// Fail-closed: missing packaged skills/<dir>/SKILL.md keeps customBundle nil.
@@ -141,25 +133,26 @@ func TestResolveRunnerDirAndResidentCapabilities(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	got, err := resolveRunnerDir(customDir, legacyDir)
-	if err != nil || got != customDir {
-		t.Fatalf("preferred custom runner = (%q, %v), want (%q, nil)", got, err, customDir)
-	}
-	stateDir := t.TempDir()
-	h, err := residentAt(t.Context(), "pod-uid-1", stateDir, got, nil, nil)
+	h, err := residentAt(t.Context(), "pod-uid-1", t.TempDir(), got, nil, nil)
 	if err != nil {
 		t.Fatalf("residentAt custom runner: %v", err)
 	}
-	if !h.reportTool || !h.runCommands || !h.runCommandsV2 || !h.thinkingLevel || h.customBundle == nil || h.customBundle.Version != customruntime.Version {
-		t.Fatalf("residentAt did not read capabilities from custom runner dir: report=%v cmd=%v cmdV2=%v thinking=%v bundle=%+v",
-			h.reportTool, h.runCommands, h.runCommandsV2, h.thinkingLevel, h.customBundle)
+	if !h.supportsCustomRuntime() {
+		t.Fatalf("residentAt did not load custom bundle from %s: %+v", got, h.customBundle)
 	}
 	req := httptest.NewRequest(http.MethodHead, wire.Path+"00000000-0000-0000-0000-000000000000", nil)
 	req.Header.Set(wire.PodHeader, "pod-uid-1")
-	rec := httptest.NewRecorder()
-	h.ServeHTTP(rec, req)
-	if rec.Code != http.StatusNoContent || rec.Header().Get(wire.SkillDirsCapability) != "1" {
-		t.Fatalf("HEAD did not advertise %s=1: status=%d header=%q", wire.SkillDirsCapability, rec.Code, rec.Header().Get(wire.SkillDirsCapability))
+	out := httptest.NewRecorder()
+	h.ServeHTTP(out, req)
+	if out.Code != http.StatusNoContent ||
+		out.Header().Get("X-AP-Agent-Conversations") != "1" ||
+		out.Header().Get(wire.ReportCapability) != "1" ||
+		out.Header().Get(wire.RunCommandsV2Capability) != "1" ||
+		out.Header().Get(wire.ThinkingLevelCapability) != "1" ||
+		out.Header().Get(wire.CustomRuntimeCapability) != customruntime.Version ||
+		out.Header().Get(wire.PolicyOverridesCapability) != "1" ||
+		out.Header().Get(wire.SkillDirsCapability) != "1" {
+		t.Fatalf("unexpected HEAD capabilities from verified bundle: %d %v", out.Code, out.Header())
 	}
 	if got := failureCode("skill_directory_unavailable"); got != "skill_directory_unavailable" {
 		t.Fatalf("failureCode(skill_directory_unavailable) = %q", got)

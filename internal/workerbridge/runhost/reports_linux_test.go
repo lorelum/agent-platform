@@ -163,7 +163,7 @@ func TestDispatchCancelFencesLateStartButNotPartialClaim(t *testing.T) {
 
 func TestOldOMPAssetRejectsSkillsBeforeClaim(t *testing.T) {
 	const rid = "00000000-0000-0000-0000-000000000002"
-	h := &Host{ctx: t.Context(), uid: "current", root: t.TempDir(), reportTool: true, draining: true}
+	h := &Host{ctx: t.Context(), uid: "current", root: t.TempDir(), draining: true}
 	do := func(method, body string) *httptest.ResponseRecorder {
 		req := httptest.NewRequest(method, wire.Path+rid, strings.NewReader(body))
 		req.Header.Set(wire.PodHeader, h.uid)
@@ -172,7 +172,11 @@ func TestOldOMPAssetRejectsSkillsBeforeClaim(t *testing.T) {
 		return out
 	}
 	if head := do(http.MethodHead, ""); head.Code != http.StatusNoContent ||
-		head.Header().Get(wire.ReportCapability) != "1" || head.Header().Get(wire.RunCommandsCapability) != "" ||
+		head.Header().Get("X-AP-Agent-Conversations") != "1" ||
+		head.Header().Get(wire.ReportCapability) != "" ||
+		head.Header().Get(wire.RunCommandsV2Capability) != "" ||
+		head.Header().Get(wire.ThinkingLevelCapability) != "" ||
+		head.Header().Get(wire.CustomRuntimeCapability) != "" ||
 		head.Header().Get(wire.PolicyOverridesCapability) != "" {
 		t.Fatalf("old asset advertised unexpected capabilities: %d %v", head.Code, head.Header())
 	}
@@ -181,25 +185,21 @@ func TestOldOMPAssetRejectsSkillsBeforeClaim(t *testing.T) {
 	if post := do(http.MethodPost, base+`,"skills":{"brief":"Be brief"}}`); post.Code != http.StatusUnprocessableEntity {
 		t.Fatalf("old asset accepted a skill-bearing manifest: %d", post.Code)
 	}
+	reserved := strings.Replace(base, `"input":"hello"`, `"input":"/compact"`, 1) + `}`
+	if post := do(http.MethodPost, reserved); post.Code != http.StatusUnprocessableEntity {
+		t.Fatalf("old asset accepted a reserved explicit command: %d", post.Code)
+	}
 	if get := do(http.MethodGet, ""); get.Code != http.StatusNotFound {
 		t.Fatalf("rejected Start left a claim: %d", get.Code)
 	}
-	h.runCommands = true
-	if head := do(http.MethodHead, ""); head.Header().Get(wire.RunCommandsCapability) != "1" {
-		t.Fatalf("capable asset did not advertise command support: %v", head.Header())
-	}
-	reserved := strings.Replace(base, `"input":"hello"`, `"input":"/compact"`, 1) + `}`
-	if post := do(http.MethodPost, reserved); post.Code != http.StatusUnprocessableEntity {
-		t.Fatalf("v1 asset accepted a reserved explicit command: %d", post.Code)
-	}
-	h.runCommandsV2 = true
-	if head := do(http.MethodHead, ""); head.Header().Get(wire.RunCommandsV2Capability) != "1" {
-		t.Fatalf("v2 asset did not advertise explicit command support: %v", head.Header())
-	}
 	b := customruntime.Inventory()
 	h.customBundle = &b
-	if head := do(http.MethodHead, ""); head.Header().Get(wire.PolicyOverridesCapability) != "1" {
-		t.Fatalf("managed v2 Worker did not advertise policy override support: %v", head.Header())
+	if head := do(http.MethodHead, ""); head.Header().Get(wire.ReportCapability) != "1" ||
+		head.Header().Get(wire.RunCommandsV2Capability) != "1" ||
+		head.Header().Get(wire.ThinkingLevelCapability) != "1" ||
+		head.Header().Get(wire.CustomRuntimeCapability) != customruntime.Version ||
+		head.Header().Get(wire.PolicyOverridesCapability) != "1" {
+		t.Fatalf("managed v2 Worker did not advertise unified bundle capabilities: %v", head.Header())
 	}
 	if post := do(http.MethodPost, reserved); post.Code != http.StatusTooManyRequests {
 		t.Fatalf("v2 asset did not reach admission for a reserved explicit command: %d", post.Code)
@@ -312,7 +312,7 @@ func TestV2BlockedReportDoesNotReachRunnerHandler(t *testing.T) {
 				if tc.policy == "deny" {
 					m.MCPTools = []wire.MCPToolRef{{SourceID: customruntime.MCPSourceID, ToolName: customruntime.MCPToolName, Policy: "deny"}}
 				}
-				h.customBundle, h.reportTool, h.runCommands, h.runCommandsV2 = &b, true, true, true
+				h.customBundle = &b
 				body, err := json.Marshal(m)
 				if err != nil {
 					t.Fatal(err)

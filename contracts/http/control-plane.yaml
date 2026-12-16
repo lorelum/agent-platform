@@ -254,31 +254,6 @@ paths:
         '404': { $ref: '#/components/responses/NotFound' }
         '409': { $ref: '#/components/responses/Conflict' }
         '422': { $ref: '#/components/responses/InvalidArgument' }
-  /v1/agent-definitions/{definitionId}/versions:
-    post:
-      tags: [agent-runs]
-      operationId: publishAgentRunDefinition
-      description: Publish the next immutable revision of an account-owned definition.
-      parameters:
-        - in: path
-          name: definitionId
-          required: true
-          schema: { type: string, pattern: '^[a-z][a-z0-9-]{0,62}$' }
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema: { $ref: '#/components/schemas/AgentRunDefinition' }
-            description: Register only save_report with an explicit allow, ask, or deny policy. Omit policies for tools []. Use mcpTools for explicit, revision-bound MCP commands, not model tools.
-      responses:
-        '201':
-          description: Published revision.
-          content:
-            application/json:
-              schema: { $ref: '#/components/schemas/AgentRunDefinitionVersion' }
-        '400': { $ref: '#/components/responses/InvalidArgument' }
-        '422': { $ref: '#/components/responses/InvalidArgument' }
-        default: { $ref: '#/components/responses/Internal' }
   /v1/agent-runs:
     get:
       tags: [agent-runs]
@@ -3910,7 +3885,7 @@ components:
       allOf:
         - $ref: '#/components/schemas/CustomAgentProfileSummary'
         - type: object
-          description: An immutable revision. Managed v1 capabilities describe the historical runtime, including command-only MCP.
+          description: An immutable profile revision with explicit v2 capability selections.
           required: [systemInstructions]
           properties:
             systemInstructions: { type: string }
@@ -3968,7 +3943,7 @@ components:
         mcpTools: { $ref: '#/components/schemas/CustomAgentMCPTools' }
     CustomAgentProfileUpdate:
       type: object
-      description: Omitted capability fields preserve the base revision's selections. Explicit empty selections clear them. A legacy MCP tool must be explicitly selected to become callable by the model in v2.
+      description: Omitted capability fields preserve the base revision's selections. Explicit empty selections clear them.
       additionalProperties: false
       required: [name, model, systemInstructions, baseRevision]
       properties:
@@ -4024,49 +3999,6 @@ components:
         name: { type: string }
         source: { type: string, enum: [official, mine, legacy] }
         revision: { type: integer }
-    AgentRunDefinition:
-      type: object
-      required: [model, systemInstructions, tools]
-      properties:
-        model: { type: string, minLength: 3, maxLength: 256, description: OMP provider/model in the Worker's model projection. }
-        systemInstructions: { type: string, minLength: 1, description: At most 32768 UTF-8 bytes. }
-        tools:
-          type: array
-          maxItems: 1
-          uniqueItems: true
-          items: { type: string, enum: [save_report] }
-        toolPolicies:
-          description: Required for each selected tool. Entries for unselected tools are invalid.
-          type: object
-          additionalProperties: false
-          properties:
-            save_report: { type: string, enum: [allow, ask, deny] }
-        skills:
-          type: object
-          maxProperties: 32
-          additionalProperties: { type: string, minLength: 1 }
-          description: Revision-scoped text skills invoked with /skill:<name>. Names follow the definition ID syntax. Names and bodies together may use 32768 UTF-8 bytes.
-        mcpTools:
-          type: array
-          maxItems: 32
-          description: Revision-scoped explicit MCP tool references. Each sourceId/toolName pair must be unique. Only the Worker's accepted enabled OMP HTTP sources are usable; stdio is unsupported. These tools are never registered with the model.
-          items:
-            type: object
-            additionalProperties: false
-            required: [sourceId, toolName, policy]
-            properties:
-              sourceId: { type: string, pattern: '^mcp-[0-9a-f]{24}$' }
-              toolName: { type: string, pattern: '^[A-Za-z0-9_.-]{1,128}$' }
-              policy: { type: string, enum: [allow, ask, deny] }
-    AgentRunDefinitionVersion:
-      allOf:
-        - $ref: '#/components/schemas/AgentRunDefinition'
-        - type: object
-          required: [definitionId, revision, contentId]
-          properties:
-            definitionId: { type: string }
-            revision: { type: integer, minimum: 1 }
-            contentId: { type: string, description: SHA-256 identity of the published content. }
     AgentRunSubmission:
       type: object
       additionalProperties: false

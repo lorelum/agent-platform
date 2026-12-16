@@ -33,8 +33,10 @@ func installedBundle(dir string) *customBundle {
 	if err != nil {
 		return nil
 	}
-	if tool, err := os.Stat(filepath.Join(dir, "tools", "save-report.ts")); err != nil || !tool.Mode().IsRegular() || tool.Size() == 0 {
-		return nil
+	for _, rel := range [...]string{"tools/save-report.ts", "native-tools.ts"} {
+		if info, err := os.Stat(filepath.Join(dir, rel)); err != nil || !info.Mode().IsRegular() || info.Size() == 0 {
+			return nil
+		}
 	}
 	for _, skillDir := range b.SkillDirs {
 		if !wire.ValidSkillName(skillDir) {
@@ -52,13 +54,6 @@ func selectRuntime(b *customBundle, m *wire.Manifest) bool {
 	switch m.RuntimeVersion {
 	case "":
 		return len(m.NativeTools) == 0
-	case customruntime.LegacyVersion:
-		if b == nil || len(m.NativeTools) != 0 || len(m.Tools) != 0 || len(m.ToolPolicies) != 0 || len(m.Skills) != 0 || len(m.MCPTools) != 0 {
-			return false
-		}
-		legacy := customruntime.LegacyInventory()
-		m.Tools, m.ToolPolicies, m.Skills, m.MCPTools = legacy.Tools, legacy.ToolPolicies, legacy.Skills, legacy.MCPTools
-		return true
 	case customruntime.Version:
 		if b == nil || b.Version != m.RuntimeVersion || !b.Allows(*m) {
 			return false

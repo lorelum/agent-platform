@@ -93,8 +93,8 @@ func TestPaseoWorkerStateStreamPublishesRelease(t *testing.T) {
 		return snapshot
 	}
 	running := assertState("unknown")
-	if _, err := runs.Publish(ctx, owner.ID, "summary", agentrun.Definition{
-		Model: "offline/smoke", SystemInstructions: "Summarize", Tools: []string{},
+	if _, err := store.CreateProfile(ctx, owner.ID, "summary", "", agentrun.ProfileContent{
+		Name: "Summary", Model: "offline/smoke", SystemInstructions: "Summarize",
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -160,8 +160,8 @@ func TestPaseoAgentConversationRoutesScopeToCurrentWorker(t *testing.T) {
 	}
 	runs := agentrun.New(store, pods, slog.New(slog.DiscardHandler))
 	admission.SetAgentConversations(runs)
-	if _, err := runs.Publish(ctx, owner.ID, "summary", agentrun.Definition{
-		Model: "offline/smoke", SystemInstructions: "Summarize", Tools: []string{},
+	if _, err := store.CreateProfile(ctx, owner.ID, "summary", "", agentrun.ProfileContent{
+		Name: "Summary", Model: "offline/smoke", SystemInstructions: "Summarize",
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -269,7 +269,7 @@ func TestPaseoAgentConversationRoutesScopeToCurrentWorker(t *testing.T) {
 		}
 	}
 	pods.commandsV2 = true
-	assertDefinitions(a, "pod-a", "summary") // Legacy entries do not require the managed runner.
+	assertDefinitions(a, "pod-a") // Managed v2 profiles require matching Worker runtime version.
 	const managed = `{"definitionId":"on-call","messageId":"managed","input":"summarize","workspaceId":"work"}`
 	call(http.MethodPost, b, "pod-b", "", managed, http.StatusNotFound)
 	pods.runtimeVersion = customruntime.Version
@@ -374,6 +374,7 @@ func TestPaseoAgentConversationRoutesScopeToCurrentWorker(t *testing.T) {
 	if replay := call(http.MethodPost, b, "pod-b", "", managed, http.StatusAccepted); replay.Body.String() != accepted.Body.String() {
 		t.Fatalf("managed receipt changed after version loss: %s -> %s", accepted.Body, replay.Body)
 	}
+	pods.runtimeVersion = customruntime.Version
 	pods.commandsV2 = false
 	start := call(http.MethodPost, a, "pod-a", "", `{"definitionId":"summary","input":"read @literal","messageId":"draft","workspaceId":"original-workspace"}`, http.StatusAccepted)
 	var receipt agentrun.Receipt
@@ -389,8 +390,14 @@ func TestPaseoAgentConversationRoutesScopeToCurrentWorker(t *testing.T) {
 	if err := json.Unmarshal(w.Body.Bytes(), &snap); err != nil || snap.ActiveRunID != receipt.RunID || snap.Cursor != snap.SnapshotCursor {
 		t.Fatalf("unexpected manual snapshot %+v, %v", snap, err)
 	}
-	firstCommand := `{"definitionId":"summary","input":"/mcp:mcp-000000000000000000000001:lookup","messageId":"command-draft","workspaceId":"original-workspace"}`
-	followCommand := `{"messageId":"command-next","input":"/mcp:mcp-000000000000000000000001:lookup"}`
+	if _, err := store.PublishProfile(ctx, owner.ID, "summary", 1, agentrun.ProfileContent{
+		Name: "Summary", Model: "offline/smoke", SystemInstructions: "Summarize",
+		ProfileCapabilities: agentrun.ProfileCapabilities{MCPTools: []wire.MCPToolRef{lookup}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	firstCommand := `{"definitionId":"summary","input":"/` + lookupCommand + `","messageId":"command-draft","workspaceId":"original-workspace"}`
+	followCommand := `{"messageId":"command-next","input":"/` + lookupCommand + `"}`
 	for _, turn := range []struct{ commandPath, legacyPath, body string }{
 		{"/command-turns", "", firstCommand},
 		{path + "/command-turns", path + "/runs", followCommand},
@@ -429,12 +436,12 @@ func TestPaseoAgentConversationRoutesScopeToCurrentWorker(t *testing.T) {
 	native := `{"definitionId":"on-call","input":"/tool:read {\"path\":\"README.md\"}","messageId":"native","workspaceId":"original-workspace"}`
 	call(http.MethodPost, b, "pod-b", "", native, http.StatusBadRequest)
 	pods.commandsV2 = true
-	pods.runtimeVersion = customruntime.LegacyVersion
+	pods.runtimeVersion = "incompatible-runtime"
 	call(http.MethodPost, b, "pod-b", "/command-turns", native, http.StatusConflict)
 	pods.runtimeVersion = customruntime.Version
 	call(http.MethodPost, b, "pod-b", "/command-turns", strings.Replace(native, "/tool:read", "/tool:bash", 1), http.StatusConflict)
 	nativeAccepted := call(http.MethodPost, b, "pod-b", "/command-turns", native, http.StatusAccepted)
-	pods.runtimeVersion = customruntime.LegacyVersion
+	pods.runtimeVersion = "incompatible-runtime"
 	if replay := call(http.MethodPost, b, "pod-b", "/command-turns", native, http.StatusAccepted); replay.Body.String() != nativeAccepted.Body.String() {
 		t.Fatalf("native command replay changed after Worker downgrade: %s -> %s", nativeAccepted.Body, replay.Body)
 	}
@@ -462,13 +469,14 @@ func TestPaseoConversationDeltaQueryParam(t *testing.T) {
 	}
 	runs := agentrun.New(store, pods, slog.New(slog.DiscardHandler))
 	admission.SetAgentConversations(runs)
-	if _, err := runs.Publish(ctx, owner.ID, "summary", agentrun.Definition{
-		Model: "offline/smoke", SystemInstructions: "Summarize", Tools: []string{},
+	if _, err := store.CreateProfile(ctx, owner.ID, "summary", "", agentrun.ProfileContent{
+		Name: "Summary", Model: "offline/smoke", SystemInstructions: "Summarize",
 	}); err != nil {
 		t.Fatal(err)
 	}
 	assignHTTPTestProfile(t, store, owner.ID, workerID, "summary")
-	receipt, err := runs.StartConversation(ctx, agentrun.Scope{Owner: owner.ID, WorkerID: workerID, PodUID: "pod-99"}, "", agentrun.ConversationInput{
+	receipt, err := runs.StartConversation(ctx, agentrun.Scope{Owner: owner.ID, WorkerID: workerID, PodUID: "pod-99",
+		RunCapabilities: agentrun.RunCapabilities{CustomRuntimeVersion: customruntime.Version}}, "", agentrun.ConversationInput{
 		DefinitionID: "summary", WorkspaceID: "ws-1", MessageID: "m1", Input: "hello",
 	})
 	if err != nil {
@@ -628,13 +636,14 @@ func TestPaseoConversationEventsLongPollAndPostParkRevocation(t *testing.T) {
 	}
 	runs := agentrun.New(store, pods, slog.New(slog.DiscardHandler))
 	admission.SetAgentConversations(runs)
-	if _, err := runs.Publish(ctx, owner.ID, "summary", agentrun.Definition{
-		Model: "offline/smoke", SystemInstructions: "Summarize", Tools: []string{},
+	if _, err := store.CreateProfile(ctx, owner.ID, "summary", "", agentrun.ProfileContent{
+		Name: "Summary", Model: "offline/smoke", SystemInstructions: "Summarize",
 	}); err != nil {
 		t.Fatal(err)
 	}
 	assignHTTPTestProfile(t, store, owner.ID, workerID, "summary")
-	receipt, err := runs.StartConversation(ctx, agentrun.Scope{Owner: owner.ID, WorkerID: workerID, PodUID: "pod-88"}, "", agentrun.ConversationInput{
+	receipt, err := runs.StartConversation(ctx, agentrun.Scope{Owner: owner.ID, WorkerID: workerID, PodUID: "pod-88",
+		RunCapabilities: agentrun.RunCapabilities{CustomRuntimeVersion: customruntime.Version}}, "", agentrun.ConversationInput{
 		DefinitionID: "summary", WorkspaceID: "ws-1", MessageID: "m1", Input: "hello",
 	})
 	if err != nil {
@@ -753,7 +762,8 @@ func TestPaseoConversationEventsLongPollAndPostParkRevocation(t *testing.T) {
 
 	// 4. Fast wakeup (well below waitMs=4000 and old 750ms polling) when an event commits while parked, preserving delta=1.
 	resCh, _ := startParkedLongPoll(t, ctx, workerID, "pod-88", receipt.ConversationID, "after="+strconv.FormatInt(high, 10)+"&waitMs=4000&delta=1")
-	followReceipt, err := runs.StartConversation(ctx, agentrun.Scope{Owner: owner.ID, WorkerID: workerID, PodUID: "pod-88"}, receipt.ConversationID, agentrun.ConversationInput{
+	followReceipt, err := runs.StartConversation(ctx, agentrun.Scope{Owner: owner.ID, WorkerID: workerID, PodUID: "pod-88",
+		RunCapabilities: agentrun.RunCapabilities{CustomRuntimeVersion: customruntime.Version}}, receipt.ConversationID, agentrun.ConversationInput{
 		MessageID: "m2", Input: "follow-up",
 	})
 	if err != nil {
@@ -837,7 +847,8 @@ func TestPaseoConversationEventsLongPollAndPostParkRevocation(t *testing.T) {
 		ch, before := startParkedLongPoll(t, ctx, workerID, "pod-88", receipt.ConversationID, "after="+strconv.FormatInt(high, 10)+"&waitMs=4000")
 		// Replace only the Secret UID generation (S1 -> S2); Worker, Pod, account, and DB revisions stay unchanged.
 		pods.setPasswordUID(workerID, "secret-uid-s2")
-		secretRun, err := runs.StartConversation(ctx, agentrun.Scope{Owner: owner.ID, WorkerID: workerID, PodUID: "pod-88"}, receipt.ConversationID, agentrun.ConversationInput{
+		secretRun, err := runs.StartConversation(ctx, agentrun.Scope{Owner: owner.ID, WorkerID: workerID, PodUID: "pod-88",
+			RunCapabilities: agentrun.RunCapabilities{CustomRuntimeVersion: customruntime.Version}}, receipt.ConversationID, agentrun.ConversationInput{
 			MessageID: "m-secret-rotate", Input: "after-secret-rotation",
 		})
 		if err != nil {
@@ -899,7 +910,8 @@ func TestPaseoConversationEventsLongPollAndPostParkRevocation(t *testing.T) {
 		registerWorker(workerDisable)
 		pods.setPodUID(workerDisable, "pod-89")
 		assignHTTPTestProfile(t, store, owner.ID, workerDisable, "summary")
-		recDisable, err := runs.StartConversation(ctx, agentrun.Scope{Owner: owner.ID, WorkerID: workerDisable, PodUID: "pod-89"}, "", agentrun.ConversationInput{
+		recDisable, err := runs.StartConversation(ctx, agentrun.Scope{Owner: owner.ID, WorkerID: workerDisable, PodUID: "pod-89",
+			RunCapabilities: agentrun.RunCapabilities{CustomRuntimeVersion: customruntime.Version}}, "", agentrun.ConversationInput{
 			DefinitionID: "summary", WorkspaceID: "ws-1", MessageID: "m-disable", Input: "hello",
 		})
 		if err != nil {
@@ -935,7 +947,8 @@ func TestPaseoConversationEventsLongPollAndPostParkRevocation(t *testing.T) {
 		registerWorker(workerRace)
 		pods.setPodUID(workerRace, "pod-90")
 		assignHTTPTestProfile(t, store, owner.ID, workerRace, "summary")
-		recRace, err := runs.StartConversation(ctx, agentrun.Scope{Owner: owner.ID, WorkerID: workerRace, PodUID: "pod-90"}, "", agentrun.ConversationInput{
+		recRace, err := runs.StartConversation(ctx, agentrun.Scope{Owner: owner.ID, WorkerID: workerRace, PodUID: "pod-90",
+			RunCapabilities: agentrun.RunCapabilities{CustomRuntimeVersion: customruntime.Version}}, "", agentrun.ConversationInput{
 			DefinitionID: "summary", WorkspaceID: "ws-1", MessageID: "m-race-release", Input: "hello",
 		})
 		if err != nil {
@@ -978,7 +991,8 @@ func TestPaseoConversationEventsLongPollAndPostParkRevocation(t *testing.T) {
 		registerWorker(workerBarrier)
 		pods.setPodUID(workerBarrier, "pod-91")
 		assignHTTPTestProfile(t, store, owner.ID, workerBarrier, "summary")
-		recB, err := runs.StartConversation(ctx, agentrun.Scope{Owner: owner.ID, WorkerID: workerBarrier, PodUID: "pod-91"}, "", agentrun.ConversationInput{
+		recB, err := runs.StartConversation(ctx, agentrun.Scope{Owner: owner.ID, WorkerID: workerBarrier, PodUID: "pod-91",
+			RunCapabilities: agentrun.RunCapabilities{CustomRuntimeVersion: customruntime.Version}}, "", agentrun.ConversationInput{
 			DefinitionID: "summary", WorkspaceID: "ws-1", MessageID: "m-barrier-1", Input: "hello",
 		})
 		if err != nil {
@@ -1010,7 +1024,8 @@ func TestPaseoConversationEventsLongPollAndPostParkRevocation(t *testing.T) {
 		time.Sleep(25 * time.Millisecond)
 		// Commit a real event so WaitForEvents wakes and s.Events materializes a non-empty page,
 		// then pause inside the post-page admission recheck before releasing the Worker.
-		if _, err := runs.StartConversation(ctx, agentrun.Scope{Owner: owner.ID, WorkerID: workerBarrier, PodUID: "pod-91"}, recB.ConversationID, agentrun.ConversationInput{
+		if _, err := runs.StartConversation(ctx, agentrun.Scope{Owner: owner.ID, WorkerID: workerBarrier, PodUID: "pod-91",
+			RunCapabilities: agentrun.RunCapabilities{CustomRuntimeVersion: customruntime.Version}}, recB.ConversationID, agentrun.ConversationInput{
 			MessageID: "m-barrier-2", Input: "followup",
 		}); err != nil {
 			t.Fatal(err)

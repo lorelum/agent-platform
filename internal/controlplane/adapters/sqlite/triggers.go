@@ -13,7 +13,6 @@ import (
 	"github.com/google/uuid"
 	"github.com/lorelum/agent-platform/internal/controlplane/agentrun"
 	"github.com/lorelum/agent-platform/internal/controlplane/support/apperr"
-	"github.com/lorelum/agent-platform/internal/workercontract/customruntime"
 )
 
 const ruleColumns = `id,owner_user_id,worker_id,definition_id,enabled,requires_report,source,event_type,input_template`
@@ -21,9 +20,8 @@ const scheduleColumns = `id,owner_user_id,worker_id,definition_id,enabled,requir
 const triggerTargetExists = `EXISTS (SELECT 1` + assignedDefinitionFrom + ` AND w.id=? AND w.owner_user_id=? AND d.definition_id=?
 	AND (NOT ? OR ` + reportPolicyAvailable + `))`
 
-const reportPolicyAvailable = `((d.runtime_version='` + customruntime.LegacyVersion + `' AND '` + customruntime.ReportPolicy + `'='allow')
-	OR (d.runtime_version<>'` + customruntime.LegacyVersion + `' AND COALESCE(json_extract(d.tool_policies,'$.save_report'),'')='allow'
-		AND EXISTS (SELECT 1 FROM json_each(d.tools) WHERE value='save_report')))`
+const reportPolicyAvailable = `(COALESCE(json_extract(d.tool_policies,'$.save_report'),'')='allow'
+	AND EXISTS (SELECT 1 FROM json_each(d.tools) WHERE value='save_report'))`
 
 type triggerScanner interface{ Scan(...any) error }
 
