@@ -67,4 +67,5 @@
 - 不跑任何 publish 类命令（发版走 CI）；不手动 docker push 公共 registry
 - `deploy/baseline/` 既有 manifests 是已验证基线，改动需回归安排；不"顺手"改
 - 生成物由工具更新。CP HTTP 类型随契约一起提交，由 `verify` 校验漂移。`workers/ops-runtime/dist` 仅用于本地构建与测试。
+- **配置与示例脱敏**：代码、测试、文档、Issue 与 PR 中的地址、主机与身份示例统一使用标准占位符（如 `example.internal`、`203.0.113.x`），不写入真实环境域名、IP、宿主机名、个人身份信息或外部受限链接；贴入命令输出或排障日志前先脱敏
 - 不提交与当前变更无关的临时脚本、`.bak` 或本地构建产物

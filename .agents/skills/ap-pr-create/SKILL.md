@@ -16,7 +16,7 @@ description: 评估 AgentPlatform 分支的交付就绪度，或在用户要求�
 1. **范围单一且干净**：每个改动都应属于标题声明的那一件事（“回滚本 PR 就该一并删掉”）。只 stage 属于本次交付的文件，严禁带入用户无关脏改动、临时脚本、`.bak` 或未入库产物（如 `workers/ops-runtime/dist`）；混入第二件事时先提醒拆分。
 2. **分支与提交规范**：不在 `main` 上提交；默认 base 为 `main`，任务指定其他基线时核对最新基线。标题与主提交使用 Conventional Commits（`<type>(<scope>): <摘要>`，破坏性变更用 `!` 并写清受影响调用方）。
 3. **契约、生成物与对齐依据**：改了对外契约、部署形态或架构须能追溯到 issue 结论（或已接受 ADR）。修改 `contracts/http/control-plane.yaml` 时确认 `web/src/api/types.ts` 已由 `npm run gen:api` 同步且本 PR 零漂移（首次改动尽量同提交，review 补修走新提交）；修改 `deploy/baseline/` 时写清回归安排。
-4. **密钥安全**：检查本次 staged diff 无真实密钥值（只允许 Secret 名称、`*.example` 占位符和 `$ENV_VAR` 引用），发现泄露立即停止并告知用户轮换。
+4. **密钥与内容脱敏**：检查本次 staged diff 无真实密钥值（只允许 Secret 名称、`*.example` 占位符和 `$ENV_VAR` 引用），发现泄露立即停止并告知用户轮换。PR 正文及贴入的验证日志统一使用占位符，不写入真实环境域名、IP、宿主机名、个人身份信息或外部受限链接。
 5. **验证证据真实**：只记录当前 diff 实际执行过的命令、场景与证据层级；不借用历史通过，用户跳过测试则如实写未验证与风险。不跑任何 publish 命令。
 
 ## 三、编写高信息密度 PR 正文
