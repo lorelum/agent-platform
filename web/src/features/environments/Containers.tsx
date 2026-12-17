@@ -208,7 +208,7 @@ export default function Containers() {
         ) : null}
       </div>
 
-      <ErrorBanner error={pageQuery.error} />
+      <ErrorBanner error={pageQuery.error ?? residentAgentsQuery.error} />
 
       {pageQuery.isPending ? (
         <Loading label="正在读取环境…" />

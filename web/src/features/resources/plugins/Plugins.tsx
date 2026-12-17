@@ -36,6 +36,7 @@ export default function Plugins() {
     })),
   });
   const [addingAgent, setAddingAgent] = useState<Agent>('codex');
+  const effectiveAddingAgent = pluginAgents.find((item) => item.id === addingAgent)?.id ?? pluginAgents[0]?.id;
   const [keyword, setKeyword] = useState('');
   const [adding, setAdding] = useState(false);
   const [url, setURL] = useState('');
@@ -134,7 +135,13 @@ export default function Plugins() {
           aria-label="刷新 Plugin 列表"
           title="刷新 Plugin 列表"
           disabled={fetching || busy}
-          onClick={() => { sources.forEach((query) => { void query.refetch(); }); }}
+          onClick={() => {
+            if (residentAgentsQuery.isError || !residentAgentsQuery.data) {
+              void residentAgentsQuery.refetch();
+              return;
+            }
+            sources.forEach((query) => { void query.refetch(); });
+          }}
         >
           <Icon name="refresh" size={14} className={fetching ? 'spin' : undefined} />
         </button>
@@ -234,13 +241,20 @@ export default function Plugins() {
       )}
       {adding ? (
         <Dialog title="添加 Plugin" onDismiss={() => { if (!writing.current) setAdding(false); }} dismissDisabled={busy}>
-          <form className="stack" onSubmit={(event) => { event.preventDefault(); void mutate(() => addPluginSource(addingAgent, url.trim()), '已添加 Plugin 源'); }}>
+          <form
+            className="stack"
+            onSubmit={(event) => {
+              event.preventDefault();
+              if (!effectiveAddingAgent) return;
+              void mutate(() => addPluginSource(effectiveAddingAgent, url.trim()), '已添加 Plugin 源');
+            }}
+          >
             <div className="form-field">
               <span className="field-label">Agent</span>
               <SelectMenu
                 ariaLabel="Plugin 格式"
-                value={addingAgent}
-                disabled={busy}
+                value={effectiveAddingAgent ?? ''}
+                disabled={busy || !pluginAgents.length}
                 options={pluginAgents.map((item) => ({ value: item.id, label: item.displayName }))}
                 onChange={(value) => {
                   const found = pluginAgents.find((item) => item.id === value);
@@ -249,20 +263,20 @@ export default function Plugins() {
               />
             </div>
             <label className="form-field">
-              <span>{addingAgent === 'omp' ? '公开来源：GitHub / npm spec / HTTPS JSON 市场' : '公开 GitHub 市场仓库'}</span>
+              <span>{effectiveAddingAgent === 'omp' ? '公开来源：GitHub / npm spec / HTTPS JSON 市场' : '公开 GitHub 市场仓库'}</span>
               <input
                 required
                 type="text"
-                placeholder={addingAgent === 'omp' ? 'npm:package@1.0.0 或 https://example.com/marketplace.json' : 'https://github.com/owner/repository.git'}
+                placeholder={effectiveAddingAgent === 'omp' ? 'npm:package@1.0.0 或 https://example.com/marketplace.json' : 'https://github.com/owner/repository.git'}
                 value={url}
-                disabled={busy}
+                disabled={busy || !effectiveAddingAgent}
                 onChange={(event) => setURL(event.target.value)}
               />
             </label>
-            <ErrorBanner error={error} />
+            <ErrorBanner error={error ?? residentAgentsQuery.error} />
             <div className="dialog-actions">
               <button type="button" className="btn" disabled={busy} onClick={() => setAdding(false)}>取消</button>
-              <button type="submit" className="btn btn-primary" disabled={busy || !url.trim()}>{busy ? '保存中…' : '添加'}</button>
+              <button type="submit" className="btn btn-primary" disabled={busy || !effectiveAddingAgent || !url.trim()}>{busy ? '保存中…' : '添加'}</button>
             </div>
           </form>
         </Dialog>

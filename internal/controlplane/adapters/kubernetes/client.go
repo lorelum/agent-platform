@@ -39,7 +39,7 @@ type Client struct {
 }
 
 func (c *Client) agentManifest() residentagents.Manifest {
-	if len(c.manifest.IDs()) == 0 {
+	if c.manifest.Len() == 0 {
 		return residentagents.Default()
 	}
 	return c.manifest

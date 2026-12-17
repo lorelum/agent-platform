@@ -15,12 +15,17 @@ export type MountedApp = {
 };
 
 export function createTestQueryClient() {
-  return new QueryClient({
+  const client = new QueryClient({
     defaultOptions: {
       queries: { retry: false, staleTime: Infinity },
       mutations: { retry: false },
     },
   });
+  client.setQueryData(['resident-agents'], [
+    { id: 'codex', displayName: 'Codex', capabilities: { instructions: true, mcp: true, plugins: true } },
+    { id: 'omp', displayName: 'OMP', capabilities: { instructions: true, mcp: true, plugins: true } },
+  ]);
+  return client;
 }
 
 export async function mountRoute(

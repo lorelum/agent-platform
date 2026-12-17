@@ -3,6 +3,8 @@ import { Link } from 'react-router-dom';
 import { useQuery } from '@tanstack/react-query';
 import type { Agent, Schemas } from '@/api/client';
 import { ApiError, authedFetch, readJson } from '@/api/client';
+import { queryKeys } from '@/api/queryKeys';
+import { listResidentAgents } from '@/features/runtime-assets/api';
 import { StatusBadge } from '@/components/Badge';
 import { ErrorBanner, useToast } from '@/components/Feedback';
 import { SearchInput } from '@/components/Form';
@@ -52,8 +54,16 @@ export function MCPPanel({
     enabled: running,
     refetchOnWindowFocus: false,
   });
+  const residentAgentsQuery = useQuery({
+    queryKey: queryKeys.runtimeAssets.residentAgents(),
+    queryFn: listResidentAgents,
+    staleTime: Infinity,
+  });
+  const supportedMCPAgents = (residentAgentsQuery.data ?? [])
+    .filter((item) => item.capabilities.mcp)
+    .map((item) => item.id);
   const [detail, setDetail] = useState<{ agent: Agent; entry: Schemas['MCPNativeEntry'] } | null>(null);
-  const installed = (['codex', 'omp'] as const).filter((agent) => agents.includes(agent));
+  const installed = supportedMCPAgents.filter((agent) => agents.includes(agent));
   const [draft, setDraft] = useState<Draft | null>(null);
   const [keyword, setKeyword] = useState('');
   const [error, setError] = useState<unknown>(null);

@@ -94,6 +94,9 @@ export default function CreateEnvironment() {
     agentsMetadataReady &&
     agents.length > 0 &&
     agents.every((selected) => availableAgents.some((item) => item.id === selected));
+  const instructionCapableAgents = agents.filter((selected) =>
+    availableAgents.some((item) => item.id === selected && item.capabilities.instructions),
+  );
   const candidate = candidateQuery.data;
   const ompQuery = useQuery({
     queryKey: queryKeys.agentConfig.ompConfigs(),
@@ -208,7 +211,7 @@ export default function CreateEnvironment() {
     if (needsOmp) request.ompConfigId = ompConfigId;
     if (needsOmp && customEnabled) request.customEnabled = true;
     if (hasCodex && profileId !== '') request.catalogProfileId = profileId;
-    const instructionIds = agents.flatMap((agent) => instructions[agent] || []);
+    const instructionIds = instructionCapableAgents.flatMap((agent) => instructions[agent] || []);
     void send(request, { instructionIds, skillTemplateId });
   }
 
@@ -566,14 +569,16 @@ export default function CreateEnvironment() {
                     <ErrorBanner error={skillTemplates.error} />
                   </FormField>
 
-                  <InitialInstructions
-                    agents={agents}
-                    value={instructions}
-                    disabled={busy}
-                    onChange={(agent, id) => {
-                      setInstructions((current) => ({ ...current, [agent]: id }));
-                    }}
-                  />
+                  {instructionCapableAgents.length > 0 ? (
+                    <InitialInstructions
+                      agents={instructionCapableAgents}
+                      value={instructions}
+                      disabled={busy}
+                      onChange={(agent, id) => {
+                        setInstructions((current) => ({ ...current, [agent]: id }));
+                      }}
+                    />
+                  ) : null}
 
                   <FormField
                     label={

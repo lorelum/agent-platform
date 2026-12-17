@@ -3,7 +3,6 @@ package k8s
 import (
 	"context"
 	"fmt"
-	"strings"
 
 	"github.com/lorelum/agent-platform/internal/controlplane/environment"
 	"github.com/lorelum/agent-platform/internal/workercontract/residentagents"
@@ -40,6 +39,9 @@ func residentImagesMatchWith(manifest residentagents.Manifest, spec corev1.PodSp
 		if !ok {
 			continue
 		}
+		if agent.Delivery.Mode != residentagents.DeliveryImageVolume {
+			return false
+		}
 		image, selected := target.Agents[agent.ID]
 		if !selected || volume.Image.Reference != image.Reference() || !hasAgentImageMount(spec.Containers[0].VolumeMounts, agent) {
 			return false
@@ -52,11 +54,7 @@ func residentImagesMatchWith(manifest residentagents.Manifest, spec corev1.PodSp
 	for _, init := range spec.InitContainers {
 		agent, ok := manifest.LookupByInitContainer(init.Name)
 		if !ok {
-			agentID := strings.TrimSuffix(init.Name, "-assets")
-			agent, ok = manifest.Lookup(agentID)
-			if !ok || init.Name != agent.ID+"-assets" {
-				return false
-			}
+			return false
 		}
 		image, selected := target.Agents[agent.ID]
 		if !selected || init.Image != image.Reference() {

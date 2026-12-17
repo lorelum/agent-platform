@@ -120,3 +120,24 @@ func TestManifestRejectsInvalidEntries(t *testing.T) {
 		})
 	}
 }
+
+func TestParseRejectsTrailingContent(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		suffix string
+	}{
+		{"trailing-garbage", " garbage"},
+		{"trailing-array", " []"},
+		{"trailing-object", ` {"unexpected":1}`},
+		{"trailing-incomplete", " {"},
+		{"trailing-empty-object", " {}"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			raw := append([]byte(nil), embeddedManifest...)
+			raw = append(raw, tc.suffix...)
+			if _, err := Parse(raw); err == nil {
+				t.Fatalf("Parse(%s) unexpectedly accepted trailing content", tc.name)
+			}
+		})
+	}
+}

@@ -2,6 +2,8 @@ import { useEffect, useRef, useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import type { Agent, Schemas } from '@/api/client';
 import { ApiError, authedFetch, readJson } from '@/api/client';
+import { queryKeys } from '@/api/queryKeys';
+import { listResidentAgents } from '@/features/runtime-assets/api';
 import { listInstructions } from './api';
 import { ActionButton } from '@/components/Button';
 import { ErrorBanner, useToast } from '@/components/Feedback';
@@ -33,6 +35,15 @@ export function InstructionsPanel({
   onCancel?: () => void;
 }) {
   const profiles = useQuery({ queryKey: ['instructions'], queryFn: listInstructions, enabled: !lockedInstruction });
+  const residentAgentsQuery = useQuery({
+    queryKey: queryKeys.runtimeAssets.residentAgents(),
+    queryFn: listResidentAgents,
+    staleTime: Infinity,
+  });
+  const supportedInstructionAgents = (residentAgentsQuery.data ?? [])
+    .filter((item) => item.capabilities.instructions)
+    .map((item) => item.id);
+  const installedInstructionAgents = supportedInstructionAgents.filter((agent) => agents.includes(agent));
   const toast = useToast();
   const feedback = useOptionalAssemblyFeedback();
   const useGlobalActivity = Boolean(feedback);
@@ -218,7 +229,7 @@ export function InstructionsPanel({
   ]);
 
   const available = (lockedInstruction ? [lockedInstruction] : (profiles.data?.items ?? [])).filter((p) =>
-    agents.includes(p.agent),
+    installedInstructionAgents.includes(p.agent),
   );
   const choice = available.find((p) => p.id === (lockedInstruction?.id ?? selected));
   const configured = current.data?.items.filter((item) => agents.includes(item.agent) && item.instruction) ?? [];
@@ -262,7 +273,7 @@ export function InstructionsPanel({
         </div>
       ) : null}
 
-      <ErrorBanner error={error ?? (uncertain || !lockedInstruction ? (current.error ?? profiles.error) : null)} />
+      <ErrorBanner error={error ?? residentAgentsQuery.error ?? (uncertain || !lockedInstruction ? (current.error ?? profiles.error) : null)} />
 
       {lockedInstruction ? (
         <div className="dialog-actions">
@@ -335,18 +346,16 @@ export function InstructionsPanel({
           className="row skill-actions"
           style={{ paddingTop: 'var(--space-3)', borderTop: '1px solid var(--border-subtle)' }}
         >
-          {(['codex', 'omp'] as const)
-            .filter((agent) => agents.includes(agent))
-            .map((agent) => (
-              <ActionButton
-                key={agent}
-                icon="trash"
-                label={`清除 ${agent}`}
-                busyLabel="清除中…"
-                disabled={blocked}
-                onClick={() => void apply(agent)}
-              />
-            ))}
+          {installedInstructionAgents.map((agent) => (
+            <ActionButton
+              key={agent}
+              icon="trash"
+              label={`清除 ${agent}`}
+              busyLabel="清除中…"
+              disabled={blocked}
+              onClick={() => void apply(agent)}
+            />
+          ))}
         </div>
       ) : null}
 

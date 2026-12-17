@@ -204,7 +204,8 @@ it('shows pending submission, then opens the acknowledged environment without wa
     .toEqual(['/v1/containers', '/v1/containers/ctr-accepted']);
 });
 
-it('defaults to Codex-only, preserves user selection across metadata refetch, and blocks submit when resident agents fail', async () => {
+it('defaults to Codex-only, preserves user selection across metadata refetch, and filters initial instructions by capability', async () => {
+  client.setQueryData(['instructions'], { items: [{ id: 'ins-1', name: 'Codex Default', agent: 'codex', revision: 1, content: '# hi' }] });
   await act(async () => {
     root.render(<QueryClientProvider client={client}><RouterProvider router={router} /></QueryClientProvider>);
   });
@@ -213,13 +214,13 @@ it('defaults to Codex-only, preserves user selection across metadata refetch, an
   expect(checkboxes()[0]?.checked).toBe(true);
   expect(checkboxes()[1]?.checked).toBe(false);
 
-  // User opts into OMP, then resident-agents metadata refreshes asynchronously.
+  // User opts into OMP, then resident-agents metadata refreshes asynchronously -> selection must stay intact.
   await act(async () => checkboxes()[1]!.click());
   expect(checkboxes()[0]?.checked).toBe(true);
   expect(checkboxes()[1]?.checked).toBe(true);
   await act(async () => {
     client.setQueryData(['resident-agents'], [
-      { id: 'codex', displayName: 'Codex', capabilities: { instructions: true, mcp: true, plugins: true } },
+      { id: 'codex', displayName: 'Codex', capabilities: { instructions: false, mcp: true, plugins: true } },
       { id: 'omp', displayName: 'OMP', capabilities: { instructions: true, mcp: true, plugins: true } },
     ]);
   });
@@ -227,7 +228,22 @@ it('defaults to Codex-only, preserves user selection across metadata refetch, an
   expect(checkboxes()[0]?.checked).toBe(true);
   expect(checkboxes()[1]?.checked).toBe(true);
 
-  // Metadata load error must show explicit error, hide hardcoded options, and block submission.
+  // Open advanced options: Codex initial instruction selector must be hidden when instructions capability is false.
+  const moreToggle = [...host.querySelectorAll<HTMLButtonElement>('button')].find((b) =>
+    b.textContent?.includes('资源与高级配置'),
+  );
+  expect(moreToggle).toBeDefined();
+  await act(async () => moreToggle!.click());
+  await flush();
+  expect(host.querySelector('[aria-label="Codex 首次用户指令"]')).toBeNull();
+  expect(host.querySelector('[aria-label="OMP 首次用户指令"]')).not.toBeNull();
+});
+
+it('blocks an otherwise submittable Codex-only creation when resident-agents fails and recovers on restore', async () => {
+  await fillValidRequest();
+  expect(submitButton().disabled).toBe(false);
+
+  // Only resident-agents fails; all other inputs remain valid.
   await act(async () => {
     client.getQueryCache().find({ queryKey: ['resident-agents'] })!.setState({
       status: 'error',
@@ -242,4 +258,15 @@ it('defaults to Codex-only, preserves user selection across metadata refetch, an
   await act(async () => submitButton().click());
   await flush();
   expect(submissions).toHaveLength(0);
+
+  // Restoring metadata restores options and submit availability without losing user selection.
+  await act(async () => {
+    client.setQueryData(['resident-agents'], [
+      { id: 'codex', displayName: 'Codex', capabilities: { instructions: true, mcp: true, plugins: true } },
+      { id: 'omp', displayName: 'OMP', capabilities: { instructions: true, mcp: true, plugins: true } },
+    ]);
+  });
+  await flush();
+  expect(submitButton().disabled).toBe(false);
+  expect(host.querySelectorAll<HTMLInputElement>('.env-agent-option input[type="checkbox"]')[0]?.checked).toBe(true);
 });

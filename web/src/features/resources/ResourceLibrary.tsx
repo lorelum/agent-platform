@@ -930,26 +930,46 @@ function ApplyPublic({
     enabled: !!plugin && !!receipt,
     refetchOnWindowFocus: false,
   });
+  const needAgentsMetadata = Boolean(version.mcp || version.instruction || version.plugin);
   const residentAgentsQuery = useQuery({
     queryKey: queryKeys.runtimeAssets.residentAgents(),
     queryFn: listResidentAgents,
     staleTime: Infinity,
-    enabled: Boolean(version.mcp),
+    enabled: needAgentsMetadata,
   });
-  const supportedMCPAgents = (residentAgentsQuery.data ?? [])
+  const residentAgents = residentAgentsQuery.data ?? [];
+  const supportedMCPAgents = residentAgents
     .filter((item) => item.capabilities.mcp)
     .map((item) => item.id);
   const fixedAgent = version.plugin?.agent ?? version.instruction?.agent;
-  const targets = (environments.data ?? []).filter(
-    (item) =>
-      item.status === 'running' &&
-      (!fixedAgent || item.agents?.includes(fixedAgent)) &&
-      (!version.mcp || item.agents?.some((value) => supportedMCPAgents.some((id) => id === value))),
-  );
+  const fixedAgentSupported =
+    !fixedAgent ||
+    (residentAgentsQuery.isSuccess &&
+      residentAgents.some(
+        (item) =>
+          item.id === fixedAgent &&
+          (version.plugin ? item.capabilities.plugins : item.capabilities.instructions),
+      ));
+  const loadingTargets = environments.isPending || (needAgentsMetadata && residentAgentsQuery.isPending);
+  const targetsError = (needAgentsMetadata ? residentAgentsQuery.error : null) ?? environments.error;
+  const targets =
+    !loadingTargets && !targetsError && fixedAgentSupported
+      ? (environments.data ?? []).filter(
+          (item) =>
+            item.status === 'running' &&
+            (!fixedAgent || item.agents?.includes(fixedAgent)) &&
+            (!version.mcp || item.agents?.some((value) => supportedMCPAgents.some((id) => id === value))),
+        )
+      : [];
   const target = targets.find((item) => item.id === selected);
   const availableAgents = supportedMCPAgents.filter((value) => target?.agents?.includes(value));
   const agents = availableAgents.length === 1 ? availableAgents : availableAgents.filter((value) => checked.includes(value));
-  const canApply = !!target && (!version.mcp || agents.length > 0) && bindingComplete(version, binding);
+  const canApply =
+    !!target &&
+    (!needAgentsMetadata || residentAgentsQuery.isSuccess) &&
+    fixedAgentSupported &&
+    (!version.mcp || agents.length > 0) &&
+    bindingComplete(version, binding);
   const trackedByFeedback = Boolean(
     feedback &&
       (version.mcp || version.instruction) &&
@@ -1068,8 +1088,16 @@ function ApplyPublic({
           ariaLabel="公共资源目标环境"
           value={selected}
           onChange={(value) => { setSelected(value); setChecked([]); setError(null); }}
-          disabled={!!result || environments.isPending || !targets.length}
-          placeholder={environments.isPending ? '加载环境…' : targets.length ? '选择环境' : '没有可用环境'}
+          disabled={!!result || loadingTargets || Boolean(targetsError) || !targets.length}
+          placeholder={
+            loadingTargets
+              ? '加载环境…'
+              : targetsError
+                ? '加载失败，请重试'
+                : targets.length
+                  ? '选择环境'
+                  : '没有可用环境'
+          }
           searchable
           options={targets.map((item) => ({ value: item.id, label: item.name }))}
         />
@@ -1081,7 +1109,14 @@ function ApplyPublic({
           {!version.mcp.enabled ? <p className="muted small">将写入停用配置，不会启用此 MCP。</p> : null}
         </>
       ) : null}
-      <ErrorBanner error={error ?? native.error ?? environments.error} />
+      <ErrorBanner error={error ?? native.error ?? targetsError} />
+      {!result && needAgentsMetadata && residentAgentsQuery.isError ? (
+        <div className="row">
+          <button type="button" className="btn btn-small" disabled={busy || residentAgentsQuery.isFetching} onClick={() => void residentAgentsQuery.refetch()}>
+            重试加载
+          </button>
+        </div>
+      ) : null}
       {result ? (
         <>
           <PublicResult result={result} />

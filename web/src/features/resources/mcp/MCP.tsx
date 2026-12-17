@@ -279,9 +279,14 @@ function ApplyMCPDialog({ sourceId, name, enabled, onClose }: {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<unknown>(null);
   const [receipt, setReceipt] = useState<{ value: Schemas['PublicApplyResult']; startedAt: number } | null>(null);
-  const targets = (environments.data ?? []).filter(
-    (item) => item.status === 'running' && item.agents?.some((value) => supportedMCPAgents.some((id) => id === value)),
-  );
+  const loadingTargets = environments.isPending || residentAgentsQuery.isPending;
+  const targetsError = residentAgentsQuery.error ?? environments.error;
+  const targets =
+    residentAgentsQuery.isSuccess && environments.data
+      ? environments.data.filter(
+          (item) => item.status === 'running' && item.agents?.some((value) => supportedMCPAgents.some((id) => id === value)),
+        )
+      : [];
   const targetWorker = targets.find((item) => item.id === worker);
   const agents = supportedMCPAgents.filter((value) => targetWorker?.agents?.includes(value));
   const selected = agents.length === 1 ? agents : agents.filter((value) => checked.includes(value));
@@ -387,9 +392,17 @@ function ApplyMCPDialog({ sourceId, name, enabled, onClose }: {
                 ariaLabel="MCP 应用目标环境"
                 value={worker}
                 onChange={(value) => { setWorker(value); setChecked([]); setError(null); }}
-                disabled={busy || environments.isPending || !targets.length}
+                disabled={busy || loadingTargets || Boolean(targetsError) || !targets.length}
                 searchable
-                placeholder={environments.isPending ? '加载环境…' : targets.length ? '选择运行中的环境' : '暂无可用环境'}
+                placeholder={
+                  loadingTargets
+                    ? '加载环境…'
+                    : targetsError
+                      ? '加载失败，请重试'
+                      : targets.length
+                        ? '选择运行中的环境'
+                        : '暂无可用环境'
+                }
                 options={targets.map((item) => ({ value: item.id, label: item.name }))}
               />
             </div>
@@ -397,9 +410,14 @@ function ApplyMCPDialog({ sourceId, name, enabled, onClose }: {
             {!enabled ? <p className="muted small">将写入停用配置，不会启用此 MCP。</p> : null}
           </>
         )}
-        <ErrorBanner error={error ?? environments.error} />
+        <ErrorBanner error={error ?? targetsError} />
         <div className="dialog-actions">
           <button type="button" className="btn" onClick={onClose} disabled={busy}>{outcome ? '关闭' : '取消'}</button>
+          {!outcome && residentAgentsQuery.isError ? (
+            <button type="button" className="btn" disabled={busy || residentAgentsQuery.isFetching} onClick={() => void residentAgentsQuery.refetch()}>
+              重试加载
+            </button>
+          ) : null}
           {outcome ? (
             <>
               <Link className="btn" to={`/environments/${encodeURIComponent(worker)}?tab=resources&resource=mcp`}>查看环境</Link>

@@ -224,10 +224,6 @@ func classifyRetainedError(what string, err error) error {
 
 // Recheck topology against the exact Deployment that will be updated, not only
 // a previous preflight snapshot (objects can change between reads).
-func validateRetainedDeployment(spec environment.WorkerSpec, bundle *renderedBundle, dep *appsv1.Deployment) error {
-	return validateRetainedDeploymentWith(residentagents.Default(), spec, bundle, dep)
-}
-
 func validateRetainedDeploymentWith(manifest residentagents.Manifest, spec environment.WorkerSpec, bundle *renderedBundle, dep *appsv1.Deployment) error {
 	wantPod := bundle.Deployment.Spec.Template.Spec
 	livePod := dep.Spec.Template.Spec

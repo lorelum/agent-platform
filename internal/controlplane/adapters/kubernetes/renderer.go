@@ -83,21 +83,46 @@ func (b *renderedBundle) refs(namespace string) environment.ObjectRefs {
 	}
 }
 
-type pvcDef struct{ role, suffix, storage, agent string }
+type pvcDef struct{ role, suffix, storage string }
 
 var reservedKubernetesVolumes = map[string]struct{}{
-	"workspace":          {},
-	"paseo-home":         {},
-	"worker-content":     {},
-	"mcp-input":          {},
-	"mcp-native":         {},
-	"omp-config":         {},
-	"codex-config":       {},
-	"ipc-token":          {},
-	"paseo-identity":     {},
-	"github-auth":        {},
-	"lark-app":           {},
-	"bridge-credentials": {},
+	"workspace":         {},
+	"paseo-home":        {},
+	"worker-content":    {},
+	"mcp-input":         {},
+	"mcp-native":        {},
+	ompConfigVolume:     {},
+	"codex-config":      {},
+	"ipc-token":         {},
+	paseoIdentityVolume: {},
+	"github-auth":       {},
+	"lark-app":          {},
+	bridgeVolume:        {},
+}
+
+var reservedKubernetesMountPaths = map[string]struct{}{
+	"/workspace":                    {},
+	"/root/.paseo":                  {},
+	"/var/lib/worker-content":       {},
+	"/etc/platform-mcp":             {},
+	"/run/platform-mcp":             {},
+	"/etc/omp-config":               {},
+	"/etc/codex-config":             {},
+	"/etc/ipc":                      {},
+	paseo.IdentityPath:              {},
+	"/var/run/agent-platform/github": {},
+	"/etc/platform-lark":            {},
+	bridgeTLSDir:                    {},
+	ompCustomRunnerPath:             {},
+}
+
+var _ = mustValidateDefaultManifestForKubernetes()
+
+func mustValidateDefaultManifestForKubernetes() struct{} {
+	if err := validateManifestForKubernetes(residentagents.Default()); err != nil {
+		panic("k8s: invalid default resident agents manifest: " + err.Error())
+	}
+	return struct{}{}
 }
 
 func validateManifestForKubernetes(manifest residentagents.Manifest) error {
@@ -105,9 +130,15 @@ func validateManifestForKubernetes(manifest residentagents.Manifest) error {
 		if _, reserved := reservedKubernetesVolumes[agent.Delivery.VolumeName]; reserved {
 			return fmt.Errorf("%w: agent %q program volume %q conflicts with reserved volume", environment.ErrInvalidSpec, agent.ID, agent.Delivery.VolumeName)
 		}
+		if _, reserved := reservedKubernetesMountPaths[agent.Delivery.MountPath]; reserved {
+			return fmt.Errorf("%w: agent %q program mount %q conflicts with reserved mount path", environment.ErrInvalidSpec, agent.ID, agent.Delivery.MountPath)
+		}
 		if sv := agent.StateVolume; sv != nil {
 			if _, reserved := reservedKubernetesVolumes[sv.Role]; reserved {
 				return fmt.Errorf("%w: agent %q state volume %q conflicts with reserved volume", environment.ErrInvalidSpec, agent.ID, sv.Role)
+			}
+			if _, reserved := reservedKubernetesMountPaths[sv.MountPath]; reserved {
+				return fmt.Errorf("%w: agent %q state mount %q conflicts with reserved mount path", environment.ErrInvalidSpec, agent.ID, sv.MountPath)
 			}
 			qty, err := resource.ParseQuantity(sv.DefaultStorage)
 			if err != nil || qty.Sign() <= 0 {
@@ -118,32 +149,28 @@ func validateManifestForKubernetes(manifest residentagents.Manifest) error {
 	return nil
 }
 
-func selectedPVCs(spec environment.WorkerSpec) []pvcDef {
-	return selectedPVCsWith(residentagents.Default(), spec)
-}
-
 // selectedPVCsWith preserves the exact legacy PVC order (workspace, codex-home,
 // paseo-home, omp-state, additional manifest agents, worker-content).
 func selectedPVCsWith(manifest residentagents.Manifest, spec environment.WorkerSpec) []pvcDef {
 	defs := []pvcDef{
-		{"workspace", "-workspace", pvcWorkspaceStorage, ""},
+		{"workspace", "-workspace", pvcWorkspaceStorage},
 	}
 	if codex, ok := manifest.Lookup("codex"); ok && codex.StateVolume != nil {
 		if _, selected := spec.AgentImages[codex.ID]; selected {
-			defs = append(defs, pvcDef{codex.StateVolume.Role, codex.StateVolume.ClaimSuffix, codex.StateVolume.DefaultStorage, codex.ID})
+			defs = append(defs, pvcDef{codex.StateVolume.Role, codex.StateVolume.ClaimSuffix, codex.StateVolume.DefaultStorage})
 		}
 	}
-	defs = append(defs, pvcDef{"paseo-home", "-paseo", pvcPaseoStorage, ""})
+	defs = append(defs, pvcDef{"paseo-home", "-paseo", pvcPaseoStorage})
 	for _, agent := range manifest.Agents() {
 		if agent.ID == "codex" || agent.StateVolume == nil {
 			continue
 		}
 		if _, selected := spec.AgentImages[agent.ID]; selected {
-			defs = append(defs, pvcDef{agent.StateVolume.Role, agent.StateVolume.ClaimSuffix, agent.StateVolume.DefaultStorage, agent.ID})
+			defs = append(defs, pvcDef{agent.StateVolume.Role, agent.StateVolume.ClaimSuffix, agent.StateVolume.DefaultStorage})
 		}
 	}
 	if spec.WorkerContent {
-		defs = append(defs, pvcDef{"worker-content", "-worker-content", "1Gi", ""})
+		defs = append(defs, pvcDef{"worker-content", "-worker-content", "1Gi"})
 	}
 	return defs
 }
@@ -243,8 +270,10 @@ func validateSpec(spec *environment.WorkerSpec) error {
 }
 
 func validateSpecWith(manifest residentagents.Manifest, spec *environment.WorkerSpec) error {
-	if err := validateManifestForKubernetes(manifest); err != nil {
-		return err
+	if !manifest.IsDefault() {
+		if err := validateManifestForKubernetes(manifest); err != nil {
+			return err
+		}
 	}
 	if spec.ContainerID == "" || len(spec.ContainerID) > maxIDLen || !dns1035LabelRe.MatchString(spec.ContainerID) {
 		return fmt.Errorf("%w: container id %q 不合法（需 DNS-1035 label、≤63 字符，全对象命名按最严约束）",
@@ -330,7 +359,6 @@ func platformLabels(spec environment.WorkerSpec) map[string]string {
 }
 
 type deploymentProgramAgent struct {
-	ID                string
 	Image             string
 	VolumeName        string
 	MountPath         string
@@ -389,7 +417,6 @@ func renderDeploymentWith(manifest residentagents.Manifest, spec environment.Wor
 		}
 		ref := imageReference(image)
 		prog := deploymentProgramAgent{
-			ID:                agent.ID,
 			Image:             ref,
 			VolumeName:        agent.Delivery.VolumeName,
 			MountPath:         agent.Delivery.MountPath,
@@ -609,10 +636,6 @@ func renderConfigMap(spec environment.WorkerSpec) (corev1.ConfigMap, error) {
 		cm.Data[CMKeyOMPConfigYML] = spec.OMP.ConfigYAML
 	}
 	return cm, nil
-}
-
-func renderPVCs(spec environment.WorkerSpec) ([]corev1.PersistentVolumeClaim, error) {
-	return renderPVCsWith(residentagents.Default(), spec)
 }
 
 func renderPVCsWith(manifest residentagents.Manifest, spec environment.WorkerSpec) ([]corev1.PersistentVolumeClaim, error) {

@@ -1,6 +1,8 @@
 import { useEffect, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
-import { useQueries } from '@tanstack/react-query';
+import { useQueries, useQuery } from '@tanstack/react-query';
+import { queryKeys } from '@/api/queryKeys';
+import { listResidentAgents } from '@/features/runtime-assets/api';
 import { useOptionalAssemblyFeedback } from '@/app/AssemblyFeedback';
 import { ActionButton } from '@/components/Button';
 import { ErrorBanner, useToast } from '@/components/Feedback';
@@ -62,7 +64,15 @@ function NativeCards({
 }) {
   const toast = useToast();
   const feedback = useOptionalAssemblyFeedback();
-  const installed = (['codex', 'omp'] as const).filter((agent) => agents.includes(agent));
+  const residentAgentsQuery = useQuery({
+    queryKey: queryKeys.runtimeAssets.residentAgents(),
+    queryFn: listResidentAgents,
+    staleTime: Infinity,
+  });
+  const installed = (residentAgentsQuery.data ?? [])
+    .filter((item) => item.capabilities.plugins)
+    .map((item) => item.id)
+    .filter((agent) => agents.includes(agent));
   const inventories = useQueries({
     queries: installed.map((agent) => ({
       queryKey: ['native-plugins', id, agent],

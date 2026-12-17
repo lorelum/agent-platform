@@ -157,6 +157,14 @@ it('keeps a public MCP selected for its Agent and confirms clear with zero match
       }
     }
     if (url === '/v1/mcp-sources') return Response.json({ items: [] });
+    if (url === '/v1/resident-agents') {
+      return Response.json({
+        items: [
+          { id: 'codex', displayName: 'Codex', capabilities: { instructions: true, mcp: true, plugins: true } },
+          { id: 'omp', displayName: 'OMP', capabilities: { instructions: true, mcp: true, plugins: true } },
+        ],
+      });
+    }
     if (url === path) return Response.json({
       snapshot: { agents: { codex: [], omp: cleared ? [] : [source] } },
       operation: cleared ? {

@@ -225,6 +225,10 @@ it('selects all skills from a partial template selection and clears the complete
 it('does not submit after an instruction snapshot fails or replay a lost clear response', async () => {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
   const client = new QueryClient({ defaultOptions: { queries: { staleTime: Infinity, retry: false } } });
+  client.setQueryData(['resident-agents'], [
+    { id: 'codex', displayName: 'Codex', capabilities: { instructions: true, mcp: true, plugins: true } },
+    { id: 'omp', displayName: 'OMP', capabilities: { instructions: true, mcp: true, plugins: true } },
+  ]);
   client.setQueryData(['instructions'], { items: [{ id: 'omp-config', name: 'OMP 用户指令', agent: 'omp' }] });
   client.setQueryData(['worker-instructions', 'worker'], { items: [{ agent: 'omp', instruction: { configId: 'omp-config', name: 'OMP 用户指令', status: 'succeeded' } }] });
   const requests: Array<{ path: string; body: unknown }> = [];

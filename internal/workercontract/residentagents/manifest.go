@@ -8,6 +8,7 @@ import (
 	_ "embed"
 	"encoding/json"
 	"fmt"
+	"io"
 	"path"
 	"regexp"
 	"strings"
@@ -59,7 +60,7 @@ type Manifest struct {
 	byID            map[string]Agent
 	byProgramVolume map[string]Agent
 	byInitContainer map[string]Agent
-	byStateRole     map[string]Agent
+	isDefault       bool
 }
 
 //go:embed resident-agents.json
@@ -96,6 +97,7 @@ func mustParse(raw []byte) Manifest {
 	if err != nil {
 		panic("residentagents: invalid embedded manifest: " + err.Error())
 	}
+	m.isDefault = true
 	return m
 }
 
@@ -110,7 +112,7 @@ func Parse(raw []byte) (Manifest, error) {
 	if err := dec.Decode(&payload); err != nil {
 		return Manifest{}, fmt.Errorf("decode resident agents manifest: %w", err)
 	}
-	if err := dec.Decode(&struct{}{}); err == nil {
+	if err := dec.Decode(&struct{}{}); err != io.EOF {
 		return Manifest{}, fmt.Errorf("decode resident agents manifest: trailing tokens")
 	}
 	return New(payload.Agents)
@@ -126,7 +128,6 @@ func New(entries []Agent) (Manifest, error) {
 		byID:            make(map[string]Agent, len(entries)),
 		byProgramVolume: make(map[string]Agent, len(entries)),
 		byInitContainer: make(map[string]Agent, len(entries)),
-		byStateRole:     make(map[string]Agent, len(entries)),
 	}
 	imageNames := make(map[string]struct{}, len(entries))
 	volumeNames := make(map[string]struct{}, len(entries)*2)
@@ -233,7 +234,6 @@ func New(entries []Agent) (Manifest, error) {
 			if strings.TrimSpace(sv.DefaultStorage) == "" {
 				return Manifest{}, fmt.Errorf("agent %q stateVolume.defaultStorage is required", agent.ID)
 			}
-			m.byStateRole[sv.Role] = agent
 		}
 
 		m.agents = append(m.agents, agent)
@@ -281,6 +281,12 @@ func validAbsoluteMountPath(s string) bool {
 	}
 	return path.Clean(s) == s
 }
+
+// Len returns the number of registered agents without allocating.
+func (m Manifest) Len() int { return len(m.agents) }
+
+// IsDefault reports whether this Manifest is the compiled default instance.
+func (m Manifest) IsDefault() bool { return m.isDefault }
 
 // Agents returns a copy of all registered agents in deterministic manifest order.
 func (m Manifest) Agents() []Agent {
@@ -334,14 +340,6 @@ func (m Manifest) LookupByInitContainer(name string) (Agent, bool) {
 	return cloneAgent(a), true
 }
 
-func (m Manifest) LookupByStateRole(role string) (Agent, bool) {
-	a, ok := m.byStateRole[role]
-	if !ok {
-		return Agent{}, false
-	}
-	return cloneAgent(a), true
-}
-
 // Primary returns the first manifest agent present in selected.
 func (m Manifest) Primary(selected map[string]struct{}) (string, bool) {
 	for _, a := range m.agents {
@@ -381,16 +379,6 @@ func (m Manifest) MCPIDs() []string {
 	var out []string
 	for _, a := range m.agents {
 		if a.AssemblyCapabilities.MCP {
-			out = append(out, a.ID)
-		}
-	}
-	return out
-}
-
-func (m Manifest) PluginIDs() []string {
-	var out []string
-	for _, a := range m.agents {
-		if a.AssemblyCapabilities.Plugins {
 			out = append(out, a.ID)
 		}
 	}

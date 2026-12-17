@@ -13,6 +13,7 @@ import { RuntimeUpdatePanel } from '@/features/environments/RuntimeUpdatePanel';
 import Gateway from '@/features/gateway/Gateway';
 import OmpConfigEditor from '@/features/agent-config/omp/OmpConfigEditor';
 import MCP from '@/features/resources/mcp/MCP';
+import Plugins from '@/features/resources/plugins/Plugins';
 import { PluginPanel } from '@/features/resources/plugins/PluginPanel';
 import YamlEditor from '@/components/YamlEditorImpl';
 import { EditorView } from '@codemirror/view';
@@ -71,6 +72,10 @@ beforeEach(() => {
     throw new Error(`Unexpected request: ${init?.method ?? 'GET'} ${path}`);
   }));
   client.setQueryData(['environment', 'example'], { id: 'example', name: 'Example', framework: 'codex', status: 'running', version: 1 });
+  client.setQueryData(['resident-agents'], [
+    { id: 'codex', displayName: 'Codex', capabilities: { instructions: true, mcp: true, plugins: true } },
+    { id: 'omp', displayName: 'OMP', capabilities: { instructions: true, mcp: true, plugins: true } },
+  ]);
   client.setQueryData(gatewayKeys.overview, makeOverview(slot));
 });
 
@@ -599,4 +604,96 @@ it.each([
     expect(document.querySelector('[role="dialog"]')).toBeNull();
   }
   expect(fetchMock).not.toHaveBeenCalled();
+});
+
+it('shows metadata load error instead of empty environments in MCP apply and recovers on retry', async () => {
+  const source = { id: 'mcp-retry', name: 'Retry fixture', revision: 1, enabled: true, transport: 'http', url: 'https://fixture.example' };
+  client.removeQueries({ queryKey: ['resident-agents'] });
+  client.setQueryData(['mcp-sources'], { items: [source] });
+  client.setQueryData(['session'], { id: 'operator', admin: false });
+  client.setQueryData(['containers', 'injection-targets'], [{ id: 'example', name: 'Example', status: 'running', agents: ['codex'] }]);
+
+  let attempts = 0;
+  vi.stubGlobal('fetch', vi.fn(async (url: string) => {
+    if (url === '/v1/resident-agents') {
+      attempts += 1;
+      if (attempts === 1) {
+        return Response.json({ error: { code: 'INTERNAL', message: 'metadata failed' } }, { status: 503 });
+      }
+      return Response.json({
+        items: [
+          { id: 'codex', displayName: 'Codex', capabilities: { instructions: true, mcp: true, plugins: true } },
+          { id: 'omp', displayName: 'OMP', capabilities: { instructions: true, mcp: true, plugins: true } },
+        ],
+      });
+    }
+    throw new Error(`Unexpected request: ${url}`);
+  }));
+
+  await mount(<MCP />);
+  await click('应用', host);
+  await act(async () => { await delay(10); });
+  const dialog = document.querySelector('[role="dialog"]')!;
+  expect(dialog.textContent).toContain('metadata failed');
+  expect(dialog.textContent).not.toContain('暂无可用环境');
+
+  await click('重试加载', dialog);
+  await act(async () => { await delay(10); });
+  await act(async () => dialog.querySelector<HTMLButtonElement>('[aria-label="MCP 应用目标环境"]')!.click());
+  const option = [...document.querySelectorAll<HTMLElement>('[role="option"]')].find((item) => item.textContent?.trim() === 'Example');
+  expect(option).toBeDefined();
+});
+
+it('recovers Plugins list when refreshing after metadata error and prevents submitting disabled plugin agent', async () => {
+  client.removeQueries({ queryKey: ['resident-agents'] });
+  client.setQueryData(['session'], { id: 'operator', admin: false });
+
+  let agentAttempts = 0;
+  const postedBodies: unknown[] = [];
+  vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
+    if (url === '/v1/resident-agents') {
+      agentAttempts += 1;
+      if (agentAttempts === 1) {
+        return Response.json({ error: { code: 'INTERNAL', message: 'agents metadata down' } }, { status: 503 });
+      }
+      return Response.json({
+        items: [
+          { id: 'codex', displayName: 'Codex', capabilities: { instructions: true, mcp: true, plugins: false } },
+          { id: 'omp', displayName: 'OMP', capabilities: { instructions: true, mcp: true, plugins: true } },
+        ],
+      });
+    }
+    if (url === '/v1/plugin-sources?agent=omp' && (!init?.method || init.method === 'GET')) {
+      return Response.json({ items: [] });
+    }
+    if (url.startsWith('/v1/public-resources')) {
+      return Response.json({ items: [] });
+    }
+    if (url === '/v1/plugin-sources' && init?.method === 'POST') {
+      postedBodies.push(JSON.parse(String(init.body)));
+      return Response.json({ id: 'src-1', agent: 'omp', url: 'npm:demo@1.0.0', plugins: [] }, { status: 201 });
+    }
+    throw new Error(`Unexpected request: ${init?.method ?? 'GET'} ${url}`);
+  }));
+
+  await mount(<Plugins />);
+  await act(async () => { await delay(10); });
+  expect(host.textContent).toContain('agents metadata down');
+
+  const refreshBtn = host.querySelector<HTMLButtonElement>('button[aria-label="刷新 Plugin 列表"]')!;
+  await act(async () => refreshBtn.click());
+  await act(async () => { await delay(20); });
+  expect(agentAttempts).toBe(2);
+
+  await click('添加 Plugin', host);
+  const dialog = document.querySelector('[role="dialog"]')!;
+  const input = dialog.querySelector<HTMLInputElement>('input[type="text"]')!;
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(input, 'npm:demo@1.0.0');
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+    input.dispatchEvent(new Event('change', { bubbles: true }));
+  });
+  await click('添加', dialog);
+  await act(async () => { await delay(10); });
+  expect(postedBodies).toEqual([{ agent: 'omp', url: 'npm:demo@1.0.0' }]);
 });
