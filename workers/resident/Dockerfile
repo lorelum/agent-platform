@@ -83,10 +83,11 @@ RUN mkdir /extension \
     && echo '49084960a54de6bd4f49231b0c724392020949f0ee620f18076bcf27c293c0b7  /extension/paseo-background-work.mjs' | sha256sum -c -
 
 FROM node-builder AS terminal-builder
+ARG NPM_REGISTRY=https://registry.npmjs.org
 WORKDIR /terminal
 COPY workers/resident/terminal/package*.json ./runtime/
-RUN cd runtime && npm ci --omit=dev --registry=https://registry.npmjs.org
-RUN npm pack --registry=https://registry.npmjs.org @getpaseo/server@0.18.2 \
+RUN cd runtime && npm ci --omit=dev --registry=${NPM_REGISTRY}
+RUN npm pack --registry=${NPM_REGISTRY} @getpaseo/server@0.18.2 \
     && echo 'f4875f7cbe2f0643d2815bb24f4166405b7db068c1e682c8bf0395b7ac2a4954b7878af50381e58bf2ad14f318431e44c87b17b6a8e11ee3c3db1d65754d1391  getpaseo-server-0.18.2.tgz' | sha512sum -c - \
     && tar -xzf getpaseo-server-0.18.2.tgz --strip-components=4 -C runtime package/dist/server/terminal-worker
 # Reuse the verified release tarball for the six Desktop native skill bundles.

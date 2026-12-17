@@ -1,9 +1,10 @@
 # syntax=docker/dockerfile:1.19
 # 生产运行 Go、固定原生 gh 和编译后的控制台；Node 仅用于构建静态资源。
 FROM node:24-trixie-slim@sha256:8ec5d7557396cfe32d21c3f9c13072355ceab22b584578ca4bb28af31120cffe AS web-builder
+ARG NPM_REGISTRY=https://registry.npmjs.org
 WORKDIR /web
 COPY web/package.json web/package-lock.json ./
-RUN npm ci --ignore-scripts
+RUN npm ci --ignore-scripts --registry=${NPM_REGISTRY}
 COPY web/ ./
 RUN npm run build
 
