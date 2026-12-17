@@ -301,7 +301,7 @@ func (h *Host) completedResult(rec record, id string, withContents bool) (comple
 	if err := readBoundedJSON(h.root, rec.RunID+"/call-"+id+".json", &call); err != nil || call.Decision != "allow" || call.ArtifactManifest != result.ArtifactManifest {
 		return result, errors.New("result not authorized")
 	}
-	f, err := openRegular(root, relative+"/result.md", result.Size)
+	f, err := openRegular(root, relative+"/report.md", result.Size)
 	if err != nil {
 		return result, err
 	}

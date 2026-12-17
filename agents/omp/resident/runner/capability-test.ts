@@ -99,7 +99,7 @@ if (process.argv[3] === 'fixture-runner') {
                 send({ action: 'result_decision', callId: frame.artifact.callId, decision: 'allow', reason: '' });
                 break;
               case 'result_committed':
-                assert.equal(await readFile(`/run/agent/result/${frame.artifact.artifactId}/result.md`, 'utf8'), 'fixture result\n');
+                assert.equal(await readFile(`/run/agent/result/${frame.artifact.artifactId}/report.md`, 'utf8'), 'fixture result\n');
                 break;
               case 'succeeded':
               case 'failed':

@@ -44,7 +44,7 @@ function publish(manifest: Manifest, bytes: Uint8Array) {
   if (lstatSync(destination, { throwIfNoEntry: false })) throw new Error('result identity already published');
   const temporary = mkdtempSync(join(root, '.pending-'));
   try {
-    file(join(temporary, 'result.md'), bytes);
+    file(join(temporary, 'report.md'), bytes);
     file(join(temporary, 'complete.json'), JSON.stringify(manifest));
     syncDir(temporary);
     renameSync(temporary, destination);
