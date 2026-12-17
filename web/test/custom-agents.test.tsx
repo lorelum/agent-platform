@@ -99,6 +99,49 @@ it('can explicitly clear the last selected tool when publishing a revision', asy
   expect(submitted).toMatchObject({ baseRevision: 1, nativeTools: [] });
 });
 
+it('can explicitly remove retired capabilities not present in the current catalog and publish save_result', async () => {
+  profile = {
+    ...profile,
+    runtimeVersion: 'ap-custom/v2',
+    nativeTools: ['read'],
+    tools: ['save_report'],
+    toolPolicies: { save_report: 'allow' },
+    skills: { 'daily-report': '' },
+    mcpTools: [{ sourceId: 'retired-src', toolName: 'lookup', policy: 'ask' }],
+  };
+  let submitted: unknown;
+  request = (path, init) => {
+    if (path === '/v1/custom-agent-runtime/catalog') return Response.json({ capabilities: [
+      { kind: 'nativeTool', name: 'read', version: 'ap-custom/v2', status: 'declared' },
+      { kind: 'tool', name: 'save_result', version: 'save_result/v1', policy: 'allow', status: 'declared' },
+    ] });
+    if (path === `${base}/summary/versions` && init?.method === 'POST') {
+      submitted = JSON.parse(String(init.body));
+      profile = { ...profile, revision: 2, tools: ['save_result'], toolPolicies: { save_result: 'allow' }, skills: {}, mcpTools: [] };
+      return Response.json(profile, { status: 201 });
+    }
+  };
+  await mount('/custom-agents/p/summary');
+  await click('移除 save_report');
+  await click('移除 daily-report');
+  await click('移除 retired-src / lookup');
+  await click('选择能力');
+  await click('自定义工具', document);
+  const option = () => [...document.querySelectorAll<HTMLButtonElement>('.cap-option')].find(el => el.querySelector('strong')?.textContent === 'save_result')!;
+  await vi.waitFor(() => expect(option()).toBeDefined());
+  await act(async () => option().click());
+  await click('应用选择', document);
+  await click('发布新版本');
+  expect(submitted).toMatchObject({
+    baseRevision: 1,
+    nativeTools: ['read'],
+    tools: ['save_result'],
+    toolPolicies: { save_result: 'allow' },
+    skills: {},
+    mcpTools: [],
+  });
+});
+
 it('publishes independent policies for same-name MCP tools and keeps the native selection', async () => {
   const mcpTools = ['first', 'second'].map(sourceId => ({ sourceId, toolName: 'lookup', policy: 'ask' as const }));
   profile = { ...profile, nativeTools: ['read'], tools: ['save_result'], toolPolicies: { save_result: 'allow' }, mcpTools };

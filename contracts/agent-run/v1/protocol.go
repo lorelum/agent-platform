@@ -305,7 +305,8 @@ type Observation struct {
 	ContentID      string     `json:"contentId"`
 	RuntimeVersion string     `json:"runtimeVersion,omitempty"`
 	Status         string     `json:"status"`
-	Result         string     `json:"result,omitempty"`
+	// Wire JSON key remains "report" so a newer CP does not silently drop final text from older ap-custom/v2 Workers.
+	Result         string     `json:"report,omitempty"`
 	Failure        string     `json:"failure,omitempty"`
 	EventCursor    int64      `json:"eventCursor,omitempty"`
 	MoreEvents     bool       `json:"moreEvents,omitempty"`

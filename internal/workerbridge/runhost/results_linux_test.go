@@ -55,7 +55,7 @@ func TestResultIndexRecoversPublicationAfterPodReplacement(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(published, "complete.json"), raw, 0600); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(published, "result.md"), contents, 0600); err != nil {
+	if err := os.WriteFile(filepath.Join(published, "report.md"), contents, 0600); err != nil {
 		t.Fatal(err)
 	}
 	// The new Host receives no completion frame and may not adopt the old Run.
@@ -81,7 +81,7 @@ func TestResultIndexRecoversPublicationAfterPodReplacement(t *testing.T) {
 	if w := get(empty, route); w.Code != http.StatusGone {
 		t.Fatalf("empty volume recovery: %d %s", w.Code, w.Body)
 	}
-	body := filepath.Join(published, "result.md")
+	body := filepath.Join(published, "report.md")
 	if err := os.Rename(body, body+".original"); err != nil {
 		t.Fatal(err)
 	}

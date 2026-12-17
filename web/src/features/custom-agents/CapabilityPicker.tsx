@@ -50,6 +50,7 @@ const policies = ['allow', 'ask', 'deny'] as const;
 const policyOptions = policies.map((value) => ({ value, label: value }));
 
 type PolicyChange = (name: string, sourceId: string | undefined, policy: Policy) => void;
+type CapabilityRemove = (kind: Kind, name: string, sourceId?: string) => void;
 
 function PolicyLabel({ policy, subject, onChange }: { policy?: Policy; subject?: string; onChange?: (policy: Policy) => void }) {
   if (!policy) return null;
@@ -76,7 +77,9 @@ function PolicyLabel({ policy, subject, onChange }: { policy?: Policy; subject?:
   );
 }
 
-export function SelectionSummary({ value, onPolicyChange }: { value: Partial<Selections>; onPolicyChange?: PolicyChange }) {
+export function SelectionSummary({ value, onPolicyChange, onRemove }: {
+  value: Partial<Selections>; onPolicyChange?: PolicyChange; onRemove?: CapabilityRemove;
+}) {
   const entries: Record<Kind, { name: string; policy?: Policy; sourceId?: string }[]> = {
     skill: Object.keys(value.skills ?? {}).map((name) => ({ name })),
     tool: (value.tools ?? []).map((name) => ({ name, policy: value.toolPolicies?.[name] })),
@@ -94,21 +97,35 @@ export function SelectionSummary({ value, onPolicyChange }: { value: Partial<Sel
             <span className="muted" style={{ fontSize: 11.5 }}>{entries[kind].length}</span>
           </dt>
           <dd className="cap-chip-grid">
-            {entries[kind].map(({ name, policy, sourceId }) => (
-              <span
-                className="chip"
-                style={{ height: 'auto', minHeight: 28, padding: onPolicyChange && policy ? '3px 6px 3px 10px' : '4px 10px' }}
-                key={`${sourceId ?? ''}:${name}`}
-                title={sourceId ? `${sourceId} / ${name}` : undefined}
-              >
-                <span>{name}</span>
-                <PolicyLabel
-                  policy={policy}
-                  subject={sourceId ? `${sourceId} / ${name}` : name}
-                  onChange={onPolicyChange && ((next) => onPolicyChange(name, sourceId, next))}
-                />
-              </span>
-            ))}
+            {entries[kind].map(({ name, policy, sourceId }) => {
+              const subject = sourceId ? `${sourceId} / ${name}` : name;
+              return (
+                <span
+                  className="chip"
+                  style={{ height: 'auto', minHeight: 28, padding: (onPolicyChange && policy) || onRemove ? '3px 6px 3px 10px' : '4px 10px' }}
+                  key={`${sourceId ?? ''}:${name}`}
+                  title={sourceId ? subject : undefined}
+                >
+                  <span>{name}</span>
+                  <PolicyLabel
+                    policy={policy}
+                    subject={subject}
+                    onChange={onPolicyChange && ((next) => onPolicyChange(name, sourceId, next))}
+                  />
+                  {onRemove ? (
+                    <button
+                      type="button"
+                      className="btn-icon"
+                      style={{ width: 20, height: 20, padding: 0 }}
+                      aria-label={`移除 ${subject}`}
+                      onClick={() => onRemove(kind, name, sourceId)}
+                    >
+                      <Icon name="x" size={12} />
+                    </button>
+                  ) : null}
+                </span>
+              );
+            })}
           </dd>
         </div>
       ))}

@@ -40,3 +40,23 @@ func TestStartRequiresExplicitUnclaimedEvidence(t *testing.T) {
 		})
 	}
 }
+
+func TestObserveDecodesLegacyWorkerReportWireKey(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet || r.URL.Path != wire.Path+"run-legacy" {
+			http.NotFound(w, r)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"runId":"run-legacy","podUid":"pod-1","revision":1,"contentId":"sha256:abc","runtimeVersion":"ap-custom/v2","status":"succeeded","report":"legacy worker final text"}`))
+	}))
+	defer srv.Close()
+	worker := target{url: srv.URL + wire.Path, conn: srv.Client().Transport, uid: "pod-1"}
+	obs, err := worker.Observe(context.Background(), "run-legacy")
+	if err != nil {
+		t.Fatalf("observe legacy worker: %v", err)
+	}
+	if obs.Status != wire.Succeeded || obs.Result != "legacy worker final text" {
+		t.Fatalf("decoded observation = %+v, want succeeded with legacy text", obs)
+	}
+}

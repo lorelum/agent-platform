@@ -477,7 +477,7 @@ try {
       return reply.body.status !== 'starting' && reply.body.status !== 'running' && reply.body;
     });
     assert.equal(terminal.status, 'succeeded', JSON.stringify(terminal));
-    assert.equal(terminal.result, `result-${manifest.input}`);
+    assert.equal(terminal.report, `result-${manifest.input}`);
     assert.equal(terminal.contentId, contentId);
     const [body, ...replays] = arrived.get(manifest.input);
     assert.equal(replays.length, 0);
@@ -596,7 +596,7 @@ try {
   assert.equal((await call('POST', path(compact.runId), { body: compact })).status, 202);
   const compactDone = await terminal(compact);
   assert.equal(compactDone.status, 'succeeded', JSON.stringify(compactDone));
-  assert.equal(compactDone.result, 'Nothing to compact.');
+  assert.equal(compactDone.report, 'Nothing to compact.');
   assert.ok(interactiveRequests.every(messages => !messages.includes('/compact')));
 
   const third = { ...first, runId: randomUUID(), previousRunId: compact.runId, input: waitForCancel };
@@ -667,7 +667,7 @@ try {
     assert.equal((await call('POST', path(blocked.runId), { body: blocked })).status, 202);
     const denied = await runResults(blocked, null);
     assertResultTool(denied, `call_${label}`, 'failed');
-    assert.ok(denied.result.includes(reason), denied.result);
+    assert.ok(denied.report.includes(reason), denied.report);
   }
   console.log('save_result fixture verified the SDK tool set, same-name original bytes, recoverable Worker index and one authoritative approval');
   nextScenario('MCP delivery, history and failure paths');
@@ -682,7 +682,7 @@ try {
   const successfulMCP = async (m, label, name = 'lookup') => {
     const done = await terminal(m);
     assert.equal(done.status, 'succeeded', JSON.stringify(done));
-    assert.equal(done.result, 'MCP result received');
+    assert.equal(done.report, 'MCP result received');
     const tool = done.events.filter(event => event.type === 'tool');
     assert.deepEqual(tool.map(({ id, status, toolName }) => [id, status, toolName]),
       ['running', 'completed'].map(status => [`mcp:${m.runId}`, status, name]));
@@ -707,7 +707,7 @@ try {
     await startMCP(next);
     const done = await terminal(next);
     assert.equal(done.status, 'succeeded', JSON.stringify(done));
-    assert.equal(done.result, input);
+    assert.equal(done.report, input);
     assert.match(JSON.stringify(mcpPrompts.at(-1).messages), /fixture result: allow/);
     if (input === mcpFollowups[1]) {
       assert.ok(JSON.stringify(mcpPrompts.at(-1).messages).includes(mcpFollowups[0]));
@@ -805,7 +805,7 @@ try {
   await startMCP(skillRun);
   const skillDone = await terminal(skillRun);
   assert.equal(skillDone.status, 'succeeded', JSON.stringify(skillDone));
-  assert.equal(skillDone.result, 'Skill received');
+  assert.equal(skillDone.report, 'Skill received');
   const skillPrompt = commandPrompts.at(-1).messages.at(-1);
   assert.ok(JSON.stringify(skillPrompt).includes(`Apply the approved skill triage:\\n\\n${skillBody}\\n\\nUser input:\\n${skillInput}`));
   assert.doesNotMatch(JSON.stringify(skillPrompt), /\/skill:triage/);
@@ -832,7 +832,7 @@ try {
   await startMCP(ordinary);
   const ordinaryDone = await terminal(ordinary);
   assert.equal(ordinaryDone.status, 'succeeded', JSON.stringify(ordinaryDone));
-  assert.equal(ordinaryDone.result, 'Ordinary turn received');
+  assert.equal(ordinaryDone.report, 'Ordinary turn received');
   assert.equal(commandPrompts.length, 2);
   assert.match(JSON.stringify(commandPrompts.at(-1).messages), /Skill received/);
   assert.ok(JSON.stringify(commandPrompts.at(-1).messages.at(-1)).includes(ordinaryAfterRemoval));
@@ -876,7 +876,7 @@ try {
   await startMCP(blockedResult);
   const blockedResultDone = await terminal(blockedResult);
   assert.equal(blockedResultDone.status, 'succeeded', JSON.stringify(blockedResultDone));
-  assert.match(blockedResultDone.result, /Tool save_result not found/);
+  assert.match(blockedResultDone.report, /Tool save_result not found/);
   assert.equal(blockedResultDone.artifacts, undefined);
   assert.ok(!blockedResultDone.events.some(event => event.type === 'permission' || event.toolName === 'save_result'));
   // The offline model sees the selected wire effort, not just a CP manifest.
@@ -924,14 +924,14 @@ try {
       awaiting: `${definitionId} Agent Run observation`,
     });
     assert.equal(done.status, 'succeeded', JSON.stringify(done));
-    assert.equal(done.result, `${definitionId} complete`);
+    assert.equal(done.report, `${definitionId} complete`);
     if (definitionId === 'fixture-c') {
       assert.ok(!done.events.some(event => event.type === 'tool'), 'unregistered request emitted a tool lifecycle');
       assert.deepEqual(await readdir(workDir(m)), []);
       const replay = await call('POST', path(m.runId), { body: m });
       assert.equal(replay.status, 200);
       assert.equal(replay.body.status, 'succeeded');
-      assert.equal(replay.body.result, done.result);
+      assert.equal(replay.body.report, done.report);
       assert.equal(replay.body.eventCursor, done.eventCursor);
       assert.deepEqual(await observe(m), done);
       assert.equal(unregisteredCallInitialRequests, 1);
