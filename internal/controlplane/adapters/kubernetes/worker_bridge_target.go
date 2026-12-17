@@ -154,8 +154,9 @@ func matchesBridgeCredentials(live corev1.Volume, id string, allowShared bool) b
 	if sameBridgeVolume(live, bridgeCredentials(id, true)) {
 		return true
 	}
-	// Accept pre-upgrade 2-source shared Pods (optional and required MCP),
-	// without retaining those layouts on reconcile.
+	// Accept pre-upgrade 2-source shared Pods (optional and required MCP).
+	// Reconcile retains the optional 2-source layout until a template update,
+	// while still converging the required MCP layout.
 	legacyShared := legacySharedMCPBridgeCredentials(id)
 	if sameBridgeVolume(live, legacyShared) {
 		return true

@@ -18,6 +18,7 @@ func TestReconcileRetainsLegacyBridgeUntilTemplateUpdate(t *testing.T) {
 	}{
 		{"tls-only", func(id string) corev1.Volume { return bridgeCredentials(id, false) }},
 		{"optional-instance-source", legacyCustomBridgeCredentials},
+		{"optional-shared-mcp-source", legacySharedMCPBridgeCredentials},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			ctx := t.Context()
@@ -85,27 +86,30 @@ func TestReconcileReplacesRequiredSharedProjection(t *testing.T) {
 	if !optionalSharedProjection(projection) {
 		t.Fatal("new Worker depends on the shared MCP Secret or has optional TLS")
 	}
-	// Reconcile converges both pre-upgrade 2-source layouts (required and optional MCP) to the 3-source layout.
-	for _, mutate := range []func(*appsv1.Deployment){
-		func(d *appsv1.Deployment) {
-			v := legacySharedMCPBridgeCredentials(spec.ContainerID)
-			v.Projected.Sources[1].Secret.Optional = nil
-			*volumeByName(d.Spec.Template.Spec.Volumes, bridgeVolume) = v
-		},
-		func(d *appsv1.Deployment) {
-			*volumeByName(d.Spec.Template.Spec.Volumes, bridgeVolume) = legacySharedMCPBridgeCredentials(spec.ContainerID)
-		},
-	} {
-		dep = bridgeMust(deployments.Get(ctx, refs.Deployment, metav1.GetOptions{}))
-		mutate(dep)
-		bridgeMust(deployments.Update(ctx, dep, metav1.UpdateOptions{}))
-		if result, err := c.Reconcile(ctx, spec); err != nil || !result.Changed {
-			t.Fatalf("pre-upgrade shared projection did not converge on reconcile: %+v, %v", result, err)
-		}
-		dep = bridgeMust(deployments.Get(ctx, refs.Deployment, metav1.GetOptions{}))
-		if !optionalSharedProjection(volumeByName(dep.Spec.Template.Spec.Volumes, bridgeVolume).Projected) {
-			t.Fatal("reconciled Worker did not converge to optional shared MCP + web-search projection")
-		}
+	// Reconcile still converges a pre-upgrade required shared MCP mount so a
+	// missing ap-custom-mcp Secret cannot block Pod startup.
+	dep = bridgeMust(deployments.Get(ctx, refs.Deployment, metav1.GetOptions{}))
+	required := legacySharedMCPBridgeCredentials(spec.ContainerID)
+	required.Projected.Sources[1].Secret.Optional = nil
+	*volumeByName(dep.Spec.Template.Spec.Volumes, bridgeVolume) = required
+	bridgeMust(deployments.Update(ctx, dep, metav1.UpdateOptions{}))
+	if result, err := c.Reconcile(ctx, spec); err != nil || !result.Changed {
+		t.Fatalf("required shared projection did not converge on reconcile: %+v, %v", result, err)
+	}
+	dep = bridgeMust(deployments.Get(ctx, refs.Deployment, metav1.GetOptions{}))
+	if !optionalSharedProjection(volumeByName(dep.Spec.Template.Spec.Volumes, bridgeVolume).Projected) {
+		t.Fatal("reconciled Worker did not converge to optional shared MCP + web-search projection")
+	}
+	// A disabled Worker must never retain a pre-upgrade optional shared MCP projection.
+	*volumeByName(dep.Spec.Template.Spec.Volumes, bridgeVolume) = legacySharedMCPBridgeCredentials(spec.ContainerID)
+	bridgeMust(deployments.Update(ctx, dep, metav1.UpdateOptions{}))
+	spec.CustomEnabled = false
+	if result, err := c.Reconcile(ctx, spec); err != nil || !result.Changed {
+		t.Fatalf("disabled Worker retained optional shared MCP projection: %+v, %v", result, err)
+	}
+	volume := volumeByName(bridgeMust(deployments.Get(ctx, refs.Deployment, metav1.GetOptions{})).Spec.Template.Spec.Volumes, bridgeVolume)
+	if volume == nil || volume.Projected != nil || volume.Secret == nil || volume.Secret.SecretName != bridgeSecretName(spec.ContainerID) {
+		t.Fatalf("disabled Worker did not converge to tls-only projection: %+v", volume)
 	}
 }
 
@@ -128,6 +132,7 @@ func TestCurrentBridgePodHonorsCustomProjectionTarget(t *testing.T) {
 	}{
 		{"tls-only", func(id string) corev1.Volume { return bridgeCredentials(id, false) }},
 		{"optional-instance-source", legacyCustomBridgeCredentials},
+		{"optional-shared-mcp-source", legacySharedMCPBridgeCredentials},
 		{"required-shared-mcp-source", func(id string) corev1.Volume {
 			volume := legacySharedMCPBridgeCredentials(id)
 			volume.Projected.Sources[1].Secret.Optional = nil

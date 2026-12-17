@@ -25,7 +25,7 @@ import (
 
 const (
 	bridgeIdentity  = "spiffe://agent-platform/worker-bridge/"
-	bridgeLeafTTL   = 7 * 24 * time.Hour
+	bridgeLeafTTL   = 90 * 24 * time.Hour
 	bridgeRenewal   = 24 * time.Hour
 	bridgePodUIDKey = "agentplatform.io/bridge-pod-uid"
 )
