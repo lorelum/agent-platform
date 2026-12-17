@@ -182,7 +182,6 @@ func TestNativeToolPoolRecoversFromFailures(t *testing.T) {
 	var mu sync.Mutex
 	var spawns []struct{ readOnly, withNode bool }
 	pool := newNativeToolPool(t.Context(), t.TempDir(), false, helperWorkerSpawn(t, &spawns, &mu))
-	pool.callTimeout = 120 * time.Millisecond
 	defer pool.Close()
 
 	h := &Host{}
@@ -190,6 +189,8 @@ func TestNativeToolPoolRecoversFromFailures(t *testing.T) {
 
 	okCall := func() int {
 		t.Helper()
+		// Allow enough headroom for spawning a fresh -race test subprocess under CPU contention.
+		pool.callTimeout = 5 * time.Second
 		reply := h.executeNativeTool(t.Context(), m, runnerFrame{
 			CallID: "ok", ToolName: "grep", Arguments: []byte(`{"action":"ok"}`),
 		}, pool)
@@ -202,6 +203,11 @@ func TestNativeToolPoolRecoversFromFailures(t *testing.T) {
 
 	prevPID := okCall()
 	for _, action := range []string{"sleep", "crash", "bad_json", "wrong_id", "oversize"} {
+		if action == "sleep" {
+			pool.callTimeout = 120 * time.Millisecond
+		} else {
+			pool.callTimeout = 5 * time.Second
+		}
 		reply := h.executeNativeTool(t.Context(), m, runnerFrame{
 			CallID: action, ToolName: "grep", Arguments: []byte(`{"action":"` + action + `"}`),
 		}, pool)
