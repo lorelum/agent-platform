@@ -871,9 +871,14 @@ type bridgeTestCertificate struct {
 
 func makeBridgeCertificate(t *testing.T, name string, root *bridgeTestCertificate) bridgeTestCertificate {
 	t.Helper()
+	return makeBridgeCertificateWithTTL(t, name, root, 30*24*time.Hour)
+}
+
+func makeBridgeCertificateWithTTL(t *testing.T, name string, root *bridgeTestCertificate, ttl time.Duration) bridgeTestCertificate {
+	t.Helper()
 	key := bridgeMust(ecdsa.GenerateKey(elliptic.P256(), rand.Reader))
 	now := time.Now()
-	cert := &x509.Certificate{Subject: pkix.Name{CommonName: name}, NotBefore: now.Add(-time.Hour), NotAfter: now.Add(30 * 24 * time.Hour), BasicConstraintsValid: true}
+	cert := &x509.Certificate{Subject: pkix.Name{CommonName: name}, NotBefore: now.Add(-time.Hour), NotAfter: now.Add(ttl), BasicConstraintsValid: true}
 	issuer, signer := cert, key
 	if root == nil {
 		cert.IsCA, cert.KeyUsage = true, x509.KeyUsageCertSign
@@ -886,6 +891,42 @@ func makeBridgeCertificate(t *testing.T, name string, root *bridgeTestCertificat
 	der := bridgeMust(x509.CreateCertificate(rand.Reader, cert, issuer, &key.PublicKey, signer))
 	keyDER := bridgeMust(x509.MarshalPKCS8PrivateKey(key))
 	return bridgeTestCertificate{pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}), pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: keyDER}), bridgeMust(x509.ParseCertificate(der)), key}
+}
+
+func TestBridgeTrustIssueLeafTTL(t *testing.T) {
+	now := time.Now().UTC().Truncate(time.Second)
+	for _, tc := range []struct {
+		name      string
+		caTTL     time.Duration
+		wantDelta time.Duration
+		clamped   bool
+	}{
+		{name: "default-90d", caTTL: 180 * 24 * time.Hour, wantDelta: 90 * 24 * time.Hour},
+		{name: "clamped-to-ca", caTTL: 30 * 24 * time.Hour, clamped: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ca := makeBridgeCertificateWithTTL(t, "worker-root-"+tc.name, nil, tc.caTTL)
+			clientCA := makeBridgeCertificateWithTTL(t, "client-root-"+tc.name, nil, tc.caTTL)
+			roots := x509.NewCertPool()
+			roots.AddCert(ca.cert)
+			trust := &bridgeTrust{issuer: ca.cert, signer: ca.key, workerRoots: roots, clientCAPEM: clientCA.certPEM}
+			data, err := trust.issue("pod-ttl-1", "ctr-000000000001.agents.svc.cluster.local", now)
+			if err != nil {
+				t.Fatalf("issue leaf: %v", err)
+			}
+			leaf, err := trust.projectedLeaf(&corev1.Secret{Data: data}, "pod-ttl-1", "ctr-000000000001.agents.svc.cluster.local")
+			if err != nil {
+				t.Fatalf("projectedLeaf: %v", err)
+			}
+			wantNotAfter := now.Add(tc.wantDelta)
+			if tc.clamped {
+				wantNotAfter = ca.cert.NotAfter
+			}
+			if !leaf.NotAfter.Equal(wantNotAfter) {
+				t.Fatalf("leaf NotAfter = %v, want %v", leaf.NotAfter, wantNotAfter)
+			}
+		})
+	}
 }
 
 func serveBridgeTestIPC(l net.Listener, matchToken func(string) string) {

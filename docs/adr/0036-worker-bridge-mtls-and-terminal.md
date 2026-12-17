@@ -23,13 +23,13 @@ CP runworker ──────────────────────�
 | 组件 / 所有者 | 负责（真源与规则） | 明确不负责（非目标） |
 |---|---|---|
 | `paseo-central`（外部配套服务） | 原版客户端握手、按 Worker 隔离的 Host/原生会话展示与重连 | CP 资源生命周期、多用户账号真源 |
-| CP 准入与证书签发（`cmd/control-plane`、`controlplane/adapters/kubernetes`） | `:8091` 准入核验（密码、owner、目标 Pod UID）、签发 7 天 Pod 绑定叶证书与 1 小时 Run 短期叶证书 | 代理原生客户端流量、直接执行原生子进程 |
+| CP 准入与证书签发（`cmd/control-plane`、`controlplane/adapters/kubernetes`） | `:8091` 准入核验（密码、owner、目标 Pod UID）、签发 90 天 Pod 绑定叶证书与 1 小时 Run 短期叶证书 | 代理原生客户端流量、直接执行原生子进程 |
 | `cmd/worker-bridge` / `internal/workerbridge` | 校验 mTLS 客户端角色与 Pod UID、`ap-worker-bridge.v2` 进程桥、`/v1/workspace/*`、`/v1/skills`、`:4602` 终端与 `runhost` | 绕过 CP 决定跨实例权限、本地持久化账号授权 |
 
 ## 关键设计选择与权衡
 
 - **SPIFFE URI + Pod UID 强绑定 mTLS**：Worker 服务端叶证书带唯一 URI `spiffe://agent-platform/worker-bridge/worker/<podUid>` 与 `serverAuth`，Central 与 CP 探测叶带 `spiffe://agent-platform/worker-bridge/central` 与 `clientAuth`，CP Run 客户端叶使用独立 `run-control-plane` 角色且只允许进入 Run 路由。双端强制校验证书链、hostname、用途与精确 Pod UID，杜绝错连旧 Pod。
-- **7 天短周期叶证书与 Recreate 轮换**：Worker 叶子最长 7 天、剩余不足 1 天由 reconciler 撤下准入目标并 Recreate Pod 更换私钥；用短生命周期加重建换取零动态证书热载复杂度，代价是在途执行可能中断并由 Central 标记 `unknown`。
+- **90 天叶证书与 Recreate 轮换**：Worker 叶子最长 90 天（不超过签发根有效期，与同集群 mTLS 客户端叶周期对齐）、剩余不足 1 天由 reconciler 撤下准入目标并 Recreate Pod 更换私钥；依托私网隔离、Pod UID 强绑定与 CP 准入撤回守住边界，以有限周期加重建换取零动态证书热载复杂度，代价是到期轮换时在途执行可能中断并由 Central 标记 `unknown`。
 - **bubblewrap namespace + tmpfs 遮蔽与严格回收**：每次原生进程启动进入独立 user/PID namespace 与新 `/proc`，对 `/etc/worker-bridge`、`/etc/ipc`、`/root/.paseo`、`/run/ap-worker-terminal` 叠加 `--tmpfs` 遮蔽，按白名单过滤环境变量。连接断开或 `TERMINATE` 时向 monitor 进程组发送 SIGKILL 触发 namespace PID 1 回收全部后代进程；回收失败时 bridge 主动退出，由容器运行时收尾。
 - **有界工作区与受限 Git 接口**：`/v1/workspace/*` 使用 `openat2` + 拒绝符号链接防逃逸，单 Worker 限 2 并发与 5 秒预算，单文件/Git stdout 上限 1 MiB；终端 `:4602` 以 Worker 原生用户运行，权限边界等同允许该用户执行命令。
 

@@ -69,7 +69,7 @@ CP 从实例 ID 派生接入域名并生成每实例独立密码 Secret（`<cont
 
 ### 证书轮换与版本配对
 
-- **Worker 叶证书轮换**：叶子最长有效 7 天，剩余不足 1 天时由 reconciler 撤下目标并通过 `Recreate` 更换 Pod 和私钥。签发根到期前先更新信任材料并重启 CP，再替换受影响 Worker，协调轮换 Central 的 Worker CA、Worker 客户端 CA 与客户端叶子。
+- **Worker 叶证书轮换**：叶子最长有效 90 天（受签发根有效期上限约束），剩余不足 1 天时由 reconciler 撤下目标并通过 `Recreate` 更换 Pod 和私钥。签发根到期前先更新信任材料并重启 CP，再替换受影响 Worker，协调轮换 Central 的 Worker CA、Worker 客户端 CA 与客户端叶子。
 - **CP 自定义 Run 链与回切**：CP 在内存用 `paseo-worker-ca` 签发最长 1 小时的 `run-control-plane` 叶子访问 Worker `:4601`，Worker 校验 `worker.pem` 链中的公开根。切换时先升级 CP 再更新 OMP Worker Pod；回切到仅接受单叶的旧 CP 前，先结束在途 Run，再用回切版本重签 Worker 叶子并核验原生连通。
 - **CP 与 Central 配对升级**：作为一对在维护窗口升级或回切。新版 Central 请求 `mode: online-v2`，与旧 CP 不可混部；Central 与 Worker 同时切换到 `ap-worker-bridge.v2`（`/v1/process`）。启用 `native-argv-v1` Worker 终端时，先更新 Central 再更新 Worker（该终端以 Worker 原生用户运行，赋予终端写权限等同允许以该用户执行命令）。
 - **Central 归档恢复与 WorkerOps 更新顺序**：先部署支持 `refresh_active_agent_request` 且保持旧 `refresh_agent_request` 仅刷新未归档 Agent 的 Central，再更新 resident 镜像；全部 WorkerOps 切到受保护请求后，再开启原版 Desktop 归档恢复。回退旧 WorkerOps 前先退回第一阶段 Central。

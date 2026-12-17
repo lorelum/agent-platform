@@ -486,8 +486,12 @@ func volumeReferencesDrift(live, want []corev1.Volume, legacyBridgeID string) bo
 		}
 		// Only reconcile may retain an older credential layout. Comparing an
 		// actual Pod with its Deployment must still require the same layout.
+		// Retain pre-upgrade optional 2-source shared MCP projections on enabled
+		// Workers until an explicit template replacement, while still converging
+		// required MCP mounts and stripping shared mounts on disabled Workers.
 		if legacyBridgeID != "" && want[i].Name == bridgeVolume &&
-			matchesBridgeCredentials(live[i], legacyBridgeID, false) {
+			(matchesBridgeCredentials(live[i], legacyBridgeID, false) ||
+				want[i].Projected != nil && sameBridgeVolume(live[i], legacySharedMCPBridgeCredentials(legacyBridgeID))) {
 			continue
 		}
 		if !sameVolumeReference(live[i], want[i]) {
