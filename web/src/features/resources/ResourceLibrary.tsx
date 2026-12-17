@@ -14,11 +14,13 @@ import { ConfirmDialog, Dialog } from '@/components/Overlay';
 import { SelectMenu } from '@/components/SelectMenu';
 import type { IconName } from '@/components/Icon';
 import { injectionTargets } from '@/api/containers';
+import { queryKeys } from '@/api/queryKeys';
 import { listNativePlugins, listPluginSources } from '@/features/resources/plugins/api';
+import { listResidentAgents } from '@/features/runtime-assets/api';
 import { listMCPSources } from '@/features/resources/mcp/api';
 import { listInstructions } from '@/features/resources/instructions/api';
 import { listSkills } from '@/features/resources/skills/api';
-import { InstructionDialog, MCPAgentChoices, MCPSourceDialog, mcpAgents, PluginDetailDialog, type MCPAgent } from './ResourceDialogs';
+import { InstructionDialog, MCPAgentChoices, MCPSourceDialog, PluginDetailDialog, type MCPAgent } from './ResourceDialogs';
 import { SkillIcon } from '@/features/resources/skills/SkillIcon';
 import {
   applyPublicVersion,
@@ -577,7 +579,8 @@ function PublishDialog({
     queryKey: ['public-publish-choices', kind],
     queryFn: async (): Promise<Choice[]> => {
       if (kind === 'plugin') {
-        const sources = await Promise.all([listPluginSources('codex'), listPluginSources('omp')]);
+        const pluginAgents = (await listResidentAgents()).filter((item) => item.capabilities.plugins);
+        const sources = await Promise.all(pluginAgents.map((item) => listPluginSources(item.id)));
         return sources.flatMap((list) =>
           list.items.flatMap((source) =>
             (source.plugins ?? []).map((plugin) => ({
@@ -927,12 +930,24 @@ function ApplyPublic({
     enabled: !!plugin && !!receipt,
     refetchOnWindowFocus: false,
   });
+  const residentAgentsQuery = useQuery({
+    queryKey: queryKeys.runtimeAssets.residentAgents(),
+    queryFn: listResidentAgents,
+    staleTime: Infinity,
+    enabled: Boolean(version.mcp),
+  });
+  const supportedMCPAgents = (residentAgentsQuery.data ?? [])
+    .filter((item) => item.capabilities.mcp)
+    .map((item) => item.id);
   const fixedAgent = version.plugin?.agent ?? version.instruction?.agent;
   const targets = (environments.data ?? []).filter(
-    (item) => item.status === 'running' && (!fixedAgent || item.agents?.includes(fixedAgent)),
+    (item) =>
+      item.status === 'running' &&
+      (!fixedAgent || item.agents?.includes(fixedAgent)) &&
+      (!version.mcp || item.agents?.some((value) => supportedMCPAgents.some((id) => id === value))),
   );
   const target = targets.find((item) => item.id === selected);
-  const availableAgents = mcpAgents.filter((value) => target?.agents?.includes(value));
+  const availableAgents = supportedMCPAgents.filter((value) => target?.agents?.includes(value));
   const agents = availableAgents.length === 1 ? availableAgents : availableAgents.filter((value) => checked.includes(value));
   const canApply = !!target && (!version.mcp || agents.length > 0) && bindingComplete(version, binding);
   const trackedByFeedback = Boolean(

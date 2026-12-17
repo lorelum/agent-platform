@@ -1,5 +1,8 @@
 import type { FormEvent, ReactNode } from 'react';
+import { useQuery } from '@tanstack/react-query';
 import type { Agent, Schemas } from '@/api/client';
+import { queryKeys } from '@/api/queryKeys';
+import { listResidentAgents } from '@/features/runtime-assets/api';
 import { ErrorBanner } from '@/components/Feedback';
 import { ToggleSwitch } from '@/components/Switch';
 import { Icon } from '@/components/Icon';
@@ -60,6 +63,14 @@ export function InstructionDialog({ value, onChange, onSubmit, onClose, busy = f
   busy?: boolean;
   error?: unknown;
 }) {
+  const residentAgentsQuery = useQuery({
+    queryKey: queryKeys.runtimeAssets.residentAgents(),
+    queryFn: listResidentAgents,
+    staleTime: Infinity,
+    enabled: Boolean(onSubmit),
+  });
+  const instructionAgents = (residentAgentsQuery.data ?? []).filter((item) => item.capabilities.instructions);
+  const agentOptions = instructionAgents.map((item) => ({ value: item.id, label: item.displayName }));
   if (!onSubmit) {
     return (
       <Dialog title={value.name} onDismiss={onClose} wide>
@@ -87,8 +98,11 @@ export function InstructionDialog({ value, onChange, onSubmit, onClose, busy = f
             ariaLabel="适用 Agent"
             value={value.agent}
             disabled={busy}
-            options={[{ value: 'codex', label: 'Codex' }, { value: 'omp', label: 'OMP' }]}
-            onChange={(agent) => { if (agent === 'codex' || agent === 'omp') onChange?.({ ...value, agent }); }}
+            options={agentOptions}
+            onChange={(agent) => {
+              const found = instructionAgents.find((item) => item.id === agent);
+              if (found) onChange?.({ ...value, agent: found.id });
+            }}
           />
         </div>
       </div>
@@ -96,10 +110,16 @@ export function InstructionDialog({ value, onChange, onSubmit, onClose, busy = f
         <span>AGENTS.md</span>
         <textarea aria-label="AGENTS.md" className="mono" rows={16} value={value.content} disabled={busy} onChange={(event) => onChange?.({ ...value, content: event.target.value })} />
       </label>
-      <ErrorBanner error={error} />
+      <ErrorBanner error={error ?? residentAgentsQuery.error} />
       <div className="dialog-actions">
         <button type="button" className="btn" disabled={busy} onClick={onClose}>取消</button>
-        <button type="submit" className="btn btn-primary" disabled={busy || !value.name.trim()}>{busy ? '保存中…' : '保存'}</button>
+        <button
+          type="submit"
+          className="btn btn-primary"
+          disabled={busy || !value.name.trim() || !instructionAgents.some((item) => item.id === value.agent)}
+        >
+          {busy ? '保存中…' : '保存'}
+        </button>
       </div>
     </>
   );

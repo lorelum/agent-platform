@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"github.com/lorelum/agent-platform/internal/controlplane/support/apperr"
 	"github.com/lorelum/agent-platform/internal/controlplane/support/secretpolicy"
+	"github.com/lorelum/agent-platform/internal/workercontract/residentagents"
 )
 
 func PrepareResidentUpdate(c Container, revision int64) (K8sRefs, []string, error) {
@@ -45,15 +46,18 @@ func ApplyResidentTarget(id string, refs K8sRefs, target ResidentCombination) K8
 }
 
 func CreationRefs(id string, target ResidentCombination, githubConfigID string) (K8sRefs, error) {
+	return CreationRefsWith(residentagents.Default(), id, target, githubConfigID)
+}
+
+func CreationRefsWith(manifest residentagents.Manifest, id string, target ResidentCombination, githubConfigID string) (K8sRefs, error) {
 	if githubConfigID != "" && target.GHVersion != ManagedGHVersion {
 		return K8sRefs{}, fmt.Errorf("complete candidate lacks managed gh; explicit complete update required: %w", apperr.ErrConflict)
 	}
 	claims := map[string]string{"workspace": id + "-workspace", "paseo-home": id + "-paseo", "worker-content": id + "-worker-content"}
-	if _, ok := target.Agents["codex"]; ok {
-		claims["codex-home"] = id + "-codex"
-	}
-	if _, ok := target.Agents["omp"]; ok {
-		claims["omp-state"] = id + "-omp-state"
+	for _, agent := range manifest.Agents() {
+		if _, ok := target.Agents[agent.ID]; ok && agent.StateVolume != nil {
+			claims[agent.StateVolume.Role] = id + agent.StateVolume.ClaimSuffix
+		}
 	}
 	refs := K8sRefs{Deployment: id, Service: id, ConfigMap: id + "-config", VolumeClaims: claims, IdentitySecret: id + "-paseo-identity", Combination: &target, SecretRefs: []string{id + "-ipc"}, Source: "accepted"}
 	if target.LarkVersion != "" {

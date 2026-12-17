@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/lorelum/agent-platform/internal/controlplane/environment"
+	"github.com/lorelum/agent-platform/internal/workercontract/residentagents"
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -34,6 +35,14 @@ type Client struct {
 	bridge          *bridgeTrust
 	bridgeDial      func(context.Context, string, string) (net.Conn, error)
 	admissionBridge bridgeAdmissionFlights
+	manifest        residentagents.Manifest
+}
+
+func (c *Client) agentManifest() residentagents.Manifest {
+	if len(c.manifest.IDs()) == 0 {
+		return residentagents.Default()
+	}
+	return c.manifest
 }
 
 // ClientAuth 集群访问认证（client 与 RESTLogReader 共用，同一套语义——#132）：
@@ -127,7 +136,7 @@ func (c *Client) Provision(ctx context.Context, spec environment.WorkerSpec) (en
 		return environment.ObjectRefs{}, fmt.Errorf("%w: spec namespace %q 与 client 绑定的 %q 不符",
 			environment.ErrInvalidSpec, spec.Namespace, c.namespace)
 	}
-	bundle, err := renderWorker(spec)
+	bundle, err := renderWorkerWith(c.agentManifest(), spec)
 	if err != nil {
 		return environment.ObjectRefs{}, err
 	}
@@ -282,7 +291,7 @@ func (c *Client) Adopt(ctx context.Context, spec environment.WorkerSpec) (enviro
 		return environment.ObjectRefs{}, fmt.Errorf("%w: spec namespace %q 与 client 绑定的 %q 不符",
 			environment.ErrInvalidSpec, spec.Namespace, c.namespace)
 	}
-	bundle, err := renderWorker(spec)
+	bundle, err := renderWorkerWith(c.agentManifest(), spec)
 	if err != nil {
 		return environment.ObjectRefs{}, err
 	}

@@ -1515,6 +1515,25 @@ paths:
             application/json:
               schema: { $ref: '#/components/schemas/InjectionOperation' }
         default: { $ref: '#/components/responses/Internal' }
+  /v1/resident-agents:
+    get:
+      tags: [containers]
+      operationId: listResidentAgents
+      summary: 读取受支持的常驻 Agent 静态清单
+      description: 返回当前平台编译期受支持的常驻 Agent 身份、展示名与静态装配目标支持，不代表任意存量实例的安装事实或发布组合版本能力。
+      responses:
+        '200':
+          description: 按清单确定顺序返回的常驻 Agent 列表
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ResidentAgentList'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '500':
+          $ref: '#/components/responses/Internal'
   /v1/resident-candidate:
     get:
       tags: [containers]
@@ -5744,6 +5763,34 @@ components:
           type: string
           pattern: '^baseline-v[0-9]+\.[0-9]+$'
           minLength: 1
+    ResidentAgentCapabilities:
+      type: object
+      additionalProperties: false
+      required: [instructions, mcp, plugins]
+      properties:
+        instructions: { type: boolean }
+        mcp: { type: boolean }
+        plugins: { type: boolean }
+    ResidentAgent:
+      type: object
+      additionalProperties: false
+      required: [id, displayName, capabilities]
+      properties:
+        id:
+          type: string
+          enum: [codex, omp]
+        displayName: { type: string }
+        capabilities:
+          $ref: '#/components/schemas/ResidentAgentCapabilities'
+    ResidentAgentList:
+      type: object
+      additionalProperties: false
+      required: [items]
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/ResidentAgent'
     ResidentImage:
       type: object
       additionalProperties: false

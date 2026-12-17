@@ -117,7 +117,7 @@ func text(value string) bool {
 	return strings.TrimSpace(value) != "" && len(value) <= 4096 && !strings.ContainsAny(value, "\x00\r\n")
 }
 func validate(agent string, req Request) error {
-	if agent != "codex" && agent != "omp" {
+	if !validAgent(agent) {
 		return invalid()
 	}
 	switch req.Action {
@@ -138,7 +138,7 @@ func validate(agent string, req Request) error {
 	return nil
 }
 func (s *Service) ready(ctx context.Context, id, agent string, extendedInstall bool) error {
-	if agent != "codex" && agent != "omp" {
+	if !validAgent(agent) {
 		return invalid()
 	}
 	facts, err := s.environment.MCPFacts(ctx, id)

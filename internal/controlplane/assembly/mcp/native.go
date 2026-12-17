@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/lorelum/agent-platform/internal/controlplane/support/apperr"
+	"github.com/lorelum/agent-platform/internal/workercontract/residentagents"
 )
 
 // NativeEntry describes file configuration, never a successful tool connection.
@@ -51,7 +52,7 @@ func (s *Service) Native(ctx context.Context, id, agent string) (NativeState, er
 		return out, apperr.ErrConflict
 	}
 	targets := []string{}
-	for _, target := range []string{"codex", "omp"} {
+	for _, target := range residentagents.Default().MCPIDs() {
 		if (agent == "" || agent == target) && facts.Agents[target] {
 			targets = append(targets, target)
 		}

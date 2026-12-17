@@ -1160,6 +1160,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/resident-agents": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * 读取受支持的常驻 Agent 静态清单
+         * @description 返回当前平台编译期受支持的常驻 Agent 身份、展示名与静态装配目标支持，不代表任意存量实例的安装事实或发布组合版本能力。
+         */
+        get: operations["listResidentAgents"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/resident-candidate": {
         parameters: {
             query?: never;
@@ -3520,6 +3540,20 @@ export interface components {
             /** @description 小写镜像 repository，不含 tag/digest、凭据、URL scheme、空白或控制字符；允许 registry host:port。 */
             repository: string;
             tag: string;
+        };
+        ResidentAgentCapabilities: {
+            instructions: boolean;
+            mcp: boolean;
+            plugins: boolean;
+        };
+        ResidentAgent: {
+            /** @enum {string} */
+            id: "codex" | "omp";
+            displayName: string;
+            capabilities: components["schemas"]["ResidentAgentCapabilities"];
+        };
+        ResidentAgentList: {
+            items: components["schemas"]["ResidentAgent"][];
         };
         ResidentImage: {
             repository: string;
@@ -6471,6 +6505,29 @@ export interface operations {
                 };
             };
             default: components["responses"]["Internal"];
+        };
+    };
+    listResidentAgents: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 按清单确定顺序返回的常驻 Agent 列表 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ResidentAgentList"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            500: components["responses"]["Internal"];
         };
     };
     getResidentCandidate: {

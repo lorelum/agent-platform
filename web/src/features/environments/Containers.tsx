@@ -4,6 +4,7 @@ import { keepPreviousData, useQuery, useQueryClient } from '@tanstack/react-quer
 import type { Schemas } from '@/api/client';
 import { authedFetch, readJson, withNetworkGuard } from '@/api/client';
 import { queryKeys } from '@/api/queryKeys';
+import { listResidentAgents } from '@/features/runtime-assets/api';
 import { StatusBadge, statusLabel } from '@/components/Badge';
 import { CopyButton } from '@/components/Button';
 import { ErrorBanner, useToast } from '@/components/Feedback';
@@ -29,18 +30,26 @@ const STATUS_OPTIONS = [
     label: statusLabel(value),
   })),
 ];
-const AGENT_OPTIONS = [
-  { value: '', label: '全部 Agent' },
-  ...['codex', 'omp'].map((value) => ({ value, label: value })),
-];
 
 export default function Containers() {
   const [searchParams, setSearchParams] = useSearchParams();
   const q = searchParams.get('q') ?? '';
   const session = useQuery({ queryKey: queryKeys.session(), queryFn: getSession, staleTime: Infinity });
+  const residentAgentsQuery = useQuery({
+    queryKey: queryKeys.runtimeAssets.residentAgents(),
+    queryFn: listResidentAgents,
+    staleTime: Infinity,
+  });
   const management = searchParams.get('scope') === 'management';
   const status = searchParams.get('status') ?? '';
   const agent = searchParams.get('agent') ?? '';
+  const agentOptions = [
+    { value: '', label: '全部 Agent' },
+    ...(residentAgentsQuery.data ?? []).map((item) => ({ value: item.id, label: item.displayName })),
+  ];
+  if (agent && !agentOptions.some((option) => option.value === agent)) {
+    agentOptions.push({ value: agent, label: agent });
+  }
   const [queryInput, setQueryInput] = useState(q);
   const [pageToken, setPageToken] = useState('');
   const [cursorStack, setCursorStack] = useState<string[]>([]);
@@ -189,7 +198,7 @@ export default function Containers() {
             ariaLabel="按实际 Agent 筛选"
             value={agent}
             onChange={(value) => setFilter('agent', value)}
-            options={AGENT_OPTIONS}
+            options={agentOptions}
           />
         </div>
         {hasFilters ? (

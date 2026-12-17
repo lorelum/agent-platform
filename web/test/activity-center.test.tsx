@@ -467,6 +467,10 @@ function PendingProbe({ workerId, kind }: { workerId: string; kind: 'mcp' | 'ins
 it('F4: tracks ApplyMCPDialog in background after dialog closes and clears pending on completion', async () => {
   const mcpClient = createTestQueryClient();
   mcpClient.setQueryData(['session'], { id: 'u1', admin: false });
+  mcpClient.setQueryData(['resident-agents'], [
+    { id: 'codex', displayName: 'Codex', capabilities: { instructions: true, mcp: true, plugins: true } },
+    { id: 'omp', displayName: 'OMP', capabilities: { instructions: true, mcp: true, plugins: true } },
+  ]);
   mcpClient.setQueryData(['mcp-sources'], {
     items: [{ id: 'mcp-1', name: 'Code Search', revision: 1, enabled: true, transport: 'http', url: 'https://mcp.example' }],
   });
@@ -544,6 +548,10 @@ it('F4: tracks ApplyMCPDialog in background after dialog closes and clears pendi
 it('F4: tracks ApplyPublic in background after dialog closes and clears pending on completion', async () => {
   const pubClient = createTestQueryClient();
   pubClient.setQueryData(['session'], { id: 'u1', admin: false });
+  pubClient.setQueryData(['resident-agents'], [
+    { id: 'codex', displayName: 'Codex', capabilities: { instructions: true, mcp: true, plugins: true } },
+    { id: 'omp', displayName: 'OMP', capabilities: { instructions: true, mcp: true, plugins: true } },
+  ]);
   pubClient.setQueryData(['containers', 'injection-targets'], [
     { id: 'env-1', name: 'core-api', status: 'running', agents: ['codex'] },
   ]);

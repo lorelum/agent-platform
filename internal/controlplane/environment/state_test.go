@@ -3,8 +3,13 @@ package environment
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"slices"
 	"testing"
 	"time"
+
+	"github.com/lorelum/agent-platform/internal/controlplane/support/apperr"
+	"github.com/lorelum/agent-platform/internal/workercontract/residentagents"
 )
 
 func TestBridgeCandidateRequiresCentral(t *testing.T) {
@@ -127,5 +132,92 @@ func TestServiceNamespaceNormalization(t *testing.T) {
 				t.Fatalf("ExistingRefs.Namespace = %q, want %q", spec.ExistingRefs.Namespace, tc.want)
 			}
 		})
+	}
+}
+
+func manifestWithThirdAgent(t *testing.T) residentagents.Manifest {
+	t.Helper()
+	entries := append(residentagents.Default().Agents(), residentagents.Agent{
+		ID:          "agy",
+		DisplayName: "AGY",
+		ImageName:   "agy-assets",
+		Delivery: residentagents.Delivery{
+			Mode:         residentagents.DeliveryImageVolume,
+			VolumeName:   "agy-program",
+			MountPath:    "/opt/agents/agy",
+			ImageSubPath: "opt/agent-assets/agy",
+		},
+		StateVolume: &residentagents.StateVolume{
+			Role:           "agy-state",
+			ClaimSuffix:    "-agy-state",
+			MountPath:      "/var/lib/agy-state",
+			DefaultStorage: "2Gi",
+		},
+		AssemblyCapabilities: residentagents.AssemblyCapabilities{Instructions: true, MCP: true, Plugins: false},
+		AllowAdopt:           false,
+	})
+	m, err := residentagents.New(entries)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return m
+}
+
+func TestResolveResidentAgentsWithManifest(t *testing.T) {
+	m := manifestWithThirdAgent(t)
+	cases := []struct {
+		name        string
+		requested   []string
+		framework   string
+		wantAgents  []string
+		wantPrimary string
+		wantErr     error
+	}{
+		{"default-omitted-stays-codex-omp", nil, "", []string{"codex", "omp"}, "codex", nil},
+		{"codex-only", []string{"codex"}, "", []string{"codex"}, "codex", nil},
+		{"omp-only", []string{"omp"}, "", []string{"omp"}, "omp", nil},
+		{"reversed-omp-codex-keeps-codex-primary", []string{"omp", "codex"}, "", []string{"omp", "codex"}, "codex", nil},
+		{"third-agent-only-derives-self", []string{"agy"}, "", []string{"agy"}, "agy", nil},
+		{"third-agent-with-matching-framework", []string{"agy"}, "agy", []string{"agy"}, "agy", nil},
+		{"third-agent-mismatched-framework", []string{"agy"}, "omp", nil, "", apperr.ErrInvalid},
+		{"duplicate", []string{"agy", "agy"}, "", nil, "", apperr.ErrInvalid},
+		{"unknown", []string{"unknown"}, "", nil, "", apperr.ErrInvalid},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			agents, primary, err := resolveResidentAgentsWith(m, tc.requested, tc.framework)
+			if tc.wantErr != nil {
+				if !errors.Is(err, tc.wantErr) {
+					t.Fatalf("err = %v, want %v", err, tc.wantErr)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("unexpected err: %v", err)
+			}
+			if !slices.Equal(agents, tc.wantAgents) || primary != tc.wantPrimary {
+				t.Fatalf("got (%v, %q), want (%v, %q)", agents, primary, tc.wantAgents, tc.wantPrimary)
+			}
+		})
+	}
+}
+
+func TestCreationRefsWithManifest(t *testing.T) {
+	m := manifestWithThirdAgent(t)
+	refs, err := CreationRefsWith(m, "ctr-123", ResidentCombination{
+		Base: ResidentImage{Repository: "ghcr.io/example/resident-worker", Tag: "baseline-v1.0"},
+		Agents: map[string]ResidentImage{
+			"omp": {Repository: "ghcr.io/example/omp-assets", Tag: "baseline-v1.0"},
+			"agy": {Repository: "ghcr.io/example/agy-assets", Tag: "baseline-v1.0"},
+		},
+	}, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if refs.VolumeClaims["omp-state"] != "ctr-123-omp-state" || refs.VolumeClaims["agy-state"] != "ctr-123-agy-state" {
+		t.Fatalf("unexpected volume claims: %+v", refs.VolumeClaims)
+	}
+	if _, hasCodex := refs.VolumeClaims["codex-home"]; hasCodex {
+		t.Fatalf("unexpected codex-home claim: %+v", refs.VolumeClaims)
 	}
 }

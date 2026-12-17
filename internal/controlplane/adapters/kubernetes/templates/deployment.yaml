@@ -26,15 +26,16 @@ spec:
       # 一张集群 API 凭据放进执行模型生成代码的容器里；执行 Pod 与准入 Pod
       # 早已关闭 automount，此处补齐同一基线。
       automountServiceAccountToken: false
-      {{- if .CodexImage }}
+      {{- if .InitCopyAgents }}
       initContainers:
-      - name: codex-assets
-        image: {{ .CodexImage }}
+      {{- range .InitCopyAgents }}
+      - name: {{ .InitContainerName }}
+        image: {{ .Image }}
         command: ["/usr/local/bin/export-agent-assets"]
-        args: ["/opt/agents/codex"]
+        args: ["{{ .MountPath }}"]
         volumeMounts:
-        - name: codex-program
-          mountPath: /opt/agents/codex
+        - name: {{ .VolumeName }}
+          mountPath: {{ .MountPath }}
         resources:
           requests:
             cpu: {{ $.CPURequest }}
@@ -42,6 +43,7 @@ spec:
           limits:
             cpu: {{ $.CPULimit }}
             memory: {{ $.MemoryLimit }}
+      {{- end }}
       {{- end }}
       containers:
       # 名字保持历史 "codex"：单常驻主容器身份稳定，旧 Deployment/Pod 恢复与
@@ -90,15 +92,12 @@ spec:
           initialDelaySeconds: 30
           periodSeconds: 30
         volumeMounts:
-        {{- if .CodexImage }}
-        - name: codex-program
-          mountPath: /opt/agents/codex
-          readOnly: true
-        {{- end }}
-        {{- if .OMPImage }}
-        - name: omp-program
-          mountPath: /opt/agents/omp
-          subPath: opt/agent-assets/omp
+        {{- range .ProgramAgents }}
+        - name: {{ .VolumeName }}
+          mountPath: {{ .MountPath }}
+          {{- if .ImageSubPath }}
+          subPath: {{ .ImageSubPath }}
+          {{- end }}
           readOnly: true
         {{- end }}
         {{- if .MCP }}
@@ -114,19 +113,17 @@ spec:
         - name: worker-content
           mountPath: /var/lib/worker-content
         {{- end }}
-        {{- if .OMPImage }}
+        {{- if .OMPSelected }}
         # 一份 projected 卷同时交付 ConfigMap 的 config.yml 与实例 Secret 的
         # models.yml（无 subPath）；native 启动脚本在 /var/lib/omp-state 与
         # /root/.omp/agent 之间建立显式链接。
         - name: omp-config
           mountPath: /etc/omp-config
           readOnly: true
-        - name: omp-state
-          mountPath: /var/lib/omp-state
         {{- end }}
-        {{- if .CodexImage }}
-        - name: codex-home
-          mountPath: /root/.codex
+        {{- range .StateVolumes }}
+        - name: {{ .Role }}
+          mountPath: {{ .MountPath }}
         {{- end }}
         - name: paseo-home
           mountPath: /root/.paseo
@@ -148,15 +145,15 @@ spec:
             cpu: {{ .CPULimit }}
             memory: {{ .MemoryLimit }}
       volumes:
-      {{- if .CodexImage }}
-      - name: codex-program
-        emptyDir: {}
-      {{- end }}
-      {{- if .OMPImage }}
-      - name: omp-program
+      {{- range .ProgramAgents }}
+      - name: {{ .VolumeName }}
+        {{- if .IsImageVolume }}
         image:
-          reference: {{ .OMPImage }}
+          reference: {{ .Image }}
           pullPolicy: IfNotPresent
+        {{- else }}
+        emptyDir: {}
+        {{- end }}
       {{- end }}
       {{- if .MCP }}
       - name: mcp-input
@@ -176,7 +173,7 @@ spec:
         persistentVolumeClaim:
           claimName: {{ .ID }}-worker-content
       {{- end }}
-      {{- if .OMPImage }}
+      {{- if .OMPSelected }}
       - name: omp-config
         projected:
           defaultMode: 0440
@@ -191,14 +188,11 @@ spec:
               items:
               - key: models.yml
                 path: models.yml
-      - name: omp-state
-        persistentVolumeClaim:
-          claimName: {{ .ID }}-omp-state
       {{- end }}
-      {{- if .CodexImage }}
-      - name: codex-home
+      {{- range .StateVolumes }}
+      - name: {{ .Role }}
         persistentVolumeClaim:
-          claimName: {{ .ID }}-codex
+          claimName: {{ .ClaimName }}
       {{- end }}
       - name: paseo-home
         persistentVolumeClaim:

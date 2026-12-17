@@ -9,6 +9,7 @@ import (
 	"github.com/lorelum/agent-platform/internal/controlplane/accounts"
 	"github.com/lorelum/agent-platform/internal/controlplane/support/apperr"
 	"github.com/lorelum/agent-platform/internal/controlplane/support/audit"
+	"github.com/lorelum/agent-platform/internal/workercontract/residentagents"
 	"log/slog"
 	"strings"
 	"sync"
@@ -634,13 +635,17 @@ func (c *Service) auditWithActor(actor, action, target string, detail any) {
 // resolveResidentAgents validates an explicit whole-group selection. Default is
 // Codex+OMP; framework is optional and must match the derived primary.
 func resolveResidentAgents(requested []string, framework string) ([]string, string, error) {
+	return resolveResidentAgentsWith(residentagents.Default(), requested, framework)
+}
+
+func resolveResidentAgentsWith(manifest residentagents.Manifest, requested []string, framework string) ([]string, string, error) {
 	if len(requested) == 0 {
 		requested = []string{"codex", "omp"}
 	}
 	seen := make(map[string]struct{}, len(requested))
 	agents := make([]string, 0, len(requested))
 	for _, name := range requested {
-		if !IsResidentAgent(name) {
+		if !manifest.Contains(name) {
 			return nil, "", fmt.Errorf("unknown resident agent %q: %w", name, apperr.ErrInvalid)
 		}
 		if _, duplicate := seen[name]; duplicate {
@@ -649,9 +654,9 @@ func resolveResidentAgents(requested []string, framework string) ([]string, stri
 		seen[name] = struct{}{}
 		agents = append(agents, name)
 	}
-	primary := "omp"
-	if _, ok := seen["codex"]; ok {
-		primary = "codex"
+	primary, ok := manifest.Primary(seen)
+	if !ok {
+		return nil, "", fmt.Errorf("resident agent selection is empty: %w", apperr.ErrInvalid)
 	}
 	if framework != "" && framework != primary {
 		return nil, "", fmt.Errorf("framework %q does not match selected agents: %w", framework, apperr.ErrInvalid)

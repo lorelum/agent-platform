@@ -5,8 +5,55 @@ import (
 	"github.com/lorelum/agent-platform/internal/controlplane/adapters/workerops"
 	"github.com/lorelum/agent-platform/internal/controlplane/environment"
 	"github.com/lorelum/agent-platform/internal/controlplane/support/apperr"
+	"github.com/lorelum/agent-platform/internal/workercontract/residentagents"
 	"net/http"
 )
+
+const residentImageRepoPrefix = "ghcr.io/lorelum/agent-platform/"
+
+type residentAgentCapabilitiesView struct {
+	Instructions bool `json:"instructions"`
+	MCP          bool `json:"mcp"`
+	Plugins      bool `json:"plugins"`
+}
+
+type residentAgentView struct {
+	ID           string                        `json:"id"`
+	DisplayName  string                        `json:"displayName"`
+	Capabilities residentAgentCapabilitiesView `json:"capabilities"`
+}
+
+func (s *Server) handleListResidentAgents(w http.ResponseWriter, r *http.Request) {
+	agents := residentagents.Default().Agents()
+	items := make([]residentAgentView, 0, len(agents))
+	for _, agent := range agents {
+		items = append(items, residentAgentView{
+			ID:          agent.ID,
+			DisplayName: agent.DisplayName,
+			Capabilities: residentAgentCapabilitiesView{
+				Instructions: agent.AssemblyCapabilities.Instructions,
+				MCP:          agent.AssemblyCapabilities.MCP,
+				Plugins:      agent.AssemblyCapabilities.Plugins,
+			},
+		})
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"items": items})
+}
+
+func validResidentCandidate(manifest residentagents.Manifest, candidate environment.ResidentCombination) bool {
+	agents := manifest.Agents()
+	if len(candidate.Agents) != len(agents) || candidate.Base.Tag == "" ||
+		candidate.Base.Repository != residentImageRepoPrefix+"resident-worker" {
+		return false
+	}
+	for _, agent := range agents {
+		img, ok := candidate.Agents[agent.ID]
+		if !ok || img.Repository != residentImageRepoPrefix+agent.ImageName || img.Tag != candidate.Base.Tag {
+			return false
+		}
+	}
+	return true
+}
 
 func (s *Server) handleGetResidentCandidate(w http.ResponseWriter, r *http.Request) {
 	candidate, err := s.combinations.GetResidentCandidate(r.Context())
@@ -27,12 +74,8 @@ type residentCombinationInput struct {
 func (s *Server) handleSetResidentCandidate(w http.ResponseWriter, r *http.Request) {
 	var candidate residentCombinationInput
 	if err := decodeLimitedJSON(w, r, &candidate, maxJSONBodyBytes); err != nil ||
-		len(candidate.Agents) != 2 || candidate.Base.Tag == "" ||
-		candidate.Base.Repository != "ghcr.io/lorelum/agent-platform/resident-worker" ||
-		candidate.Agents["codex"].Repository != "ghcr.io/lorelum/agent-platform/codex-assets" ||
-		candidate.Agents["omp"].Repository != "ghcr.io/lorelum/agent-platform/omp-assets" ||
-		candidate.Agents["codex"].Tag != candidate.Base.Tag || candidate.Agents["omp"].Tag != candidate.Base.Tag {
-		writeAPIError(w, http.StatusBadRequest, "INVALID_ARGUMENT", "complete AgentPlatform candidate with matching base, codex and omp tags required")
+		!validResidentCandidate(residentagents.Default(), candidate.ResidentCombination) {
+		writeAPIError(w, http.StatusBadRequest, "INVALID_ARGUMENT", "complete AgentPlatform candidate with matching base and required resident agent tags required")
 		return
 	}
 	if err := s.combinations.SetResidentCandidate(r.Context(), candidate.ResidentCombination); err != nil {

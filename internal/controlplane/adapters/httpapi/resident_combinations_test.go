@@ -152,3 +152,65 @@ func TestResidentCandidateAuthAndIdempotentUpdateAdmission(t *testing.T) {
 		t.Fatalf("HTTP replay changed accepted target: %+v %+v", current, refs)
 	}
 }
+
+func TestResidentAgentsMetadataAndRolePermissions(t *testing.T) {
+	s := newTestServer(t, "test-token")
+	if rec := doReq(t, s.Handler(), http.MethodGet, "/v1/resident-agents", ""); rec.Code != http.StatusUnauthorized {
+		t.Fatalf("anonymous GET /v1/resident-agents = %d, want 401", rec.Code)
+	}
+
+	ctx := context.Background()
+	user := createSessionFixtureUser(t, s, ctx, "member-user")
+	cookie := authenticatedFixtureCookie(t, s, user)
+
+	req := httptest.NewRequest(http.MethodGet, "http://console.example.test/v1/resident-agents", nil)
+	req.AddCookie(cookie)
+	rec := httptest.NewRecorder()
+	s.Handler().ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("user GET /v1/resident-agents = %d %s", rec.Code, rec.Body.String())
+	}
+	raw := rec.Body.String()
+	for _, internalField := range []string{"allowAdopt", "volumeName", "mountPath", "stateVolume", "claimSuffix"} {
+		if strings.Contains(raw, internalField) {
+			t.Fatalf("GET /v1/resident-agents leaked internal field %q: %s", internalField, raw)
+		}
+	}
+	var payload struct {
+		Items []struct {
+			ID           string `json:"id"`
+			DisplayName  string `json:"displayName"`
+			Capabilities struct {
+				Instructions bool `json:"instructions"`
+				MCP          bool `json:"mcp"`
+				Plugins      bool `json:"plugins"`
+			} `json:"capabilities"`
+		} `json:"items"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &payload); err != nil {
+		t.Fatal(err)
+	}
+	if len(payload.Items) != 2 || payload.Items[0].ID != "codex" || payload.Items[1].ID != "omp" {
+		t.Fatalf("unexpected resident agents order/content: %+v", payload.Items)
+	}
+	if !payload.Items[0].Capabilities.Instructions || !payload.Items[0].Capabilities.MCP || !payload.Items[0].Capabilities.Plugins {
+		t.Fatalf("unexpected codex capabilities: %+v", payload.Items[0].Capabilities)
+	}
+
+	// Same-origin PUT /v1/resident-candidate by a normal user must fail with 403
+	// from admin authorization, not CSRF rejection.
+	validBody := `{"base":{"repository":"ghcr.io/lorelum/agent-platform/resident-worker","tag":"baseline-v4.0"},"agents":{"codex":{"repository":"ghcr.io/lorelum/agent-platform/codex-assets","tag":"baseline-v4.0"},"omp":{"repository":"ghcr.io/lorelum/agent-platform/omp-assets","tag":"baseline-v4.0"}}}`
+	putReq := httptest.NewRequest(http.MethodPut, "http://console.example.test/v1/resident-candidate", strings.NewReader(validBody))
+	putReq.Host = "console.example.test"
+	putReq.Header.Set("Origin", "http://console.example.test")
+	putReq.Header.Set("Content-Type", "application/json")
+	putReq.AddCookie(cookie)
+	putRec := httptest.NewRecorder()
+	s.Handler().ServeHTTP(putRec, putReq)
+	if putRec.Code != http.StatusForbidden {
+		t.Fatalf("same-origin user PUT /v1/resident-candidate = %d %s, want 403", putRec.Code, putRec.Body.String())
+	}
+	if code := decodeError(t, putRec).Error.Code; code != "FORBIDDEN" {
+		t.Fatalf("expected FORBIDDEN from admin auth, got %q (%s)", code, putRec.Body.String())
+	}
+}

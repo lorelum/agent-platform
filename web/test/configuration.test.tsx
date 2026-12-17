@@ -185,6 +185,10 @@ it('applies a private MCP with reload once and does not offer resend after an un
   const source = { id: 'mcp-private', name: 'Private fixture', revision: 2, enabled: false, transport: 'http', url: 'https://fixture.example' };
   client.setQueryData(['mcp-sources'], { items: [source] });
   client.setQueryData(['session'], { id: 'operator', admin: false });
+  client.setQueryData(['resident-agents'], [
+    { id: 'codex', displayName: 'Codex', capabilities: { instructions: true, mcp: true, plugins: true } },
+    { id: 'omp', displayName: 'OMP', capabilities: { instructions: true, mcp: true, plugins: true } },
+  ]);
   client.setQueryData(['containers', 'injection-targets'], [{ id: 'example', name: 'Example', status: 'running', agents: ['omp'] }]);
   const baseFetch = fetch;
   const path = '/v1/containers/example/mcp';

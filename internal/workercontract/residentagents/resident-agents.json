@@ -1,0 +1,51 @@
+{
+  "agents": [
+    {
+      "id": "codex",
+      "displayName": "Codex",
+      "imageName": "codex-assets",
+      "delivery": {
+        "mode": "init-copy",
+        "volumeName": "codex-program",
+        "mountPath": "/opt/agents/codex",
+        "initContainerName": "codex-assets"
+      },
+      "stateVolume": {
+        "role": "codex-home",
+        "claimSuffix": "-codex",
+        "mountPath": "/root/.codex",
+        "defaultStorage": "1Gi"
+      },
+      "assemblyCapabilities": {
+        "instructions": true,
+        "mcp": true,
+        "plugins": true
+      },
+      "allowAdopt": true
+    },
+    {
+      "id": "omp",
+      "displayName": "OMP",
+      "imageName": "omp-assets",
+      "delivery": {
+        "mode": "image-volume",
+        "volumeName": "omp-program",
+        "mountPath": "/opt/agents/omp",
+        "imageSubPath": "opt/agent-assets/omp",
+        "initContainerName": "omp-assets"
+      },
+      "stateVolume": {
+        "role": "omp-state",
+        "claimSuffix": "-omp-state",
+        "mountPath": "/var/lib/omp-state",
+        "defaultStorage": "5Gi"
+      },
+      "assemblyCapabilities": {
+        "instructions": true,
+        "mcp": true,
+        "plugins": true
+      },
+      "allowAdopt": false
+    }
+  ]
+}

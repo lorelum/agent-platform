@@ -3,6 +3,8 @@ package instructions
 import (
 	"strings"
 	"unicode/utf8"
+
+	"github.com/lorelum/agent-platform/internal/workercontract/residentagents"
 )
 
 type Instruction struct {
@@ -34,5 +36,5 @@ type ContainerInstruction struct {
 }
 
 func ValidInstruction(v Instruction) bool {
-	return (v.Agent == "codex" || v.Agent == "omp") && strings.TrimSpace(v.Name) != "" && len(v.Name) <= 256 && utf8.ValidString(v.Name) && utf8.ValidString(v.Content) && len(v.Content) <= 64*1024 && !strings.ContainsRune(v.Content, 0)
+	return residentagents.Default().SupportsInstructions(v.Agent) && strings.TrimSpace(v.Name) != "" && len(v.Name) <= 256 && utf8.ValidString(v.Name) && utf8.ValidString(v.Content) && len(v.Content) <= 64*1024 && !strings.ContainsRune(v.Content, 0)
 }

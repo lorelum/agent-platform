@@ -35,6 +35,10 @@ beforeEach(() => {
   host = document.createElement('div'); document.body.append(host); root = createRoot(host);
   client = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: Infinity } } });
   client.setQueryData(['resident-candidate'], { base: { repository: 'base', tag: 'candidate' }, agents: { codex: { repository: 'codex', tag: 'candidate' } }, ghVersion: '2.97.0', larkVersion: '1.0.99' });
+  client.setQueryData(['resident-agents'], [
+    { id: 'codex', displayName: 'Codex', capabilities: { instructions: true, mcp: true, plugins: true } },
+    { id: 'omp', displayName: 'OMP', capabilities: { instructions: true, mcp: true, plugins: true } },
+  ]);
   client.setQueryData(['github-configs'], { items: [config], ghVersion: '2.97.0' });
   client.setQueryData(['lark-configs'], { items: [larkConfig] });
   client.setQueryData(['omp', 'configs'], []);
@@ -198,4 +202,44 @@ it('shows pending submission, then opens the acknowledged environment without wa
   expect(host.textContent).toContain('正在读取环境');
   expect(fetcher.mock.calls.filter(([path]) => path.startsWith('/v1/containers')).map(([path]) => path))
     .toEqual(['/v1/containers', '/v1/containers/ctr-accepted']);
+});
+
+it('defaults to Codex-only, preserves user selection across metadata refetch, and blocks submit when resident agents fail', async () => {
+  await act(async () => {
+    root.render(<QueryClientProvider client={client}><RouterProvider router={router} /></QueryClientProvider>);
+  });
+  await flush();
+  const checkboxes = () => [...host.querySelectorAll<HTMLInputElement>('.env-agent-option input[type="checkbox"]')];
+  expect(checkboxes()[0]?.checked).toBe(true);
+  expect(checkboxes()[1]?.checked).toBe(false);
+
+  // User opts into OMP, then resident-agents metadata refreshes asynchronously.
+  await act(async () => checkboxes()[1]!.click());
+  expect(checkboxes()[0]?.checked).toBe(true);
+  expect(checkboxes()[1]?.checked).toBe(true);
+  await act(async () => {
+    client.setQueryData(['resident-agents'], [
+      { id: 'codex', displayName: 'Codex', capabilities: { instructions: true, mcp: true, plugins: true } },
+      { id: 'omp', displayName: 'OMP', capabilities: { instructions: true, mcp: true, plugins: true } },
+    ]);
+  });
+  await flush();
+  expect(checkboxes()[0]?.checked).toBe(true);
+  expect(checkboxes()[1]?.checked).toBe(true);
+
+  // Metadata load error must show explicit error, hide hardcoded options, and block submission.
+  await act(async () => {
+    client.getQueryCache().find({ queryKey: ['resident-agents'] })!.setState({
+      status: 'error',
+      data: undefined,
+      error: new Error('resident agents unavailable'),
+    });
+  });
+  await flush();
+  expect(host.textContent).toContain('resident agents unavailable');
+  expect(host.querySelectorAll('.env-agent-option')).toHaveLength(0);
+  expect(submitButton().disabled).toBe(true);
+  await act(async () => submitButton().click());
+  await flush();
+  expect(submissions).toHaveLength(0);
 });

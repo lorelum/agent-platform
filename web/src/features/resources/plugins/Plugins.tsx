@@ -1,6 +1,8 @@
 import { useRef, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
-import { useQueries } from '@tanstack/react-query';
+import { useQueries, useQuery } from '@tanstack/react-query';
+import { queryKeys } from '@/api/queryKeys';
+import { listResidentAgents } from '@/features/runtime-assets/api';
 import { ActionButton } from '@/components/Button';
 import { ErrorBanner, useToast } from '@/components/Feedback';
 import { SearchInput } from '@/components/Form';
@@ -18,11 +20,18 @@ export default function Plugins() {
   const toast = useToast();
   const [params, setParams] = useSearchParams();
   const view = params.get('view');
-  const agent = params.get('agent') === 'omp' ? 'omp' : params.get('agent') === 'codex' ? 'codex' : '';
+  const residentAgentsQuery = useQuery({
+    queryKey: queryKeys.runtimeAssets.residentAgents(),
+    queryFn: listResidentAgents,
+    staleTime: Infinity,
+  });
+  const pluginAgents = (residentAgentsQuery.data ?? []).filter((item) => item.capabilities.plugins);
+  const paramAgent = params.get('agent') ?? '';
+  const agent: Agent | '' = pluginAgents.find((item) => item.id === paramAgent)?.id ?? '';
   const sources = useQueries({
-    queries: (['codex', 'omp'] as const).map((value) => ({
-      queryKey: ['plugin-sources', value],
-      queryFn: () => listPluginSources(value),
+    queries: pluginAgents.map((item) => ({
+      queryKey: ['plugin-sources', item.id],
+      queryFn: () => listPluginSources(item.id),
       enabled: view !== 'shared',
     })),
   });
@@ -39,9 +48,9 @@ export default function Plugins() {
   const [error, setError] = useState<unknown>(null);
   const writing = useRef(false);
   const items = sources.flatMap((query) => query.data?.items ?? []);
-  const loading = sources.some((query) => query.isPending);
-  const fetching = sources.some((query) => query.isFetching);
-  const sourceError = sources.find((query) => query.error)?.error;
+  const loading = residentAgentsQuery.isPending || sources.some((query) => query.isPending);
+  const fetching = residentAgentsQuery.isFetching || sources.some((query) => query.isFetching);
+  const sourceError = residentAgentsQuery.error ?? sources.find((query) => query.error)?.error;
   const needle = keyword.trim().toLowerCase();
   const rows = items.flatMap((source) => (source.plugins ?? []).map((plugin) => ({ source, plugin })));
   const visible = rows.filter(({ source, plugin }) => (!agent || source.agent === agent) && `${source.name} ${plugin.name} ${plugin.id}`.toLowerCase().includes(needle));
@@ -105,7 +114,10 @@ export default function Plugins() {
             ariaLabel="筛选 Agent"
             value={agent}
             disabled={busy}
-            options={[{ value: '', label: '全部 Agent' }, { value: 'codex', label: 'Codex' }, { value: 'omp', label: 'OMP' }]}
+            options={[
+              { value: '', label: '全部 Agent' },
+              ...pluginAgents.map((item) => ({ value: item.id, label: item.displayName })),
+            ]}
             onChange={(value) =>
               setParams((current) => {
                 const next = new URLSearchParams(current);
@@ -229,8 +241,11 @@ export default function Plugins() {
                 ariaLabel="Plugin 格式"
                 value={addingAgent}
                 disabled={busy}
-                options={[{ value: 'codex', label: 'Codex' }, { value: 'omp', label: 'OMP' }]}
-                onChange={(value) => { if (value === 'codex' || value === 'omp') setAddingAgent(value); }}
+                options={pluginAgents.map((item) => ({ value: item.id, label: item.displayName }))}
+                onChange={(value) => {
+                  const found = pluginAgents.find((item) => item.id === value);
+                  if (found) setAddingAgent(found.id);
+                }}
               />
             </div>
             <label className="form-field">

@@ -14,8 +14,10 @@ import { ConfirmDialog, Dialog } from '@/components/Overlay';
 import { SelectMenu } from '@/components/SelectMenu';
 import { listMCPSources } from './api';
 import { injectionTargets } from '@/api/containers';
+import { queryKeys } from '@/api/queryKeys';
+import { listResidentAgents } from '@/features/runtime-assets/api';
 import { PublicCopyUpdate, PublicResult, ResourceWorkspace, SharedRecommendations } from '@/features/resources/ResourceLibrary';
-import { MCPAgentChoices, MCPSourceDialog, mcpAgents, type MCPAgent, type ValuePair } from '@/features/resources/ResourceDialogs';
+import { MCPAgentChoices, MCPSourceDialog, type MCPAgent, type ValuePair } from '@/features/resources/ResourceDialogs';
 import { useOperationStatus } from '@/features/resources/useInjectionProgress';
 
 type Source = Schemas['MCPSource'];
@@ -264,14 +266,24 @@ function ApplyMCPDialog({ sourceId, name, enabled, onClose }: {
   const toast = useToast();
   const feedback = useOptionalAssemblyFeedback();
   const environments = useQuery(injectionTargets);
+  const residentAgentsQuery = useQuery({
+    queryKey: queryKeys.runtimeAssets.residentAgents(),
+    queryFn: listResidentAgents,
+    staleTime: Infinity,
+  });
+  const supportedMCPAgents = (residentAgentsQuery.data ?? [])
+    .filter((item) => item.capabilities.mcp)
+    .map((item) => item.id);
   const [worker, setWorker] = useState('');
   const [checked, setChecked] = useState<MCPAgent[]>([]);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<unknown>(null);
   const [receipt, setReceipt] = useState<{ value: Schemas['PublicApplyResult']; startedAt: number } | null>(null);
-  const targets = (environments.data ?? []).filter((item) => item.status === 'running' && item.agents?.some((value) => value === 'codex' || value === 'omp'));
+  const targets = (environments.data ?? []).filter(
+    (item) => item.status === 'running' && item.agents?.some((value) => supportedMCPAgents.some((id) => id === value)),
+  );
   const targetWorker = targets.find((item) => item.id === worker);
-  const agents = mcpAgents.filter((value) => targetWorker?.agents?.includes(value));
+  const agents = supportedMCPAgents.filter((value) => targetWorker?.agents?.includes(value));
   const selected = agents.length === 1 ? agents : agents.filter((value) => checked.includes(value));
   const trackedByFeedback = Boolean(
     feedback &&

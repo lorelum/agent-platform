@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"github.com/lorelum/agent-platform/internal/controlplane/environment"
+	"github.com/lorelum/agent-platform/internal/workercontract/residentagents"
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	apiequality "k8s.io/apimachinery/pkg/api/equality"
@@ -23,37 +24,56 @@ func ownedBy(refs []metav1.OwnerReference, kind string, uid types.UID) bool {
 }
 
 func residentImagesMatch(spec corev1.PodSpec, target *environment.ResidentCombination) bool {
+	return residentImagesMatchWith(residentagents.Default(), spec, target)
+}
+
+func residentImagesMatchWith(manifest residentagents.Manifest, spec corev1.PodSpec, target *environment.ResidentCombination) bool {
 	if target == nil || len(spec.Containers) != 1 || spec.Containers[0].Name != "codex" || spec.Containers[0].Image != target.Base.Reference() {
 		return false
 	}
-	imageVolume := ompAssetImageVolume(spec)
-	assetCount := len(spec.InitContainers)
-	if imageVolume != nil {
-		image, ok := target.Agents["omp"]
-		if !ok || imageVolume.Reference != image.Reference() ||
-			!hasOMPAssetMount(spec.Containers[0].VolumeMounts) {
+	matched := make(map[string]struct{}, len(target.Agents))
+	for _, volume := range spec.Volumes {
+		if volume.Image == nil {
+			continue
+		}
+		agent, ok := manifest.LookupByProgramVolume(volume.Name)
+		if !ok {
+			continue
+		}
+		image, selected := target.Agents[agent.ID]
+		if !selected || volume.Image.Reference != image.Reference() || !hasAgentImageMount(spec.Containers[0].VolumeMounts, agent) {
 			return false
 		}
-		assetCount++
-	}
-	if assetCount != len(target.Agents) {
-		return false
+		if _, dup := matched[agent.ID]; dup {
+			return false
+		}
+		matched[agent.ID] = struct{}{}
 	}
 	for _, init := range spec.InitContainers {
-		agent := strings.TrimSuffix(init.Name, "-assets")
-		image, ok := target.Agents[agent]
-		if !ok || init.Name != agent+"-assets" || init.Image != image.Reference() ||
-			(imageVolume != nil && init.Name == ompAssetContainer) {
+		agent, ok := manifest.LookupByInitContainer(init.Name)
+		if !ok {
+			agentID := strings.TrimSuffix(init.Name, "-assets")
+			agent, ok = manifest.Lookup(agentID)
+			if !ok || init.Name != agent.ID+"-assets" {
+				return false
+			}
+		}
+		image, selected := target.Agents[agent.ID]
+		if !selected || init.Image != image.Reference() {
 			return false
 		}
+		if _, dup := matched[agent.ID]; dup {
+			return false
+		}
+		matched[agent.ID] = struct{}{}
 	}
-	return true
+	return len(matched) == len(target.Agents)
 }
 
-func hasOMPAssetMount(mounts []corev1.VolumeMount) bool {
+func hasAgentImageMount(mounts []corev1.VolumeMount, agent residentagents.Agent) bool {
 	for _, mount := range mounts {
-		if mount.Name == ompProgramVolume && mount.MountPath == ompProgramPath {
-			return mount.SubPath == ompImageSubPath && mount.ReadOnly
+		if mount.Name == agent.Delivery.VolumeName && mount.MountPath == agent.Delivery.MountPath {
+			return mount.SubPath == agent.Delivery.ImageSubPath && mount.ReadOnly
 		}
 	}
 	return false
@@ -92,7 +112,8 @@ func (c *Client) observeResident(ctx context.Context, id string, refs environmen
 	if err := verifyOwnership("deployment", dep.Name, dep.Labels, labels); err != nil {
 		return result, err
 	}
-	result.TemplateMatches = residentImagesMatch(dep.Spec.Template.Spec, target) && dep.Status.ObservedGeneration >= dep.Generation
+	manifest := c.agentManifest()
+	result.TemplateMatches = residentImagesMatchWith(manifest, dep.Spec.Template.Spec, target) && dep.Status.ObservedGeneration >= dep.Generation
 	if bridge != nil {
 		result.TemplateMatches = result.TemplateMatches && dep.Spec.Strategy.Type == appsv1.RecreateDeploymentStrategyType &&
 			bridgePodWiringMatches(dep, id, bridge, allowShared)
@@ -145,7 +166,7 @@ func (c *Client) observeResident(ctx context.Context, id string, refs environmen
 		if !owned {
 			return result, fmt.Errorf("%w: resident pod owner differs", environment.ErrConflict)
 		}
-		observed := environment.ResidentPod{UID: string(pod.UID), Name: pod.Name, Images: map[string]string{}, Target: residentImagesMatch(pod.Spec, target), Ready: podIsReady(&pod), Terminating: pod.DeletionTimestamp != nil}
+		observed := environment.ResidentPod{UID: string(pod.UID), Name: pod.Name, Images: map[string]string{}, Target: residentImagesMatchWith(manifest, pod.Spec, target), Ready: podIsReady(&pod), Terminating: pod.DeletionTimestamp != nil}
 		observed.Target = observed.Target && customProjectionMatches(pod.Spec, id)
 		if bridge != nil {
 			observed.Target = observed.Target && current && !podSpecDrifts(pod.Spec, dep.Spec.Template.Spec)
@@ -156,8 +177,17 @@ func (c *Client) observeResident(ctx context.Context, id string, refs environmen
 		for _, container := range pod.Spec.InitContainers {
 			observed.Images[container.Name] = container.Image
 		}
-		if image := ompAssetImageVolume(pod.Spec); image != nil {
-			observed.Images[ompAssetContainer] = image.Reference
+		for _, volume := range pod.Spec.Volumes {
+			if volume.Image == nil {
+				continue
+			}
+			if agent, ok := manifest.LookupByProgramVolume(volume.Name); ok {
+				key := agent.Delivery.InitContainerName
+				if key == "" {
+					key = agent.ImageName
+				}
+				observed.Images[key] = volume.Image.Reference
+			}
 		}
 		observed.Initialized = observed.Target && len(pod.Status.InitContainerStatuses) == len(pod.Spec.InitContainers)
 		for _, status := range pod.Status.InitContainerStatuses {
