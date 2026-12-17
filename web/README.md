@@ -26,7 +26,7 @@ src/
 ├─ features/
 │  ├─ environments/    常驻环境列表/创建/详情（概览、Agents、资源、诊断）、连接弹窗与生命周期
 │  ├─ assembly/        Codex/OMP 原生配置、Skills、用户指令、MCP、Plugin/Hook、外部 CLI（GitHub/Lark）与公共资源库
-│  ├─ custom-agents/   自定义 Agent Profile/版本、逐 Worker 分配、定时/事件自动化与 Run 汇报
+│  ├─ custom-agents/   自定义 Agent Profile/版本、逐 Worker 分配、定时/事件自动化与 Run 结果
 │  ├─ executions/      临时任务环境、准入与执行详情
 │  ├─ gateway/         独立三协议默认上游、预置组管理与目录探测
 │  ├─ runtime-assets/  常驻完整候选 JSON 登记与 Pi 执行镜像映射

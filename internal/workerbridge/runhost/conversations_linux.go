@@ -179,8 +179,8 @@ func (h *Host) appendEventLocked(dir string, run *activeRun, event wire.Event) e
 		} else if event.Text != nil {
 			nextAssistantBytes = len(*event.Text)
 		}
-		if nextAssistantBytes > wire.MaxReport {
-			return fmt.Errorf("%w: assistant text exceeds report limit", errInvalidRunnerFrame)
+		if nextAssistantBytes > wire.MaxResult {
+			return fmt.Errorf("%w: assistant text exceeds result limit", errInvalidRunnerFrame)
 		}
 	}
 	event.RunID = run.RunID
@@ -366,7 +366,7 @@ func (h *Host) control(id string, req wire.Control, revision int64, contentID st
 		if req.CallID == mcpCallID(id) || strings.HasPrefix(req.CallID, modelMCPCallPrefix) || strings.HasPrefix(req.CallID, customToolCallPrefix) {
 			return nil, h.mcpPermission(rec, req)
 		}
-		return nil, h.reportPermission(rec, req)
+		return nil, h.resultPermission(rec, req)
 	}
 	data, err := os.ReadFile(receiptPath(filepath.Join(h.root, id), req.MessageID))
 	if err == nil {
@@ -402,7 +402,7 @@ func (h *Host) control(id string, req wire.Control, revision int64, contentID st
 	}
 	if req.Action == "cancel" && run.policy != "" {
 		run.stopping = true
-		if err := h.revokeReports(run, "cancelled"); err != nil {
+		if err := h.revokeResults(run, "cancelled"); err != nil {
 			run.cancel()
 			return nil, http.StatusConflict
 		}
@@ -417,7 +417,7 @@ func (h *Host) control(id string, req wire.Control, revision int64, contentID st
 }
 
 func savePrePromptCancel(dir string, rec *record, fingerprint string) int {
-	rec.Status, rec.Report, rec.Failure = wire.Cancelled, "", wire.CancelledBeforePrompt
+	rec.Status, rec.Result, rec.Failure = wire.Cancelled, "", wire.CancelledBeforePrompt
 	rec.PrePromptControl = fingerprint
 	body, err := json.Marshal(rec)
 	if err != nil || durableWrite(filepath.Join(dir, "observation.json"), body) != nil {

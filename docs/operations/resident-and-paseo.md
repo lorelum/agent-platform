@@ -85,7 +85,7 @@ CP 从实例 ID 派生接入域名并生成每实例独立密码 Secret（`<cont
 
 ---
 
-## AP Custom 运行环境、自动化与日报
+## AP Custom 运行环境与自动化
 
 - **能力固定与配置分配**：新建 Worker 时在 OMP 旁勾选 Custom（创建后不可改）；在「配置与接入 → 自定义 Agent」将官方预设或个人不可变 revision 分配到指定 Worker，不重启 Pod 也不重装原生资源。移除分配只阻止新轮，不删除既有 Run 和历史。
 - **专属工具与 MCP**：受管 Skill、自定义工具和可选 HTTP MCP 随仓库与 OMP 镜像版本化交付，独立于「环境装配 → Skill/MCP」。专属 HTTP MCP 凭据保存在指定 Worker 的集群 Secret（见 [Agent Run 协议](../../contracts/agent-run/v1/protocol.md)）。
@@ -93,7 +93,7 @@ CP 从实例 ID 派生接入域名并生成每实例独立密码 Secret（`<cont
   - 公开 API Run 与定时/事件触发均按无人值守模式运行，`ask` 策略当场拒绝；人工会话的 `ask` 由 Desktop 卡片在 60 秒截止期内审批。
   - 事件规则创建后 `source` 不可变；按返回的 `secretRef` 在 Worker 命名空间创建同名 Secret，将至少 32 字节 HMAC 密钥写入 `hmac-key`（标签：`app.kubernetes.io/managed-by=agent-platform`、`agentplatform.io/event-rule=<ruleId>`、`agentplatform.io/owner=<账号 ID>`）。Webhook 投递使用 `X-AP-Timestamp`、`X-AP-Event-ID`、`X-AP-Signature`，签名原文为 `v1\n<ruleId>\n<unixSeconds>\n<eventId>\n` 紧接原始正文。
   - 定时调度器按五字段 cron 与 IANA 时区触发；停机期间漏掉的时刻合并记为 `missed_while_offline`，暂停期间不补单；Worker 已释放或账号禁用时记为 `not_dispatched`。
-- **原件与回退**：文本与原件索引保存在 CP，Markdown 原件保存在原 OMP PVC。Worker 离线下载返回 `503`，卷替换或文件缺失返回 `410`；降级前先停用规则和计划、结束在途 Run，再恢复升级前 SQLite 备份。
+- **结果文件与回退**：文本与结果文件索引保存在 CP，结果文件保存在原 OMP PVC。Worker 离线下载返回 `503`，卷替换或文件缺失返回 `410`；降级前先停用规则和计划、结束在途 Run，再恢复升级前 SQLite 备份。
 
 ---
 
@@ -105,7 +105,7 @@ CP 从实例 ID 派生接入域名并生成每实例独立密码 Secret（`<cont
 | --- | --- | --- | --- | --- |
 | 用户工作区 | `/workspace` | `workspace` PVC | 保留 | 项目代码与工作文件 |
 | Codex 状态与指令 | `/root/.codex`（含会话、初始 TOML、`AGENTS.md`、原生 Plugin/信任） | `codex-home` PVC | 保留 | 已有用户配置不被默认模板覆盖；不含平台 MCP 明文密钥 |
-| OMP 状态与指令 | `/var/lib/omp-state`（数据库、会话、附件、指令链接、Plugin、AP Custom 会话与报告） | `omp-state` PVC | 保留 | 用户原生登录写入 `agent.db` 的凭据属窄例外，卷备份按敏感数据管控 |
+| OMP 状态与指令 | `/var/lib/omp-state`（数据库、会话、附件、指令链接、Plugin、AP Custom 会话与结果文件） | `omp-state` PVC | 保留 | 用户原生登录写入 `agent.db` 的凭据属窄例外，卷备份按敏感数据管控 |
 | 共享内容与 Lark 认证 | `/var/lib/worker-content`（`skills/`、`lark/<config-id>/{config,data}`） | `worker-content` PVC | 保留 | Lark 原生认证目录属窄凭据例外，含该目录的备份必须加密并限制访问 |
 | 平台凭据与身份 | `<id>-paseo-password`、`<id>-paseo-identity`（`server-id`）、`<id>-bridge-tls`、`<id>-omp-models`、`<id>-mcp`、`<id>-lark`、共享 GitHub/Lark/MCP 源 Secret | Kubernetes Secret | 保留（`bridge-tls` 按 Pod UID 重签） | 唯一密钥真源；绝不复制到普通 PVC、日志或仓库 |
 | 平台 MCP 内存配置 | `/run/platform-mcp` | memory `emptyDir` | 不直接保留，启动时由实例 Secret + 基底重建 | 原生 `config.toml`/`mcp.json` 链接到此；原地手改不会回写 PVC 基底 |

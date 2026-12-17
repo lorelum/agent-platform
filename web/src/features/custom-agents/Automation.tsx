@@ -20,7 +20,7 @@ const key = { schedule: ['agent-schedules'], event: ['agent-event-rules'] };
 const selection = (kind: Kind, id: string) => new URLSearchParams({ [kind === 'schedule' ? 'scheduleId' : 'ruleId']: id }).toString();
 
 function inputOf(c: Config, enabled: boolean): Schemas['AgentScheduleInput'] | Schemas['AgentEventRuleInput'] {
-  const target = { definitionId: c.definitionId, workerId: c.workerId, requiresReport: c.requiresReport, enabled };
+  const target = { definitionId: c.definitionId, workerId: c.workerId, requiresResult: c.requiresResult, enabled };
   return 'cron' in c
     ? { ...target, input: c.input, cron: c.cron, timezone: c.timezone }
     : { ...target, source: c.source, eventType: c.eventType, inputTemplate: c.inputTemplate };
@@ -219,7 +219,7 @@ function ConfigEditor({ kind, config, workers, profileId, onClose, onSaved }: {
   const [workerId, setWorker] = useState(config?.workerId ?? workers[0]?.workerId ?? '');
   const [input, setInput] = useState(schedule?.input ?? rule?.inputTemplate ?? '');
   const [enabled, setEnabled] = useState(config?.enabled ?? true);
-  const [report, setReport] = useState(config?.requiresReport ?? false);
+  const [requiresResult, setRequiresResult] = useState(config?.requiresResult ?? false);
   const [cron, setCron] = useState(schedule?.cron ?? '0 9 * * *');
   const [daily, setDaily] = useState(!!dailyTime(cron));
   const [clock, setClock] = useState(dailyTime(cron) || '09:00');
@@ -229,7 +229,7 @@ function ConfigEditor({ kind, config, workers, profileId, onClose, onSaved }: {
   const client = useQueryClient();
   const submit = useMutation({
     mutationFn: () => {
-      const common = { workerId, definitionId: profileId, enabled, requiresReport: report };
+      const common = { workerId, definitionId: profileId, enabled, requiresResult };
       const [hour, minute] = clock.split(':').map(Number);
       return save(
         kind,
@@ -321,8 +321,8 @@ function ConfigEditor({ kind, config, workers, profileId, onClose, onSaved }: {
           </div>
         ) : null}
         <label className="checkbox-row">
-          <input type="checkbox" checked={report} onChange={(e) => setReport(e.target.checked)} />
-          要求 Markdown 原件
+          <input type="checkbox" checked={requiresResult} onChange={(e) => setRequiresResult(e.target.checked)} />
+          要求结果文件
         </label>
         <label className="checkbox-row">
           <input type="checkbox" checked={enabled} onChange={(e) => setEnabled(e.target.checked)} />

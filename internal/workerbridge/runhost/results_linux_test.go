@@ -21,7 +21,7 @@ import (
 	"github.com/lorelum/agent-platform/internal/workercontract/customruntime"
 )
 
-func TestReportIndexRecoversPublicationAfterPodReplacement(t *testing.T) {
+func TestResultIndexRecoversPublicationAfterPodReplacement(t *testing.T) {
 	cid, rid := "00000000-0000-0000-0000-000000000001", "00000000-0000-0000-0000-000000000002"
 	h := &Host{ctx: t.Context(), uid: "original", root: filepath.Join(t.TempDir(), "agent-runs")}
 	rec := record{Observation: wire.Observation{RunID: rid, PodUID: h.uid}, ConversationID: cid, VolumeUID: "bound"}
@@ -39,7 +39,7 @@ func TestReportIndexRecoversPublicationAfterPodReplacement(t *testing.T) {
 	contents := []byte("# Original\n")
 	sum := sha256.Sum256(contents)
 	manifest := wire.ArtifactManifest{CallID: "allowed", Artifact: wire.Artifact{ID: stableArtifactID(cid, rid, "allowed"),
-		Name: "Report.md", Size: int64(len(contents)), SHA256: hex.EncodeToString(sum[:])}}
+		Name: "Result.md", Size: int64(len(contents)), SHA256: hex.EncodeToString(sum[:])}}
 	call := toolCall{ArtifactManifest: manifest, Decision: "allow", Reason: "preauthorized"}
 	if err := h.saveCall(&activeRun{record: rec}, &call); err != nil {
 		t.Fatal(err)
@@ -55,7 +55,7 @@ func TestReportIndexRecoversPublicationAfterPodReplacement(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(published, "complete.json"), raw, 0600); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(published, "report.md"), contents, 0600); err != nil {
+	if err := os.WriteFile(filepath.Join(published, "result.md"), contents, 0600); err != nil {
 		t.Fatal(err)
 	}
 	// The new Host receives no completion frame and may not adopt the old Run.
@@ -81,7 +81,7 @@ func TestReportIndexRecoversPublicationAfterPodReplacement(t *testing.T) {
 	if w := get(empty, route); w.Code != http.StatusGone {
 		t.Fatalf("empty volume recovery: %d %s", w.Code, w.Body)
 	}
-	body := filepath.Join(published, "report.md")
+	body := filepath.Join(published, "result.md")
 	if err := os.Rename(body, body+".original"); err != nil {
 		t.Fatal(err)
 	}
@@ -89,11 +89,11 @@ func TestReportIndexRecoversPublicationAfterPodReplacement(t *testing.T) {
 		t.Fatal(err)
 	}
 	if w := get(replacement, route+"/"+manifest.ID); w.Code != http.StatusGone {
-		t.Fatalf("symbolic-link report download: %d", w.Code)
+		t.Fatalf("symbolic-link result download: %d", w.Code)
 	}
 }
 
-func TestReportApprovalAfterDeadlineAuthorizesZeroPublications(t *testing.T) {
+func TestResultApprovalAfterDeadlineAuthorizesZeroPublications(t *testing.T) {
 	cid, rid := "00000000-0000-0000-0000-000000000001", "00000000-0000-0000-0000-000000000002"
 	h := &Host{ctx: t.Context(), root: t.TempDir()}
 	if err := os.Mkdir(filepath.Join(h.root, rid), 0700); err != nil {
@@ -173,7 +173,7 @@ func TestOldOMPAssetRejectsSkillsBeforeClaim(t *testing.T) {
 	}
 	if head := do(http.MethodHead, ""); head.Code != http.StatusNoContent ||
 		head.Header().Get("X-AP-Agent-Conversations") != "1" ||
-		head.Header().Get(wire.ReportCapability) != "" ||
+		head.Header().Get(wire.ResultCapability) != "" ||
 		head.Header().Get(wire.RunCommandsV2Capability) != "" ||
 		head.Header().Get(wire.ThinkingLevelCapability) != "" ||
 		head.Header().Get(wire.CustomRuntimeCapability) != "" ||
@@ -194,7 +194,7 @@ func TestOldOMPAssetRejectsSkillsBeforeClaim(t *testing.T) {
 	}
 	b := customruntime.Inventory()
 	h.customBundle = &b
-	if head := do(http.MethodHead, ""); head.Header().Get(wire.ReportCapability) != "1" ||
+	if head := do(http.MethodHead, ""); head.Header().Get(wire.ResultCapability) != "1" ||
 		head.Header().Get(wire.RunCommandsV2Capability) != "1" ||
 		head.Header().Get(wire.ThinkingLevelCapability) != "1" ||
 		head.Header().Get(wire.CustomRuntimeCapability) != customruntime.Version ||
@@ -211,9 +211,9 @@ func TestRunnerEventStatusIsDurableWithoutPromptReplay(t *testing.T) {
 	const tool = `{"type":"event","event":{"type":"tool","toolName":"read","id":"tool-1"`
 	for _, tc := range []struct {
 		name, frame, failure string
-		selected            bool
-		blockWrite          bool
-		wantEvents          []string
+		selected             bool
+		blockWrite           bool
+		wantEvents           []string
 	}{
 		{name: "unauthorized tool", frame: `{"type":"event","event":{"type":"tool","toolName":"read","id":"tool-1","status":"running"}}`, failure: invalid},
 		{name: "missing tool status", frame: tool + `}}`, selected: true, failure: invalid},
@@ -242,7 +242,7 @@ func TestRunnerEventStatusIsDurableWithoutPromptReplay(t *testing.T) {
 					IFS= read -r prompt
 					printf '%s\n' "$prompt" >> "$1"
 					if [ -n "$2" ]; then mkdir "$2"; fi
-					printf '%s\n' "$3" '{"type":"succeeded","report":"done"}'
+					printf '%s\n' "$3" '{"type":"succeeded","result":"done"}'
 				`, "runner", prompts, writePath, tc.frame)
 			}
 			h := &Host{ctx: t.Context(), uid: "pod", root: root, active: make(map[string]*activeRun), command: command}
@@ -281,15 +281,16 @@ func TestRunnerEventStatusIsDurableWithoutPromptReplay(t *testing.T) {
 	}
 }
 
-func TestV2BlockedReportDoesNotReachRunnerHandler(t *testing.T) {
+func TestV2BlockedResultDoesNotReachRunnerHandler(t *testing.T) {
 	const rid = "00000000-0000-0000-0000-000000000002"
 	const cid = "00000000-0000-0000-0000-000000000001"
+	const testMCPSource = "mcp-111111111111111111111111"
 	for _, tc := range []struct{ policy, mode, reason string }{
 		{"deny", wire.Interactive, wire.RunCommandNotSelected},
-		{"ask", wire.Unattended, wire.ReportApprovalRequiredBeforePrompt},
+		{"ask", wire.Unattended, wire.ResultApprovalRequiredBeforePrompt},
 	} {
 		t.Run(tc.policy, func(t *testing.T) {
-			for _, input := range []string{"hello", "/tool:save_report hello"} {
+			for _, input := range []string{"hello", "/tool:save_result hello"} {
 				root := t.TempDir()
 				captured := filepath.Join(root, "bootstrap")
 				var launches int
@@ -302,15 +303,16 @@ func TestV2BlockedReportDoesNotReachRunnerHandler(t *testing.T) {
 						printf '%s\n' "$bootstrap" > "$1"
 						printf '%s\n' '{"type":"ready"}'
 						IFS= read -r prompt
-						printf '%s\n' '{"type":"succeeded","report":"done"}'
+						printf '%s\n' '{"type":"succeeded","result":"done"}'
 					`, "runner", captured, result)
 				}
 				b := customruntime.Inventory()
+				b.MCPTools = []wire.MCPToolRef{{SourceID: testMCPSource, ToolName: "lookup", Policy: "allow"}}
 				m := wire.Manifest{ConversationID: cid, RunID: rid, RuntimeVersion: customruntime.Version,
 					DefinitionID: "policy-agent", Model: "offline/test", SystemInstructions: "test", Revision: 5, ContentID: "bound", Input: input, Mode: tc.mode,
-					Tools: []string{wire.ReportTool}, ToolPolicies: map[string]string{wire.ReportTool: tc.policy}}
+					Tools: []string{wire.ResultTool}, ToolPolicies: map[string]string{wire.ResultTool: tc.policy}}
 				if tc.policy == "deny" {
-					m.MCPTools = []wire.MCPToolRef{{SourceID: customruntime.MCPSourceID, ToolName: customruntime.MCPToolName, Policy: "deny"}}
+					m.MCPTools = []wire.MCPToolRef{{SourceID: testMCPSource, ToolName: "lookup", Policy: "deny"}}
 				}
 				h.customBundle = &b
 				body, err := json.Marshal(m)
@@ -331,7 +333,7 @@ func TestV2BlockedReportDoesNotReachRunnerHandler(t *testing.T) {
 				}
 				if input != "hello" {
 					if rec.Status != wire.Failed || rec.Failure != tc.reason || launches != 0 {
-						t.Fatalf("explicit blocked report: record=%+v launches=%d", rec, launches)
+						t.Fatalf("explicit blocked result: record=%+v launches=%d", rec, launches)
 					}
 					continue
 				}
@@ -339,7 +341,7 @@ func TestV2BlockedReportDoesNotReachRunnerHandler(t *testing.T) {
 				data, err := os.ReadFile(captured)
 				if err != nil || json.Unmarshal(data, &bootstrap) != nil || bootstrap.Tools == nil ||
 					len(bootstrap.Tools) != 0 || len(bootstrap.ToolPolicies) != 0 || rec.Status != wire.Succeeded {
-					t.Fatalf("blocked report was passed to runner or failed ordinary turn: %s; %+v; %v", data, rec, err)
+					t.Fatalf("blocked result was passed to runner or failed ordinary turn: %s; %+v; %v", data, rec, err)
 				}
 			}
 		})

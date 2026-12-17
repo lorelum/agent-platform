@@ -98,7 +98,7 @@ func (s *Server) downloadAgentArtifact(w http.ResponseWriter, r *http.Request) {
 func writeAgentArtifactError(w http.ResponseWriter, err error) {
 	switch {
 	case errors.Is(err, agentrun.ErrUnavailable):
-		writeAPIError(w, http.StatusServiceUnavailable, "WORKER_UNAVAILABLE", "report Worker is temporarily unavailable")
+		writeAPIError(w, http.StatusServiceUnavailable, "WORKER_UNAVAILABLE", "result Worker is temporarily unavailable")
 	case errors.Is(err, agentrun.ErrArtifactUnavailable):
 		writeAPIError(w, http.StatusGone, "ARTIFACT_UNAVAILABLE", err.Error())
 	default:

@@ -21,15 +21,15 @@ const (
 	IdentityPrefix            = "spiffe://agent-platform/worker-bridge/"
 	RunIdentity               = IdentityPrefix + "run-control-plane"
 	MaxManifest               = 640 << 10 // includes JSON escaping of input and instructions
-	MaxReport                 = 128 << 10
+	MaxResult                 = 128 << 10
 	RunTimeout                = 10 * time.Minute
-	MaxEventBytes             = 800 << 10 // fits a fully escaped report plus metadata
+	MaxEventBytes             = 800 << 10 // fits a fully escaped result plus metadata
 	EventPageBytes            = 1 << 20
 	EventPageCount            = 64
 	MaxArtifactSize           = 1 << 20
 	MaxArtifacts              = 8
-	ReportTool                = "save_report"
-	ReportCapability          = "X-AP-Save-Report"
+	ResultTool                = "save_result"
+	ResultCapability          = "X-AP-Save-Result"
 	RunCommandsV2Capability   = "X-AP-Run-Commands-V2"
 	CustomRuntimeCapability   = "X-AP-Custom-Runtime-Version"
 	CustomMCPCapability       = "X-AP-Custom-MCP-Configured"
@@ -55,9 +55,9 @@ const (
 	Unattended                = "unattended"
 )
 
-// ReportApprovalRequiredBeforePrompt means an explicit unattended report
+// ResultApprovalRequiredBeforePrompt means an explicit unattended result
 // command was refused before the runner could change conversation history.
-const ReportApprovalRequiredBeforePrompt = "save_report_approval_required_before_prompt"
+const ResultApprovalRequiredBeforePrompt = "save_result_approval_required_before_prompt"
 
 var identifier = regexp.MustCompile(`^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$`)
 
@@ -100,11 +100,11 @@ func ToolAvailableForMode(policy, mode string) bool {
 	return policy == "allow" || policy == "ask" && mode == Interactive
 }
 
-func ReportVolumeRequired(runtimeVersion, reportPolicy, mode string) bool {
+func ResultVolumeRequired(runtimeVersion, resultPolicy, mode string) bool {
 	if runtimeVersion == ManagedSelectionVersion {
-		return ToolAvailableForMode(reportPolicy, mode)
+		return ToolAvailableForMode(resultPolicy, mode)
 	}
-	return reportPolicy != ""
+	return resultPolicy != ""
 }
 
 // RequiresRunCommandsV2 covers skills, active MCP bindings, and every reserved
@@ -234,7 +234,7 @@ func ParseRunCommand(input string) (RunCommand, error) {
 var customToolName = regexp.MustCompile(`^[a-z][a-z0-9_]{0,63}$`)
 
 func ValidLegacyTools(tools []string, policies map[string]string) bool {
-	return (len(tools) == 0 || len(tools) == 1 && tools[0] == ReportTool) && ValidTools(tools, policies)
+	return (len(tools) == 0 || len(tools) == 1 && tools[0] == ResultTool) && ValidTools(tools, policies)
 }
 
 func ValidTools(tools []string, policies map[string]string) bool {
@@ -305,7 +305,7 @@ type Observation struct {
 	ContentID      string     `json:"contentId"`
 	RuntimeVersion string     `json:"runtimeVersion,omitempty"`
 	Status         string     `json:"status"`
-	Report         string     `json:"report,omitempty"`
+	Result         string     `json:"result,omitempty"`
 	Failure        string     `json:"failure,omitempty"`
 	EventCursor    int64      `json:"eventCursor,omitempty"`
 	MoreEvents     bool       `json:"moreEvents,omitempty"`
@@ -352,7 +352,7 @@ type Control struct {
 // Frame carries runner observations and acknowledgements over local NDJSON.
 type Frame struct {
 	Type      string            `json:"type"`
-	Report    string            `json:"report,omitempty"`
+	Result    string            `json:"result,omitempty"`
 	Failure   string            `json:"failure,omitempty"`
 	Event     *Event            `json:"event,omitempty"`
 	MessageID string            `json:"messageId,omitempty"`

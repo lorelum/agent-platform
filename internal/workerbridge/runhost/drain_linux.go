@@ -44,7 +44,7 @@ func (h *Host) beginDrain() ([]<-chan struct{}, error) {
 	var failure error
 	for _, run := range h.active {
 		run.stopping, run.releasing = true, true
-		failure = errors.Join(failure, h.revokeReports(run, "release"))
+		failure = errors.Join(failure, h.revokeResults(run, "release"))
 		run.cancel()
 		wait = append(wait, run.done)
 	}

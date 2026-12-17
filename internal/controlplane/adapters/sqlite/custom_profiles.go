@@ -47,8 +47,10 @@ func scanProfile(row rowScanner, full bool) (agentrun.Profile, error) {
 		}
 		p.ProfileCapabilities = p.ProfileCapabilities.Explicit()
 	}
-	if p.Source == "official" && agentrun.IsOfficialProfileID(p.ID) {
-		p.AvailableVersion = agentrun.DailyReportProfile().AvailableVersion
+	if p.Source == "official" {
+		if preset, ok := agentrun.OfficialProfile(p.ID); ok {
+			p.AvailableVersion = preset.AvailableVersion
+		}
 	}
 	return p, nil
 }
@@ -80,21 +82,29 @@ func (s *Store) ListProfiles(ctx context.Context, owner, source string) ([]agent
 	// A pre-migration collision stays the owner's legacy definition, never
 	// relabeled as official or replaced by the virtual release.
 	out := []agentrun.ProfileSummary{}
-	hasReserved := false
+	seen := make(map[string]bool)
 	for rows.Next() {
 		p, err := scanProfile(rows, false)
 		if err != nil {
 			return nil, fmt.Errorf("read profile summary: %w", err)
 		}
-		hasReserved = hasReserved || agentrun.IsOfficialProfileID(p.ID)
+		seen[p.ID] = true
 		if source == "official" && p.Source != "official" || source == "mine" && p.Source == "official" {
 			continue
 		}
 		out = append(out, p.ProfileSummary)
 	}
-	if !hasReserved && source != "mine" {
-		out = append(out, agentrun.DailyReportProfile().ProfileSummary)
-		sort.Slice(out, func(i, j int) bool { return out[i].ID < out[j].ID })
+	if source != "mine" {
+		added := false
+		for _, preset := range agentrun.OfficialProfiles() {
+			if !seen[preset.ID] {
+				out = append(out, preset.ProfileSummary)
+				added = true
+			}
+		}
+		if added {
+			sort.Slice(out, func(i, j int) bool { return out[i].ID < out[j].ID })
+		}
 	}
 	return out, rows.Err()
 }
@@ -110,8 +120,10 @@ func readProfile(ctx context.Context, q queryer, owner, id string, revision int6
 	}
 	p, err := scanProfile(q.QueryRowContext(ctx, stmt, args...), true)
 	if errors.Is(err, sql.ErrNoRows) {
-		if revision == 0 && agentrun.IsOfficialProfileID(id) {
-			return agentrun.DailyReportProfile(), nil
+		if revision == 0 {
+			if preset, ok := agentrun.OfficialProfile(id); ok {
+				return preset, nil
+			}
 		}
 		return agentrun.Profile{}, fmt.Errorf("profile revision: %w", apperr.ErrNotFound)
 	}
@@ -213,7 +225,10 @@ func (s *Store) PublishProfile(ctx context.Context, owner, id string, base int64
 }
 
 func materializeOfficial(ctx context.Context, q queryer, owner string, current agentrun.Profile) (agentrun.Profile, error) {
-	p := agentrun.DailyReportProfile()
+	p, ok := agentrun.OfficialProfile(current.ID)
+	if !ok {
+		return agentrun.Profile{}, fmt.Errorf("official preset unavailable: %w", apperr.ErrConflict)
+	}
 	p.Revision, p.WorkerCount, p.OfficialVersion = current.Revision+1, current.WorkerCount, p.AvailableVersion
 	return insertProfile(ctx, q, owner, p)
 }

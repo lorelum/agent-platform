@@ -14,10 +14,7 @@ import (
 const (
 	// Version is the CP/Worker compatibility ID, not a repository revision or resource release.
 	Version            = wire.ManagedSelectionVersion
-	SkillName          = "daily-report"
 	MCPProtocolVersion = "2025-03-26"
-	MCPSourceID        = "mcp-000000000000000000000492"
-	MCPToolName        = "lookup"
 )
 
 type Capability struct {
@@ -50,24 +47,6 @@ type Bundle struct {
 // SkillDirMarker is the stable revision value recorded in Definition.Skills for
 // repository-managed directory skills under agents/omp/resident/runner/skills/.
 func SkillDirMarker(name string) string { return "dir:" + name }
-
-// Pre-directory v2 revisions persisted these exact inline bodies in SQLite.
-// Retaining them here keeps existing revisions executable and editable across
-// upgrades and lets CP downgrade wire selectors to "" for older v2 Workers.
-var legacyV2InlineSkills = map[string]string{
-	"daily-report":    "Write a concise daily report from the supplied work record. Separate completed work, blockers and next actions. Mark missing evidence explicitly; do not invent activity.",
-	"handoff-summary": "Summarize the supplied handoff notes. Identify completed work, open questions, and the next owner's first action.",
-}
-
-func IsLegacyV2InlineSkill(name string) bool {
-	_, ok := legacyV2InlineSkills[name]
-	return ok
-}
-
-func MatchesLegacyV2InlineSkill(name, text string) bool {
-	body, ok := legacyV2InlineSkills[name]
-	return ok && text == body
-}
 
 func (b Bundle) HasSkillDir(name string) bool { return slices.Contains(b.SkillDirs, name) }
 
@@ -130,7 +109,7 @@ func (b Bundle) Allows(m wire.Manifest) bool {
 	}
 	for name, text := range m.Skills {
 		if b.HasSkillDir(name) {
-			if text != "" && text != SkillDirMarker(name) && !MatchesLegacyV2InlineSkill(name, text) {
+			if text != "" && text != SkillDirMarker(name) {
 				return false
 			}
 			continue

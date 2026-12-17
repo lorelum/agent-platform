@@ -48,20 +48,18 @@ func TestPaseoUnselectedNativeToolMTLS(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if _, err := store.CreateProfile(ctx, owner.ID, profile, "", agentrun.ProfileContent{
-		Name: "Read only", Model: "offline/smoke", SystemInstructions: "Summarize",
-		ProfileCapabilities: agentrun.ProfileCapabilities{
-			NativeTools: []string{"read"},
-			MCPTools:    []wire.MCPToolRef{{SourceID: customruntime.MCPSourceID, ToolName: customruntime.MCPToolName, Policy: "allow"}},
-		},
-	}); err != nil {
-		t.Fatal(err)
-	}
+	const fixtureSkill = "sample-skill"
+	const fixtureMCPSource = "mcp-111111111111111111111111"
+	const fixtureMCPTool = "lookup"
+	seedHTTPFixtureProfile(t, server.cfg.DBPath, owner.ID, profile, 1, "Read only", "offline/smoke", "Summarize", "", agentrun.ProfileCapabilities{
+		NativeTools: []string{"read"},
+		MCPTools:    []wire.MCPToolRef{{SourceID: fixtureMCPSource, ToolName: fixtureMCPTool, Policy: "allow"}},
+	})
 	assignHTTPTestProfile(t, store, owner.ID, worker, profile)
-	target := &nativeDenialTarget{pod: pod}
+	target := &nativeDenialTarget{pod: pod, mcpSource: fixtureMCPSource, mcpTool: fixtureMCPTool}
 	pods := &nativeDenialPods{
 		fixtureConversationPods: fixtureConversationPods{
-			uids: map[string]string{worker: pod, otherWorker: otherPod}, commandsV2: true, runtimeVersion: customruntime.Version, customMCP: true,
+			uids: map[string]string{worker: pod, otherWorker: otherPod}, commandsV2: true, runtimeVersion: customruntime.Version, customMCP: true, skillDirs: true, policyOverrides: true,
 		},
 		target: target,
 	}
@@ -151,8 +149,8 @@ func TestPaseoUnselectedNativeToolMTLS(t *testing.T) {
 	// A selected name on a different source and an unselected name on the
 	// selected source must both be refused before persisting a turn.
 	for _, input := range []string{
-		"/mcp:mcp-ffffffffffffffffffffffff:" + customruntime.MCPToolName + " {}",
-		"/mcp:" + customruntime.MCPSourceID + ":unselected {}",
+		"/mcp:mcp-ffffffffffffffffffffffff:" + fixtureMCPTool + " {}",
+		"/mcp:" + fixtureMCPSource + ":unselected {}",
 	} {
 		first.Input = input
 		follow["input"] = input
@@ -208,7 +206,7 @@ func TestPaseoUnselectedNativeToolMTLS(t *testing.T) {
 
 	// A selected tool on an unavailable source is admitted, then the bound
 	// Worker reports the source failure before it begins the turn.
-	first.Input = "/mcp:" + customruntime.MCPSourceID + ":" + customruntime.MCPToolName + " {}"
+	first.Input = "/mcp:" + fixtureMCPSource + ":" + fixtureMCPTool + " {}"
 	first.MessageID = "selected-source-unavailable"
 	var unavailable agentrun.Receipt
 	call(worker, pod, "/command-turns", first, http.StatusAccepted, &unavailable)
@@ -238,8 +236,13 @@ func TestPaseoUnselectedNativeToolMTLS(t *testing.T) {
 	// state while the ordinary-route replay and conflict cases are exercised.
 	stop()
 	<-done
-	daily := agentrun.DailyReportProfile().ID
-	assignHTTPTestProfile(t, store, owner.ID, worker, daily)
+	const writer = "writer"
+	seedHTTPFixtureProfile(t, server.cfg.DBPath, owner.ID, writer, 1, "Writer", "offline/smoke", "Write results.", "", agentrun.ProfileCapabilities{
+		Tools:        []string{wire.ResultTool},
+		ToolPolicies: map[string]string{wire.ResultTool: "allow"},
+		Skills:       map[string]string{fixtureSkill: ""},
+	})
+	assignHTTPTestProfile(t, store, owner.ID, worker, writer)
 	initial := func(definition, key, input string) agentrun.ConversationInput {
 		return agentrun.ConversationInput{DefinitionID: definition, WorkspaceID: workspace, MessageID: key, Input: input}
 	}
@@ -247,8 +250,8 @@ func TestPaseoUnselectedNativeToolMTLS(t *testing.T) {
 		return map[string]string{"messageId": key, "input": input}
 	}
 	commands := []struct{ key, input string }{
-		{"report", "/tool:save_report Daily report"},
-		{"skill", "/skill:" + customruntime.SkillName + " Daily report"},
+		{"result", "/tool:save_result Summary result"},
+		{"skill", "/skill:" + fixtureSkill + " Summary result"},
 	}
 	for _, command := range commands {
 		input := command.input
@@ -283,7 +286,7 @@ func TestPaseoUnselectedNativeToolMTLS(t *testing.T) {
 			t.Fatalf("ordinary continuation not bound to a new Run: first=%+v follow=%+v", first, follow)
 		}
 		runtimeVersion := pods.runtimeVersion
-		if definition == daily {
+		if definition == writer {
 			pods.runtimeVersion = "incompatible-runtime"
 		}
 		defer func() { pods.runtimeVersion = runtimeVersion }()
@@ -297,10 +300,17 @@ func TestPaseoUnselectedNativeToolMTLS(t *testing.T) {
 		}
 	}
 	for _, command := range commands {
-		accept(daily, "selected-"+command.key, command.input)
+		accept(writer, "selected-"+command.key, command.input)
 	}
 
-	pods.runtimeVersion, pods.commandsV2 = customruntime.Version, true
+	pods.runtimeVersion, pods.commandsV2, pods.policyOverrides = customruntime.Version, true, false
+	// Publish a default-policy revision of profile before exercising override admission.
+	if _, err := store.PublishProfile(ctx, owner.ID, profile, 1, agentrun.ProfileContent{
+		Name: "Read only", Model: "offline/smoke", SystemInstructions: "Summarize",
+		ProfileCapabilities: agentrun.ProfileCapabilities{NativeTools: []string{"read"}, MCPTools: []wire.MCPToolRef{}},
+	}); err != nil {
+		t.Fatal(err)
+	}
 	server.agentRuns = runs
 	ownerCookie, otherCookie := authenticatedFixtureCookie(t, server, owner), authenticatedFixtureCookie(t, server, other)
 	sub := agentrun.Submission{WorkerID: worker, DefinitionID: profile, RequestKey: "direct-default", Input: "Summarize"}
@@ -323,9 +333,9 @@ func TestPaseoUnselectedNativeToolMTLS(t *testing.T) {
 		t.Fatal(err)
 	}
 	if _, err := store.PublishProfile(ctx, owner.ID, profile, original.Revision, agentrun.ProfileContent{
-		Name: "Report approval", Model: "offline/smoke", SystemInstructions: "Summarize",
+		Name: "Result approval", Model: "offline/smoke", SystemInstructions: "Summarize",
 		ProfileCapabilities: agentrun.ProfileCapabilities{
-			Tools: []string{wire.ReportTool}, ToolPolicies: map[string]string{wire.ReportTool: "ask"},
+			Tools: []string{wire.ResultTool}, ToolPolicies: map[string]string{wire.ResultTool: "ask"},
 		},
 	}); err != nil {
 		t.Fatal(err)
@@ -361,7 +371,7 @@ func TestPaseoUnselectedNativeToolMTLS(t *testing.T) {
 	has := func(id string) bool {
 		return slices.ContainsFunc(definitions.Definitions, func(d agentrun.DefinitionSummary) bool { return d.DefinitionID == id })
 	}
-	if has(profile) || !has(daily) {
+	if has(profile) || !has(writer) {
 		t.Fatalf("older Worker directory should omit the override profile but keep defaults: %+v", definitions.Definitions)
 	}
 	pods.policyOverrides = true
@@ -370,7 +380,7 @@ func TestPaseoUnselectedNativeToolMTLS(t *testing.T) {
 		t.Fatalf("direct override submissions did not probe exactly once each: %d", pods.directProbes)
 	}
 	call(worker, pod, "/definitions?includeCommands=false", nil, http.StatusOK, &definitions)
-	if !has(profile) || !has(daily) {
+	if !has(profile) || !has(writer) {
 		t.Fatalf("capable Worker directory should include default and override profiles: %+v", definitions.Definitions)
 	}
 	var manualFirst, manualFollow agentrun.Receipt
@@ -409,8 +419,9 @@ func (p *nativeDenialPods) Target(context.Context, agentrun.Job) (agentrun.Targe
 }
 
 type nativeDenialTarget struct {
-	pod              string
-	starts, controls atomic.Int32
+	pod               string
+	mcpSource, mcpTool string
+	starts, controls  atomic.Int32
 }
 
 func (p *nativeDenialTarget) PodUID() string { return p.pod }
@@ -419,10 +430,12 @@ func (p *nativeDenialTarget) CustomRuntimeVersion() string { return customruntim
 
 func (p *nativeDenialTarget) SupportsRunCommandsV2() bool { return true }
 
+func (p *nativeDenialTarget) SupportsPolicyOverrides() bool { return true }
+
 func (p *nativeDenialTarget) Start(_ context.Context, manifest wire.Manifest) (wire.Observation, error) {
 	p.starts.Add(1)
 	command, err := wire.ParseRunCommand(manifest.Input)
-	if err != nil || command.Kind != "mcp" || command.SourceID != customruntime.MCPSourceID || command.Name != customruntime.MCPToolName {
+	if err != nil || command.Kind != "mcp" || command.SourceID != p.mcpSource || command.Name != p.mcpTool {
 		return wire.Observation{}, agentrun.ErrUnavailable
 	}
 	return wire.Observation{

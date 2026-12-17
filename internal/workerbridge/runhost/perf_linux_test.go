@@ -95,26 +95,26 @@ func TestAppendEventTextDeltaValidationAndBounds(t *testing.T) {
 		t.Fatalf("stored event bytes = %d (>= 2x of %d)", storedBytes, totalBytes)
 	}
 
-	// Initial full text exceeding MaxReport must be rejected without advancing cursor.
+	// Initial full text exceeding MaxResult must be rejected without advancing cursor.
 	cursorBefore := run.EventCursor
-	if err := h.appendEvent(dir, run, wire.Event{Type: "assistant", ID: "a-too-big", Text: strPtr(strings.Repeat("z", wire.MaxReport+1))}); !errors.Is(err, errInvalidRunnerFrame) {
+	if err := h.appendEvent(dir, run, wire.Event{Type: "assistant", ID: "a-too-big", Text: strPtr(strings.Repeat("z", wire.MaxResult+1))}); !errors.Is(err, errInvalidRunnerFrame) {
 		t.Fatalf("oversized initial full text = %v, want errInvalidRunnerFrame", err)
 	}
 	if run.EventCursor != cursorBefore {
 		t.Fatalf("rejected oversized full text advanced cursor %d -> %d", cursorBefore, run.EventCursor)
 	}
 
-	// Cumulative bound enforcement: reaching exact MaxReport succeeds, +1 byte fails.
-	fill := strings.Repeat("c", wire.MaxReport-totalBytes)
+	// Cumulative bound enforcement: reaching exact MaxResult succeeds, +1 byte fails.
+	fill := strings.Repeat("c", wire.MaxResult-totalBytes)
 	if err := h.appendEvent(dir, run, wire.Event{Type: "assistant", ID: "a1", TextDelta: strPtr(fill)}); err != nil {
-		t.Fatalf("exact MaxReport delta: %v", err)
+		t.Fatalf("exact MaxResult delta: %v", err)
 	}
 	if err := h.appendEvent(dir, run, wire.Event{Type: "assistant", ID: "a1", TextDelta: strPtr("")}); err != nil {
-		t.Fatalf("empty delta at MaxReport: %v", err)
+		t.Fatalf("empty delta at MaxResult: %v", err)
 	}
 	cursorAtLimit := run.EventCursor
 	if err := h.appendEvent(dir, run, wire.Event{Type: "assistant", ID: "a1", TextDelta: strPtr("x")}); !errors.Is(err, errInvalidRunnerFrame) {
-		t.Fatalf("delta exceeding MaxReport = %v, want errInvalidRunnerFrame", err)
+		t.Fatalf("delta exceeding MaxResult = %v, want errInvalidRunnerFrame", err)
 	}
 	if run.EventCursor != cursorAtLimit {
 		t.Fatalf("rejected delta advanced cursor %d -> %d", cursorAtLimit, run.EventCursor)
@@ -259,7 +259,7 @@ func TestObserveWaitLongPollBehavior(t *testing.T) {
 		time.Sleep(35 * time.Millisecond)
 		h.mu.Lock()
 		run.Status = wire.Succeeded
-		run.Report = "hello"
+		run.Result = "hello"
 		_ = save(dir, run.record)
 		run.signalChangeLocked()
 		delete(h.active, runID)

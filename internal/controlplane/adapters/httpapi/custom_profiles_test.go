@@ -46,26 +46,25 @@ func TestCustomProfileHTTPRevisionAssignmentAndProbe(t *testing.T) {
 	const runtime = "/v1/containers/" + worker + "/custom-agent-runtime"
 	const assigned = "/v1/containers/" + worker + "/custom-agent-profiles"
 	request(nil, "GET", profiles, nil, 401)
-	input := map[string]any{"id": id, "fromPresetId": "ap-daily-report", "name": "值班", "model": "offline/duty", "systemInstructions": "original instructions"}
+	input := map[string]any{"id": id, "name": "值班", "model": "offline/duty", "systemInstructions": "original instructions"}
 	for _, invalid := range []any{"", nil, "inherit", "HIGH", 1} {
 		input["thinkingLevel"] = invalid
 		request(cookie, "POST", profiles, input, 422)
 	}
 	input["thinkingLevel"] = "high"
-	input["tools"] = []string{"save_report"}
+	input["tools"] = []string{"save_result"}
 	input["toolPolicies"] = map[string]string{}
 	request(cookie, "POST", profiles, input, 422)
-	input["toolPolicies"] = map[string]string{"save_report": "ask"}
-	input["mcpTools"] = []map[string]string{{"sourceId": customruntime.MCPSourceID, "toolName": customruntime.MCPToolName, "policy": "deny"}}
+	input["toolPolicies"] = map[string]string{"save_result": "ask"}
 	var original agentrun.Profile
 	if err := json.Unmarshal(request(cookie, "POST", profiles, input, 201), &original); err != nil || original.Source != "mine" || original.Revision != 1 || original.ContentID == "" || original.ThinkingLevel != "high" {
-		t.Fatalf("create from preset: %+v, %v", original, err)
+		t.Fatalf("create profile: %+v, %v", original, err)
 	}
-	if original.ToolPolicies["save_report"] != "ask" || len(original.MCPTools) != 1 || original.MCPTools[0].Policy != "deny" {
+	if original.ToolPolicies["save_result"] != "ask" {
 		t.Fatalf("create dropped explicit policy overrides: %+v", original.ProfileCapabilities)
 	}
 	list := string(request(cookie, "GET", profiles+"?source=mine", nil, 200))
-	if !strings.Contains(list, original.ContentID) || !strings.Contains(list, `"thinkingLevel":"high"`) || strings.Contains(list, "systemInstructions") || strings.Contains(list, "ap-daily-report") {
+	if !strings.Contains(list, original.ContentID) || !strings.Contains(list, `"thinkingLevel":"high"`) || strings.Contains(list, "systemInstructions") {
 		t.Fatalf("profile summaries exposed full instructions or wrong source: %s", list)
 	}
 	request(other, "GET", profile, nil, 404)
@@ -99,12 +98,11 @@ func TestCustomProfileHTTPRevisionAssignmentAndProbe(t *testing.T) {
 		t.Fatalf("revision history: %+v, %v", history, err)
 	}
 	update["baseRevision"] = 2
-	update["toolPolicies"] = map[string]string{"save_report": "deny"}
-	update["mcpTools"] = []map[string]string{{"sourceId": customruntime.MCPSourceID, "toolName": customruntime.MCPToolName, "policy": "ask"}}
+	update["toolPolicies"] = map[string]string{"save_result": "deny"}
 	request(cookie, "POST", profile+"/versions", update, 201)
 	var updated agentrun.Profile
 	if err := json.Unmarshal(request(cookie, "GET", profile, nil, 200), &updated); err != nil || updated.Revision != 3 ||
-		updated.ContentID == history[0].ContentID || updated.ToolPolicies["save_report"] != "deny" || len(updated.MCPTools) != 1 || updated.MCPTools[0].Policy != "ask" {
+		updated.ContentID == history[0].ContentID || updated.ToolPolicies["save_result"] != "deny" {
 		t.Fatalf("published overrides did not produce a distinct effective revision: %+v, %v", updated, err)
 	}
 	pods.uids[worker] = ""
@@ -147,8 +145,8 @@ func TestCustomProfileHTTPRevisionAssignmentAndProbe(t *testing.T) {
 		t.Fatalf("matching observed version: %+v, %v", state, err)
 	}
 	tool, rt := capabilityWithRuntime(runtime+"/capabilities", "tool")
-	if tool.Status != "installed" || tool.Policy != "allow" || capability(runtime+"/capabilities", "mcp").Status != "unconfigured" {
-		t.Fatal("installed report tool and unverified MCP config must remain distinct")
+	if tool.Status != "installed" || tool.Policy != "allow" {
+		t.Fatalf("installed result tool capability mismatch: %+v", tool)
 	}
 	if rt == nil || !rt.Enabled || rt.State != "ready" || rt.ObservedVersion != customruntime.Version {
 		t.Fatalf("capabilities probe did not return live runtime state: %+v", rt)
@@ -157,7 +155,7 @@ func TestCustomProfileHTTPRevisionAssignmentAndProbe(t *testing.T) {
 	if err := json.Unmarshal(request(cookie, "GET", "/v1/custom-agent-runtime/catalog", nil, 200), &declared); err != nil {
 		t.Fatal(err)
 	}
-	for name, version := range map[string]string{"daily-report": "daily-report/v1", "save_report": "save_report/v1", "lookup": "2025-03-26"} {
+	for name, version := range map[string]string{"save_result": "save_result/v1", "read": customruntime.Version} {
 		if !slices.ContainsFunc(declared.Capabilities, func(c customruntime.Capability) bool {
 			return c.Name == name && c.Version == version && c.Status == "declared"
 		}) {
@@ -207,11 +205,10 @@ func TestCustomProfileHTTPRevisionAssignmentAndProbe(t *testing.T) {
 	request(other, "GET", profile+"/versions/1", nil, 404)
 	request(other, "POST", profiles, input, 201)
 
-	official := profiles + "/ap-daily-report"
-	request(cookie, "GET", official+"/deletion-impact", nil, 409)
-	request(cookie, "DELETE", official+"?baseRevision=1", nil, 409)
-	request(cookie, "POST", official+"/adopt", map[string]any{"baseRevision": 0, "officialVersion": agentrun.DailyReportProfile().AvailableVersion}, 200)
-	request(cookie, "DELETE", official+"?baseRevision=1", nil, 409)
+	if officialList := strings.TrimSpace(string(request(cookie, "GET", profiles+"?source=official", nil, 200))); officialList != "[]" {
+		t.Fatalf("expected empty official presets list, got: %s", officialList)
+	}
+	request(cookie, "GET", profiles+"/missing-preset", nil, 404)
 }
 
 func TestProfileHTTPSelectionNullOmittedAndEmpty(t *testing.T) {

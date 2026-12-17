@@ -93,8 +93,8 @@ func (s *Store) GetAgentRun(ctx context.Context, owner, id string) (agentrun.Run
 	var r agentrun.Run
 	var accepted int64
 	var dispatched sql.NullInt64
-	err := s.db.QueryRowContext(ctx, agentRunSelect+`,r.report,r.failure,r.mode,r.source,r.volume_uid,COALESCE(d.runtime_version,''),r.observed_runtime_version,r.accepted_at,r.dispatch_at,`+historicalProfile+agentRunFrom+` WHERE r.owner_user_id=? AND r.id=?`, owner, id).
-		Scan(&r.RunID, &r.ConversationID, &r.DefinitionID, &r.WorkerID, &r.Status, &r.Revision, &r.ContentID, &r.Report, &r.Failure, &r.Mode, &r.Source, &r.VolumeUID, &r.RequiredRuntimeVersion, &r.ObservedRuntimeVersion, &accepted, &dispatched, &r.ProfileID)
+	err := s.db.QueryRowContext(ctx, agentRunSelect+`,r.result,r.failure,r.mode,r.source,r.volume_uid,COALESCE(d.runtime_version,''),r.observed_runtime_version,r.accepted_at,r.dispatch_at,`+historicalProfile+agentRunFrom+` WHERE r.owner_user_id=? AND r.id=?`, owner, id).
+		Scan(&r.RunID, &r.ConversationID, &r.DefinitionID, &r.WorkerID, &r.Status, &r.Revision, &r.ContentID, &r.Result, &r.Failure, &r.Mode, &r.Source, &r.VolumeUID, &r.RequiredRuntimeVersion, &r.ObservedRuntimeVersion, &accepted, &dispatched, &r.ProfileID)
 	if errors.Is(err, sql.ErrNoRows) {
 		return agentrun.Run{}, apperr.ErrNotFound
 	}
@@ -125,7 +125,7 @@ func (s *Store) GetAgentRun(ctx context.Context, owner, id string) (agentrun.Run
 func (s *Store) PendingAgentRuns(ctx context.Context) ([]agentrun.Job, error) {
 	rows, err := s.db.QueryContext(ctx, agentRunSelect+`,r.owner_user_id,r.input,r.pod_uid,r.accepted_at,COALESCE(r.dispatch_at,0),
   r.previous_run_id,r.worker_cursor,r.mode,r.volume_uid,r.cancel_confirmed,COALESCE(d.runtime_version,''),r.observed_runtime_version,
-  COALESCE((SELECT json_extract(t.receipt,'$.requiresReport') FROM agent_triggers t WHERE t.run_id=r.id),0)`+agentRunFrom+`
+  COALESCE((SELECT json_extract(t.receipt,'$.requiresResult') FROM agent_triggers t WHERE t.run_id=r.id),0)`+agentRunFrom+`
   WHERE r.status IN ('accepted','dispatching','running')
   AND NOT EXISTS (SELECT 1 FROM agent_run_releases x WHERE x.worker_id=r.worker_id) ORDER BY r.accepted_at,r.id`)
 	if err != nil {
@@ -138,7 +138,7 @@ func (s *Store) PendingAgentRuns(ctx context.Context) ([]agentrun.Job, error) {
 		var accepted, dispatch int64
 		if err := rows.Scan(&j.RunID, &j.ConversationID, &j.DefinitionID, &j.WorkerID, &j.Status, &j.Revision, &j.ContentID,
 			&j.Owner, &j.Input, &j.PodUID, &accepted, &dispatch, &j.PreviousRunID, &j.WorkerCursor, &j.Mode, &j.VolumeUID, &j.CancelConfirmed,
-			&j.RequiredRuntimeVersion, &j.ObservedRuntimeVersion, &j.RequiresReport); err != nil {
+			&j.RequiredRuntimeVersion, &j.ObservedRuntimeVersion, &j.RequiresResult); err != nil {
 			return nil, fmt.Errorf("scan pending Agent Run: %w", err)
 		}
 		j.AcceptedAt, j.DispatchAt = time.Unix(accepted, 0), time.Unix(dispatch, 0)
@@ -201,7 +201,7 @@ func (s *Store) BindAgentRun(ctx context.Context, j agentrun.Job, podUID string)
 	if err := json.Unmarshal(mcpTools, &v.MCPTools); err != nil {
 		return v, false, fmt.Errorf("decode bound MCP tools: %w", err)
 	}
-	needsVolume := v.NeedsReportVolume(j.Mode)
+	needsVolume := v.NeedsResultVolume(j.Mode)
 	if v.RuntimeVersion != "" || needsVolume && j.VolumeUID != "" {
 		observed := ""
 		if v.RuntimeVersion != "" {
@@ -211,7 +211,7 @@ func (s *Store) BindAgentRun(ctx context.Context, j agentrun.Job, podUID string)
 			j.VolumeUID = ""
 		}
 		if _, err := tx.ExecContext(ctx, `UPDATE agent_runs SET volume_uid=?,observed_runtime_version=? WHERE id=?`, j.VolumeUID, observed, j.RunID); err != nil {
-			return v, false, fmt.Errorf("bind report volume and runtime observation: %w", err)
+			return v, false, fmt.Errorf("bind result volume and runtime observation: %w", err)
 		}
 	}
 	if err := appendConversationEvents(ctx, tx, j.ConversationID, runEvent(j.RunID, agentrun.Dispatching, v.Revision)); err != nil {
@@ -223,12 +223,12 @@ func (s *Store) BindAgentRun(ctx context.Context, j agentrun.Job, podUID string)
 	return v, true, nil
 }
 
-func (s *Store) RecordAgentRun(ctx context.Context, j agentrun.Job, status, report, failure string) error {
-	_, err := s.RecordRunObservation(ctx, j, status, report, failure, nil)
+func (s *Store) RecordAgentRun(ctx context.Context, j agentrun.Job, status, result, failure string) error {
+	_, err := s.RecordRunObservation(ctx, j, status, result, failure, nil)
 	return err
 }
 
-func (s *Store) RecordRunObservation(ctx context.Context, j agentrun.Job, status, report, failure string, events []wire.Event, artifacts ...wire.Artifact) (bool, error) {
+func (s *Store) RecordRunObservation(ctx context.Context, j agentrun.Job, status, result, failure string, events []wire.Event, artifacts ...wire.Artifact) (bool, error) {
 	if status == j.Status && len(events) == 0 && len(artifacts) == 0 {
 		return false, nil
 	}
@@ -240,10 +240,10 @@ func (s *Store) RecordRunObservation(ctx context.Context, j agentrun.Job, status
 	cursor := j.WorkerCursor + int64(len(events))
 	// A timed-out observation without Worker evidence can only commit against
 	// the cancel evidence visible when scheduled. A later poll can still time out.
-	res, err := tx.ExecContext(ctx, `UPDATE agent_runs SET status=?,report=?,failure=?,worker_cursor=?
+	res, err := tx.ExecContext(ctx, `UPDATE agent_runs SET status=?,result=?,failure=?,worker_cursor=?
 		WHERE id=? AND status=? AND worker_cursor=? AND (? NOT IN (?,?) OR cancel_confirmed=?) AND (? OR NOT EXISTS
 		  (SELECT 1 FROM agent_run_releases WHERE worker_id=agent_runs.worker_id))`,
-		status, report, failure, cursor, j.RunID, j.Status, j.WorkerCursor,
+		status, result, failure, cursor, j.RunID, j.Status, j.WorkerCursor,
 		failure, agentrun.FailureClaimUnconfirmed, agentrun.FailureObservationUnavailable, j.CancelConfirmed, j.Draining)
 	if err != nil {
 		return false, fmt.Errorf("record Agent Run observation: %w", err)
@@ -257,14 +257,14 @@ func (s *Store) RecordRunObservation(ctx context.Context, j agentrun.Job, status
 	}
 	// Older Workers report only the final text. It is the only historical
 	// assistant item we can prove for those Runs.
-	if status == agentrun.Succeeded && cursor == 0 && report != "" {
-		events = append(events, wire.Event{RunID: j.RunID, Type: "assistant", ID: j.RunID + ":report", Text: &report})
+	if status == agentrun.Succeeded && cursor == 0 && result != "" {
+		events = append(events, wire.Event{RunID: j.RunID, Type: "assistant", ID: j.RunID + ":result", Text: &result})
 	}
 	if status != j.Status {
 		event := runEvent(j.RunID, status, j.Revision)
 		switch failure {
 		case agentrun.FailureRunCommandsUnavailable, wire.RunCommandInvalid, wire.RunCommandNotSelected,
-			agentrun.FailurePolicyOverridesUnavailable, agentrun.FailureSkillDirsUnavailable, wire.ReportApprovalRequiredBeforePrompt,
+			agentrun.FailurePolicyOverridesUnavailable, agentrun.FailureSkillDirsUnavailable, wire.ResultApprovalRequiredBeforePrompt,
 			wire.UnsupportedTransport, wire.MCPSourceUnavailable, wire.MCPSourceInvalid, wire.MCPToolNotSelected, wire.MCPPolicyDenied,
 			wire.MCPApprovalDenied, wire.MCPConnectionFailed, wire.MCPToolUnavailable, wire.MCPCallFailed,
 			wire.MCPEventUnavailable, wire.MCPResultUnknown, wire.MCPSummaryUnavailable:

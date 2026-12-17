@@ -25,7 +25,7 @@ func TestRunCommandDoesNotFallThroughOnInvalidMCPArguments(t *testing.T) {
 }
 
 func TestParseRunCommandSkillAllowsDotUnderscoreAndLeadingDigit(t *testing.T) {
-	for _, name := range []string{"01-audit", "code_review", "api.v2", "daily-report"} {
+	for _, name := range []string{"01-audit", "code_review", "api.v2", "release-notes"} {
 		got, err := ParseRunCommand("/skill:" + name + " check this")
 		if err != nil || got.Kind != "skill" || got.Name != name || got.Text != "check this" {
 			t.Fatalf("/skill:%s parsed as %+v, err=%v", name, got, err)

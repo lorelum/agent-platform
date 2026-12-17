@@ -20,18 +20,17 @@ import (
 	"github.com/lorelum/agent-platform/internal/controlplane/adapters/runworker"
 	"github.com/lorelum/agent-platform/internal/controlplane/agentrun"
 	"github.com/lorelum/agent-platform/internal/controlplane/environment"
-	"github.com/lorelum/agent-platform/internal/workercontract/customruntime"
 )
 
 func TestAgentWebhookReceiptsSurviveRuleEditsAndRejectForgedOrChangedDeliveries(t *testing.T) {
 	s := newTestServer(t, "test-token")
 	ctx := t.Context()
 	store := fixtureStore(s)
-	owner := createSessionFixtureUser(t, s, ctx, "reports")
-	other := createSessionFixtureUser(t, s, ctx, "other-reports")
+	owner := createSessionFixtureUser(t, s, ctx, "results")
+	other := createSessionFixtureUser(t, s, ctx, "other-results")
 	cookie := authenticatedFixtureCookie(t, s, owner)
 	const worker = "ctr-000000000009"
-	if err := store.RegisterEnvironment(ctx, &environment.Container{ID: worker, Name: "reports", Framework: "omp", CustomEnabled: true, Status: "running", OwnerUserID: owner.ID}); err != nil {
+	if err := store.RegisterEnvironment(ctx, &environment.Container{ID: worker, Name: "results", Framework: "omp", CustomEnabled: true, Status: "running", OwnerUserID: owner.ID}); err != nil {
 		t.Fatal(err)
 	}
 	target := &webhookPolicyWorker{}
@@ -42,14 +41,14 @@ func TestAgentWebhookReceiptsSurviveRuleEditsAndRejectForgedOrChangedDeliveries(
 	}
 	service.ConfigureWebhookSecrets(secret)
 	s.agentRuns = service
-	profile := agentrun.ProfileContent{Name: "Daily", Model: "offline/summary", SystemInstructions: "Summarize",
-		ProfileCapabilities: agentrun.ProfileCapabilities{Tools: []string{wire.ReportTool}, ToolPolicies: map[string]string{wire.ReportTool: "allow"}}}
-	if _, err := store.CreateProfile(ctx, owner.ID, "daily", "", profile); err != nil {
+	profile := agentrun.ProfileContent{Name: "Summary", Model: "offline/summary", SystemInstructions: "Summarize",
+		ProfileCapabilities: agentrun.ProfileCapabilities{Tools: []string{wire.ResultTool}, ToolPolicies: map[string]string{wire.ResultTool: "allow"}}}
+	if _, err := store.CreateProfile(ctx, owner.ID, "summary", "", profile); err != nil {
 		t.Fatal(err)
 	}
-	assignHTTPTestProfile(t, store, owner.ID, worker, "daily")
-	rule := agentrun.EventRule{TriggerTarget: agentrun.TriggerTarget{WorkerID: worker, DefinitionID: "daily", Enabled: true, RequiresReport: true},
-		Source: "test-source", EventType: "completed", InputTemplate: "Report {{payload.subject}}"}
+	assignHTTPTestProfile(t, store, owner.ID, worker, "summary")
+	rule := agentrun.EventRule{TriggerTarget: agentrun.TriggerTarget{WorkerID: worker, DefinitionID: "summary", Enabled: true, RequiresResult: true},
+		Source: "test-source", EventType: "completed", InputTemplate: "Result {{payload.subject}}"}
 	const rules = "/v1/agent-event-rules"
 	created := accountRequestTest(s, http.MethodPost, rules, cookie, rule)
 	if created.Code != http.StatusCreated || json.Unmarshal(created.Body.Bytes(), &rule) != nil {
@@ -81,15 +80,22 @@ func TestAgentWebhookReceiptsSurviveRuleEditsAndRejectForgedOrChangedDeliveries(
 	deliver("forged", body, false, http.StatusUnauthorized)
 	first := deliver("first", body, true, http.StatusAccepted)
 	second := deliver("second", body, true, http.StatusAccepted)
-	if first.RunID == second.RunID || first.ConversationID == second.ConversationID || first.Status != "accepted" || !first.RequiresReport {
+	if first.RunID == second.RunID || first.ConversationID == second.ConversationID || first.Status != "accepted" || !first.RequiresResult {
 		t.Fatalf("independent observations: %+v %+v", first, second)
 	}
 	if len(target.probes) != 0 {
 		t.Fatalf("default policies unexpectedly probed Worker: %+v", target.probes)
 	}
-	profile.MCPTools = []wire.MCPToolRef{{SourceID: customruntime.MCPSourceID, ToolName: customruntime.MCPToolName, Policy: "deny"}}
-	if _, err := store.PublishProfile(ctx, owner.ID, "daily", 1, profile); err != nil {
+	profile.ToolPolicies = map[string]string{wire.ResultTool: "ask"}
+	if _, err := store.PublishProfile(ctx, owner.ID, "summary", 1, profile); err != nil {
 		t.Fatal(err)
+	}
+	if deniedPolicy := deliver("policy-unavailable", body, true, http.StatusAccepted); deniedPolicy.Status != "not_dispatched" || deniedPolicy.Reason != "result_policy_unavailable" || deniedPolicy.RunID != "" || len(target.probes) != 0 {
+		t.Fatalf("requiresResult without unattended save_result allow did not reject before probing: %+v, probes=%+v", deniedPolicy, target.probes)
+	}
+	rule.RequiresResult = false
+	if updated := accountRequestTest(s, http.MethodPut, rules+"/"+rule.ID, cookie, rule); updated.Code != http.StatusOK {
+		t.Fatalf("update webhook requiresResult: %d %s", updated.Code, updated.Body)
 	}
 	deliver("forged-override", body, false, http.StatusUnauthorized)
 	denied := deliver("override", body, true, http.StatusAccepted)
@@ -118,7 +124,7 @@ func TestAgentWebhookReceiptsSurviveRuleEditsAndRejectForgedOrChangedDeliveries(
 		t.Fatalf("update webhook template: %d %s", updated.Code, updated.Body)
 	}
 	deliver("invalid-first-turn", `{"type":"completed","payload":{"subject":"/compact"}}`, true, http.StatusUnprocessableEntity)
-	if err := store.SetProfileAssignment(ctx, owner.ID, worker, "daily", false); err != nil {
+	if err := store.SetProfileAssignment(ctx, owner.ID, worker, "summary", false); err != nil {
 		t.Fatal(err)
 	}
 	if removed := deliver("removed", body, true, http.StatusAccepted); removed.RunID != "" || removed.Reason != "profile_not_assigned" {
@@ -137,7 +143,7 @@ func TestAgentWebhookReceiptsSurviveRuleEditsAndRejectForgedOrChangedDeliveries(
 		t.Fatalf("paused receipt: %+v", paused)
 	}
 	jobs, err := store.PendingAgentRuns(ctx)
-	if err != nil || len(jobs) != 3 || jobs[0].Input != "Report {{not_a_second_lookup}}" || len(target.probes) != 2 {
+	if err != nil || len(jobs) != 3 || jobs[0].Input != "Result {{not_a_second_lookup}}" || len(target.probes) != 2 {
 		t.Fatalf("intake produced unexpected Runs: %+v, %v", jobs, err)
 	}
 	path := "/v1/agent-triggers?ruleId=" + rule.ID
@@ -173,24 +179,24 @@ func TestAgentArtifactDownloadIsRunScopedAndKeepsTextWhenWorkerIsOffline(t *test
 	s := newTestServer(t, "test-token")
 	ctx := t.Context()
 	store := fixtureStore(s)
-	owner := createSessionFixtureUser(t, s, ctx, "report-download")
-	outside := createSessionFixtureUser(t, s, ctx, "report-stranger")
+	owner := createSessionFixtureUser(t, s, ctx, "result-download")
+	outside := createSessionFixtureUser(t, s, ctx, "result-stranger")
 	cookie, other := authenticatedFixtureCookie(t, s, owner), authenticatedFixtureCookie(t, s, outside)
 	const worker = "ctr-000000000009"
-	if err := store.RegisterEnvironment(ctx, &environment.Container{ID: worker, Name: "reports", Framework: "omp", CustomEnabled: true, Status: "running", OwnerUserID: owner.ID}); err != nil {
+	if err := store.RegisterEnvironment(ctx, &environment.Container{ID: worker, Name: "results", Framework: "omp", CustomEnabled: true, Status: "running", OwnerUserID: owner.ID}); err != nil {
 		t.Fatal(err)
 	}
-	fixture := &reportReadFixture{contents: []byte("# 原件\n")}
+	fixture := &resultReadFixture{contents: []byte("# 结果文件\n")}
 	svc := agentrun.New(store, fixture, slog.New(slog.DiscardHandler))
 	s.agentRuns = svc
-	if _, err := store.CreateProfile(ctx, owner.ID, "daily", "", agentrun.ProfileContent{
-		Name: "Daily", Model: "offline/summary", SystemInstructions: "Summarize",
-		ProfileCapabilities: agentrun.ProfileCapabilities{Tools: []string{wire.ReportTool}, ToolPolicies: map[string]string{wire.ReportTool: "allow"}},
+	if _, err := store.CreateProfile(ctx, owner.ID, "summary", "", agentrun.ProfileContent{
+		Name: "Summary", Model: "offline/summary", SystemInstructions: "Summarize",
+		ProfileCapabilities: agentrun.ProfileCapabilities{Tools: []string{wire.ResultTool}, ToolPolicies: map[string]string{wire.ResultTool: "allow"}},
 	}); err != nil {
 		t.Fatal(err)
 	}
-	assignHTTPTestProfile(t, store, owner.ID, worker, "daily")
-	receipt, err := svc.Submit(ctx, owner.ID, agentrun.Submission{DefinitionID: "daily", WorkerID: worker, Input: "work", RequestKey: "download"})
+	assignHTTPTestProfile(t, store, owner.ID, worker, "summary")
+	receipt, err := svc.Submit(ctx, owner.ID, agentrun.Submission{DefinitionID: "summary", WorkerID: worker, Input: "work", RequestKey: "download"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -201,13 +207,13 @@ func TestAgentArtifactDownloadIsRunScopedAndKeepsTextWhenWorkerIsOffline(t *test
 	j := jobs[0]
 	j.VolumeUID = "bound-pvc"
 	version, bound, err := store.BindAgentRun(ctx, j, "original-pod")
-	if err != nil || !bound || version.ToolPolicies[wire.ReportTool] != "allow" {
+	if err != nil || !bound || version.ToolPolicies[wire.ResultTool] != "allow" {
 		t.Fatalf("bind tool revision: %+v, %v, %v", version, bound, err)
 	}
 	j.Status, j.Revision, j.ContentID = agentrun.Dispatching, version.Revision, version.ContentID
 	hash := sha256.Sum256(fixture.contents)
 	fixture.runID, fixture.cid = receipt.RunID, receipt.ConversationID
-	fixture.artifact = wire.Artifact{ID: strings.Repeat("a", 64), Name: "日报.md", Size: int64(len(fixture.contents)), SHA256: hex.EncodeToString(hash[:])}
+	fixture.artifact = wire.Artifact{ID: strings.Repeat("a", 64), Name: "结果.md", Size: int64(len(fixture.contents)), SHA256: hex.EncodeToString(hash[:])}
 	// Lose the observation between publication and indexing; a replacement Pod
 	// on the same volume can recover metadata without revising this outcome.
 	if err := store.RecordAgentRun(ctx, j, agentrun.Unknown, "original text", "worker_pod_replaced"); err != nil {
@@ -220,7 +226,7 @@ func TestAgentArtifactDownloadIsRunScopedAndKeepsTextWhenWorkerIsOffline(t *test
 	}
 	recovered := serveSession(s, http.MethodGet, runPath+"?refreshArtifacts=true", cookie, "")
 	if recovered.Code != http.StatusOK || !strings.Contains(recovered.Body.String(), `"status":"unknown"`) || !strings.Contains(recovered.Body.String(), fixture.artifact.SHA256) {
-		t.Fatalf("recover report index: %d %s", recovered.Code, recovered.Body)
+		t.Fatalf("recover result index: %d %s", recovered.Code, recovered.Body)
 	}
 	path := runPath + "/artifacts/" + fixture.artifact.ID
 	if res := serveSession(s, http.MethodGet, path, other, ""); res.Code != http.StatusNotFound || fixture.reads != 0 {
@@ -259,7 +265,7 @@ func TestAgentArtifactDownloadIsRunScopedAndKeepsTextWhenWorkerIsOffline(t *test
 	}
 }
 
-type reportReadFixture struct {
+type resultReadFixture struct {
 	unavailableRunTarget
 	artifact          wire.Artifact
 	contents          []byte
@@ -268,35 +274,35 @@ type reportReadFixture struct {
 	offline, replaced bool
 }
 
-func (f *reportReadFixture) Target(_ context.Context, job agentrun.Job) (agentrun.Target, error) {
+func (f *resultReadFixture) Target(_ context.Context, job agentrun.Job) (agentrun.Target, error) {
 	if f.offline || job.PodUID != "" || job.RunID != f.runID {
 		return nil, agentrun.ErrUnavailable
 	}
 	return f, nil
 }
-func (*reportReadFixture) PodUID() string { return "replacement-pod" }
-func (f *reportReadFixture) ReportVolumeUID() string {
+func (*resultReadFixture) PodUID() string { return "replacement-pod" }
+func (f *resultReadFixture) ResultVolumeUID() string {
 	if f.replaced {
 		return "empty-pvc"
 	}
 	return "bound-pvc"
 }
-func (f *reportReadFixture) Artifacts(_ context.Context, id string, q wire.ArtifactQuery) ([]wire.Artifact, error) {
+func (f *resultReadFixture) Artifacts(_ context.Context, id string, q wire.ArtifactQuery) ([]wire.Artifact, error) {
 	if id != f.runID || q.ConversationID != f.cid || q.VolumeUID != "bound-pvc" {
 		return nil, agentrun.ErrArtifactUnavailable
 	}
 	return []wire.Artifact{f.artifact}, nil
 }
-func (f *reportReadFixture) Artifact(ctx context.Context, id, aid string, q wire.ArtifactQuery) ([]byte, error) {
+func (f *resultReadFixture) Artifact(ctx context.Context, id, aid string, q wire.ArtifactQuery) ([]byte, error) {
 	if _, err := f.Artifacts(ctx, id, q); err != nil || aid != f.artifact.ID {
 		return nil, agentrun.ErrArtifactUnavailable
 	}
 	f.reads++
 	return f.contents, nil
 }
-func (*reportReadFixture) Start(context.Context, wire.Manifest) (wire.Observation, error) {
+func (*resultReadFixture) Start(context.Context, wire.Manifest) (wire.Observation, error) {
 	return wire.Observation{}, agentrun.ErrUnavailable
 }
-func (*reportReadFixture) Observe(context.Context, string) (wire.Observation, error) {
+func (*resultReadFixture) Observe(context.Context, string) (wire.Observation, error) {
 	return wire.Observation{}, agentrun.ErrUnavailable
 }
