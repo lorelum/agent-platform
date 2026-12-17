@@ -20,6 +20,7 @@ import (
 	"github.com/lorelum/agent-platform/internal/controlplane/support/apperr"
 	"github.com/lorelum/agent-platform/internal/controlplane/support/secretpolicy"
 	"github.com/lorelum/agent-platform/internal/workercontract/mcpprojection"
+	"github.com/lorelum/agent-platform/internal/workercontract/residentagents"
 )
 
 const Mask = "********"
@@ -116,7 +117,7 @@ func newID() (string, error) {
 	return "mcp-" + hex.EncodeToString(b[:]), nil
 }
 func Digest(b []byte) string       { return fmt.Sprintf("%x", sha256.Sum256(b)) }
-func validAgent(agent string) bool { return agent == "codex" || agent == "omp" }
+func validAgent(agent string) bool { return residentagents.Default().SupportsMCP(agent) }
 func validate(v mcpprojection.Source) error {
 	invalid := func() error { return fmt.Errorf("invalid MCP connection fields: %w", apperr.ErrInvalid) }
 	if !identifier.MatchString(v.ID) || strings.TrimSpace(v.Name) == "" || len(v.Name) > 256 {

@@ -3,6 +3,8 @@ import { Link } from 'react-router-dom';
 import { useQuery } from '@tanstack/react-query';
 import type { Agent, Schemas } from '@/api/client';
 import { ApiError, authedFetch, readJson } from '@/api/client';
+import { queryKeys } from '@/api/queryKeys';
+import { listResidentAgents } from '@/features/runtime-assets/api';
 import { StatusBadge } from '@/components/Badge';
 import { ErrorBanner, useToast } from '@/components/Feedback';
 import { SearchInput } from '@/components/Form';
@@ -52,8 +54,16 @@ export function MCPPanel({
     enabled: running,
     refetchOnWindowFocus: false,
   });
+  const residentAgentsQuery = useQuery({
+    queryKey: queryKeys.runtimeAssets.residentAgents(),
+    queryFn: listResidentAgents,
+    staleTime: Infinity,
+  });
+  const supportedMCPAgents = (residentAgentsQuery.data ?? [])
+    .filter((item) => item.capabilities.mcp)
+    .map((item) => item.id);
   const [detail, setDetail] = useState<{ agent: Agent; entry: Schemas['MCPNativeEntry'] } | null>(null);
-  const installed = (['codex', 'omp'] as const).filter((agent) => agents.includes(agent));
+  const installed = supportedMCPAgents.filter((agent) => agents.includes(agent));
   const [draft, setDraft] = useState<Draft | null>(null);
   const [keyword, setKeyword] = useState('');
   const [error, setError] = useState<unknown>(null);
@@ -216,20 +226,25 @@ export function MCPPanel({
             className="btn btn-ghost btn-icon-only btn-small"
             aria-label="刷新 MCP 状态"
             title="刷新 MCP 状态"
-            disabled={busy || state.isFetching || sources.isFetching || native.isFetching}
+            disabled={busy || residentAgentsQuery.isFetching || state.isFetching || sources.isFetching || native.isFetching}
             onClick={async () => {
-              const [latest] = await Promise.all([state.refetch(), sources.refetch(), running ? native.refetch() : null]);
+              const [latest] = await Promise.all([
+                state.refetch(),
+                sources.refetch(),
+                running ? native.refetch() : null,
+                residentAgentsQuery.isError || !residentAgentsQuery.data ? residentAgentsQuery.refetch() : null,
+              ]);
               if (latest.isSuccess) setUncertain(false);
             }}
           >
-            <Icon name="refresh" size={14} className={state.isFetching || sources.isFetching || native.isFetching ? 'spin' : undefined} />
+            <Icon name="refresh" size={14} className={residentAgentsQuery.isFetching || state.isFetching || sources.isFetching || native.isFetching ? 'spin' : undefined} />
           </button>
         </div>
       </div>
-      <ErrorBanner error={state.error ?? sources.error ?? error} />
-      {sources.isPending || state.isPending ? (
+      <ErrorBanner error={residentAgentsQuery.error ?? state.error ?? sources.error ?? error} />
+      {residentAgentsQuery.isPending || sources.isPending || state.isPending ? (
         <Loading />
-      ) : (sources.isError && !sources.data) || (state.isError && !state.data) ? null : installed.length === 0 ? (
+      ) : (residentAgentsQuery.isError && !residentAgentsQuery.data) || (sources.isError && !sources.data) || (state.isError && !state.data) ? null : installed.length === 0 ? (
         <p className="muted">没有可配置的 Agent</p>
       ) : (
         <>

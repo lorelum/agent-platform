@@ -3,7 +3,7 @@ import type { components } from './types';
 
 export type Schemas = components['schemas'];
 export type GatewayProtocol = components['parameters']['GatewayProtocol'];
-export type Agent = 'codex' | 'omp';
+export type Agent = Schemas['ResidentAgent']['id'];
 
 /** 后端结构化错误（ErrorResponse envelope）。 */
 export class ApiError extends Error {

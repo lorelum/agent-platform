@@ -10,6 +10,7 @@ import (
 
 	"github.com/lorelum/agent-platform/internal/controlplane/native/omp"
 	"github.com/lorelum/agent-platform/internal/controlplane/native/paseo"
+	"github.com/lorelum/agent-platform/internal/workercontract/residentagents"
 
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
@@ -82,27 +83,94 @@ func (b *renderedBundle) refs(namespace string) environment.ObjectRefs {
 	}
 }
 
-// pvcDefs 固定顺序对应 workspace、codex-home、paseo-home 三个原有卷角色；
-// omp-state 只在显式选择 OMP 的实例中追加（旧组合拓扑保持不变）。
-var pvcDefs = []struct{ role, suffix, storage, agent string }{
-	{"workspace", "-workspace", pvcWorkspaceStorage, ""},
-	{"codex-home", "-codex", pvcCodexStorage, "codex"},
-	{"paseo-home", "-paseo", pvcPaseoStorage, ""},
-	{"omp-state", "-omp-state", pvcOMPStateStorage, omp.Framework},
+type pvcDef struct{ role, suffix, storage string }
+
+var reservedKubernetesVolumes = map[string]struct{}{
+	"workspace":         {},
+	"paseo-home":        {},
+	"worker-content":    {},
+	"mcp-input":         {},
+	"mcp-native":        {},
+	ompConfigVolume:     {},
+	"codex-config":      {},
+	"ipc-token":         {},
+	paseoIdentityVolume: {},
+	"github-auth":       {},
+	"lark-app":          {},
+	bridgeVolume:        {},
 }
 
-func selectedPVCs(spec environment.WorkerSpec) []struct{ role, suffix, storage, agent string } {
-	defs := make([]struct{ role, suffix, storage, agent string }, 0, len(pvcDefs))
-	for _, def := range pvcDefs {
-		if def.agent != "" {
-			if _, ok := spec.AgentImages[def.agent]; !ok {
-				continue
+var reservedKubernetesMountPaths = map[string]struct{}{
+	"/workspace":                    {},
+	"/root/.paseo":                  {},
+	"/var/lib/worker-content":       {},
+	"/etc/platform-mcp":             {},
+	"/run/platform-mcp":             {},
+	"/etc/omp-config":               {},
+	"/etc/codex-config":             {},
+	"/etc/ipc":                      {},
+	paseo.IdentityPath:              {},
+	"/var/run/agent-platform/github": {},
+	"/etc/platform-lark":            {},
+	bridgeTLSDir:                    {},
+	ompCustomRunnerPath:             {},
+}
+
+var _ = mustValidateDefaultManifestForKubernetes()
+
+func mustValidateDefaultManifestForKubernetes() struct{} {
+	if err := validateManifestForKubernetes(residentagents.Default()); err != nil {
+		panic("k8s: invalid default resident agents manifest: " + err.Error())
+	}
+	return struct{}{}
+}
+
+func validateManifestForKubernetes(manifest residentagents.Manifest) error {
+	for _, agent := range manifest.Agents() {
+		if _, reserved := reservedKubernetesVolumes[agent.Delivery.VolumeName]; reserved {
+			return fmt.Errorf("%w: agent %q program volume %q conflicts with reserved volume", environment.ErrInvalidSpec, agent.ID, agent.Delivery.VolumeName)
+		}
+		if _, reserved := reservedKubernetesMountPaths[agent.Delivery.MountPath]; reserved {
+			return fmt.Errorf("%w: agent %q program mount %q conflicts with reserved mount path", environment.ErrInvalidSpec, agent.ID, agent.Delivery.MountPath)
+		}
+		if sv := agent.StateVolume; sv != nil {
+			if _, reserved := reservedKubernetesVolumes[sv.Role]; reserved {
+				return fmt.Errorf("%w: agent %q state volume %q conflicts with reserved volume", environment.ErrInvalidSpec, agent.ID, sv.Role)
+			}
+			if _, reserved := reservedKubernetesMountPaths[sv.MountPath]; reserved {
+				return fmt.Errorf("%w: agent %q state mount %q conflicts with reserved mount path", environment.ErrInvalidSpec, agent.ID, sv.MountPath)
+			}
+			qty, err := resource.ParseQuantity(sv.DefaultStorage)
+			if err != nil || qty.Sign() <= 0 {
+				return fmt.Errorf("%w: agent %q state volume storage %q is not a positive Kubernetes quantity", environment.ErrInvalidSpec, agent.ID, sv.DefaultStorage)
 			}
 		}
-		defs = append(defs, def)
+	}
+	return nil
+}
+
+// selectedPVCsWith preserves the exact legacy PVC order (workspace, codex-home,
+// paseo-home, omp-state, additional manifest agents, worker-content).
+func selectedPVCsWith(manifest residentagents.Manifest, spec environment.WorkerSpec) []pvcDef {
+	defs := []pvcDef{
+		{"workspace", "-workspace", pvcWorkspaceStorage},
+	}
+	if codex, ok := manifest.Lookup("codex"); ok && codex.StateVolume != nil {
+		if _, selected := spec.AgentImages[codex.ID]; selected {
+			defs = append(defs, pvcDef{codex.StateVolume.Role, codex.StateVolume.ClaimSuffix, codex.StateVolume.DefaultStorage})
+		}
+	}
+	defs = append(defs, pvcDef{"paseo-home", "-paseo", pvcPaseoStorage})
+	for _, agent := range manifest.Agents() {
+		if agent.ID == "codex" || agent.StateVolume == nil {
+			continue
+		}
+		if _, selected := spec.AgentImages[agent.ID]; selected {
+			defs = append(defs, pvcDef{agent.StateVolume.Role, agent.StateVolume.ClaimSuffix, agent.StateVolume.DefaultStorage})
+		}
 	}
 	if spec.WorkerContent {
-		defs = append(defs, struct{ role, suffix, storage, agent string }{"worker-content", "-worker-content", "1Gi", ""})
+		defs = append(defs, pvcDef{"worker-content", "-worker-content", "1Gi"})
 	}
 	return defs
 }
@@ -112,11 +180,10 @@ func configMapName(containerID string) string { return containerID + "-config" }
 // DefaultRefs derives legacy Codex-only references. OMP roles require the saved
 // combination and are returned by rendering rather than inferred from an ID.
 func DefaultRefs(namespace, containerID string) environment.ObjectRefs {
-	pvcs := make([]string, 0, len(pvcDefs)-1)
-	for _, d := range pvcDefs {
-		if d.agent != omp.Framework {
-			pvcs = append(pvcs, containerID+d.suffix)
-		}
+	pvcs := []string{
+		containerID + "-workspace",
+		containerID + "-codex",
+		containerID + "-paseo",
 	}
 	return environment.ObjectRefs{
 		Namespace: namespace, ContainerID: containerID,
@@ -131,8 +198,11 @@ func DefaultRefs(namespace, containerID string) environment.ObjectRefs {
 // single common container keeps its historical "codex" name so existing Pods and
 // log selection remain valid after the multi-agent switch.
 func workerContainerName(framework string) (string, bool) {
-	switch framework {
-	case "codex", omp.Framework:
+	return workerContainerNameWith(residentagents.Default(), framework)
+}
+
+func workerContainerNameWith(manifest residentagents.Manifest, framework string) (string, bool) {
+	if manifest.Contains(framework) {
 		return "codex", true
 	}
 	return "", false
@@ -148,10 +218,14 @@ var (
 // renderWorker 校验并渲染一套 worker 对象。校验在渲染入口完成（fail-closed），
 // 不等 k8s API 返回错误。
 func renderWorker(spec environment.WorkerSpec) (*renderedBundle, error) {
-	if err := validateSpec(&spec); err != nil {
+	return renderWorkerWith(residentagents.Default(), spec)
+}
+
+func renderWorkerWith(manifest residentagents.Manifest, spec environment.WorkerSpec) (*renderedBundle, error) {
+	if err := validateSpecWith(manifest, &spec); err != nil {
 		return nil, err
 	}
-	dep, err := renderDeployment(spec)
+	dep, err := renderDeploymentWith(manifest, spec)
 	if err != nil {
 		return nil, err
 	}
@@ -163,19 +237,19 @@ func renderWorker(spec environment.WorkerSpec) (*renderedBundle, error) {
 	if err != nil {
 		return nil, err
 	}
-	pvcs, err := renderPVCs(spec)
+	pvcs, err := renderPVCsWith(manifest, spec)
 	if err != nil {
 		return nil, err
 	}
 	if spec.ExistingRefs != nil {
 		refs := spec.ExistingRefs
-		if err := validateExistingRefs(spec, *refs); err != nil {
+		if err := validateExistingRefsWith(manifest, spec, *refs); err != nil {
 			return nil, err
 		}
 		dep.Name, svc.Name, cm.Name = refs.Deployment, refs.Service, refs.ConfigMap
 		dep.Spec.Selector.MatchLabels[LabelWorker] = refs.Deployment
 		svc.Spec.Selector[LabelWorker] = refs.Deployment
-		for i, def := range selectedPVCs(spec) {
+		for i, def := range selectedPVCsWith(manifest, spec) {
 			pvcs[i].Name = refs.VolumeClaims[def.role]
 		}
 		for i := range dep.Spec.Template.Spec.Volumes {
@@ -192,6 +266,15 @@ func renderWorker(spec environment.WorkerSpec) (*renderedBundle, error) {
 }
 
 func validateSpec(spec *environment.WorkerSpec) error {
+	return validateSpecWith(residentagents.Default(), spec)
+}
+
+func validateSpecWith(manifest residentagents.Manifest, spec *environment.WorkerSpec) error {
+	if !manifest.IsDefault() {
+		if err := validateManifestForKubernetes(manifest); err != nil {
+			return err
+		}
+	}
 	if spec.ContainerID == "" || len(spec.ContainerID) > maxIDLen || !dns1035LabelRe.MatchString(spec.ContainerID) {
 		return fmt.Errorf("%w: container id %q 不合法（需 DNS-1035 label、≤63 字符，全对象命名按最严约束）",
 			environment.ErrInvalidSpec, spec.ContainerID)
@@ -202,8 +285,8 @@ func validateSpec(spec *environment.WorkerSpec) error {
 	if spec.Namespace == "" || !dns1123LabelRe.MatchString(spec.Namespace) {
 		return fmt.Errorf("%w: namespace %q 不合法（需 DNS-1123 label）", environment.ErrInvalidSpec, spec.Namespace)
 	}
-	if _, ok := workerContainerName(spec.Framework); !ok {
-		return fmt.Errorf("%w: framework %q（仅支持 resident codex/omp）", ErrUnsupportedFramework, spec.Framework)
+	if _, ok := workerContainerNameWith(manifest, spec.Framework); !ok {
+		return fmt.Errorf("%w: framework %q（不支持的常驻框架）", ErrUnsupportedFramework, spec.Framework)
 	}
 	// This renderer supplies only the legacy terminal topology. Reject a newer
 	// accepted capability before reconcile can replace its Pod with this one.
@@ -213,7 +296,7 @@ func validateSpec(spec *environment.WorkerSpec) error {
 	if spec.OMPCustomImageVolumeVersion != "" && spec.OMPCustomImageVolumeVersion != "1" {
 		return fmt.Errorf("%w: unsupported OMP custom image volume version %q", environment.ErrInvalidSpec, spec.OMPCustomImageVolumeVersion)
 	}
-	if err := environment.ValidateWorkerImages(*spec); err != nil {
+	if err := environment.ValidateWorkerImagesWith(manifest, *spec); err != nil {
 		return err
 	}
 	if _, omp := spec.AgentImages["omp"]; spec.CustomEnabled && !omp {
@@ -275,6 +358,21 @@ func platformLabels(spec environment.WorkerSpec) map[string]string {
 	}
 }
 
+type deploymentProgramAgent struct {
+	Image             string
+	VolumeName        string
+	MountPath         string
+	ImageSubPath      string
+	InitContainerName string
+	IsImageVolume     bool
+}
+
+type deploymentStateVolume struct {
+	Role      string
+	MountPath string
+	ClaimName string
+}
+
 type deploymentParams struct {
 	PaseoHome             string
 	PaseoIdentitySecret   string
@@ -282,8 +380,10 @@ type deploymentParams struct {
 	PaseoIdentityFilename string
 	ID                    string
 	Image                 string
-	CodexImage            string
-	OMPImage              string
+	InitCopyAgents        []deploymentProgramAgent
+	ProgramAgents         []deploymentProgramAgent
+	StateVolumes          []deploymentStateVolume
+	OMPSelected           bool
 	WorkerContent         bool
 	MCP                   bool
 	OMPModelsSecret       string
@@ -302,6 +402,60 @@ func imageReference(image environment.ImageSpec) string {
 }
 
 func renderDeployment(spec environment.WorkerSpec) (appsv1.Deployment, error) {
+	return renderDeploymentWith(residentagents.Default(), spec)
+}
+
+func renderDeploymentWith(manifest residentagents.Manifest, spec environment.WorkerSpec) (appsv1.Deployment, error) {
+	var initCopyAgents []deploymentProgramAgent
+	var programAgents []deploymentProgramAgent
+	var extraStateVolumes []deploymentStateVolume
+	var ompStateVolume, codexStateVolume *deploymentStateVolume
+	for _, agent := range manifest.Agents() {
+		image, selected := spec.AgentImages[agent.ID]
+		if !selected {
+			continue
+		}
+		ref := imageReference(image)
+		prog := deploymentProgramAgent{
+			Image:             ref,
+			VolumeName:        agent.Delivery.VolumeName,
+			MountPath:         agent.Delivery.MountPath,
+			ImageSubPath:      agent.Delivery.ImageSubPath,
+			InitContainerName: agent.Delivery.InitContainerName,
+			IsImageVolume:     agent.Delivery.Mode == residentagents.DeliveryImageVolume,
+		}
+		programAgents = append(programAgents, prog)
+		if !prog.IsImageVolume {
+			initCopyAgents = append(initCopyAgents, prog)
+		}
+		if sv := agent.StateVolume; sv != nil {
+			entry := deploymentStateVolume{
+				Role:      sv.Role,
+				MountPath: sv.MountPath,
+				ClaimName: spec.ContainerID + sv.ClaimSuffix,
+			}
+			switch agent.ID {
+			case omp.Framework:
+				ompStateVolume = &entry
+			case "codex":
+				codexStateVolume = &entry
+			default:
+				extraStateVolumes = append(extraStateVolumes, entry)
+			}
+		}
+	}
+	// Preserve existing Deployment volume/mount order (omp-state immediately
+	// after omp-config, then codex-home, then additional manifest agents).
+	stateVolumes := make([]deploymentStateVolume, 0, len(extraStateVolumes)+2)
+	if ompStateVolume != nil {
+		stateVolumes = append(stateVolumes, *ompStateVolume)
+	}
+	if codexStateVolume != nil {
+		stateVolumes = append(stateVolumes, *codexStateVolume)
+	}
+	stateVolumes = append(stateVolumes, extraStateVolumes...)
+
+	_, ompSelected := spec.AgentImages[omp.Framework]
 	params := deploymentParams{
 		PaseoHome:             paseo.IdentityHome,
 		PaseoIdentitySecret:   environment.PaseoIdentitySecretName(spec.ContainerID),
@@ -309,8 +463,10 @@ func renderDeployment(spec environment.WorkerSpec) (appsv1.Deployment, error) {
 		PaseoIdentityFilename: paseo.IdentityFilename,
 		ID:                    spec.ContainerID,
 		Image:                 environment.ResidentImage(spec.Image).Reference(),
-		CodexImage:            imageReference(spec.AgentImages["codex"]),
-		OMPImage:              imageReference(spec.AgentImages[omp.Framework]),
+		InitCopyAgents:        initCopyAgents,
+		ProgramAgents:         programAgents,
+		StateVolumes:          stateVolumes,
+		OMPSelected:           ompSelected,
 		CPURequest:            spec.Resources.Requests.CPU,
 		MemoryRequest:         spec.Resources.Requests.Memory,
 		CPULimit:              spec.Resources.Limits.CPU,
@@ -319,7 +475,7 @@ func renderDeployment(spec environment.WorkerSpec) (appsv1.Deployment, error) {
 		WorkerContent:         spec.WorkerContent,
 		MCP:                   spec.MCPVersion == "1",
 	}
-	if params.OMPImage != "" {
+	if params.OMPSelected {
 		params.OMPModelsSecret = OMPModelsSecretName(spec.ContainerID)
 	}
 	var buf bytes.Buffer
@@ -482,8 +638,8 @@ func renderConfigMap(spec environment.WorkerSpec) (corev1.ConfigMap, error) {
 	return cm, nil
 }
 
-func renderPVCs(spec environment.WorkerSpec) ([]corev1.PersistentVolumeClaim, error) {
-	defs := selectedPVCs(spec)
+func renderPVCsWith(manifest residentagents.Manifest, spec environment.WorkerSpec) ([]corev1.PersistentVolumeClaim, error) {
+	defs := selectedPVCsWith(manifest, spec)
 	pvcs := make([]corev1.PersistentVolumeClaim, 0, len(defs))
 	for _, d := range defs {
 		var buf bytes.Buffer

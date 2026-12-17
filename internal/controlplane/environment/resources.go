@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"github.com/lorelum/agent-platform/internal/controlplane/support/workerimage"
+	"github.com/lorelum/agent-platform/internal/workercontract/residentagents"
 	"regexp"
 	"strings"
 )
@@ -157,17 +158,18 @@ type WorkerOperator interface {
 
 // IsResidentAgent reports whether the name is a supported resident agent asset.
 func IsResidentAgent(name string) bool {
-	switch name {
-	case "codex", "omp":
-		return true
-	}
-	return false
+	return residentagents.Default().Contains(name)
 }
 
 var projectionSHA256Pattern = regexp.MustCompile(`^[0-9a-f]{64}$`)
 
 // ValidateWorkerImages validates the accepted resident asset and projection values.
 func ValidateWorkerImages(spec WorkerSpec) error {
+	return ValidateWorkerImagesWith(residentagents.Default(), spec)
+}
+
+// ValidateWorkerImagesWith validates spec against an explicit static manifest.
+func ValidateWorkerImagesWith(manifest residentagents.Manifest, spec WorkerSpec) error {
 	if (spec.MCPVersion != "" && spec.MCPVersion != "1") || (spec.Config.MCPDigest != "" && spec.MCPVersion != "1") {
 		return fmt.Errorf("%w: accepted MCP requires a compatible fixed combination", ErrInvalidSpec)
 	}
@@ -178,7 +180,7 @@ func ValidateWorkerImages(spec WorkerSpec) error {
 		return fmt.Errorf("%w: resident requires at least one agent asset", ErrInvalidSpec)
 	}
 	for name, asset := range spec.AgentImages {
-		if !IsResidentAgent(name) {
+		if !manifest.Contains(name) {
 			return fmt.Errorf("%w: unknown resident agent %q", ErrInvalidSpec, name)
 		}
 		if err := workerimage.Validate(asset.Repository, asset.Tag); err != nil {

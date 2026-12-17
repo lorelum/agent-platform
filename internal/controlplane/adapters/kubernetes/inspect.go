@@ -30,8 +30,9 @@ func (c *Client) InspectWorker(ctx context.Context, containerID string) (environ
 		return environment.WorkerSpec{}, fmt.Errorf("%w: deployment %s 无容器定义", environment.ErrInvalidSpec, containerID)
 	}
 	ctn := dep.Spec.Template.Spec.Containers[0]
+	manifest := c.agentManifest()
 	refs := environment.ObjectRefs{Namespace: c.namespace, ContainerID: containerID, Deployment: dep.Name, VolumeClaims: volumeClaims(dep.Spec.Template.Spec.Volumes), Secret: environment.IPCSecretName(containerID)}
-	refs.VolumeClaims, err = residentVolumeClaims(dep.Spec.Template.Spec)
+	refs.VolumeClaims, err = residentVolumeClaimsWith(manifest, dep.Spec.Template.Spec)
 	if err != nil {
 		return environment.WorkerSpec{}, err
 	}
@@ -58,19 +59,47 @@ func (c *Client) InspectWorker(ctx context.Context, containerID string) (environ
 	}
 	refs.Service = services.Items[0].Name
 	agentImages := make(map[string]environment.ImageSpec)
-	_, hasOMP := refs.VolumeClaims["omp-state"]
-	for _, init := range dep.Spec.Template.Spec.InitContainers {
-		if init.Name == "codex-assets" {
-			agentImages["codex"] = splitImage(init.Image)
-		}
-		if init.Name == ompAssetContainer {
-			hasOMP = true
+	observedAgents := make(map[string]bool)
+	for _, agent := range manifest.Agents() {
+		if agent.StateVolume != nil {
+			if _, hasRole := refs.VolumeClaims[agent.StateVolume.Role]; hasRole {
+				observedAgents[agent.ID] = true
+			}
 		}
 	}
-	if hasOMP || ompAssetImageVolume(dep.Spec.Template.Spec) != nil {
-		// Live projections cannot prove the accepted masked snapshot/profile/version.
-		// Do not turn a dual-agent worker into a Codex-only fixed target.
-		return environment.WorkerSpec{}, fmt.Errorf("%w: OMP adoption requires its original persisted configuration snapshot; restore the control-plane database", environment.ErrIncomplete)
+	hasProgramMount := func(volumeName, mountPath string) bool {
+		for _, mount := range ctn.VolumeMounts {
+			if mount.Name == volumeName && mount.MountPath == mountPath {
+				return true
+			}
+		}
+		return false
+	}
+	for _, init := range dep.Spec.Template.Spec.InitContainers {
+		if agent, ok := manifest.LookupByInitContainer(init.Name); ok {
+			observedAgents[agent.ID] = true
+			if agent.AllowAdopt && agent.Delivery.Mode == "init-copy" && hasProgramMount(agent.Delivery.VolumeName, agent.Delivery.MountPath) {
+				agentImages[agent.ID] = splitImage(init.Image)
+			}
+		}
+	}
+	for _, volume := range dep.Spec.Template.Spec.Volumes {
+		if volume.Image == nil {
+			continue
+		}
+		if agent, ok := manifest.LookupByProgramVolume(volume.Name); ok {
+			observedAgents[agent.ID] = true
+			if agent.AllowAdopt && agent.Delivery.Mode == "image-volume" && hasAgentImageMount(ctn.VolumeMounts, agent) {
+				agentImages[agent.ID] = splitImage(volume.Image.Reference)
+			}
+		}
+	}
+	for _, agent := range manifest.Agents() {
+		if observedAgents[agent.ID] && !agent.AllowAdopt {
+			// Live projections cannot prove the accepted masked snapshot/profile/version.
+			// Do not turn a multi-agent worker into a partial fixed target.
+			return environment.WorkerSpec{}, fmt.Errorf("%w: %s adoption requires its original persisted configuration snapshot; restore the control-plane database", environment.ErrIncomplete, agent.DisplayName)
+		}
 	}
 
 	// 镜像拆分 repo:tag（tag 载体 = 最后一个 '/' 之后的 ':'——registry 的

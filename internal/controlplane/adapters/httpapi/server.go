@@ -191,6 +191,7 @@ func (s *Server) routes() {
 	s.mux.Handle("/v1/executions/{id}/artifact", s.requireExecutionAuth(s.requireExecutions(methodHandler("GET", s.handleRetrieveArtifact))))
 	s.mux.Handle("/v1/framework-images", s.requireAuth(methodHandlers(map[string]http.HandlerFunc{http.MethodGet: s.handleListFrameworkImages, http.MethodPost: s.handleCreateFrameworkImage})))
 	s.mux.Handle("/v1/framework-images/{framework}", s.requireAuth(methodHandlers(map[string]http.HandlerFunc{http.MethodGet: s.handleGetFrameworkImage, http.MethodPut: s.handleUpdateFrameworkImage, http.MethodDelete: s.handleDeleteFrameworkImage})))
+	s.mux.Handle("/v1/resident-agents", s.requireUser(methodHandler(http.MethodGet, s.handleListResidentAgents)))
 	s.mux.Handle("/v1/resident-candidate", s.requireUser(methodHandlers(map[string]http.HandlerFunc{http.MethodGet: s.handleGetResidentCandidate, http.MethodPut: s.requireAuth(http.HandlerFunc(s.handleSetResidentCandidate)).ServeHTTP})))
 	s.mux.Handle("/v1/omp-configs", s.requireBusiness(methodHandlers(map[string]http.HandlerFunc{http.MethodGet: s.handleListOMPConfigs, http.MethodPost: s.handleCreateOMPConfig})))
 	s.mux.Handle("/v1/omp-configs/{configID}", s.requireBusiness(methodHandlers(map[string]http.HandlerFunc{http.MethodGet: s.handleGetOMPConfig, http.MethodPut: s.handleUpdateOMPConfig, http.MethodDelete: s.handleDeleteOMPConfig})))

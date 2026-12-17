@@ -16,6 +16,7 @@ import (
 	"github.com/lorelum/agent-platform/internal/controlplane/native/codex"
 	"github.com/lorelum/agent-platform/internal/controlplane/native/omp"
 	"github.com/lorelum/agent-platform/internal/controlplane/support/apperr"
+	"github.com/lorelum/agent-platform/internal/workercontract/residentagents"
 )
 
 type Application struct {
@@ -110,7 +111,7 @@ func (c *Application) InitialInstructionPreview(ctx context.Context, id string) 
 	return InstructionPreview{InstructionRequest: InstructionRequest{Agent: v.Agent, ConfigID: id, Confirmation: instructionHash(v)}, Snapshot: &v, Path: instructionPath(v.Agent)}, nil
 }
 func (c *Application) PrepareInitialInstructions(ctx context.Context, selections []InstructionSelection, agents []string) ([]ContainerInstruction, error) {
-	if len(selections) > 2 {
+	if len(selections) > len(residentagents.Default().InstructionIDs()) {
 		return nil, apperr.ErrInvalid
 	}
 	out := []ContainerInstruction{}
@@ -120,7 +121,7 @@ func (c *Application) PrepareInitialInstructions(ctx context.Context, selections
 		if err != nil {
 			return nil, err
 		}
-		if !slices.Contains(agents, p.Agent) || seen[p.Agent] {
+		if !residentagents.Default().SupportsInstructions(p.Agent) || !slices.Contains(agents, p.Agent) || seen[p.Agent] {
 			return nil, fmt.Errorf("instruction agent must be installed and unique: %w", apperr.ErrInvalid)
 		}
 		if p.Confirmation != selection.Confirmation {
@@ -158,7 +159,7 @@ func (c *Application) inspectInstructions(ctx context.Context, id, agent string)
 func (c *Application) InstructionPreview(ctx context.Context, id string, req InstructionRequest) (InstructionPreview, error) {
 	p := InstructionPreview{InstructionRequest: req}
 	p.Confirmation = ""
-	if req.Agent != "codex" && req.Agent != "omp" {
+	if !residentagents.Default().SupportsInstructions(req.Agent) {
 		return p, apperr.ErrInvalid
 	}
 	if req.Clear == (req.ConfigID != "") {
@@ -317,7 +318,7 @@ func (c *Application) CheckInitialInstructions(ctx context.Context, id string) {
 	if c.skills == nil {
 		return
 	}
-	for _, agent := range []string{"codex", "omp"} {
+	for _, agent := range residentagents.Default().IDs() {
 		state, err := c.store.GetContainerInstruction(ctx, id, agent)
 		if err != nil || state.Revision == 0 {
 			continue

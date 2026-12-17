@@ -6,7 +6,7 @@ import { ApiError, authedFetch, isRecord, readJson, withNetworkGuard } from '@/a
 import { getContainer } from '@/api/containers';
 import { queryKeys } from '@/api/queryKeys';
 import { createContainer } from './api';
-import { getResidentCandidateOptional } from '@/features/runtime-assets/api';
+import { getResidentCandidateOptional, listResidentAgents } from '@/features/runtime-assets/api';
 import { listGitHubConfigs } from '@/features/external-cli/api';
 import { listLarkConfigs } from '@/features/external-cli/lark-api';
 import { listOmpConfigs } from '@/features/agent-config/omp/api';
@@ -83,6 +83,20 @@ export default function CreateEnvironment() {
     queryKey: queryKeys.runtimeAssets.resident(),
     queryFn: getResidentCandidateOptional,
   });
+  const residentAgentsQuery = useQuery({
+    queryKey: queryKeys.runtimeAssets.residentAgents(),
+    queryFn: listResidentAgents,
+    staleTime: Infinity,
+  });
+  const availableAgents = residentAgentsQuery.data ?? [];
+  const agentsMetadataReady = residentAgentsQuery.isSuccess && availableAgents.length > 0;
+  const agentsSelectionValid =
+    agentsMetadataReady &&
+    agents.length > 0 &&
+    agents.every((selected) => availableAgents.some((item) => item.id === selected));
+  const instructionCapableAgents = agents.filter((selected) =>
+    availableAgents.some((item) => item.id === selected && item.capabilities.instructions),
+  );
   const candidate = candidateQuery.data;
   const ompQuery = useQuery({
     queryKey: queryKeys.agentConfig.ompConfigs(),
@@ -162,7 +176,9 @@ export default function CreateEnvironment() {
     const cleanName = name.trim();
     if (cleanName === '') return setFormError('名称必填。');
     if (cleanName.length > 256) return setFormError('名称最长 256 个字符。');
+    if (!agentsMetadataReady) return setFormError('无法加载受支持的 Agent 清单，请稍后重试。');
     if (agents.length === 0) return setFormError('至少选择一个 Agent。');
+    if (!agentsSelectionValid) return setFormError('所选 Agent 不在当前受支持清单内。');
     if (needsOmp && ompConfigId === '') return setFormError('选择 OMP 时必须指定一份 OMP 配置。');
     if (hasCodex && (!validProfile || upstreamsQuery.isError || profilesQuery.isError))
       return setFormError('请选择当前 Responses 上游对应的 Codex 模型目录。');
@@ -195,7 +211,7 @@ export default function CreateEnvironment() {
     if (needsOmp) request.ompConfigId = ompConfigId;
     if (needsOmp && customEnabled) request.customEnabled = true;
     if (hasCodex && profileId !== '') request.catalogProfileId = profileId;
-    const instructionIds = agents.flatMap((agent) => instructions[agent] || []);
+    const instructionIds = instructionCapableAgents.flatMap((agent) => instructions[agent] || []);
     void send(request, { instructionIds, skillTemplateId });
   }
 
@@ -254,6 +270,7 @@ export default function CreateEnvironment() {
       <PageHeader title="新建环境" backTo="/environments" backLabel="环境" />
 
       <ErrorBanner error={error} />
+      <ErrorBanner error={residentAgentsQuery.error} />
       {candidateQuery.isSuccess && candidate === null ? (
         <FeedbackBanner tone="warning">
           <span>
@@ -313,39 +330,47 @@ export default function CreateEnvironment() {
                 </span>
               </div>
               <div className="agent-option-grid">
-                {(['codex', 'omp'] as const).map((agent) => {
-                  const selected = agents.includes(agent);
-                  return (
-                    <label
-                      key={agent}
-                      className={`selection-card env-agent-option${selected ? ' selected' : ''}${busy ? ' disabled' : ''}`}
-                      style={{ alignItems: 'center' }}
-                    >
-                      <input
-                        type="checkbox"
-                        checked={selected}
-                        disabled={busy}
-                        onChange={(event) => toggleAgent(agent, event.target.checked)}
-                      />
-                      {agent === 'codex' ? 'Codex' : 'OMP'}
-                    </label>
-                  );
-                })}
-                <label
-                  className={`selection-card env-agent-option${needsOmp && customEnabled ? ' selected' : ''}${!needsOmp || busy || !!retryRequest ? ' disabled' : ''}`}
-                  style={{ alignItems: 'center' }}
-                  title={!needsOmp ? '需要先选择 OMP' : undefined}
-                >
-                  <input
-                    type="checkbox"
-                    checked={needsOmp && customEnabled}
-                    disabled={!needsOmp || busy || !!retryRequest}
-                    onChange={(event) => {
-                      setCustomEnabled(event.target.checked);
-                    }}
-                  />
-                  Custom
-                </label>
+                {residentAgentsQuery.isPending ? (
+                  <span className="muted small">正在加载可选 Agent…</span>
+                ) : residentAgentsQuery.isError ? (
+                  <span className="form-error">可选 Agent 清单加载失败，无法确认有效选集。</span>
+                ) : (
+                  availableAgents.map((entry) => {
+                    const selected = agents.includes(entry.id);
+                    return (
+                      <label
+                        key={entry.id}
+                        className={`selection-card env-agent-option${selected ? ' selected' : ''}${busy ? ' disabled' : ''}`}
+                        style={{ alignItems: 'center' }}
+                      >
+                        <input
+                          type="checkbox"
+                          checked={selected}
+                          disabled={busy}
+                          onChange={(event) => toggleAgent(entry.id, event.target.checked)}
+                        />
+                        {entry.displayName}
+                      </label>
+                    );
+                  })
+                )}
+                {agentsMetadataReady ? (
+                  <label
+                    className={`selection-card env-agent-option${needsOmp && customEnabled ? ' selected' : ''}${!needsOmp || busy || !!retryRequest ? ' disabled' : ''}`}
+                    style={{ alignItems: 'center' }}
+                    title={!needsOmp ? '需要先选择 OMP' : undefined}
+                  >
+                    <input
+                      type="checkbox"
+                      checked={needsOmp && customEnabled}
+                      disabled={!needsOmp || busy || !!retryRequest}
+                      onChange={(event) => {
+                        setCustomEnabled(event.target.checked);
+                      }}
+                    />
+                    Custom
+                  </label>
+                ) : null}
               </div>
               {candidate && agents.some((a) => !candidate.agents[a]) ? (
                 <span className="form-error">
@@ -544,14 +569,16 @@ export default function CreateEnvironment() {
                     <ErrorBanner error={skillTemplates.error} />
                   </FormField>
 
-                  <InitialInstructions
-                    agents={agents}
-                    value={instructions}
-                    disabled={busy}
-                    onChange={(agent, id) => {
-                      setInstructions((current) => ({ ...current, [agent]: id }));
-                    }}
-                  />
+                  {instructionCapableAgents.length > 0 ? (
+                    <InitialInstructions
+                      agents={instructionCapableAgents}
+                      value={instructions}
+                      disabled={busy}
+                      onChange={(agent, id) => {
+                        setInstructions((current) => ({ ...current, [agent]: id }));
+                      }}
+                    />
+                  ) : null}
 
                   <FormField
                     label={
@@ -664,7 +691,7 @@ export default function CreateEnvironment() {
                       !larkOptions.some((config) => config.id === larkConfigId) ||
                       candidate.larkVersion !== '1.0.99')) ||
                   (hasCodex && (!validProfile || upstreamsQuery.isError || profilesQuery.isError)) ||
-                  !agents.length ||
+                  !agentsSelectionValid ||
                   agents.some((agent) => !candidate.agents[agent]) ||
                   (needsOmp && !ompConfigId)))
             }

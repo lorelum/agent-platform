@@ -11,6 +11,7 @@ import (
 
 	"github.com/lorelum/agent-platform/internal/controlplane/assembly/skills"
 	"github.com/lorelum/agent-platform/internal/controlplane/support/apperr"
+	"github.com/lorelum/agent-platform/internal/workercontract/residentagents"
 )
 
 type Entry struct {
@@ -47,7 +48,7 @@ type Fetcher func(context.Context, string, string) ([]skills.File, skills.Source
 func (s *Service) ConfigureLibrary(store LibraryStore, fetch Fetcher) {
 	s.store, s.fetch = store, fetch
 }
-func validAgent(agent string) bool { return agent == "codex" || agent == "omp" }
+func validAgent(agent string) bool { return residentagents.Default().SupportsPlugins(agent) }
 func (s *Service) Sources(ctx context.Context, agent string) ([]LibrarySource, error) {
 	if !validAgent(agent) {
 		return nil, invalid()

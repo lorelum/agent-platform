@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"github.com/lorelum/agent-platform/internal/controlplane/environment"
+	"github.com/lorelum/agent-platform/internal/workercontract/residentagents"
 	"reflect"
 	"slices"
 	"strings"
@@ -39,7 +40,8 @@ func (c *Client) reconcile(ctx context.Context, spec environment.WorkerSpec, mod
 	if spec.Namespace != c.namespace {
 		return environment.ReconcileResult{}, fmt.Errorf("%w: spec namespace %q 与 client 绑定的 %q 不符", environment.ErrInvalidSpec, spec.Namespace, c.namespace)
 	}
-	bundle, err := renderWorker(spec)
+	manifest := c.agentManifest()
+	bundle, err := renderWorkerWith(manifest, spec)
 	if err != nil {
 		return environment.ReconcileResult{}, err
 	}
@@ -114,7 +116,7 @@ func (c *Client) reconcile(ctx context.Context, spec environment.WorkerSpec, mod
 	oldBridge := isBridgeDeployment(dep)
 	if spec.ExistingRefs != nil {
 		if !reuseDeployment {
-			if err := validateRetainedDeployment(spec, bundle, dep); err != nil {
+			if err := validateRetainedDeploymentWith(manifest, spec, bundle, dep); err != nil {
 				return result, err
 			}
 		}
@@ -125,11 +127,12 @@ func (c *Client) reconcile(ctx context.Context, spec environment.WorkerSpec, mod
 			delete(bundle.Deployment.Spec.Template.Annotations, "agentplatform.io/omp-custom-image-volume-version")
 		}
 		for _, volume := range dep.Spec.Template.Spec.Volumes {
-			if volume.PersistentVolumeClaim != nil || volume.Name == "github-auth" {
+			if volume.PersistentVolumeClaim != nil || volume.Name == "github-auth" || manifest.IsProgramVolume(volume.Name) {
 				continue
 			}
 			// Platform-owned projected/config/secret references converge to the
-			// target; only unmanaged scratch volumes survive.
+			// target; unmanaged volumes (including non-agent image volumes) stay
+			// paired with their mounts.
 			if volume.ConfigMap != nil || volume.Secret != nil || volume.Projected != nil {
 				continue
 			}
@@ -139,7 +142,7 @@ func (c *Client) reconcile(ctx context.Context, spec environment.WorkerSpec, mod
 		}
 		for i, container := range dep.Spec.Template.Spec.Containers {
 			for _, mount := range container.VolumeMounts {
-				if mount.Name == "github-auth" || mount.Name == bridgeVolume || mount.Name == ompProgramVolume {
+				if mount.Name == "github-auth" || mount.Name == bridgeVolume || manifest.IsProgramVolume(mount.Name) {
 					continue
 				}
 				if !slices.ContainsFunc(wantPod.Containers[i].VolumeMounts, func(want corev1.VolumeMount) bool { return want.MountPath == mount.MountPath }) {
@@ -160,11 +163,11 @@ func (c *Client) reconcile(ctx context.Context, spec environment.WorkerSpec, mod
 	// and no Deployment had to be restored since that observation.
 	if !reuseDeployment || retained.missingPVC {
 		// Classify roles against the untouched live template before changing its target.
-		mountedRoles, err := residentVolumeClaims(dep.Spec.Template.Spec)
+		mountedRoles, err := residentVolumeClaimsWith(manifest, dep.Spec.Template.Spec)
 		if err != nil {
 			return result, err
 		}
-		defs := selectedPVCs(spec)
+		defs := selectedPVCsWith(manifest, spec)
 		for i := range bundle.PVCs {
 			wantPVC := &bundle.PVCs[i]
 			pvc, err := c.clientset.CoreV1().PersistentVolumeClaims(c.namespace).Get(ctx, wantPVC.Name, metav1.GetOptions{})
@@ -204,7 +207,7 @@ func (c *Client) reconcile(ctx context.Context, spec environment.WorkerSpec, mod
 	livePod, wantPod := &dep.Spec.Template.Spec, bundle.Deployment.Spec.Template.Spec
 	podChanged := podFieldsDrift(*livePod, wantPod) || volumeReferencesDrift(livePod.Volumes, wantPod.Volumes, spec.ContainerID)
 	if podChanged {
-		mergePodSpecInto(livePod, wantPod)
+		mergePodSpecIntoWith(manifest, livePod, wantPod)
 		depChanged = true
 		templateChanged = true
 	}
@@ -253,7 +256,7 @@ func (c *Client) reconcile(ctx context.Context, spec environment.WorkerSpec, mod
 	// A template change already replaces the Pod. Install the current layout
 	// even when only template labels or annotations triggered that replacement.
 	if templateChanged && !podChanged && volumesDrift(livePod.Volumes, wantPod.Volumes) {
-		mergeVolumesInto(&livePod.Volumes, wantPod.Volumes)
+		mergeVolumesIntoWith(manifest, &livePod.Volumes, wantPod.Volumes)
 	}
 	var revokeErr error
 	if !configOnly && (oldBridge || bridgeTarget) && (depChanged || released) {
@@ -503,13 +506,17 @@ func volumeReferencesDrift(live, want []corev1.Volume, legacyBridgeID string) bo
 
 // mergeVolumesInto 仅对齐渲染面引用，保留 DefaultMode 等集群默认值。
 func mergeVolumesInto(live *[]corev1.Volume, want []corev1.Volume) {
+	mergeVolumesIntoWith(residentagents.Default(), live, want)
+}
+
+func mergeVolumesIntoWith(manifest residentagents.Manifest, live *[]corev1.Volume, want []corev1.Volume) {
 	if len(*live) != len(want) {
 		*live = want
 		return
 	}
 	for i := range want {
-		if want[i].Name == "github-auth" || want[i].Name == ompProgramVolume || want[i].Name == bridgeVolume {
-			// These volumes can change their source type.
+		if want[i].Name == "github-auth" || want[i].Name == bridgeVolume || manifest.IsProgramVolume(want[i].Name) {
+			// These volumes can change their source type or image reference.
 			(*live)[i] = *want[i].DeepCopy()
 			continue
 		}
@@ -525,6 +532,9 @@ func mergeVolumesInto(live *[]corev1.Volume, want []corev1.Volume) {
 		}
 		if wp := want[i].Projected; wp != nil {
 			(*live)[i].Projected = wp.DeepCopy()
+		}
+		if wi := want[i].Image; wi != nil {
+			(*live)[i].Image = wi.DeepCopy()
 		}
 	}
 }
@@ -549,11 +559,15 @@ func containerPortsDrift(live, want []corev1.ContainerPort) bool {
 // mergePodSpecInto 把渲染期望的白名单字段合并进 live spec，保留 apiserver 注入
 // 的默认值（probe 默认计数，以及 securityContext 中除 procMount 外的字段，维持集群现值）。
 func mergePodSpecInto(live *corev1.PodSpec, want corev1.PodSpec) {
+	mergePodSpecIntoWith(residentagents.Default(), live, want)
+}
+
+func mergePodSpecIntoWith(manifest residentagents.Manifest, live *corev1.PodSpec, want corev1.PodSpec) {
 	live.HostUsers = want.HostUsers
 	// automount 是模板显式设置的字段（false）；存量 Deployment 为 nil。
 	// 必须在此合并，否则 drift 检测到了也写不回去，worker 永远收敛不到期望值。
 	live.AutomountServiceAccountToken = want.AutomountServiceAccountToken
-	mergeVolumesInto(&live.Volumes, want.Volumes)
+	mergeVolumesIntoWith(manifest, &live.Volumes, want.Volumes)
 	live.InitContainers = want.InitContainers
 	if len(live.Containers) != len(want.Containers) {
 		live.Containers = want.Containers

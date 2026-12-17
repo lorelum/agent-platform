@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"github.com/lorelum/agent-platform/internal/controlplane/environment"
+	"github.com/lorelum/agent-platform/internal/workercontract/residentagents"
 	"slices"
 
 	appsv1 "k8s.io/api/apps/v1"
@@ -23,7 +24,7 @@ func (c *Client) Resume(ctx context.Context, spec environment.WorkerSpec, refs e
 	spec.ExistingRefs = &refs
 	one := int32(1)
 	spec.Replicas = &one
-	bundle, err := renderWorker(spec)
+	bundle, err := renderWorkerWith(c.agentManifest(), spec)
 	if err != nil {
 		return environment.ObjectRefs{}, err
 	}
@@ -78,6 +79,10 @@ func (c *Client) Resume(ctx context.Context, spec environment.WorkerSpec, refs e
 // builders only select persisted values; cleanup safety is separate and comes
 // from deleteTargets' ownership check.
 func validateExistingRefs(spec environment.WorkerSpec, refs environment.ObjectRefs) error {
+	return validateExistingRefsWith(residentagents.Default(), spec, refs)
+}
+
+func validateExistingRefsWith(manifest residentagents.Manifest, spec environment.WorkerSpec, refs environment.ObjectRefs) error {
 	if refs.Namespace != spec.Namespace || (refs.ContainerID != "" && refs.ContainerID != spec.ContainerID) {
 		return fmt.Errorf("%w: retained namespace/container identity mismatch", environment.ErrSpecDrift)
 	}
@@ -90,11 +95,10 @@ func validateExistingRefs(spec environment.WorkerSpec, refs environment.ObjectRe
 		return fmt.Errorf("%w: verified data volume roles required", environment.ErrSpecDrift)
 	}
 	required := []string{"workspace", "paseo-home"}
-	if _, ok := spec.AgentImages["codex"]; ok {
-		required = append(required, "codex-home")
-	}
-	if _, ok := spec.AgentImages["omp"]; ok {
-		required = append(required, "omp-state")
+	for _, agent := range manifest.Agents() {
+		if _, ok := spec.AgentImages[agent.ID]; ok && agent.StateVolume != nil {
+			required = append(required, agent.StateVolume.Role)
+		}
 	}
 	if spec.WorkerContent {
 		required = append(required, "worker-content")
@@ -142,6 +146,7 @@ func (c *Client) validateRetained(ctx context.Context, spec environment.WorkerSp
 		return retainedResources{}, err
 	}
 	var mountedRoles map[string]string
+	manifest := c.agentManifest()
 	if dep != nil {
 		if err := verifyOwnership("deployment", dep.Name, dep.Labels, ownership); err != nil {
 			return retainedResources{}, err
@@ -152,11 +157,11 @@ func (c *Client) validateRetained(ctx context.Context, spec environment.WorkerSp
 		if err := validatePaseoPasswordRef(dep, spec.ContainerID); err != nil {
 			return retainedResources{}, err
 		}
-		if err := validateRetainedDeployment(spec, bundle, dep); err != nil {
+		if err := validateRetainedDeploymentWith(manifest, spec, bundle, dep); err != nil {
 			return retainedResources{}, err
 		}
 		if !requireAllPVCs {
-			mountedRoles, err = residentVolumeClaims(dep.Spec.Template.Spec)
+			mountedRoles, err = residentVolumeClaimsWith(manifest, dep.Spec.Template.Spec)
 			if err != nil {
 				return retainedResources{}, fmt.Errorf("%w: retained volume topology: %v", environment.ErrSpecDrift, err)
 			}
@@ -171,7 +176,7 @@ func (c *Client) validateRetained(ctx context.Context, spec environment.WorkerSp
 		return retainedResources{}, err
 	}
 	retained := retainedResources{deployment: dep, configMap: cm}
-	defs := selectedPVCs(spec)
+	defs := selectedPVCsWith(manifest, spec)
 	for i, p := range bundle.PVCs {
 		pvc, err := c.clientset.CoreV1().PersistentVolumeClaims(c.namespace).Get(ctx, p.Name, metav1.GetOptions{})
 		role := defs[i].role
@@ -219,7 +224,7 @@ func classifyRetainedError(what string, err error) error {
 
 // Recheck topology against the exact Deployment that will be updated, not only
 // a previous preflight snapshot (objects can change between reads).
-func validateRetainedDeployment(spec environment.WorkerSpec, bundle *renderedBundle, dep *appsv1.Deployment) error {
+func validateRetainedDeploymentWith(manifest residentagents.Manifest, spec environment.WorkerSpec, bundle *renderedBundle, dep *appsv1.Deployment) error {
 	wantPod := bundle.Deployment.Spec.Template.Spec
 	livePod := dep.Spec.Template.Spec
 	if len(livePod.Containers) != len(wantPod.Containers) {
@@ -230,7 +235,7 @@ func validateRetainedDeployment(spec environment.WorkerSpec, bundle *renderedBun
 			return fmt.Errorf("%w: retained container identity drift", environment.ErrSpecDrift)
 		}
 	}
-	roles, err := residentVolumeClaims(livePod)
+	roles, err := residentVolumeClaimsWith(manifest, livePod)
 	if err != nil {
 		return fmt.Errorf("%w: retained volume topology: %v", environment.ErrSpecDrift, err)
 	}

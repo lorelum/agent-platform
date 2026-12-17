@@ -4,6 +4,7 @@ import (
 	"crypto/rand"
 	"github.com/lorelum/agent-platform/internal/controlplane/assembly/instructions"
 	"github.com/lorelum/agent-platform/internal/controlplane/usecase"
+	"github.com/lorelum/agent-platform/internal/workercontract/residentagents"
 	"net/http"
 )
 
@@ -103,7 +104,7 @@ func (s *Server) handleContainerInstructions(w http.ResponseWriter, r *http.Requ
 	}
 	if r.Method == "GET" {
 		items := []workerInstructionState{}
-		for _, agent := range []string{"codex", "omp"} {
+		for _, agent := range residentagents.Default().IDs() {
 			v, err := s.instructions.GetContainerInstruction(r.Context(), id, agent)
 			if err != nil {
 				writeMappedAPIError(w, err)

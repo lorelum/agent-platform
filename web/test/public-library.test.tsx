@@ -42,6 +42,10 @@ async function mountLibrary(admin = true, kind: PublicVersionSummary['kind'] = '
   }));
   const client = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: Infinity } } });
   client.setQueryData(['session'], admin ? { id: 'admin', admin } : { id: current.authorId, admin });
+  client.setQueryData(['resident-agents'], [
+    { id: 'codex', displayName: 'Codex', capabilities: { instructions: true, mcp: true, plugins: true } },
+    { id: 'omp', displayName: 'OMP', capabilities: { instructions: true, mcp: true, plugins: true } },
+  ]);
   client.setQueryData(['containers', 'injection-targets'], [{ id: 'fixture', name: 'Fixture environment', status: 'running', agents: ['codex'] }]);
   const router = createMemoryRouter([{ path: '/instructions', element: kind === 'instruction' ? <Instructions /> : <ResourceWorkspace kind={kind} actions={null}>{null}</ResourceWorkspace> }], {
     initialEntries: ['/instructions?view=shared&scope=management'],
@@ -153,6 +157,14 @@ it('keeps a public MCP selected for its Agent and confirms clear with zero match
       }
     }
     if (url === '/v1/mcp-sources') return Response.json({ items: [] });
+    if (url === '/v1/resident-agents') {
+      return Response.json({
+        items: [
+          { id: 'codex', displayName: 'Codex', capabilities: { instructions: true, mcp: true, plugins: true } },
+          { id: 'omp', displayName: 'OMP', capabilities: { instructions: true, mcp: true, plugins: true } },
+        ],
+      });
+    }
     if (url === path) return Response.json({
       snapshot: { agents: { codex: [], omp: cleared ? [] : [source] } },
       operation: cleared ? {
