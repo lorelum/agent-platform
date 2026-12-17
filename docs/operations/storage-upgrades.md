@@ -24,7 +24,7 @@
 
 发布 `00049` 的控制面须包含 `00047` 和 `00048`，并在三项迁移齐备的合并基线上验证升级。生产使用的 `goose.Up` 会拒绝给已经应用 `00049` 的库补跑首次出现的 `00047` 和 `00048`。保留已有数据库备份，按 `46 → 47 → 48 → 49` 顺序演练。
 
-跨越 `00049` 时，在升级副本上复查一个有历史 Run 的 Profile。核对原 revision、contentId、会话与结果，再发布带原生工具选择的新 revision。受管 Profile 统一运行在 `ap-custom/v2`（历史 `ap-custom/v1` 运行时已退役），要求 Worker 实际交付 v2 资产。跨越 `00052` 时，控制面将自定义 Agent 的 `report`/`save_report` 字段与历史记录迁移为通用的 `result`/`save_result`。回退前停止接受新 Run，并按下节恢复升级前的数据库副本和配套镜像。还原数据库不能撤销已完成的外部工具操作。
+跨越 `00049` 时，在升级副本上复查一个有历史 Run 的 Profile。核对原 revision、contentId、会话与结果，再发布带原生工具选择的新 revision。受管 Profile 统一运行在 `ap-custom/v2`（历史 `ap-custom/v1` 运行时已退役），要求 Worker 实际交付 v2 资产。跨越 `00052` 时，控制面将自定义 Agent 的 `report` 列及触发/失败记录迁移为通用的 `result`，但保持历史 `agent_run_definitions` 行及其 `contentId` 摘要不可变；旧测试配置或仍引用 `save_report`、`ap-daily-report`、`daily-report`、`handoff-summary` 及已移除内置 MCP 的历史定义不会通过新能力目录校验，升级前可清理测试配置，或升级后为需继续运行的配置发布使用 `save_result` 的新 revision。回退前停止接受新 Run，并按下节恢复升级前的数据库副本和配套镜像。还原数据库不能撤销已完成的外部工具操作。
 
 ## 生产切换与回退
 
