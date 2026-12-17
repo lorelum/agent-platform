@@ -14,34 +14,11 @@ if mountpoint -q /var/lib/worker-content; then
     fi
 fi
 # Run installed resident agent hooks in static manifest order; each hook runs in an isolated subprocess.
-mount_paths=$(python3 - <<'PY'
-import json
-from pathlib import Path
-
-manifest_path = Path("/etc/agent-platform/resident-agents.json")
-data = json.loads(manifest_path.read_text(encoding="utf-8"))
-agents = data.get("agents")
-if not isinstance(agents, list) or not agents:
-    raise SystemExit(f"{manifest_path}: must declare at least one resident agent")
-seen = set()
-for agent in agents:
-    if not isinstance(agent, dict):
-        raise SystemExit(f"{manifest_path}: invalid agent entry")
-    delivery = agent.get("delivery")
-    mount_path = delivery.get("mountPath") if isinstance(delivery, dict) else None
-    if (
-        not isinstance(mount_path, str)
-        or not mount_path.startswith("/")
-        or "\n" in mount_path
-        or "\r" in mount_path
-        or ".." in Path(mount_path).parts
-        or mount_path in seen
-    ):
-        raise SystemExit(f"{manifest_path}: invalid delivery.mountPath {mount_path!r}")
-    seen.add(mount_path)
-    print(mount_path)
-PY
-)
+agent_paths_file=/etc/agent-platform/resident-agent-paths
+if [ ! -f "$agent_paths_file" ] || [ ! -s "$agent_paths_file" ]; then
+    echo "Resident agent mount path list is missing or empty: $agent_paths_file" >&2
+    exit 1
+fi
 while IFS= read -r mount_path; do
     [ -n "$mount_path" ] || continue
     parent_dir=$(dirname "$mount_path")
@@ -66,9 +43,7 @@ while IFS= read -r mount_path; do
         exit 1
     fi
     "$hook" </dev/null
-done <<EOF
-$mount_paths
-EOF
+done < "$agent_paths_file"
 if [ -s /etc/codex-config/mcp-digest ]; then
     /usr/local/bin/mcp-config --startup
 fi

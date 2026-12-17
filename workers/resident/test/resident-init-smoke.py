@@ -66,6 +66,11 @@ def run_full():
         assert not hook.is_symlink() and hook.is_file() and os.access(hook, os.X_OK), f"invalid hook {hook}"
     manifest = json.loads(Path("/etc/agent-platform/resident-agents.json").read_text(encoding="utf-8"))
     assert [agent["id"] for agent in manifest["agents"]] == ["codex", "omp"]
+    expected_paths = [agent["delivery"]["mountPath"] for agent in manifest["agents"]]
+    projected_paths = [
+        line for line in Path("/etc/agent-platform/resident-agent-paths").read_text(encoding="utf-8").splitlines() if line
+    ]
+    assert projected_paths == expected_paths, projected_paths
     assert not os.path.lexists("/opt/agents/omp/runner"), "ordinary OMP program volume contains custom runner assets"
     for config in ("config.yml", "models.yml"):
         assert Path("/etc/omp-config", config).is_symlink()
@@ -302,7 +307,8 @@ def run_isolated_modes():
         assert output.strip().endswith("supervisor handoff"), output
         assert marker.exists()
 
-        # 4b. Manifest execution order (codex -> omp), subprocess isolation, and omp-custom ignored even with poison hook.
+        # 4b. Manifest execution order (codex -> omp), subprocess isolation, workspace shadowing immunity,
+        # and omp-custom ignored even with poison hook.
         reset_isolated_state()
         order_log = root / "hook-order.log"
         Path("/opt/agents/codex").mkdir(parents=True)
@@ -326,10 +332,13 @@ def run_isolated_modes():
         ):
             poison.write_text('#!/bin/sh\necho "omp-custom must never run" >&2\nexit 99\n', encoding="utf-8")
             poison.chmod(0o555)
+        poison_workspace = root / "workspace-with-json-py"
+        poison_workspace.mkdir()
+        (poison_workspace / "json.py").write_text('raise RuntimeError("workspace json.py must not shadow startup")\n', encoding="utf-8")
         home = root / "order-and-isolation"
         home.mkdir()
         marker.unlink(missing_ok=True)
-        output = run("/usr/local/bin/resident-start", env=dict(base_env, HOME=str(home)))
+        output = run("/usr/local/bin/resident-start", cwd=str(poison_workspace), env=dict(base_env, HOME=str(home)))
         assert output.strip().endswith("supervisor handoff"), output
         assert marker.exists()
         assert order_log.read_text(encoding="utf-8") == "codex\nomp\n"
@@ -389,10 +398,9 @@ def run_isolated_modes():
                 Path("/opt/agents/omp/bin/omp").mkdir(parents=True)
                 shutil.copy2("/tmp/real-assets/omp/init-resident.sh", "/opt/agents/omp/init-resident.sh")
             else:
-                # Set up a valid OMP sentinel hook to prove failure in Codex blocks OMP too.
-                install_real_asset("omp")
+                # Lightweight OMP sentinel hook avoids copying the full OMP asset tree 9 times.
+                Path("/opt/agents/omp").mkdir(parents=True)
                 omp_sentinel = Path("/opt/agents/omp/init-resident.sh")
-                omp_sentinel.chmod(0o755)
                 omp_sentinel.write_text(f'#!/bin/sh\nset -eu\nprintf "ran\\n" > "{omp_ran}"\n', encoding="utf-8")
                 omp_sentinel.chmod(0o555)
 

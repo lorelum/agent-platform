@@ -4,7 +4,6 @@ set -euo pipefail
 
 base_sha=$1
 image_repository=$2
-manifest_path="${RESIDENT_AGENTS_MANIFEST:-internal/workercontract/residentagents/resident-agents.json}"
 
 require_bool() {
   local name=$1 value=${2:-}
@@ -19,30 +18,7 @@ parts=(base)
 images=(resident-worker)
 changed=("$RESIDENT_CHANGED")
 
-manifest_entries=$(python3 - "$manifest_path" <<'PY'
-import json
-import re
-import sys
-from pathlib import Path
-
-data = json.loads(Path(sys.argv[1]).read_text(encoding="utf-8"))
-agents = data.get("agents")
-if not isinstance(agents, list) or not agents:
-    raise SystemExit("resident-agents manifest has no agents")
-seen = set()
-for agent in agents:
-    aid = agent.get("id") if isinstance(agent, dict) else None
-    img = agent.get("imageName") if isinstance(agent, dict) else None
-    if (
-        not isinstance(aid, str) or not re.fullmatch(r"[a-z0-9-]+", aid) or aid in seen
-        or not isinstance(img, str) or not re.fullmatch(r"[a-z0-9-]+", img)
-    ):
-        raise SystemExit(f"invalid resident agent manifest entry: {agent!r}")
-    seen.add(aid)
-    print(f"{aid}\t{img}")
-PY
-)
-
+manifest_entries=$(python3 scripts/resident_agents.py id-image)
 while IFS=$'\t' read -r agent_id image_name; do
   [[ -n "$agent_id" ]] || continue
   env_var="${agent_id^^}"

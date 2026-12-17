@@ -16,9 +16,30 @@ spec.loader.exec_module(smoke)
 
 
 class PublishedCandidate(unittest.TestCase):
+    @staticmethod
+    def sample_composition():
+        return {
+            'base': 'registry/base@sha256:' + '0' * 64,
+            'agents': {
+                'codex': 'registry/codex@sha256:' + '1' * 64,
+                'omp': 'registry/omp@sha256:' + '2' * 64,
+            },
+            'ghVersion': '2.97.0',
+            'mcpVersion': '1',
+            'larkVersion': '1.0.99',
+            'pluginInstallVersion': '2',
+            'workerTerminalVersion': '1',
+            'workerSkillsVersion': '1',
+            'ompCustomImageVolumeVersion': '1',
+        }
+
     def test_release_tags_must_resolve_to_the_composition_that_passed(self):
         repositories = ['registry/base', 'registry/codex', 'registry/omp']
         digests = {repo: repo + '@sha256:' + str(i) * 64 for i, repo in enumerate(repositories)}
+        manifest = smoke.load_resident_agents()
+
+        def expected_agents():
+            return {'codex': digests['registry/codex'], 'omp': digests['registry/omp']}
 
         def registry(*args, **kwargs):
             if args[:4] == ('docker', 'buildx', 'imagetools', 'inspect'):
@@ -46,12 +67,12 @@ class PublishedCandidate(unittest.TestCase):
             with patch.object(sys, 'argv', main_args):
                 with self.assertRaises(RuntimeError):
                     smoke.main()
-                verify.assert_called_with(*digests.values(), False, None, False, False, True)
+                verify.assert_called_with(digests['registry/base'], expected_agents(), manifest, False, None, False, False, True)
                 self.assertFalse(proof.exists())
                 docker.reset_mock()
                 verify.side_effect = None
                 smoke.main()
-                verify.assert_called_with(*digests.values(), False, None, False, False, True)
+                verify.assert_called_with(digests['registry/base'], expected_agents(), manifest, False, None, False, False, True)
                 self.assertEqual(json.loads(proof.read_text())['scope'], 'matrix')
                 self.assertEqual([c.args[2] for c in docker.call_args_list if c.args[:2] == ('docker', 'pull')],
                                  list(digests.values()))
@@ -71,7 +92,7 @@ class PublishedCandidate(unittest.TestCase):
                 candidate.unlink()
                 inputs.return_value = '2' * 64
                 smoke.main()
-                verify.assert_called_once_with(*digests.values(), False, None, False, False, True)
+                verify.assert_called_once_with(digests['registry/base'], expected_agents(), manifest, False, None, False, False, True)
                 self.assertTrue(candidate.exists())
                 candidate.unlink()
                 verify.reset_mock()
@@ -84,11 +105,13 @@ class PublishedCandidate(unittest.TestCase):
                 self.assertFalse(any(c.args[:2] == ('docker', 'pull') for c in docker.call_args_list))
             with patch.object(sys, 'argv', release_args):
                 smoke.main()
-                verify.assert_called_once_with(*digests.values(), False, None, False, False, True)
+                verify.assert_called_once_with(digests['registry/base'], expected_agents(), manifest, False, None, False, False, True)
 
     def test_main_reissues_exact_evidence_but_refreshes_changed_inputs_or_required_scope(self):
         repositories = ['registry/base', 'registry/codex', 'registry/omp']
         digests = [repo + '@sha256:' + str(i) * 64 for i, repo in enumerate(repositories)]
+        manifest = smoke.load_resident_agents()
+        expected_agents = {'codex': digests[1], 'omp': digests[2]}
         with tempfile.TemporaryDirectory() as tmp, \
                 patch.object(smoke, 'resolve_published', side_effect=lambda ref: digests[repositories.index(ref.split(':')[0])]), \
                 patch.object(smoke, 'published_smoke_inputs', return_value='1' * 64) as inputs, \
@@ -112,12 +135,12 @@ class PublishedCandidate(unittest.TestCase):
                 self.assertEqual(json.loads(current.read_text())['commit'], 'b' * 40)
                 inputs.return_value = '2' * 64
                 smoke.main()
-                verify.assert_called_once_with(*digests, False, None, False, False, False)
+                verify.assert_called_once_with(digests[0], expected_agents, manifest, False, None, False, False, False)
                 inputs.return_value = '1' * 64
                 verify.reset_mock()
                 args.append('--plugin-matrix')
                 smoke.main()
-                verify.assert_called_once_with(*digests, False, None, False, False, True)
+                verify.assert_called_once_with(digests[0], expected_agents, manifest, False, None, False, False, True)
                 self.assertEqual(json.loads(current.read_text())['scope'], 'matrix')
                 current.unlink()
                 verify.reset_mock()
@@ -132,6 +155,8 @@ class PublishedCandidate(unittest.TestCase):
     def test_main_refreshes_older_proof_missing_new_capability_but_release_rejects_it(self):
         repositories = ['registry/base', 'registry/codex', 'registry/omp']
         digests = [repo + '@sha256:' + str(i) * 64 for i, repo in enumerate(repositories)]
+        manifest = smoke.load_resident_agents()
+        expected_agents = {'codex': digests[1], 'omp': digests[2]}
         with tempfile.TemporaryDirectory() as tmp, \
                 patch.object(smoke, 'resolve_published', side_effect=lambda ref: digests[repositories.index(ref.split(':')[0])]), \
                 patch.object(smoke, 'published_smoke_inputs', return_value='1' * 64), \
@@ -156,7 +181,7 @@ class PublishedCandidate(unittest.TestCase):
             with patch.dict(os.environ, COMMIT_SHA='b' * 40), patch.object(sys, 'argv', main_args):
                 verify.reset_mock()
                 smoke.main()
-                verify.assert_called_once_with(*digests, False, None, False, False, False)
+                verify.assert_called_once_with(digests[0], expected_agents, manifest, False, None, False, False, False)
                 recorded = json.loads(current.read_text())
                 self.assertEqual(recorded['composition']['ompCustomImageVolumeVersion'], '1')
 
@@ -189,6 +214,7 @@ class PublishedCandidate(unittest.TestCase):
     def test_agent_cli_arguments_match_manifest_strictly(self):
         repositories = ['registry/base', 'registry/codex', 'registry/omp']
         digests = {repo: repo + '@sha256:' + str(i) * 64 for i, repo in enumerate(repositories)}
+        manifest = smoke.load_resident_agents()
         with tempfile.TemporaryDirectory() as tmp, \
                 patch.object(smoke, 'resolve_published', side_effect=lambda ref: digests[ref.rsplit(':', 1)[0]]), \
                 patch.object(smoke, 'published_smoke_inputs', return_value='1' * 64), \
@@ -205,7 +231,9 @@ class PublishedCandidate(unittest.TestCase):
             ]):
                 smoke.main()
                 verify.assert_called_once_with(
-                    digests['registry/base'], digests['registry/codex'], digests['registry/omp'],
+                    digests['registry/base'],
+                    {'codex': digests['registry/codex'], 'omp': digests['registry/omp']},
+                    manifest,
                     False, None, False, False, False,
                 )
                 output = json.loads(candidate.read_text(encoding='utf-8'))
@@ -260,6 +288,7 @@ class PublishedCandidate(unittest.TestCase):
                 ('workers/resident/test/placeholder.txt', 'smoke\n'),
                 ('.dockerignore', '*.log\n'),
                 ('.github/workflows/ci.yml', 'name: CI\n'),
+                ('scripts/resident_agents.py', 'MANIFEST = True\n'),
                 ('agents/omp/resident/runner/capability-test.ts', 'export {};\n'),
                 ('internal/controlplane/native/codex/defaults/model-catalog.json', '{}\n'),
                 (smoke.MANIFEST_RELPATH, original_manifest),
@@ -287,20 +316,7 @@ class PublishedCandidate(unittest.TestCase):
 
             # Identical images, platform, and scope must NOT reuse prior proof across manifest change.
             commit = 'a' * 40
-            composition = {
-                'base': 'registry/base@sha256:' + '0' * 64,
-                'agents': {
-                    'codex': 'registry/codex@sha256:' + '1' * 64,
-                    'omp': 'registry/omp@sha256:' + '2' * 64,
-                },
-                'ghVersion': '2.97.0',
-                'mcpVersion': '1',
-                'larkVersion': '1.0.99',
-                'pluginInstallVersion': '2',
-                'workerTerminalVersion': '1',
-                'workerSkillsVersion': '1',
-                'ompCustomImageVolumeVersion': '1',
-            }
+            composition = self.sample_composition()
             prior_path = Path(tmp, 'prior-proof.json')
             prior_path.write_text(json.dumps({
                 'commit': commit,
@@ -323,20 +339,7 @@ class PublishedCandidate(unittest.TestCase):
 
     def test_corrupted_and_agent_mismatched_proofs_rejected_on_both_main_and_release(self):
         commit = 'a' * 40
-        base_comp = {
-            'base': 'registry/base@sha256:' + '0' * 64,
-            'agents': {
-                'codex': 'registry/codex@sha256:' + '1' * 64,
-                'omp': 'registry/omp@sha256:' + '2' * 64,
-            },
-            'ghVersion': '2.97.0',
-            'mcpVersion': '1',
-            'larkVersion': '1.0.99',
-            'pluginInstallVersion': '2',
-            'workerTerminalVersion': '1',
-            'workerSkillsVersion': '1',
-            'ompCustomImageVolumeVersion': '1',
-        }
+        base_comp = self.sample_composition()
         record = {
             'commit': commit,
             'platform': 'linux/amd64',

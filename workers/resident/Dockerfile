@@ -52,6 +52,8 @@ ENV PATH="/opt/agents/codex/node_modules/.bin:/opt/agents/omp/bin:${PATH}"
 
 COPY workers/resident/supervisord.conf /etc/supervisor/supervisord.conf
 COPY --chmod=0444 internal/workercontract/residentagents/resident-agents.json /etc/agent-platform/resident-agents.json
+RUN python3 -I -c 'import json, pathlib; agents = json.loads(pathlib.Path("/etc/agent-platform/resident-agents.json").read_text(encoding="utf-8"))["agents"]; paths = [a["delivery"]["mountPath"] for a in agents]; assert paths and len(paths) == len(set(paths)) and all(p.startswith("/") and ".." not in pathlib.Path(p).parts and "\n" not in p for p in paths); pathlib.Path("/etc/agent-platform/resident-agent-paths").write_text("\n".join(paths) + "\n", encoding="utf-8")' \
+    && chmod 0444 /etc/agent-platform/resident-agent-paths
 COPY --chmod=755 workers/resident/resident-start /usr/local/bin/resident-start
 COPY --chmod=755 workers/resident/mcp-config /usr/local/bin/mcp-config
 COPY workers/resident/omp-plugin-inventory.mjs /usr/local/lib/omp-plugin-inventory.mjs

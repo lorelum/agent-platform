@@ -74,25 +74,19 @@ fi
 python3 - <<'PY'
 import json
 import posixpath
-import re
 import shlex
+import sys
 from pathlib import Path
 
-manifest_path = "internal/workercontract/residentagents/resident-agents.json"
-manifest = json.loads(Path(manifest_path).read_text(encoding="utf-8"))
-agents = manifest.get("agents")
-if not isinstance(agents, list) or not agents:
-    raise SystemExit(f"{manifest_path}: must declare at least one resident agent")
+sys.path.insert(0, str(Path("scripts").resolve()))
+import resident_agents
 
+manifest_path = resident_agents.MANIFEST_RELPATH
 inputs = {
     "workers/resident/Dockerfile": ("workers/resident/", "workers/ops-runtime/"),
 }
-seen_ids = set()
-for agent in agents:
-    agent_id = agent.get("id") if isinstance(agent, dict) else None
-    if not isinstance(agent_id, str) or not re.fullmatch(r"[a-z0-9-]+", agent_id) or agent_id in seen_ids:
-        raise SystemExit(f"{manifest_path}: invalid or duplicate agent id {agent_id!r}")
-    seen_ids.add(agent_id)
+for agent in resident_agents.load(Path.cwd()):
+    agent_id = agent["id"]
     dockerfile = f"agents/{agent_id}/resident/Dockerfile"
     if not Path(dockerfile).is_file():
         raise SystemExit(f"{manifest_path}: missing resident asset Dockerfile {dockerfile}")

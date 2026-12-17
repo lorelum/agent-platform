@@ -7,37 +7,20 @@ import os
 from pathlib import Path
 import re
 import subprocess
+import sys
 from time import monotonic
 import uuid
 
-MANIFEST_RELPATH = "internal/workercontract/residentagents/resident-agents.json"
+_SCRIPTS_DIR = str(Path(__file__).resolve().parents[3] / "scripts")
+if _SCRIPTS_DIR not in sys.path:
+    sys.path.insert(0, _SCRIPTS_DIR)
+import resident_agents
+
+MANIFEST_RELPATH = resident_agents.MANIFEST_RELPATH
 
 
 def load_resident_agents(root=None):
-    repo_root = Path(root) if root is not None else Path(__file__).resolve().parents[3]
-    manifest_file = repo_root / MANIFEST_RELPATH
-    data = json.loads(manifest_file.read_text(encoding="utf-8"))
-    agents = data.get("agents")
-    if not isinstance(agents, list) or not agents:
-        raise ValueError(f"{MANIFEST_RELPATH} must declare at least one resident agent")
-    result = []
-    seen = set()
-    for entry in agents:
-        if not isinstance(entry, dict):
-            raise ValueError(f"Invalid agent entry in {MANIFEST_RELPATH}")
-        agent_id = entry.get("id")
-        image_name = entry.get("imageName")
-        delivery = entry.get("delivery")
-        mount_path = delivery.get("mountPath") if isinstance(delivery, dict) else None
-        if (
-            not isinstance(agent_id, str) or not re.fullmatch(r"[a-z0-9-]+", agent_id) or agent_id in seen
-            or not isinstance(image_name, str) or not re.fullmatch(r"[a-z0-9-]+", image_name)
-            or not isinstance(mount_path, str) or not mount_path.startswith("/")
-        ):
-            raise ValueError(f"Invalid agent definition {agent_id!r} in {MANIFEST_RELPATH}")
-        seen.add(agent_id)
-        result.append(entry)
-    return result
+    return resident_agents.load(root)
 
 
 def parse_agent_images(positional_agents, agent_args, manifest_agents):
@@ -117,8 +100,10 @@ def plugin_phases(base, program_mount, name, volumes, containers, http_test):
                *mounts, "--entrypoint", "node", base, "/tmp/plugins-native-smoke.mjs", *phase)
 
 
-def smoke(base, fixture, codex, omp, plugins_only, http_test, identity, pr_smoke, plugin_matrix):
+def smoke(base, fixture, agent_images, manifest_agents, plugins_only, http_test, identity, pr_smoke, plugin_matrix):
     root = Path(__file__).resolve().parents[3]
+    codex = agent_images["codex"]
+    omp = agent_images["omp"]
     name = "resident-smoke-" + uuid.uuid4().hex[:12]
     programs, state, projection = (name + suffix for suffix in ("-programs", "-state", "-projection"))
     volumes = []
@@ -147,11 +132,8 @@ def smoke(base, fixture, codex, omp, plugins_only, http_test, identity, pr_smoke
                 raise AssertionError("read-only asset delivery unexpectedly succeeded")
         asset_start = monotonic()
         export = ("docker", "run", "--rm", "--network", "none", "--read-only", "--mount", program_mount)
-        manifest_agents = load_resident_agents(root)
-        agent_image_map = {"codex": codex, "omp": omp}
         for entry in manifest_agents:
-            aid = entry["id"]
-            run(*export, agent_image_map[aid], entry["delivery"]["mountPath"])
+            run(*export, agent_images[entry["id"]], entry["delivery"]["mountPath"])
         print(f"Initial program volume: {monotonic() - asset_start:.1f}s", flush=True)
         if plugins_only:
             for command in plugin_phases(fixture, program_mount, name, volumes, containers, http_test):
@@ -306,17 +288,17 @@ def prepare_fixture(base, context, cached):
     return tag
 
 
-def verify(base, codex, omp, plugins_only, http_test, identity, pr_smoke=False, plugin_matrix=False):
+def verify(base, agent_images, manifest_agents, plugins_only, http_test, identity, pr_smoke=False, plugin_matrix=False):
     if not plugins_only:
         literal_probe = Path(__file__).resolve().with_name("omp-literal-input.mjs")
         run("docker", "run", "--rm", "--network", "none",
             "-v", f"{literal_probe}:/tmp/omp-literal-input.mjs:ro", "--entrypoint", "node",
-            omp, "/tmp/omp-literal-input.mjs")
+            agent_images["omp"], "/tmp/omp-literal-input.mjs")
     start = monotonic()
     fixture = prepare_fixture(base, Path(__file__).resolve().parent / "paseo-fixture", pr_smoke)
     print(f"Resident smoke fixture preparation: {monotonic() - start:.1f}s", flush=True)
     try:
-        smoke(base, fixture, codex, omp, plugins_only, http_test, identity, pr_smoke, plugin_matrix)
+        smoke(base, fixture, agent_images, manifest_agents, plugins_only, http_test, identity, pr_smoke, plugin_matrix)
     finally:
         # Never consume a PR-local tag as release evidence.
         if not pr_smoke:
@@ -329,12 +311,13 @@ def published_smoke_inputs(root=None):
     # Everything exercised from the published images is bound by their digests.
     tree = run("git", "ls-tree", "-r", "-z", "HEAD", "--",
                "workers/resident/test", ".dockerignore", ".github/workflows/ci.yml",
+               "scripts/resident_agents.py",
                "agents/omp/resident/runner/capability-test.ts",
                "internal/controlplane/native/codex/defaults/model-catalog.json",
                MANIFEST_RELPATH,
                cwd=repo_root, capture_output=True).stdout
-    if MANIFEST_RELPATH.encode("utf-8") not in tree:
-        raise ValueError(f"Tracked manifest missing from HEAD smoke inputs: {MANIFEST_RELPATH}")
+    if MANIFEST_RELPATH.encode("utf-8") not in tree or b"scripts/resident_agents.py" not in tree:
+        raise ValueError(f"Tracked manifest or helper missing from HEAD smoke inputs: {MANIFEST_RELPATH}")
     platform_override = os.environ.get("DOCKER_DEFAULT_PLATFORM", "").encode()
     return sha256(tree + b"\0" + platform_override).hexdigest()
 
@@ -469,7 +452,7 @@ def main():
         if published:
             for image in images:
                 run("docker", "pull", image)
-        verify(resolved_base, resolved_agents["codex"], resolved_agents["omp"],
+        verify(resolved_base, resolved_agents, manifest_agents,
                args.plugins_only, args.http_test, args.identity, args.pr_smoke, scope == "matrix")
     if args.record_proof:
         record["scope"] = scope

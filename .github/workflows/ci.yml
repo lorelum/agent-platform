@@ -150,6 +150,7 @@ jobs:
               - agents/omp/resident/runner/capability-test.ts
               - scripts/ci-resident-images.sh
               - scripts/ci-fetch-resident-proof.sh
+              - scripts/resident_agents.py
               - internal/controlplane/native/paseo/**
               - internal/controlplane/native/codex/defaults/model-catalog.json
               - '!**/*.md'
@@ -578,7 +579,6 @@ jobs:
           OMP_CHANGED: ${{ needs.verify.outputs.omp-assets }}
           GATEWAY_CHANGED: ${{ needs.verify.outputs.llm-gateway-v2 }}
           PI_CHANGED: ${{ needs.verify.outputs.pi-runtime }}
-          EXPECTED_RESIDENT_IMAGES: "codex:codex-assets omp:omp-assets"
         run: bash scripts/ci-main-images.sh "${{ github.event.before }}" "ghcr.io/${IMAGE_REPOSITORY}"
 
       # main 侧 cache-to（#148）：原先只有 cache-from、从不写缓存 → main 构建几乎
@@ -724,7 +724,7 @@ jobs:
           if [[ "$PLUGIN_MATRIX" == true ]]; then
             proof+=(--plugin-matrix)
           fi
-          manifest_agents=$(python3 -c 'import json, pathlib; data = json.loads(pathlib.Path("internal/workercontract/residentagents/resident-agents.json").read_text(encoding="utf-8")); assert data["agents"]; [print(a["id"] + "\t" + a["imageName"]) for a in data["agents"]]')
+          manifest_agents=$(python3 scripts/resident_agents.py id-image)
           agent_args=()
           while IFS=$'\t' read -r agent_id image_name; do
             [[ -n "$agent_id" ]] || continue
@@ -789,7 +789,7 @@ jobs:
           #   git revert / bump PR 回退旧 tag；紧急路径 kubectl set image 须先
           #   flux suspend，否则下轮 reconcile（≤10m）顶回，见 infra-gitops
           #   apps/prod/agents/README 紧急刹车条目）
-          manifest_image_names=$(python3 -c 'import json, pathlib; data = json.loads(pathlib.Path("internal/workercontract/residentagents/resident-agents.json").read_text(encoding="utf-8")); assert data["agents"]; [print(a["imageName"]) for a in data["agents"]]')
+          manifest_image_names=$(python3 scripts/resident_agents.py image-names)
           retag_images=(control-plane resident-worker)
           while IFS= read -r image_name; do
             [[ -n "$image_name" ]] || continue
@@ -817,7 +817,7 @@ jobs:
           if [[ -f "$dir/resident-proof.json" ]]; then
             proof=(--reuse-proof "$dir/resident-proof.json" --proof-source-commit "$COMMIT_SHA")
           fi
-          manifest_agents=$(python3 -c 'import json, pathlib; data = json.loads(pathlib.Path("internal/workercontract/residentagents/resident-agents.json").read_text(encoding="utf-8")); assert data["agents"]; [print(a["id"] + "\t" + a["imageName"]) for a in data["agents"]]')
+          manifest_agents=$(python3 scripts/resident_agents.py id-image)
           agent_args=()
           while IFS=$'\t' read -r agent_id image_name; do
             [[ -n "$agent_id" ]] || continue
