@@ -4,8 +4,36 @@ set -euo pipefail
 
 parent_sha=$1
 image_repository=$2
-images=(control-plane resident-worker codex-assets omp-assets llm-gateway-v2 pi-runtime)
-changed=("$CONTROL_PLANE_CHANGED" "$RESIDENT_CHANGED" "$CODEX_CHANGED" "$OMP_CHANGED" "$GATEWAY_CHANGED" "$PI_CHANGED")
+
+require_bool() {
+  local name=$1 value=${2:-}
+  if [[ "$value" != true && "$value" != false ]]; then
+    echo "Missing or invalid boolean change flag: ${name}=${value}" >&2
+    exit 1
+  fi
+}
+
+require_bool CONTROL_PLANE_CHANGED "${CONTROL_PLANE_CHANGED:-}"
+require_bool RESIDENT_CHANGED "${RESIDENT_CHANGED:-}"
+require_bool GATEWAY_CHANGED "${GATEWAY_CHANGED:-}"
+require_bool PI_CHANGED "${PI_CHANGED:-}"
+
+images=(control-plane resident-worker)
+changed=("$CONTROL_PLANE_CHANGED" "$RESIDENT_CHANGED")
+
+manifest_entries=$(python3 scripts/resident_agents.py id-image)
+while IFS=$'\t' read -r agent_id image_name; do
+  [[ -n "$agent_id" ]] || continue
+  env_var="${agent_id^^}"
+  env_var="${env_var//-/_}_CHANGED"
+  flag=${!env_var:-}
+  require_bool "$env_var" "$flag"
+  images+=("$image_name")
+  changed+=("$flag")
+done <<< "$manifest_entries"
+
+images+=(llm-gateway-v2 pi-runtime)
+changed+=("$GATEWAY_CHANGED" "$PI_CHANGED")
 
 for i in "${!images[@]}"; do
   build=true

@@ -4,12 +4,42 @@ set -euo pipefail
 
 base_sha=$1
 image_repository=$2
-parts=(base codex omp)
-images=(resident-worker codex-assets omp-assets)
-changed=("$RESIDENT_CHANGED" "$CODEX_CHANGED" "$OMP_CHANGED")
-verified=false
 
-if [[ "${changed[*]}" != 'true true true' ]]; then
+require_bool() {
+  local name=$1 value=${2:-}
+  if [[ "$value" != true && "$value" != false ]]; then
+    echo "Missing or invalid boolean change flag: ${name}=${value}" >&2
+    exit 1
+  fi
+}
+
+require_bool RESIDENT_CHANGED "${RESIDENT_CHANGED:-}"
+parts=(base)
+images=(resident-worker)
+changed=("$RESIDENT_CHANGED")
+
+manifest_entries=$(python3 scripts/resident_agents.py id-image)
+while IFS=$'\t' read -r agent_id image_name; do
+  [[ -n "$agent_id" ]] || continue
+  env_var="${agent_id^^}"
+  env_var="${env_var//-/_}_CHANGED"
+  flag=${!env_var:-}
+  require_bool "$env_var" "$flag"
+  parts+=("$agent_id")
+  images+=("$image_name")
+  changed+=("$flag")
+done <<< "$manifest_entries"
+
+verified=false
+any_unchanged=false
+for flag in "${changed[@]}"; do
+  if [[ "$flag" == false ]]; then
+    any_unchanged=true
+    break
+  fi
+done
+
+if [[ "$any_unchanged" == true ]]; then
   if [[ "$base_sha" =~ ^[0-9a-f]{40}$ ]] &&
     published_sha=$(timeout 30s gh api \
       "repos/${GITHUB_REPOSITORY}/actions/workflows/ci.yml/runs?branch=main&event=push&head_sha=${base_sha}&status=success&per_page=1" \

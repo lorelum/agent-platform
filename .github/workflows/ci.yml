@@ -150,6 +150,7 @@ jobs:
               - agents/omp/resident/runner/capability-test.ts
               - scripts/ci-resident-images.sh
               - scripts/ci-fetch-resident-proof.sh
+              - scripts/resident_agents.py
               - internal/controlplane/native/paseo/**
               - internal/controlplane/native/codex/defaults/model-catalog.json
               - '!**/*.md'
@@ -157,6 +158,7 @@ jobs:
             plugin-matrix:
               - .github/workflows/ci.yml
               - .dockerignore
+              - internal/workercontract/residentagents/resident-agents.json
               - workers/resident/**
               - workers/ops-runtime/**
               - agents/codex/resident/**
@@ -170,6 +172,7 @@ jobs:
             resident-identity:
               - .github/workflows/ci.yml
               - .dockerignore
+              - internal/workercontract/residentagents/resident-agents.json
               - internal/controlplane/native/paseo/**
               - workers/resident/Dockerfile
               - workers/resident/resident-start
@@ -464,7 +467,8 @@ jobs:
           if [[ "$CHECK_IDENTITY" == true ]]; then args+=(--identity); fi
           # Docker daemon workloads run separately from the measured processes.
           python3 scripts/ci-measure.py 'Resident smoke harness' \
-            python3 workers/resident/test/image-smoke.py "$BASE_IMAGE" "$CODEX_IMAGE" "$OMP_IMAGE" "${args[@]}"
+            python3 workers/resident/test/image-smoke.py "$BASE_IMAGE" \
+            --agent "codex=$CODEX_IMAGE" --agent "omp=$OMP_IMAGE" "${args[@]}"
 
       - name: Build llm-gateway-v2 image
         if: needs.verify.outputs.llm-gateway-v2 == 'true'
@@ -720,11 +724,16 @@ jobs:
           if [[ "$PLUGIN_MATRIX" == true ]]; then
             proof+=(--plugin-matrix)
           fi
+          manifest_agents=$(python3 scripts/resident_agents.py id-image)
+          agent_args=()
+          while IFS=$'\t' read -r agent_id image_name; do
+            [[ -n "$agent_id" ]] || continue
+            agent_args+=(--agent "${agent_id}=ghcr.io/${IMAGE_REPOSITORY}/${image_name}:sha-${SHORT_SHA}")
+          done <<< "$manifest_agents"
           python3 scripts/ci-measure.py 'Published resident verification harness' \
             python3 workers/resident/test/image-smoke.py \
             "ghcr.io/${IMAGE_REPOSITORY}/resident-worker:sha-${SHORT_SHA}" \
-            "ghcr.io/${IMAGE_REPOSITORY}/codex-assets:sha-${SHORT_SHA}" \
-            "ghcr.io/${IMAGE_REPOSITORY}/omp-assets:sha-${SHORT_SHA}" \
+            "${agent_args[@]}" \
             --record-proof resident-proof.json "${proof[@]}"
 
       - name: Save verified resident composition
@@ -780,7 +789,14 @@ jobs:
           #   git revert / bump PR 回退旧 tag；紧急路径 kubectl set image 须先
           #   flux suspend，否则下轮 reconcile（≤10m）顶回，见 infra-gitops
           #   apps/prod/agents/README 紧急刹车条目）
-          for img in control-plane resident-worker codex-assets omp-assets llm-gateway-v2 pi-runtime; do
+          manifest_image_names=$(python3 scripts/resident_agents.py image-names)
+          retag_images=(control-plane resident-worker)
+          while IFS= read -r image_name; do
+            [[ -n "$image_name" ]] || continue
+            retag_images+=("$image_name")
+          done <<< "$manifest_image_names"
+          retag_images+=(llm-gateway-v2 pi-runtime)
+          for img in "${retag_images[@]}"; do
             echo ">> ${img}:${RELEASE_TAG} <- sha-${SHORT_SHA}"
             docker buildx imagetools create \
               -t "ghcr.io/${IMAGE_REPOSITORY}/${img}:${RELEASE_TAG}" \
@@ -801,11 +817,16 @@ jobs:
           if [[ -f "$dir/resident-proof.json" ]]; then
             proof=(--reuse-proof "$dir/resident-proof.json" --proof-source-commit "$COMMIT_SHA")
           fi
+          manifest_agents=$(python3 scripts/resident_agents.py id-image)
+          agent_args=()
+          while IFS=$'\t' read -r agent_id image_name; do
+            [[ -n "$agent_id" ]] || continue
+            agent_args+=(--agent "${agent_id}=ghcr.io/${IMAGE_REPOSITORY}/${image_name}:${RELEASE_TAG}")
+          done <<< "$manifest_agents"
           python3 scripts/ci-measure.py 'Release resident verification harness' \
             python3 workers/resident/test/image-smoke.py \
             "ghcr.io/${IMAGE_REPOSITORY}/resident-worker:${RELEASE_TAG}" \
-            "ghcr.io/${IMAGE_REPOSITORY}/codex-assets:${RELEASE_TAG}" \
-            "ghcr.io/${IMAGE_REPOSITORY}/omp-assets:${RELEASE_TAG}" \
+            "${agent_args[@]}" \
             --candidate resident-candidate.json --matrix-on-proof-miss "${proof[@]}"
 
       - name: Deliver verified complete candidate

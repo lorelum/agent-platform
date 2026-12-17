@@ -67,45 +67,86 @@ if [ -n "$contract_extra" ]; then
   fail=1
 fi
 
-# resident-worker: workers/resident/** + workers/ops-runtime/** and bridge Go inputs;
-# codex-assets: agents/codex/resident/**; omp-assets: agents/omp/resident/** and the shared recipe.
+# resident-worker: workers/resident/** + workers/ops-runtime/**, bridge Go inputs, and resident-agents.json;
+# resident asset images: agents/<id>/resident/** driven by resident-agents.json (plus OMP's shared recipe).
 # COPY inputs must stay inside these roots; the shared base must not install Codex.
 # Parse COPY sources so a cross-owner move cannot silently reuse a stale sha image.
 python3 - <<'PY'
 import json
+import posixpath
 import shlex
+import sys
 from pathlib import Path
 
+sys.path.insert(0, str(Path("scripts").resolve()))
+import resident_agents
+
+manifest_path = resident_agents.MANIFEST_RELPATH
 inputs = {
     "workers/resident/Dockerfile": ("workers/resident/", "workers/ops-runtime/"),
-    "agents/codex/resident/Dockerfile": ("agents/codex/resident/",),
-    "agents/omp/resident/Dockerfile": ("agents/omp/resident/",),
 }
+for agent in resident_agents.load(Path.cwd()):
+    agent_id = agent["id"]
+    dockerfile = f"agents/{agent_id}/resident/Dockerfile"
+    if not Path(dockerfile).is_file():
+        raise SystemExit(f"{manifest_path}: missing resident asset Dockerfile {dockerfile}")
+    inputs[dockerfile] = (f"agents/{agent_id}/resident/",)
+
+def parse_copy_sources(line):
+    stripped = line.lstrip()
+    rest = stripped[4:].lstrip()
+    while rest.startswith("--"):
+        token_end = 0
+        while token_end < len(rest) and not rest[token_end].isspace():
+            token_end += 1
+        flag = rest[:token_end]
+        if flag.startswith("--from="):
+            return []
+        rest = rest[token_end:].lstrip()
+    if rest.startswith("["):
+        items = json.loads(rest)
+        if not isinstance(items, list) or len(items) < 2 or not all(isinstance(x, str) for x in items):
+            raise SystemExit(f"Invalid JSON-form COPY instruction: {line}")
+        return items[:-1]
+    words = shlex.split(rest, comments=True)
+    return words[:-1]
+
+def normalize_source(raw):
+    cleaned = raw.lstrip("/")
+    norm = posixpath.normpath(cleaned)
+    if norm in ("", ".") or norm == ".." or norm.startswith("../"):
+        raise SystemExit(f"COPY source escapes build context: {raw!r}")
+    if cleaned.endswith("/") and not norm.endswith("/"):
+        norm += "/"
+    return norm
+
 for filename, roots in inputs.items():
     stage = ""
-    for line in Path(filename).read_text().splitlines():
+    for line in Path(filename).read_text(encoding="utf-8").splitlines():
         if not line.lstrip().upper().startswith(("FROM ", "COPY ")):
             continue
-        words = shlex.split(line, comments=True)
-        if words and words[0].upper() == "FROM":
+        if line.lstrip().upper().startswith("FROM "):
+            words = shlex.split(line, comments=True)
             stage = words[-1] if len(words) > 3 and words[-2].upper() == "AS" else ""
-        if not words or words[0].upper() != "COPY" or any(w.startswith("--from=") for w in words):
             continue
-        sources = [w for w in words[1:] if not w.startswith("--")][:-1]
-        for source in sources:
+        sources = parse_copy_sources(line)
+        for raw_source in sources:
+            source = normalize_source(raw_source)
             if filename == "workers/resident/Dockerfile" and stage == "bridge-builder":
                 if source in ("go.mod", "go.sum", "contracts/agent-run/v1/*.go") or source.startswith(
                     ("cmd/worker-bridge/", "internal/workerbridge/", "internal/workercontract/")
                 ):
                     continue
+            if filename == "workers/resident/Dockerfile" and source == manifest_path:
+                continue
             if filename == "agents/omp/resident/Dockerfile" and source == "internal/workercontract/customruntime/custom-runtime.json":
                 continue
             if filename == "workers/resident/Dockerfile" and source.startswith("workers/resident/test/"):
                 raise SystemExit(f"{filename}: cannot include offline test fixtures in the resident artifact")
             if not source.startswith(roots):
-                raise SystemExit(f"{filename}: COPY {source} is outside its CI input filters {roots}")
-base = json.loads(Path("workers/ops-runtime/package-lock.json").read_text())
-assets = json.loads(Path("agents/codex/resident/package-lock.json").read_text())
+                raise SystemExit(f"{filename}: COPY {raw_source} is outside its CI input filters {roots}")
+base = json.loads(Path("workers/ops-runtime/package-lock.json").read_text(encoding="utf-8"))
+assets = json.loads(Path("agents/codex/resident/package-lock.json").read_text(encoding="utf-8"))
 if any(name.startswith("node_modules/@openai/codex") for name in base["packages"]):
     raise SystemExit("resident-worker must not install Codex")
 if any(name in ("node_modules/@getpaseo/server", "node_modules/@getpaseo/cli") for name in base["packages"]):
