@@ -13,6 +13,7 @@ import { RuntimeUpdatePanel } from '@/features/environments/RuntimeUpdatePanel';
 import Gateway from '@/features/gateway/Gateway';
 import OmpConfigEditor from '@/features/agent-config/omp/OmpConfigEditor';
 import MCP from '@/features/resources/mcp/MCP';
+import { MCPPanel } from '@/features/resources/mcp/MCPPanel';
 import Plugins from '@/features/resources/plugins/Plugins';
 import { PluginPanel } from '@/features/resources/plugins/PluginPanel';
 import YamlEditor from '@/components/YamlEditorImpl';
@@ -696,4 +697,91 @@ it('recovers Plugins list when refreshing after metadata error and prevents subm
   await click('添加', dialog);
   await act(async () => { await delay(10); });
   expect(postedBodies).toEqual([{ agent: 'omp', url: 'npm:demo@1.0.0' }]);
+});
+
+it('shows metadata error instead of empty-agent state in instance MCPPanel and recovers on refresh', async () => {
+  client.removeQueries({ queryKey: ['resident-agents'] });
+  const source = { id: 'mcp-1', name: 'Workspace MCP', revision: 1, enabled: true, transport: 'http', url: 'https://mcp.example' };
+  let agentAttempts = 0;
+  vi.stubGlobal('fetch', vi.fn(async (url: string) => {
+    if (url === '/v1/resident-agents') {
+      agentAttempts += 1;
+      if (agentAttempts === 1) {
+        return Response.json({ error: { code: 'INTERNAL', message: 'mcp panel metadata failed' } }, { status: 503 });
+      }
+      return Response.json({
+        items: [
+          { id: 'codex', displayName: 'Codex', capabilities: { instructions: true, mcp: true, plugins: true } },
+          { id: 'omp', displayName: 'OMP', capabilities: { instructions: true, mcp: true, plugins: true } },
+        ],
+      });
+    }
+    if (url === '/v1/mcp-sources') return Response.json({ items: [source] });
+    if (url === '/v1/containers/example/mcp') {
+      return Response.json({ snapshot: { agents: { codex: [source], omp: [] } }, operation: { status: 'completed' } });
+    }
+    if (url === '/v1/containers/example/mcp/native') {
+      return Response.json({
+        agents: {
+          codex: { status: 'current', entries: [{ name: source.id, source: 'platform', state: 'current', supported: true }] },
+          omp: { status: 'current', entries: [] },
+        },
+      });
+    }
+    throw new Error(`Unexpected request: ${url}`);
+  }));
+
+  await mount(<MCPPanel id="example" running agents={['codex', 'omp']} />);
+  await act(async () => { await delay(15); });
+  expect(host.textContent).toContain('mcp panel metadata failed');
+  expect(host.textContent).not.toContain('没有可配置的 Agent');
+
+  const refreshBtn = host.querySelector<HTMLButtonElement>('button[aria-label="刷新 MCP 状态"]')!;
+  await act(async () => refreshBtn.click());
+  await act(async () => { await delay(15); });
+  expect(agentAttempts).toBe(2);
+  expect(host.querySelector('[aria-label="MCP 目标 Agent"]')).not.toBeNull();
+  expect(host.textContent).toContain('Workspace MCP');
+});
+
+it('shows metadata error instead of empty-agent state in instance PluginPanel and recovers on refresh', async () => {
+  client.removeQueries({ queryKey: ['resident-agents'] });
+  let agentAttempts = 0;
+  vi.stubGlobal('fetch', vi.fn(async (url: string) => {
+    if (url === '/v1/resident-agents') {
+      agentAttempts += 1;
+      if (agentAttempts === 1) {
+        return Response.json({ error: { code: 'INTERNAL', message: 'plugin panel metadata failed' } }, { status: 503 });
+      }
+      return Response.json({
+        items: [
+          { id: 'codex', displayName: 'Codex', capabilities: { instructions: true, mcp: true, plugins: true } },
+          { id: 'omp', displayName: 'OMP', capabilities: { instructions: true, mcp: true, plugins: true } },
+        ],
+      });
+    }
+    if (url === '/v1/containers/example/plugins/codex') {
+      return Response.json({
+        agent: 'codex',
+        scope: 'user',
+        sources: [],
+        plugins: [{ id: 'demo-plugin', name: 'Demo Plugin', source: 'demo', version: '1.0.0', scope: 'user', origin: 'native', recovery: 'persistent' }],
+        hooks: [],
+        busy: false,
+        hookDiscovery: 'succeeded',
+      });
+    }
+    throw new Error(`Unexpected request: ${url}`);
+  }));
+
+  await mount(<PluginPanel id="example" running agents={['codex']} />);
+  await act(async () => { await delay(15); });
+  expect(host.textContent).toContain('plugin panel metadata failed');
+  expect(host.textContent).not.toContain('没有可配置的 Agent');
+
+  const refreshBtn = host.querySelector<HTMLButtonElement>('button[aria-label="刷新 Plugin 和 Hook"]')!;
+  await act(async () => refreshBtn.click());
+  await act(async () => { await delay(20); });
+  expect(agentAttempts).toBe(2);
+  expect(host.textContent).toContain('Demo Plugin');
 });

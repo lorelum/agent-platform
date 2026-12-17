@@ -118,7 +118,8 @@ function NativeCards({
     return <span className="muted small">团队共享选用 · v{selection.version}{status}</span>;
   };
 
-  const loading = running && inventories.some((query) => query.isPending);
+  const loading = running && (residentAgentsQuery.isPending || inventories.some((query) => query.isPending));
+  const fetching = residentAgentsQuery.isFetching || inventories.some((query) => query.isFetching);
   const hookGroups: HookGroup[] = rows.flatMap(({ agent, data }) => {
     const groups = new Map<string, HookGroup>();
     const seen = new Set<string>();
@@ -143,6 +144,10 @@ function NativeCards({
   const selectedHooks = hookGroups.find((group) => group.agent === hookPlugin?.agent && group.pluginId === hookPlugin.pluginId);
 
   function refresh() {
+    if (residentAgentsQuery.isError || !residentAgentsQuery.data) {
+      void residentAgentsQuery.refetch();
+      return;
+    }
     inventories.forEach((query) => {
       void query.refetch();
     });
@@ -314,10 +319,10 @@ function NativeCards({
       className="btn btn-ghost btn-icon-only btn-small"
       aria-label="刷新 Plugin 和 Hook"
       title="刷新 Plugin 和 Hook"
-      disabled={!running || busy || inventories.some((query) => query.isFetching)}
+      disabled={!running || busy || fetching}
       onClick={refresh}
     >
-      <Icon name="refresh" size={14} className={inventories.some((query) => query.isFetching) ? 'spin' : undefined} />
+      <Icon name="refresh" size={14} className={fetching ? 'spin' : undefined} />
     </button>
   );
 
@@ -350,13 +355,13 @@ function NativeCards({
             />
           </div>
         </div>
-        <ErrorBanner error={inventories.find((query) => query.error)?.error ?? (!draft ? error : null)} />
+        <ErrorBanner error={residentAgentsQuery.error ?? inventories.find((query) => query.error)?.error ?? (!draft ? error : null)} />
         {!feedback && !hookPlugin && !draft ? <PluginResultBanner value={result} /> : null}
         {!running ? (
           <p className="muted">环境未运行</p>
         ) : loading ? (
           <Loading />
-        ) : !installed.length ? (
+        ) : residentAgentsQuery.isError && !residentAgentsQuery.data ? null : !installed.length ? (
           <p className="muted">没有可配置的 Agent</p>
         ) : !rows.some(({ data }) => data.plugins.length) ? (
           <EmptyState icon="package" compact>
