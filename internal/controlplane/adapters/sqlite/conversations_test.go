@@ -564,8 +564,8 @@ func TestAgentRunCancelReceiptFencesStaleMissingClaim(t *testing.T) {
 			}
 			if legacySchema == 43 {
 				migrated, bound, err := store.BindAgentRun(ctx, jobs[0], scope.PodUID)
-				if err != nil || !bound || migrated.ContentID != definition.ContentID() || migrated.Revision != 1 ||
-					len(migrated.Tools) != 1 || migrated.Tools[0] != wire.ResultTool || migrated.ToolPolicies[wire.ResultTool] != "ask" ||
+				if err != nil || !bound || migrated.ContentID != definition.ContentID() || migrated.Definition.ContentID() != migrated.ContentID || migrated.Revision != 1 ||
+					len(migrated.Tools) != 1 || migrated.Tools[0] != "save_report" || migrated.ToolPolicies["save_report"] != "ask" ||
 					migrated.Skills["brief"] != definition.Skills["brief"] || len(migrated.MCPTools) != 0 {
 					t.Fatalf("v43 definition changed across upgrade: %+v, bound=%t, err=%v", migrated, bound, err)
 				}

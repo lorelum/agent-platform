@@ -182,6 +182,15 @@ func TestCustomResultMigration52UpgradePreservesRunsAndTriggers(t *testing.T) {
 	const runFail = "55555555-5555-4555-8555-555555555555"
 	const convPending = "66666666-6666-4666-8666-666666666666"
 	const runPending = "77777777-7777-4777-8777-777777777777"
+	pre52Def := agentrun.Definition{
+		Model:              "offline/demo",
+		SystemInstructions: "Write result.",
+		Tools:              []string{"save_report"},
+		NativeTools:        []string{"read"},
+		ToolPolicies:       map[string]string{"save_report": "allow"},
+		RuntimeVersion:     customruntime.Version,
+	}
+	wantContentID := pre52Def.ContentID()
 	for _, stmt := range []struct {
 		query string
 		args  []any
@@ -189,7 +198,7 @@ func TestCustomResultMigration52UpgradePreservesRunsAndTriggers(t *testing.T) {
 		{`INSERT INTO accounts(id,username,password_hash,admin,enabled,credential_revision) VALUES (?,'mig52','',0,1,1)`, []any{owner}},
 		{`INSERT INTO containers(id,name,framework,status,owner_user_id,custom_enabled) VALUES (?,'mig-worker','omp','running',?,1)`, []any{worker, owner}},
 		{`INSERT INTO agent_run_definitions(owner_user_id,definition_id,revision,profile_name,model,system_instructions,content_id,runtime_version,native_tools,tools,tool_policies,skills,mcp_tools)
-			VALUES (?,'writer',1,'Writer','offline/demo','Write result.','sha256:pre52',?,'["read"]','["save_report"]','{"save_report":"allow"}','{}','[]')`, []any{owner, customruntime.Version}},
+			VALUES (?,'writer',1,'Writer','offline/demo','Write result.',?,?, '["read"]','["save_report"]','{"save_report":"allow"}','{}','[]')`, []any{owner, wantContentID, customruntime.Version}},
 		{`INSERT INTO custom_agent_assignments(worker_id,definition_id) VALUES (?,'writer')`, []any{worker}},
 		{`INSERT INTO agent_conversations(id,owner_user_id,worker_id,definition_id,discovery_revision) VALUES (?,?,?,'writer',1),(?,?,?,'writer',2)`, []any{convID, owner, worker, convPending, owner, worker}},
 		{`INSERT INTO agent_runs(id,conversation_id,owner_user_id,request_key,worker_id,definition_id,input,status,revision,report,failure,source,mode) VALUES
@@ -222,8 +231,34 @@ func TestCustomResultMigration52UpgradePreservesRunsAndTriggers(t *testing.T) {
 	t.Cleanup(func() { _ = s.Close() })
 
 	prof, err := s.GetProfile(ctx, owner, "writer", 1)
-	if err != nil || !reflect.DeepEqual(prof.Tools, []string{wire.ResultTool}) || prof.ToolPolicies[wire.ResultTool] != "allow" {
-		t.Fatalf("migrated profile capabilities = %+v, err=%v", prof, err)
+	if err != nil {
+		t.Fatalf("get migrated profile: %v", err)
+	}
+	recomputed := agentrun.Definition{
+		Model:              prof.Model,
+		SystemInstructions: prof.SystemInstructions,
+		Tools:              prof.Tools,
+		NativeTools:        prof.NativeTools,
+		ToolPolicies:       prof.ToolPolicies,
+		Skills:             prof.Skills,
+		MCPTools:           prof.MCPTools,
+		RuntimeVersion:     prof.RuntimeVersion,
+		ThinkingLevel:      string(prof.ThinkingLevel),
+	}.ContentID()
+	if prof.ContentID != wantContentID || recomputed != prof.ContentID {
+		t.Fatalf("migration broke immutable definition digest: stored=%q recomputed=%q want=%q", prof.ContentID, recomputed, wantContentID)
+	}
+	if !reflect.DeepEqual(prof.Tools, []string{"save_report"}) || prof.ToolPolicies["save_report"] != "allow" {
+		t.Fatalf("migration unexpectedly mutated historical definition: %+v", prof)
+	}
+	if customruntime.Inventory().Allows(wire.Manifest{
+		NativeTools:  prof.NativeTools,
+		Tools:        prof.Tools,
+		ToolPolicies: prof.ToolPolicies,
+		Skills:       prof.Skills,
+		MCPTools:     prof.MCPTools,
+	}) {
+		t.Fatalf("pre-52 save_report definition must fail new runtime capability validation until republished")
 	}
 	gotOK, err := s.GetAgentRun(ctx, owner, runOK)
 	if err != nil || gotOK.Result != "final body" {
