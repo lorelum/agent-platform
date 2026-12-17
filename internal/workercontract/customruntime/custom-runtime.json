@@ -2,11 +2,8 @@
   "version": "ap-custom/v2",
   "nativeTools": ["read", "write", "edit", "bash", "glob", "grep", "web_search", "web_fetch", "ast_grep", "lsp"],
   "skills": {},
-  "skillDirs": ["daily-report", "handoff-summary"],
-  "tools": ["save_report"],
-  "toolPolicies": {"save_report": "allow"},
-  "mcpTools": [
-    {"sourceId": "mcp-000000000000000000000492", "toolName": "lookup", "policy": "allow"},
-    {"sourceId": "mcp-000000000000000000000492", "toolName": "search", "policy": "ask"}
-  ]
+  "skillDirs": [],
+  "tools": ["save_result"],
+  "toolPolicies": {"save_result": "allow"},
+  "mcpTools": []
 }

@@ -30,10 +30,10 @@ func TestProtocolSlotsOptionalAndFailClosed(t *testing.T) {
 	for _, p := range []Protocol{ProtocolChat, ProtocolMessages} {
 		baseKey, keyKey := p.slotKeys()
 		for name, slot := range map[string]map[string]string{
-			"只配 baseURL":    {baseKey: "http://upstream.infra-prod.svc:3000"},
+			"只配 baseURL":    {baseKey: "http://upstream.example.svc:3000"},
 			"只配 key":        {keyKey: "test-chat-key"},
-			"origin 带 path": {baseKey: "http://upstream.infra-prod.svc:3000/v1", keyKey: "test-chat-key"},
-			"key 首尾空白":      {baseKey: "http://upstream.infra-prod.svc:3000", keyKey: " test-chat-key"},
+			"origin 带 path": {baseKey: "http://upstream.example.svc:3000/v1", keyKey: "test-chat-key"},
+			"key 首尾空白":      {baseKey: "http://upstream.example.svc:3000", keyKey: " test-chat-key"},
 		} {
 			t.Run(string(p)+"/"+name, func(t *testing.T) {
 				fields := testFields()

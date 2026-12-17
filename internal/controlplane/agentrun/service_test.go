@@ -56,19 +56,19 @@ func (s *dispatchResultStore) RecordRunObservation(_ context.Context, _ Job, sta
 	return true, nil
 }
 
-func TestReportTriggerDoesNotDispatchAgainstRevisionWithoutReport(t *testing.T) {
+func TestResultTriggerDoesNotDispatchAgainstRevisionWithoutResultTool(t *testing.T) {
 	store, worker := &dispatchResultStore{}, &missingClaimWorker{}
 	s := New(store, worker, slog.New(slog.DiscardHandler))
-	job := Job{Run: Run{Status: Accepted}, RequiresReport: true, AcceptedAt: time.Now()}
-	if _, err := s.step(t.Context(), job); err != nil || worker.starts != 0 || store.status != Failed || store.failure != FailureSaveReportUnavailable {
-		t.Fatalf("report job dispatched against unselected report tool: starts=%d status=%s failure=%s err=%v", worker.starts, store.status, store.failure, err)
+	job := Job{Run: Run{Status: Accepted}, RequiresResult: true, AcceptedAt: time.Now()}
+	if _, err := s.step(t.Context(), job); err != nil || worker.starts != 0 || store.status != Failed || store.failure != FailureSaveResultUnavailable {
+		t.Fatalf("result job dispatched against unselected result tool: starts=%d status=%s failure=%s err=%v", worker.starts, store.status, store.failure, err)
 	}
 }
 
 func TestDeniedManagedSelectionsDoNotRequireWorkerToolSupply(t *testing.T) {
 	store := &dispatchResultStore{definition: Definition{RuntimeVersion: customruntime.Version,
-		Tools: []string{wire.ReportTool}, ToolPolicies: map[string]string{wire.ReportTool: "deny"},
-		MCPTools: []wire.MCPToolRef{{SourceID: customruntime.MCPSourceID, ToolName: customruntime.MCPToolName, Policy: "deny"}},
+		Tools:    []string{wire.ResultTool}, ToolPolicies: map[string]string{wire.ResultTool: "deny"},
+		MCPTools: []wire.MCPToolRef{{SourceID: "mcp-111111111111111111111111", ToolName: "lookup", Policy: "deny"}},
 	}}
 	worker := &managedMissingClaimWorker{overrides: true}
 	s := New(store, worker, slog.New(slog.DiscardHandler))
@@ -97,7 +97,7 @@ func TestBindChecksPolicyOverridesOnActualPod(t *testing.T) {
 		{"deny", FailurePolicyOverridesUnavailable, 0},
 	} {
 		store := &dispatchResultStore{definition: Definition{RuntimeVersion: customruntime.Version,
-			Tools: []string{wire.ReportTool}, ToolPolicies: map[string]string{wire.ReportTool: tc.policy}}}
+			Tools: []string{wire.ResultTool}, ToolPolicies: map[string]string{wire.ResultTool: tc.policy}}}
 		worker := &managedMissingClaimWorker{}
 		service := New(store, worker, slog.New(slog.DiscardHandler))
 		job := Job{Run: Run{Status: Accepted, Mode: wire.Interactive, VolumeUID: "volume"}, AcceptedAt: time.Now(), Input: "hello"}
@@ -370,7 +370,7 @@ func (d *longPollDriver) ObserveEventsWait(ctx context.Context, id string, after
 		delta := "-done"
 		return wire.Observation{
 			RunID: id, PodUID: "pod-fast", Revision: 1, ContentID: "cid-fast",
-			Status: wire.Succeeded, Report: "chunk-1-done", EventCursor: 2,
+			Status: wire.Succeeded, Result: "chunk-1-done", EventCursor: 2,
 			Events: []wire.Event{{Seq: 2, RunID: id, Type: "assistant", ID: "a1", TextDelta: &delta}},
 		}, nil
 	case <-timer.C:
@@ -1074,31 +1074,17 @@ func (w *skillDirsRollingWorker) Start(_ context.Context, m wire.Manifest) (wire
 	w.lastManifest = m
 	return wire.Observation{
 		RunID: m.RunID, PodUID: w.PodUID(), Revision: m.Revision, ContentID: m.ContentID,
-		RuntimeVersion: m.RuntimeVersion, Status: wire.Succeeded, Report: "ok",
+		RuntimeVersion: m.RuntimeVersion, Status: wire.Succeeded, Result: "ok",
 	}, nil
 }
 
-func TestRollingUpgradeSkillDirsDowngradeAndRefusal(t *testing.T) {
-	t.Run("legacy built-in skill downgrades dir marker to empty string on older v2 worker", func(t *testing.T) {
-		store := &dispatchResultStore{definition: Definition{
-			RuntimeVersion: customruntime.Version,
-			Skills:         map[string]string{customruntime.SkillName: customruntime.SkillDirMarker(customruntime.SkillName)},
-		}}
-		worker := &skillDirsRollingWorker{supportsSkillDirs: false}
-		svc := New(store, worker, slog.New(slog.DiscardHandler))
-		job := Job{Run: Run{Status: Accepted}, Input: "hello", AcceptedAt: time.Now()}
-		if _, err := svc.step(t.Context(), job); err != nil {
-			t.Fatalf("unexpected err: %v", err)
-		}
-		if worker.starts != 1 || worker.lastManifest.Skills[customruntime.SkillName] != "" {
-			t.Fatalf("expected wire downgrade to empty string for older v2 worker: starts=%d skills=%#v", worker.starts, worker.lastManifest.Skills)
-		}
-	})
+func TestRollingUpgradeSkillDirsRefusalAndPassThrough(t *testing.T) {
+	const testSkill = "sample-skill"
 
-	t.Run("newer directory-only skill fails before Start on older v2 worker", func(t *testing.T) {
+	t.Run("directory skill fails before Start on older v2 worker", func(t *testing.T) {
 		store := &dispatchResultStore{definition: Definition{
 			RuntimeVersion: customruntime.Version,
-			Skills:         map[string]string{"future-audit": customruntime.SkillDirMarker("future-audit")},
+			Skills:         map[string]string{testSkill: customruntime.SkillDirMarker(testSkill)},
 		}}
 		worker := &skillDirsRollingWorker{supportsSkillDirs: false}
 		svc := New(store, worker, slog.New(slog.DiscardHandler))
@@ -1114,7 +1100,7 @@ func TestRollingUpgradeSkillDirsDowngradeAndRefusal(t *testing.T) {
 	t.Run("modern worker receives dir marker untouched", func(t *testing.T) {
 		store := &dispatchResultStore{definition: Definition{
 			RuntimeVersion: customruntime.Version,
-			Skills:         map[string]string{customruntime.SkillName: customruntime.SkillDirMarker(customruntime.SkillName)},
+			Skills:         map[string]string{testSkill: customruntime.SkillDirMarker(testSkill)},
 		}}
 		worker := &skillDirsRollingWorker{supportsSkillDirs: true}
 		svc := New(store, worker, slog.New(slog.DiscardHandler))
@@ -1122,7 +1108,7 @@ func TestRollingUpgradeSkillDirsDowngradeAndRefusal(t *testing.T) {
 		if _, err := svc.step(t.Context(), job); err != nil {
 			t.Fatalf("unexpected err: %v", err)
 		}
-		if worker.starts != 1 || worker.lastManifest.Skills[customruntime.SkillName] != customruntime.SkillDirMarker(customruntime.SkillName) {
+		if worker.starts != 1 || worker.lastManifest.Skills[testSkill] != customruntime.SkillDirMarker(testSkill) {
 			t.Fatalf("modern worker did not keep dir marker: starts=%d skills=%#v", worker.starts, worker.lastManifest.Skills)
 		}
 	})

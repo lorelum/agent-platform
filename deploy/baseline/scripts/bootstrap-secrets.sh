@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # ============================================================
-# bootstrap-secrets.sh —— 集群侧密钥引导/校验（AP-11 §6.7 配置分层 v2）
-# 密钥仅存集群 Secret；仓库只留 *.example 模板（密钥出库，#22）。
+# bootstrap-secrets.sh —— 集群侧密钥引导/校验
+# 密钥仅存集群 Secret；仓库只留 *.example 模板。
 # 逐对象逐键「存在且非空」校验：缺哪个列哪个，再逐个补（read -s 不回显）。
 # 用法:
 #   ./scripts/bootstrap-secrets.sh          # 只校验报告（缺啥列啥，不写）
@@ -72,9 +72,9 @@ for id in "${!MISSING[@]}"; do
   obj="${id%%/*}"; key="${id#*/}"
   echo ">> 补 ${obj}: ${key}"
   if [ "${key}" = "upstream-base-url" ]; then
-    # 集群内中转 Service（#193 迁移形态：http 仅域名 + :3000，NP 按 pod
+    # 集群内上游 Service 示例（http 仅域名 + :3000，NP 按 pod
     # selector 放行——IP literal 会被网关配置面拒绝，勿填节点地址）
-    default="http://newapi.infra-prod.svc.cluster.local:3000"
+    default="http://llm-upstream.example.svc.cluster.local:3000"
     read -r -p "  值（回车用默认 ${default}）: " val
     val="${val:-${default}}"
   elif echo "${SENSITIVE}" | grep -qw "${key}"; then

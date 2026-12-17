@@ -15,20 +15,20 @@ import (
 	"github.com/lorelum/agent-platform/internal/controlplane/support/apperr"
 )
 
-const ruleColumns = `id,owner_user_id,worker_id,definition_id,enabled,requires_report,source,event_type,input_template`
-const scheduleColumns = `id,owner_user_id,worker_id,definition_id,enabled,requires_report,input,cron,timezone,version,next_due`
+const ruleColumns = `id,owner_user_id,worker_id,definition_id,enabled,requires_result,source,event_type,input_template`
+const scheduleColumns = `id,owner_user_id,worker_id,definition_id,enabled,requires_result,input,cron,timezone,version,next_due`
 const triggerTargetExists = `EXISTS (SELECT 1` + assignedDefinitionFrom + ` AND w.id=? AND w.owner_user_id=? AND d.definition_id=?
-	AND (NOT ? OR ` + reportPolicyAvailable + `))`
+	AND (NOT ? OR ` + resultPolicyAvailable + `))`
 
-const reportPolicyAvailable = `(COALESCE(json_extract(d.tool_policies,'$.save_report'),'')='allow'
-	AND EXISTS (SELECT 1 FROM json_each(d.tools) WHERE value='save_report'))`
+const resultPolicyAvailable = `(COALESCE(json_extract(d.tool_policies,'$.save_result'),'')='allow'
+	AND EXISTS (SELECT 1 FROM json_each(d.tools) WHERE value='save_result'))`
 
 type triggerScanner interface{ Scan(...any) error }
 
 func scanRule(row triggerScanner) (string, agentrun.EventRule, error) {
 	var owner string
 	var r agentrun.EventRule
-	err := row.Scan(&r.ID, &owner, &r.WorkerID, &r.DefinitionID, &r.Enabled, &r.RequiresReport, &r.Source, &r.EventType, &r.InputTemplate)
+	err := row.Scan(&r.ID, &owner, &r.WorkerID, &r.DefinitionID, &r.Enabled, &r.RequiresResult, &r.Source, &r.EventType, &r.InputTemplate)
 	if err == nil {
 		r.SecretRef = agentrun.WebhookSecretName(r.ID)
 		return owner, r, nil
@@ -42,7 +42,7 @@ func scanRule(row triggerScanner) (string, agentrun.EventRule, error) {
 func scanSchedule(row triggerScanner) (agentrun.Schedule, error) {
 	var r agentrun.Schedule
 	var due sql.NullInt64
-	err := row.Scan(&r.ID, &r.Owner, &r.WorkerID, &r.DefinitionID, &r.Enabled, &r.RequiresReport, &r.Input, &r.Cron, &r.Timezone, &r.Version, &due)
+	err := row.Scan(&r.ID, &r.Owner, &r.WorkerID, &r.DefinitionID, &r.Enabled, &r.RequiresResult, &r.Input, &r.Cron, &r.Timezone, &r.Version, &due)
 	if errors.Is(err, sql.ErrNoRows) {
 		return r, apperr.ErrNotFound
 	}
@@ -61,13 +61,13 @@ func (s *Store) SaveEventRule(ctx context.Context, owner, id string, r agentrun.
 	if id == "" {
 		row = s.db.QueryRowContext(ctx, `INSERT INTO agent_event_rules (`+ruleColumns+`)
 		SELECT ?,?,?,?,?,?,?,?,? WHERE `+triggerTargetExists+` RETURNING `+ruleColumns,
-			uuid.NewString(), owner, r.WorkerID, r.DefinitionID, r.Enabled, r.RequiresReport, r.Source, r.EventType, r.InputTemplate,
-			r.WorkerID, owner, r.DefinitionID, r.Enabled && r.RequiresReport)
+			uuid.NewString(), owner, r.WorkerID, r.DefinitionID, r.Enabled, r.RequiresResult, r.Source, r.EventType, r.InputTemplate,
+			r.WorkerID, owner, r.DefinitionID, r.Enabled && r.RequiresResult)
 	} else {
-		row = s.db.QueryRowContext(ctx, `UPDATE agent_event_rules SET worker_id=?,definition_id=?,enabled=?,requires_report=?,event_type=?,input_template=?
+		row = s.db.QueryRowContext(ctx, `UPDATE agent_event_rules SET worker_id=?,definition_id=?,enabled=?,requires_result=?,event_type=?,input_template=?
 		WHERE id=? AND owner_user_id=? AND source=? AND ((NOT ? AND worker_id=? AND definition_id=?) OR `+triggerTargetExists+`) RETURNING `+ruleColumns,
-			r.WorkerID, r.DefinitionID, r.Enabled, r.RequiresReport, r.EventType, r.InputTemplate, id, owner, r.Source,
-			r.Enabled, r.WorkerID, r.DefinitionID, r.WorkerID, owner, r.DefinitionID, r.Enabled && r.RequiresReport)
+			r.WorkerID, r.DefinitionID, r.Enabled, r.RequiresResult, r.EventType, r.InputTemplate, id, owner, r.Source,
+			r.Enabled, r.WorkerID, r.DefinitionID, r.WorkerID, owner, r.DefinitionID, r.Enabled && r.RequiresResult)
 	}
 	_, result, err := scanRule(row)
 	if id != "" && errors.Is(err, apperr.ErrNotFound) {
@@ -110,17 +110,17 @@ func (s *Store) SaveSchedule(ctx context.Context, owner, id string, r agentrun.S
 		due = r.NextDue.Unix()
 	}
 	if id == "" {
-		return scanSchedule(s.db.QueryRowContext(ctx, `INSERT INTO agent_schedules (id,owner_user_id,worker_id,definition_id,enabled,requires_report,input,cron,timezone,next_due)
+		return scanSchedule(s.db.QueryRowContext(ctx, `INSERT INTO agent_schedules (id,owner_user_id,worker_id,definition_id,enabled,requires_result,input,cron,timezone,next_due)
 		SELECT ?,?,?,?,?,?,?,?,?,? WHERE `+triggerTargetExists+` RETURNING `+scheduleColumns,
-			uuid.NewString(), owner, r.WorkerID, r.DefinitionID, r.Enabled, r.RequiresReport, r.Input, r.Cron, r.Timezone, due,
-			r.WorkerID, owner, r.DefinitionID, r.Enabled && r.RequiresReport))
+			uuid.NewString(), owner, r.WorkerID, r.DefinitionID, r.Enabled, r.RequiresResult, r.Input, r.Cron, r.Timezone, due,
+			r.WorkerID, owner, r.DefinitionID, r.Enabled && r.RequiresResult))
 	}
 	return scanSchedule(s.db.QueryRowContext(ctx, `UPDATE agent_schedules
-		SET worker_id=?,definition_id=?,enabled=?,requires_report=?,input=?,cron=?,timezone=?,version=version+1,
+		SET worker_id=?,definition_id=?,enabled=?,requires_result=?,input=?,cron=?,timezone=?,version=version+1,
 		    next_due=CASE WHEN enabled AND ? AND cron=? AND timezone=? THEN next_due ELSE ? END
 		WHERE id=? AND owner_user_id=? AND ((NOT ? AND worker_id=? AND definition_id=?) OR `+triggerTargetExists+`) RETURNING `+scheduleColumns,
-		r.WorkerID, r.DefinitionID, r.Enabled, r.RequiresReport, r.Input, r.Cron, r.Timezone, r.Enabled, r.Cron, r.Timezone, due,
-		id, owner, r.Enabled, r.WorkerID, r.DefinitionID, r.WorkerID, owner, r.DefinitionID, r.Enabled && r.RequiresReport))
+		r.WorkerID, r.DefinitionID, r.Enabled, r.RequiresResult, r.Input, r.Cron, r.Timezone, r.Enabled, r.Cron, r.Timezone, due,
+		id, owner, r.Enabled, r.WorkerID, r.DefinitionID, r.WorkerID, owner, r.DefinitionID, r.Enabled && r.RequiresResult))
 }
 
 func (s *Store) Schedule(ctx context.Context, owner, id string) (agentrun.Schedule, error) {
@@ -267,7 +267,7 @@ func (s *Store) acceptSchedule(ctx context.Context, r agentrun.Schedule, due tim
 
 func newTrigger(target agentrun.TriggerTarget) agentrun.Trigger {
 	return agentrun.Trigger{ID: uuid.NewString(), WorkerID: target.WorkerID, DefinitionID: target.DefinitionID,
-		RequiresReport: target.RequiresReport, RecordedAt: time.Now().UTC()}
+		RequiresResult: target.RequiresResult, RecordedAt: time.Now().UTC()}
 }
 
 func acceptTriggeredRun(ctx context.Context, tx *sql.Tx, owner string, t *agentrun.Trigger, input string, dispatch bool, evidence triggerPolicyEvidence) error {
@@ -285,13 +285,13 @@ func acceptTriggeredRun(ctx context.Context, tx *sql.Tx, owner string, t *agentr
 		WHEN c.custom_enabled=0 THEN 'custom_runtime_disabled'
 		WHEN d.definition_id IS NULL THEN 'definition_unavailable'
 		WHEN assignment.worker_id IS NULL THEN 'profile_not_assigned'
-		WHEN :requiresReport AND NOT `+reportPolicyAvailable+` THEN 'report_policy_unavailable' ELSE '' END
+		WHEN :requiresResult AND NOT `+resultPolicyAvailable+` THEN 'result_policy_unavailable' ELSE '' END
 		,COALESCE((`+definitionRequiresPolicyOverrides+`),0)
 		FROM accounts a LEFT JOIN containers c ON c.id=:worker AND c.owner_user_id=a.id
 		LEFT JOIN agent_run_definitions d ON d.owner_user_id=a.id AND d.definition_id=:definition
 			AND d.revision=(SELECT MAX(revision) FROM agent_run_definitions WHERE owner_user_id=a.id AND definition_id=d.definition_id)
 		LEFT JOIN custom_agent_assignments assignment ON assignment.worker_id=c.id AND assignment.definition_id=d.definition_id
-		WHERE a.id=:owner`, policyOverrideArgs(sql.Named("requiresReport", t.RequiresReport),
+		WHERE a.id=:owner`, policyOverrideArgs(sql.Named("requiresResult", t.RequiresResult),
 		sql.Named("worker", t.WorkerID), sql.Named("definition", t.DefinitionID), sql.Named("owner", owner))...).Scan(&status, &requiresOverrides)
 	if err != nil {
 		return fmt.Errorf("check trigger target: %w", err)

@@ -15,13 +15,13 @@ it('opens a direct Run URL, pages historical results and finds another Run by it
     profileId: 'removed-profile', source: 'trigger', triggerKind: 'schedule', status: 'succeeded', acceptedAt: '2026-12-10T10:00:00Z',
     dispatchAt: '2026-12-10T10:00:01Z' } satisfies Schemas['AgentRunSummary'];
   const previous = { ...current, runId: older, source: 'continuation' } satisfies Schemas['AgentRunSummary'];
-  const artifact = { artifactId: 'original', name: 'report.md', size: 8, sha256: 'digest' };
+  const artifact = { artifactId: 'original', name: 'result.md', size: 8, sha256: 'digest' };
   const fetcher = vi.fn(async (url: string) => {
     if (url === `/v1/agent-runs?workerId=${current.workerId}`) return Response.json({ items: [current], nextCursor: newer });
     if (url === `/v1/agent-runs?workerId=${current.workerId}&cursor=${newer}`) return Response.json({ items: [previous] });
-    if (url === `/v1/agent-runs/${newer}`) return Response.json({ ...current, report: '自动执行报告', mode: 'unattended', artifacts: [] });
-    if (url === `/v1/agent-runs/${older}`) return Response.json({ ...previous, report: '续聊报告', mode: 'interactive', artifacts: [artifact] });
-    if (url === `/v1/agent-runs/${older}/artifacts/original`) return new Response('# report');
+    if (url === `/v1/agent-runs/${newer}`) return Response.json({ ...current, result: '自动执行结果', mode: 'unattended', artifacts: [] });
+    if (url === `/v1/agent-runs/${older}`) return Response.json({ ...previous, result: '续聊结果', mode: 'interactive', artifacts: [artifact] });
+    if (url === `/v1/agent-runs/${older}/artifacts/original`) return new Response('# result');
     throw new Error(`Unexpected request ${url}`);
   });
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
@@ -45,7 +45,7 @@ it('opens a direct Run URL, pages historical results and finds another Run by it
   }
   try {
     await act(async () => root.render(<QueryClientProvider client={client}><RouterProvider router={router} /></QueryClientProvider>));
-    await visible('自动执行报告');
+    await visible('自动执行结果');
     expect(fetcher.mock.calls.map(([url]) => url)).toEqual([`/v1/agent-runs/${newer}`]);
     expect(host.textContent).toContain(current.workerId);
     expect(host.textContent).toContain(current.profileId);
@@ -56,7 +56,7 @@ it('opens a direct Run URL, pages historical results and finds another Run by it
     await clickLink('更早记录');
     await visible('会话');
     await clickLink(older);
-    await visible('续聊报告');
+    await visible('续聊结果');
     expect(router.state.location.pathname).toBe(workerPath);
     expect(router.state.location.search).toBe(`?tab=runs&cursor=${newer}&runId=${older}`);
     await clickLink('返回运行历史');
@@ -69,7 +69,7 @@ it('opens a direct Run URL, pages historical results and finds another Run by it
     const submit = host.querySelector<HTMLButtonElement>('button[type="submit"]')!;
     expect(submit.disabled).toBe(false);
     await act(async () => submit.click());
-    await visible('续聊报告');
+    await visible('续聊结果');
     expect(router.state.location.search).toBe(`?tab=runs&cursor=${newer}&runId=${older}`);
 
     const create = vi.fn((_blob: Blob) => 'blob:run-history');
@@ -78,10 +78,10 @@ it('opens a direct Run URL, pages historical results and finds another Run by it
       expect(this.download).toBe(artifact.name);
       expect(this.href).toBe('blob:run-history');
     });
-    await act(async () => host.querySelector<HTMLButtonElement>('[aria-label="下载 report.md"]')!.click());
-    await visible('已开始下载 report.md');
+    await act(async () => host.querySelector<HTMLButtonElement>('[aria-label="下载 result.md"]')!.click());
+    await visible('已开始下载 result.md');
     expect(download).toHaveBeenCalledOnce();
-    expect(await create.mock.calls[0][0].text()).toBe('# report');
+    expect(await create.mock.calls[0][0].text()).toBe('# result');
   } finally {
     await act(async () => root.unmount());
     client.clear();

@@ -1,20 +1,19 @@
 # Published resident Worker: mTLS bridge, system tools and operations runtime.
 # Dependencies remain pinned by package.json and package-lock.json.
-# --- builder: agent-runtime（TS dist + 生产依赖，#92；构建上下文 = 仓库根）---
-# npm 源走 npmmirror（#150 自托管 runner 实测：ap-ci-1 上本镜像构建 10m37s，
-# 大头是 npmjs 国际链路下载）。lockfile 的 integrity 字段由 npm ci 逐包校验，
-# 换源只改下载通道、不改安装内容（镜像 bytes 不受影响）。
+# --- builder: agent-runtime（TS dist + 生产依赖；构建上下文 = 仓库根）---
 # Debian 13；builder/runtime 使用同一基础镜像，避免发行版漂移。
 FROM node:24-trixie-slim@sha256:8ec5d7557396cfe32d21c3f9c13072355ceab22b584578ca4bb28af31120cffe AS node-builder
 FROM node-builder AS ops-dependencies
+ARG NPM_REGISTRY=https://registry.npmjs.org
 WORKDIR /src
 COPY workers/ops-runtime/package.json workers/ops-runtime/package-lock.json ./agent-runtime/
-RUN cd agent-runtime && npm ci --registry=https://registry.npmmirror.com
+RUN cd agent-runtime && npm ci --registry=${NPM_REGISTRY}
 
 FROM ops-dependencies AS ts-builder
+ARG NPM_REGISTRY=https://registry.npmjs.org
 COPY workers/ops-runtime/tsconfig.json agent-runtime/
 COPY workers/ops-runtime/src/ agent-runtime/src/
-RUN cd agent-runtime && npx tsc && npm ci --omit=dev --registry=https://registry.npmmirror.com
+RUN cd agent-runtime && npx tsc && npm ci --omit=dev --registry=${NPM_REGISTRY}
 
 # --- runtime ---
 FROM node:24-trixie-slim@sha256:8ec5d7557396cfe32d21c3f9c13072355ceab22b584578ca4bb28af31120cffe AS resident-base
@@ -23,7 +22,7 @@ FROM node:24-trixie-slim@sha256:8ec5d7557396cfe32d21c3f9c13072355ceab22b584578ca
 RUN . /etc/os-release && test "$VERSION_ID" = 13 && test "$VERSION_CODENAME" = trixie \
     && node -e 'if (process.versions.node.split(".")[0] !== "24") process.exit(1)'
 
-# 基本工具 + supervisord（进程托管）+ bubblewrap（codex 沙箱依赖，AP-03 §5）
+# 基本工具 + supervisord（进程托管）+ bubblewrap（codex 沙箱依赖）
 RUN apt-get update && apt-get install -y --no-install-recommends \
       git curl ca-certificates python3 supervisor bubblewrap procps \
     && rm -rf /var/lib/apt/lists/*
@@ -87,10 +86,11 @@ RUN mkdir /extension \
     && echo '49084960a54de6bd4f49231b0c724392020949f0ee620f18076bcf27c293c0b7  /extension/paseo-background-work.mjs' | sha256sum -c -
 
 FROM node-builder AS terminal-builder
+ARG NPM_REGISTRY=https://registry.npmjs.org
 WORKDIR /terminal
 COPY workers/resident/terminal/package*.json ./runtime/
-RUN cd runtime && npm ci --omit=dev --registry=https://registry.npmjs.org
-RUN npm pack --registry=https://registry.npmjs.org @getpaseo/server@0.18.2 \
+RUN cd runtime && npm ci --omit=dev --registry=${NPM_REGISTRY}
+RUN npm pack --registry=${NPM_REGISTRY} @getpaseo/server@0.18.2 \
     && echo 'f4875f7cbe2f0643d2815bb24f4166405b7db068c1e682c8bf0395b7ac2a4954b7878af50381e58bf2ad14f318431e44c87b17b6a8e11ee3c3db1d65754d1391  getpaseo-server-0.18.2.tgz' | sha512sum -c - \
     && tar -xzf getpaseo-server-0.18.2.tgz --strip-components=4 -C runtime package/dist/server/terminal-worker
 # Reuse the verified release tarball for the six Desktop native skill bundles.

@@ -100,7 +100,7 @@ func namespaceArgs() []string {
 }
 
 // The sandbox sees its own writable directories, not the container root or
-// credential mounts. Only report-capable Runs get a dedicated result mount.
+// credential mounts. Only result-file-capable Runs get a dedicated result mount.
 func isolatedRunCommandAt(hostRunnerDir string) func(context.Context, string, string) *exec.Cmd {
 	return func(ctx context.Context, dir, result string) *exec.Cmd {
 		return isolatedRunCommandFor(ctx, bridgeBwrap, ompProgramDir, hostRunnerDir, dir, result)

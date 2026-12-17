@@ -35,20 +35,21 @@ type ProfileSummary struct {
 	ContentID        string               `json:"contentId,omitempty"`
 }
 
-const dailyReportID = "ap-daily-report"
+// OfficialProfiles returns the built-in official presets shipped with this release.
+func OfficialProfiles() []Profile { return nil }
 
-func IsOfficialProfileID(id string) bool { return id == dailyReportID }
-
-func DailyReportProfile() Profile {
-	return Profile{
-		ProfileSummary:     ProfileSummary{ID: dailyReportID, Name: "官方日报", Source: "official", AvailableVersion: "2", Model: "openai/gpt-6.1-terra"},
-		SystemInstructions: "根据本轮提供的事实生成中文日报，列出已完成事项、风险和后续行动。不得编造数据；资料不足时明确指出。调用 save_report 保存 Markdown 原件，并在回复中给出报告摘要。",
-		RuntimeVersion:     customruntime.Version,
-		ProfileCapabilities: ProfileCapabilities{
-			Tools: []string{wire.ReportTool}, ToolPolicies: map[string]string{wire.ReportTool: "allow"},
-			Skills: map[string]string{customruntime.SkillName: ""},
-		}.Explicit(),
+func OfficialProfile(id string) (Profile, bool) {
+	for _, p := range OfficialProfiles() {
+		if p.ID == id {
+			return p, true
+		}
 	}
+	return Profile{}, false
+}
+
+func IsOfficialProfileID(id string) bool {
+	_, ok := OfficialProfile(id)
+	return ok
 }
 
 type ProfileContent struct {

@@ -95,7 +95,7 @@ func TestAgentRunRecoversLostStartFromSQLite(t *testing.T) {
 			t.Fatal(err)
 		}
 		if run.Status == agentrun.Succeeded {
-			if run.Report != "verified" || run.Revision != v2.Revision || run.ContentID != v2.ContentID || target.calls.Load() != 1 {
+			if run.Result != "verified" || run.Revision != v2.Revision || run.ContentID != v2.ContentID || target.calls.Load() != 1 {
 				t.Fatalf("recovered Run = %+v, %d starts", run, target.calls.Load())
 			}
 			break
@@ -144,8 +144,8 @@ func TestAgentRunHistoryPagesAllSourcesAfterRemoval(t *testing.T) {
 			revision = profile.Revision
 		}
 		if _, err := store.db.ExecContext(ctx, `INSERT INTO agent_runs
- (id,conversation_id,owner_user_id,request_key,worker_id,definition_id,input,status,revision,report,accepted_at,dispatch_at,source)
- VALUES (?,?,?,?,?,?,'input','succeeded',?,'historical report',?,?,?)`,
+ (id,conversation_id,owner_user_id,request_key,worker_id,definition_id,input,status,revision,result,accepted_at,dispatch_at,source)
+ VALUES (?,?,?,?,?,?,'input','succeeded',?,'historical result',?,?,?)`,
 			run.id, run.account, run.account, run.id, worker, definition, revision, run.accepted, run.dispatch, run.source); err != nil {
 			t.Fatal(err)
 		}
@@ -195,7 +195,7 @@ func TestAgentRunHistoryPagesAllSourcesAfterRemoval(t *testing.T) {
 		t.Fatalf("cursor from another Worker returned history: %+v, %v", page, err)
 	}
 	run, err := store.GetAgentRun(ctx, owner, fixtures[0].id)
-	if err != nil || run.Report != "historical report" || run.ProfileID != definition ||
+	if err != nil || run.Result != "historical result" || run.ProfileID != definition ||
 		run.AcceptedTime.Unix() != fixtures[0].accepted || run.DispatchTime == nil || run.DispatchTime.Unix() != fixtures[0].dispatch {
 		t.Fatalf("historical Run detail: %+v, %v", run, err)
 	}
@@ -231,16 +231,17 @@ func (w *lostRunStart) Observe(ctx context.Context, id string) (wire.Observation
 		return wire.Observation{}, ctx.Err()
 	case <-w.mayComplete:
 	}
-	return wire.Observation{RunID: id, PodUID: w.PodUID(), Revision: w.manifest.Revision, ContentID: w.manifest.ContentID, RuntimeVersion: w.manifest.RuntimeVersion, Status: wire.Succeeded, Report: "verified"}, nil
+	return wire.Observation{RunID: id, PodUID: w.PodUID(), Revision: w.manifest.Revision, ContentID: w.manifest.ContentID, RuntimeVersion: w.manifest.RuntimeVersion, Status: wire.Succeeded, Result: "verified"}, nil
 }
 
 func TestConversationDispatchUsesLatestCommandSelection(t *testing.T) {
+	const testSkill = "sample-skill"
 	for _, tc := range []struct {
 		name, input  string
 		continuation bool
 	}{
-		{"revoked report on first turn", "/tool:save_report summarize", false},
-		{"revoked skill on continuation", "/skill:daily-report summarize", true},
+		{"revoked result on first turn", "/tool:save_result summarize", false},
+		{"revoked skill on continuation", "/skill:" + testSkill + " summarize", true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx, store := t.Context(), openTestStore(t)
@@ -252,16 +253,16 @@ func TestConversationDispatchUsesLatestCommandSelection(t *testing.T) {
 				t.Fatal(err)
 			}
 			p := agentrun.ProfileContent{Name: "Daily", Model: "offline/summary", SystemInstructions: "Summarize the record."}
-			p.Tools, p.ToolPolicies = []string{wire.ReportTool}, map[string]string{wire.ReportTool: "allow"}
-			p.Skills = map[string]string{customruntime.SkillName: ""}
-			if _, err := store.CreateProfile(ctx, owner, id, "", p); err != nil {
+			if _, err := store.db.Exec(`INSERT INTO agent_run_definitions(owner_user_id,definition_id,revision,profile_name,model,system_instructions,content_id,runtime_version,official_version,thinking_level,native_tools,tools,tool_policies,skills,mcp_tools)
+				VALUES (?,'daily',1,'Daily','offline/summary','Summarize the record.','sha256:rev1',?,'','','[]','["save_result"]','{"save_result":"allow"}',?,'[]')`,
+				owner, customruntime.Version, `{"`+testSkill+`":"`+customruntime.SkillDirMarker(testSkill)+`"}`); err != nil {
 				t.Fatal(err)
 			}
 			assignTestProfile(t, store, owner, worker, id)
 			target := &commandDispatchWorker{starts: make(chan wire.Manifest, 2)}
 			svc := agentrun.New(store, target, slog.New(slog.DiscardHandler))
 			scope := agentrun.Scope{Owner: owner, WorkerID: worker, PodUID: target.PodUID(),
-				RunCapabilities: agentrun.RunCapabilities{CustomRuntimeVersion: customruntime.Version, Report: true, CommandsV2: true}}
+				RunCapabilities: agentrun.RunCapabilities{CustomRuntimeVersion: customruntime.Version, SaveResult: true, CommandsV2: true, SkillDirs: true}}
 			dispatch := func(receipt agentrun.Receipt) agentrun.Run {
 				t.Helper()
 				wait, stop := context.WithTimeout(ctx, 3*time.Second)
@@ -326,10 +327,11 @@ func TestUnattendedManagedPoliciesAndInteractiveTakeover(t *testing.T) {
 		VALUES ('ctr-000000000019','worker','omp','running','owner',1)`); err != nil {
 		t.Fatal(err)
 	}
-	p := agentrun.ProfileContent{Name: "Daily", Model: "offline/summary", SystemInstructions: "Summarize."}
-	p.Tools, p.ToolPolicies = []string{wire.ReportTool}, map[string]string{wire.ReportTool: "ask"}
-	p.MCPTools = []wire.MCPToolRef{{SourceID: customruntime.MCPSourceID, ToolName: "search", Policy: "ask"}}
-	if _, err := store.CreateProfile(ctx, owner, id, "", p); err != nil {
+	const testMCPSource = "mcp-111111111111111111111111"
+	wantMCP := []wire.MCPToolRef{{SourceID: testMCPSource, ToolName: "search", Policy: "ask"}}
+	if _, err := store.db.Exec(`INSERT INTO agent_run_definitions(owner_user_id,definition_id,revision,profile_name,model,system_instructions,content_id,runtime_version,official_version,thinking_level,native_tools,tools,tool_policies,skills,mcp_tools)
+		VALUES (?,'daily',1,'Daily','offline/summary','Summarize.','sha256:ask1',?,'','','[]','["save_result"]','{"save_result":"ask"}','{}',?)`,
+		owner, customruntime.Version, `[{"sourceId":"`+testMCPSource+`","toolName":"search","policy":"ask"}]`); err != nil {
 		t.Fatal(err)
 	}
 	assignTestProfile(t, store, owner, worker, id)
@@ -366,11 +368,11 @@ func TestUnattendedManagedPoliciesAndInteractiveTakeover(t *testing.T) {
 		}
 		return r
 	}
-	rejected := submit("command", "/tool:save_report summarize")
-	if run := dispatch(rejected); run.Status != agentrun.Failed || run.Failure != wire.ReportApprovalRequiredBeforePrompt || len(target.starts) != 0 {
-		t.Fatalf("explicit unattended report: %+v, %d Worker starts", run, len(target.starts))
+	rejected := submit("command", "/tool:save_result summarize")
+	if run := dispatch(rejected); run.Status != agentrun.Failed || run.Failure != wire.ResultApprovalRequiredBeforePrompt || len(target.starts) != 0 {
+		t.Fatalf("explicit unattended result: %+v, %d Worker starts", run, len(target.starts))
 	}
-	if replay := submit("command", "/tool:save_report summarize"); replay != rejected {
+	if replay := submit("command", "/tool:save_result summarize"); replay != rejected {
 		t.Fatalf("original failed receipt changed: %+v", replay)
 	}
 	ordinary := submit("ordinary", "Summarize ordinary text.")
@@ -383,7 +385,7 @@ func TestUnattendedManagedPoliciesAndInteractiveTakeover(t *testing.T) {
 
 	target.volumeMissing = false
 	scope := agentrun.Scope{Owner: owner, WorkerID: worker, PodUID: target.PodUID(),
-		RunCapabilities: agentrun.RunCapabilities{CustomRuntimeVersion: customruntime.Version, Report: true, CommandsV2: true, PolicyOverrides: true}}
+		RunCapabilities: agentrun.RunCapabilities{CustomRuntimeVersion: customruntime.Version, SaveResult: true, CommandsV2: true, PolicyOverrides: true}}
 	follow, err := svc.StartConversation(ctx, scope, rejected.ConversationID, agentrun.ConversationInput{MessageID: "human", Input: "Continue manually."})
 	if err != nil {
 		t.Fatal(err)
@@ -391,8 +393,8 @@ func TestUnattendedManagedPoliciesAndInteractiveTakeover(t *testing.T) {
 	if run := dispatch(follow); run.Status != agentrun.Succeeded || follow.ConversationID != rejected.ConversationID || len(target.starts) != 1 {
 		t.Fatalf("manual takeover with an unavailable selected MCP source failed: %+v", run)
 	}
-	if m := <-target.starts; m.PreviousRunID != "" || m.Mode != wire.Interactive || m.VolumeUID != "volume" || !slices.Equal(m.MCPTools, p.MCPTools) {
-		t.Fatalf("takeover inherited the rejected Run or lost report authority: %+v", m)
+	if m := <-target.starts; m.PreviousRunID != "" || m.Mode != wire.Interactive || m.VolumeUID != "volume" || !slices.Equal(m.MCPTools, wantMCP) {
+		t.Fatalf("takeover inherited the rejected Run or lost result authority: %+v", m)
 	}
 }
 
@@ -416,7 +418,8 @@ func (*commandDispatchWorker) Artifact(context.Context, string, string, wire.Art
 }
 func (*commandDispatchWorker) CustomRuntimeVersion() string { return customruntime.Version }
 func (*commandDispatchWorker) SupportsRunCommandsV2() bool  { return true }
-func (w *commandDispatchWorker) ReportVolumeUID() string {
+func (*commandDispatchWorker) SupportsSkillDirs() bool      { return true }
+func (w *commandDispatchWorker) ResultVolumeUID() string {
 	if w.volumeMissing {
 		return ""
 	}

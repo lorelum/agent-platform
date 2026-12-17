@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/tls"
 	"crypto/x509"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"log/slog"
@@ -166,27 +167,27 @@ func TestPaseoAgentConversationRoutesScopeToCurrentWorker(t *testing.T) {
 		t.Fatal(err)
 	}
 	assignHTTPTestProfile(t, store, owner.ID, a, "summary")
-	daily := agentrun.DailyReportProfile().ID
+	const fixtureSkill = "sample-skill"
+	const fixtureMCPSource = "mcp-111111111111111111111111"
+	const writer = "writer"
+	seedHTTPFixtureProfile(t, server.cfg.DBPath, owner.ID, writer, 1, "Writer", "offline/smoke", "Write results.", "", agentrun.ProfileCapabilities{
+		Tools:        []string{wire.ResultTool},
+		ToolPolicies: map[string]string{wire.ResultTool: "allow"},
+		Skills:       map[string]string{fixtureSkill: ""},
+	})
 	for _, worker := range []string{a, b} {
-		assignHTTPTestProfile(t, store, owner.ID, worker, daily)
+		assignHTTPTestProfile(t, store, owner.ID, worker, writer)
 	}
-	var lookup, ask wire.MCPToolRef
-	for _, ref := range customruntime.Inventory().MCPTools {
-		if ref.ToolName == customruntime.MCPToolName {
-			lookup = ref
-		} else if ref.Policy == "ask" {
-			ask = ref
-		}
-	}
+	lookup := wire.MCPToolRef{SourceID: fixtureMCPSource, ToolName: "lookup", Policy: "allow"}
+	ask := wire.MCPToolRef{SourceID: fixtureMCPSource, ToolName: "search", Policy: "ask"}
 	askOverride, allowOverride := lookup, ask
 	askOverride.Policy, allowOverride.Policy = "ask", "allow"
-	personal, err := store.CreateProfile(ctx, owner.ID, "on-call", "", agentrun.ProfileContent{
-		Name: "On call", Model: "offline/smoke", ThinkingLevel: "low", SystemInstructions: "Summarize incidents.",
+	personal := agentrun.Profile{
+		ProfileSummary: agentrun.ProfileSummary{ID: "on-call", Name: "On call", Model: "offline/smoke", ThinkingLevel: "low", Revision: 1},
+		SystemInstructions: "Summarize incidents.",
 		ProfileCapabilities: agentrun.ProfileCapabilities{NativeTools: []string{"read"}, MCPTools: []wire.MCPToolRef{askOverride, allowOverride}},
-	})
-	if err != nil {
-		t.Fatal(err)
 	}
+	seedHTTPFixtureProfile(t, server.cfg.DBPath, owner.ID, personal.ID, personal.Revision, personal.Name, personal.Model, personal.SystemInstructions, string(personal.ThinkingLevel), personal.ProfileCapabilities)
 	assignHTTPTestProfile(t, store, owner.ID, b, personal.ID)
 	otherContent := agentrun.ProfileContent{
 		Name: "Other on call", Model: "offline/smoke", ThinkingLevel: "high", SystemInstructions: "Summarize incidents.",
@@ -246,12 +247,12 @@ func TestPaseoAgentConversationRoutesScopeToCurrentWorker(t *testing.T) {
 			if string(def.ConfiguredLevel) != string(wantLevel) {
 				t.Fatalf("%s definition %s thinkingLevel = %q, want %q", id, def.DefinitionID, def.ConfiguredLevel, wantLevel)
 			}
-			if def.DefinitionID == daily {
+			if def.DefinitionID == writer {
 				hasCommand := func(name string) bool {
 					return slices.ContainsFunc(def.Commands, func(cmd agentrun.Command) bool { return cmd.Name == name })
 				}
-				if !hasCommand("skill:"+customruntime.SkillName) || !hasCommand("tool:save_report") ||
-					hasCommand("mcp:"+customruntime.MCPSourceID+":"+customruntime.MCPToolName) {
+				if !hasCommand("skill:"+fixtureSkill) || !hasCommand("tool:save_result") ||
+					hasCommand("mcp:"+fixtureMCPSource+":lookup") {
 					t.Fatalf("managed command discovery without native assembly: %+v", def.Commands)
 				}
 			}
@@ -269,35 +270,35 @@ func TestPaseoAgentConversationRoutesScopeToCurrentWorker(t *testing.T) {
 		}
 	}
 	pods.commandsV2 = true
+	pods.skillDirs = true
 	assertDefinitions(a, "pod-a") // Managed v2 profiles require matching Worker runtime version.
 	const managed = `{"definitionId":"on-call","messageId":"managed","input":"summarize","workspaceId":"work"}`
 	call(http.MethodPost, b, "pod-b", "", managed, http.StatusNotFound)
 	pods.runtimeVersion = customruntime.Version
-	assertDefinitions(a, "pod-a", daily, "summary")
+	assertDefinitions(a, "pod-a", "summary", writer)
 	pods.configuredMCP = []wire.MCPToolRef{lookup}
 	pods.customMCP = true
-	assertDefinitions(b, "pod-b", daily)
+	assertDefinitions(b, "pod-b", writer)
 	call(http.MethodPost, b, "pod-b", "", managed, http.StatusNotFound)
 	pods.thinkingLevel = true
-	assertDefinitions(b, "pod-b", daily)
+	assertDefinitions(b, "pod-b", writer)
 	overridden := call(http.MethodPost, b, "pod-b", "", managed, http.StatusConflict)
 	if strings.TrimSpace(overridden.Body.String()) != `{"code":"worker_tool_policy_overrides_unavailable"}` {
 		t.Fatalf("MCP policy override error = %s", overridden.Body)
 	}
 	pods.policyOverrides = true
-	askOnly, err := store.CreateProfile(ctx, owner.ID, "ask-only", "", agentrun.ProfileContent{
-		Name: "Ask only", Model: "offline/smoke", SystemInstructions: "Check the inventory.",
+	askOnly := agentrun.Profile{
+		ProfileSummary: agentrun.ProfileSummary{ID: "ask-only", Name: "Ask only", Model: "offline/smoke", Revision: 1},
+		SystemInstructions: "Check the inventory.",
 		ProfileCapabilities: agentrun.ProfileCapabilities{MCPTools: []wire.MCPToolRef{askOverride}},
-	})
-	if err != nil {
-		t.Fatal(err)
 	}
+	seedHTTPFixtureProfile(t, server.cfg.DBPath, owner.ID, askOnly.ID, askOnly.Revision, askOnly.Name, askOnly.Model, askOnly.SystemInstructions, "", askOnly.ProfileCapabilities)
 	assignHTTPTestProfile(t, store, owner.ID, b, askOnly.ID)
 	options := call(http.MethodGet, b, "pod-b", "/definitions?includeCommands=false", "", http.StatusOK)
 	if strings.Contains(options.Body.String(), `"commands"`) || !strings.Contains(options.Body.String(), `"on-call"`) || len(pods.discoveries) != 0 {
 		t.Fatalf("model options fetched or exposed commands: %s", options.Body)
 	}
-	filtered := call(http.MethodGet, b, "pod-b", "/definitions?definitionId="+daily, "", http.StatusOK)
+	filtered := call(http.MethodGet, b, "pod-b", "/definitions?definitionId="+writer, "", http.StatusOK)
 	if strings.Contains(filtered.Body.String(), `"on-call"`) || len(pods.discoveries) != 0 {
 		t.Fatalf("other definition fetched unrelated MCP selections: %s", filtered.Body)
 	}
@@ -314,8 +315,8 @@ func TestPaseoAgentConversationRoutesScopeToCurrentWorker(t *testing.T) {
 		t.Fatal(err)
 	}
 	pods.publishedMCP = []wire.MCPToolRef{lookup}
-	assertDefinitions(b, "pod-b", daily, personal.ID)
-	assertDefinitions(a, "pod-a", daily, "summary")
+	assertDefinitions(b, "pod-b", personal.ID, writer)
+	assertDefinitions(a, "pod-a", "summary", writer)
 	assertDefinitions(otherWorker, "pod-other", personal.ID)
 	assertDefinitions(c, "pod-c")
 	call(http.MethodPost, c, "pod-c", "", managed, http.StatusNotFound)
@@ -324,7 +325,7 @@ func TestPaseoAgentConversationRoutesScopeToCurrentWorker(t *testing.T) {
 		t.Fatalf("only selected allow should be probed once per compatible menu: %+v", pods.discoveries)
 	}
 	pods.customMCP = false
-	assertDefinitions(b, "pod-b", daily, personal.ID)
+	assertDefinitions(b, "pod-b", personal.ID, writer)
 	command := `{"definitionId":"on-call","messageId":"unavailable-mcp","input":"/` + lookupCommand + `","workspaceId":"work"}`
 	call(http.MethodPost, b, "pod-b", "/command-turns", command, http.StatusAccepted)
 	accepted := call(http.MethodPost, b, "pod-b", "", managed, http.StatusAccepted)
@@ -345,6 +346,7 @@ func TestPaseoAgentConversationRoutesScopeToCurrentWorker(t *testing.T) {
 	}
 	updatedContent := agentrun.ProfileContent{
 		Name: personal.Name, Model: personal.Model, ThinkingLevel: "auto", SystemInstructions: personal.SystemInstructions,
+		ProfileCapabilities: agentrun.ProfileCapabilities{NativeTools: []string{"read"}, MCPTools: []wire.MCPToolRef{}},
 	}
 	updated, err := store.PublishProfile(ctx, owner.ID, personal.ID, personal.Revision, updatedContent)
 	if err != nil {
@@ -352,7 +354,7 @@ func TestPaseoAgentConversationRoutesScopeToCurrentWorker(t *testing.T) {
 	}
 	pods.thinkingLevel = true
 	wantThinking[b] = json.RawMessage(`"auto"`)
-	assertDefinitions(b, "pod-b", daily, personal.ID)
+	assertDefinitions(b, "pod-b", personal.ID, writer)
 	assertDefinitions(otherWorker, "pod-other", personal.ID)
 	updatedContent.ThinkingLevel = ""
 	if _, err := store.PublishProfile(ctx, owner.ID, personal.ID, updated.Revision, updatedContent); err != nil {
@@ -360,11 +362,11 @@ func TestPaseoAgentConversationRoutesScopeToCurrentWorker(t *testing.T) {
 	}
 	pods.thinkingLevel = false
 	delete(wantThinking, b)
-	assertDefinitions(b, "pod-b", daily, personal.ID)
+	assertDefinitions(b, "pod-b", personal.ID, writer)
 	if err := store.SetProfileAssignment(ctx, owner.ID, b, personal.ID, false); err != nil {
 		t.Fatal(err)
 	}
-	assertDefinitions(b, "pod-b", daily)
+	assertDefinitions(b, "pod-b", writer)
 	for worker, want := range map[string]bool{a: true, b: true, c: false} {
 		if offer, err := store.PaseoConversationHost(ctx, owner.ID, worker); err != nil || offer != want {
 			t.Fatalf("Paseo provider eligibility for %s = %t, want %t: %v", worker, offer, want, err)
@@ -390,12 +392,9 @@ func TestPaseoAgentConversationRoutesScopeToCurrentWorker(t *testing.T) {
 	if err := json.Unmarshal(w.Body.Bytes(), &snap); err != nil || snap.ActiveRunID != receipt.RunID || snap.Cursor != snap.SnapshotCursor {
 		t.Fatalf("unexpected manual snapshot %+v, %v", snap, err)
 	}
-	if _, err := store.PublishProfile(ctx, owner.ID, "summary", 1, agentrun.ProfileContent{
-		Name: "Summary", Model: "offline/smoke", SystemInstructions: "Summarize",
-		ProfileCapabilities: agentrun.ProfileCapabilities{MCPTools: []wire.MCPToolRef{lookup}},
-	}); err != nil {
-		t.Fatal(err)
-	}
+	seedHTTPFixtureProfile(t, server.cfg.DBPath, owner.ID, "summary", 2, "Summary", "offline/smoke", "Summarize", "", agentrun.ProfileCapabilities{
+		MCPTools: []wire.MCPToolRef{lookup},
+	})
 	firstCommand := `{"definitionId":"summary","input":"/` + lookupCommand + `","messageId":"command-draft","workspaceId":"original-workspace"}`
 	followCommand := `{"messageId":"command-next","input":"/` + lookupCommand + `"}`
 	for _, turn := range []struct{ commandPath, legacyPath, body string }{
@@ -1054,6 +1053,7 @@ type fixtureConversationPods struct {
 	commandsV2      bool
 	runtimeVersion  string
 	customMCP       bool
+	skillDirs       bool
 	thinkingLevel   bool
 	policyOverrides bool
 	configuredMCP   []wire.MCPToolRef
@@ -1061,6 +1061,47 @@ type fixtureConversationPods struct {
 	discoveries     [][]wire.MCPToolRef
 	historyChecks   atomic.Int32
 	historyHook     func(workerID string)
+}
+
+func seedHTTPFixtureProfile(t *testing.T, dbPath, owner, id string, revision int64, name, model, instructions, thinking string, caps agentrun.ProfileCapabilities) {
+	t.Helper()
+	db, err := sql.Open("sqlite", dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	def := agentrun.Definition{
+		Model: model, ThinkingLevel: thinking, SystemInstructions: instructions,
+		RuntimeVersion: customruntime.Version, NativeTools: caps.NativeTools, Tools: caps.Tools,
+		ToolPolicies: caps.ToolPolicies, Skills: caps.Skills, MCPTools: caps.MCPTools,
+	}
+	if def.NativeTools == nil {
+		def.NativeTools = []string{}
+	}
+	if def.Tools == nil {
+		def.Tools = []string{}
+	}
+	if def.ToolPolicies == nil {
+		def.ToolPolicies = map[string]string{}
+	}
+	if def.Skills == nil {
+		def.Skills = map[string]string{}
+	}
+	if def.MCPTools == nil {
+		def.MCPTools = []wire.MCPToolRef{}
+	}
+	vals := []any{owner, id, revision, name, model, instructions, def.ContentID(), def.RuntimeVersion, "", thinking}
+	for _, field := range []any{def.NativeTools, def.Tools, def.ToolPolicies, def.Skills, def.MCPTools} {
+		data, err := json.Marshal(field)
+		if err != nil {
+			t.Fatal(err)
+		}
+		vals = append(vals, string(data))
+	}
+	if _, err := db.Exec(`INSERT INTO agent_run_definitions(owner_user_id,definition_id,revision,profile_name,model,system_instructions,content_id,runtime_version,official_version,thinking_level,native_tools,tools,tool_policies,skills,mcp_tools)
+		VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`, vals...); err != nil {
+		t.Fatal(err)
+	}
 }
 
 func (p *fixtureConversationPods) setPasswordUID(workerID, uid string) {
@@ -1099,7 +1140,7 @@ func (p *fixtureConversationPods) Target(context.Context, agentrun.Job) (agentru
 func (p *fixtureConversationPods) ConversationCapabilities(_ context.Context, scope agentrun.Scope) (agentrun.RunCapabilities, error) {
 	p.mu.Lock()
 	uid := p.uids[scope.WorkerID]
-	caps := agentrun.RunCapabilities{Report: true, CommandsV2: p.commandsV2, CustomRuntimeVersion: p.runtimeVersion, CustomMCPConfigured: p.customMCP, ThinkingLevel: p.thinkingLevel, PolicyOverrides: p.policyOverrides}
+	caps := agentrun.RunCapabilities{SaveResult: true, CommandsV2: p.commandsV2, CustomRuntimeVersion: p.runtimeVersion, CustomMCPConfigured: p.customMCP, SkillDirs: p.skillDirs, ThinkingLevel: p.thinkingLevel, PolicyOverrides: p.policyOverrides}
 	p.mu.Unlock()
 	if uid != scope.PodUID {
 		return agentrun.RunCapabilities{}, agentrun.ErrPodReplaced

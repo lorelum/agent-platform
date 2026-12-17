@@ -51,13 +51,13 @@ const supportedPolicyOverrides = `(:policyOverrides OR NOT ` + definitionRequire
 const observedRuntimeDefinition = `(d.thinking_level='' OR :thinking)
 	AND (d.runtime_version='' OR d.runtime_version=:runtime)
 	AND (d.runtime_version<>'` + customruntime.Version + `' OR (
-		(NOT EXISTS (SELECT 1 FROM json_each(d.tools) WHERE value='save_report' AND json_extract(d.tool_policies,'$.save_report')<>'deny') OR :report)
+		(NOT EXISTS (SELECT 1 FROM json_each(d.tools) WHERE value='save_result' AND json_extract(d.tool_policies,'$.save_result')<>'deny') OR :saveResult)
 		AND (NOT EXISTS (SELECT 1 FROM json_each(d.skills)) OR :commandsV2)
-		AND (:skillDirs OR NOT EXISTS (SELECT 1 FROM json_each(d.skills) WHERE key NOT IN ('daily-report','handoff-summary')))
+		AND (:skillDirs OR NOT EXISTS (SELECT 1 FROM json_each(d.skills)))
 		AND (NOT EXISTS (SELECT 1 FROM json_each(d.mcp_tools) WHERE json_extract(value,'$.policy')<>'deny') OR :commandsV2)))
 	AND (:skill='' OR d.runtime_version<>'` + customruntime.Version + `' OR NOT :checkSelection
 		OR EXISTS (SELECT 1 FROM json_each(d.skills) WHERE key=:skill))
-	AND (:customTool='' OR (:customTool='save_report' AND d.runtime_version<>'` + customruntime.Version + `') OR (d.runtime_version='` + customruntime.Version + `'
+	AND (:customTool='' OR (:customTool='save_result' AND d.runtime_version<>'` + customruntime.Version + `') OR (d.runtime_version='` + customruntime.Version + `'
 		AND (NOT :checkSelection OR EXISTS (SELECT 1 FROM json_each(d.native_tools) WHERE value=:customTool)
 			OR (EXISTS (SELECT 1 FROM json_each(d.tools) WHERE value=:customTool)
 				AND EXISTS (SELECT 1 FROM json_each(d.tool_policies) WHERE key=:customTool AND value IN ('allow','ask'))))))
@@ -71,7 +71,7 @@ const observedDefinition = observedRuntimeDefinition + ` AND ` + supportedPolicy
 func observedDefinitionArgs(scope agentrun.Scope, checkSelection bool, args ...any) []any {
 	c := scope.RunCapabilities
 	return policyOverrideArgs(append(args, sql.Named("thinking", c.ThinkingLevel), sql.Named("runtime", c.CustomRuntimeVersion),
-		sql.Named("report", c.Report), sql.Named("commandsV2", c.CommandsV2), sql.Named("skillDirs", c.SkillDirs),
+		sql.Named("saveResult", c.SaveResult), sql.Named("commandsV2", c.CommandsV2), sql.Named("skillDirs", c.SkillDirs),
 		sql.Named("customTool", scope.RequiredCustomTool),
 		sql.Named("skill", scope.RequiredSkill),
 		sql.Named("mcpSource", scope.RequiredMCPSource), sql.Named("mcpTool", scope.RequiredMCPTool), sql.Named("checkSelection", checkSelection),
@@ -161,9 +161,9 @@ func acceptConversationRunTx(ctx context.Context, tx *sql.Tx, scope agentrun.Sco
 		AND EXISTS (SELECT 1` + assignedDefinitionFrom + ` AND w.id=c.worker_id AND w.owner_user_id=c.owner_user_id AND d.definition_id=c.definition_id
 			AND w.status NOT IN ('released','deleting') AND ` + observedDefinition + `)`
 		match := []any{
-			agentrun.FailureStartUnclaimed, agentrun.FailureSaveReportUnavailable, agentrun.FailureRunCommandsUnavailable, agentrun.FailureCustomRuntimeUnavailable,
+			agentrun.FailureStartUnclaimed, agentrun.FailureSaveResultUnavailable, agentrun.FailureRunCommandsUnavailable, agentrun.FailureCustomRuntimeUnavailable,
 			agentrun.FailureThinkingLevelUnavailable, wire.ThinkingLevelUnsupported,
-			agentrun.FailurePolicyOverridesUnavailable, agentrun.FailureSkillDirsUnavailable, wire.ReportApprovalRequiredBeforePrompt,
+			agentrun.FailurePolicyOverridesUnavailable, agentrun.FailureSkillDirsUnavailable, wire.ResultApprovalRequiredBeforePrompt,
 			wire.RunCommandInvalid, wire.RunCommandNotSelected, wire.UnsupportedTransport, wire.MCPSourceUnavailable, wire.MCPSourceInvalid,
 			wire.MCPToolNotSelected, wire.MCPPolicyDenied, wire.MCPApprovalDenied, wire.MCPConnectionFailed,
 			wire.MCPToolUnavailable, wire.MCPCallFailed, wire.MCPEventUnavailable,
@@ -341,9 +341,9 @@ func (s *Store) RunDefinitions(ctx context.Context, scope agentrun.Scope) ([]age
 		if err := json.Unmarshal(mcpTools, &refs); err != nil {
 			return nil, fmt.Errorf("read definition MCP tools: %w", err)
 		}
-		d.NeedsReport, d.NeedsSkills, d.NeedsMCP = slices.Contains(toolNames, wire.ReportTool), len(skillNames) != 0, len(refs) != 0
+		d.NeedsSaveResult, d.NeedsSkills, d.NeedsMCP = slices.Contains(toolNames, wire.ResultTool), len(skillNames) != 0, len(refs) != 0
 		if d.RuntimeVersion == customruntime.Version {
-			d.NeedsReport = d.NeedsReport && toolPolicies[wire.ReportTool] != "deny"
+			d.NeedsSaveResult = d.NeedsSaveResult && toolPolicies[wire.ResultTool] != "deny"
 			d.NeedsMCP = slices.ContainsFunc(refs, func(ref wire.MCPToolRef) bool { return ref.Policy != "deny" })
 		}
 		d.Commands = []agentrun.Command{{Name: "compact", Kind: "command", Description: "Compact the conversation history."}}
@@ -360,8 +360,8 @@ func (s *Store) RunDefinitions(ctx context.Context, scope agentrun.Scope) ([]age
 				continue
 			}
 			description, hint := "Invoke the "+name+" tool.", "[JSON object]"
-			if name == wire.ReportTool {
-				description, hint = "Write and save a Markdown report.", "<instructions>"
+			if name == wire.ResultTool {
+				description, hint = "Write and save a Markdown result file.", "<instructions>"
 			}
 			d.Commands = append(d.Commands, agentrun.Command{
 				Name: "tool:" + name, Kind: "command",

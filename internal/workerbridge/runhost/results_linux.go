@@ -22,7 +22,7 @@ import (
 
 const permissionTimeout = time.Minute
 
-var reportID = regexp.MustCompile(`^[a-f0-9]{64}$`)
+var resultID = regexp.MustCompile(`^[a-f0-9]{64}$`)
 
 type toolCall struct {
 	wire.ArtifactManifest
@@ -73,9 +73,9 @@ func (h *Host) saveCall(run *activeRun, call *toolCall) error {
 	return durableWrite(h.callPath(run.RunID, call.ID), data)
 }
 
-func (h *Host) reportRequest(run *activeRun, a *wire.ArtifactManifest) error {
+func (h *Host) resultRequest(run *activeRun, a *wire.ArtifactManifest) error {
 	if a == nil || !wire.ValidCallID(a.CallID) || !a.Artifact.Valid() || a.ID != stableArtifactID(run.ConversationID, run.RunID, a.CallID) || run.policy == "" {
-		return errors.New("invalid report tool request")
+		return errors.New("invalid result tool request")
 	}
 	h.mu.Lock()
 	defer h.mu.Unlock()
@@ -85,7 +85,7 @@ func (h *Host) reportRequest(run *activeRun, a *wire.ArtifactManifest) error {
 		}
 		// A duplicate with an approved decision can only use a published result.
 		if prior.Decision == "allow" {
-			if _, err := h.completedReport(run.record, a.ID, false); err != nil {
+			if _, err := h.completedResult(run.record, a.ID, false); err != nil {
 				return h.sendDecision(run, &toolCall{ArtifactManifest: *a, Decision: "deny", Reason: "not_delivered"})
 			}
 		}
@@ -98,16 +98,16 @@ func (h *Host) reportRequest(run *activeRun, a *wire.ArtifactManifest) error {
 	run.calls[a.CallID] = call
 	switch {
 	case h.draining || run.stopping || h.ctx.Err() != nil:
-		return h.decideReport(run, call, "deny", "cancelled")
+		return h.decideResult(run, call, "deny", "cancelled")
 	case run.policy == "deny":
-		return h.decideReport(run, call, "deny", "policy_denied")
+		return h.decideResult(run, call, "deny", "policy_denied")
 	case run.policy == "ask" && run.mode != wire.Interactive:
-		return h.decideReport(run, call, "deny", "unattended_approval_required")
+		return h.decideResult(run, call, "deny", "unattended_approval_required")
 	case run.reserved == wire.MaxArtifacts:
-		return h.decideReport(run, call, "deny", "attachment_limit")
+		return h.decideResult(run, call, "deny", "attachment_limit")
 	case run.policy == "allow":
 		run.reserved++
-		return h.decideReport(run, call, "allow", "preauthorized")
+		return h.decideResult(run, call, "allow", "preauthorized")
 	}
 	run.reserved++
 	call.ExpiresAt = time.Now().Add(permissionTimeout).UTC()
@@ -116,7 +116,7 @@ func (h *Host) reportRequest(run *activeRun, a *wire.ArtifactManifest) error {
 	}
 	input, _ := json.Marshal(map[string]any{"name": call.Name, "size": call.Size, "sha256": call.SHA256, "expiresAt": call.ExpiresAt})
 	if err := h.appendEventLocked(filepath.Join(h.root, run.RunID), run, wire.Event{
-		Type: "permission", ID: call.CallID, ToolName: wire.ReportTool, Status: "pending", Input: input,
+		Type: "permission", ID: call.CallID, ToolName: wire.ResultTool, Status: "pending", Input: input,
 	}); err != nil {
 		return err
 	}
@@ -124,7 +124,7 @@ func (h *Host) reportRequest(run *activeRun, a *wire.ArtifactManifest) error {
 		h.mu.Lock()
 		defer h.mu.Unlock()
 		if h.active[run.RunID] == run && call.Decision == "" {
-			if err := h.decideReport(run, call, "deny", "expired"); err != nil {
+			if err := h.decideResult(run, call, "deny", "expired"); err != nil {
 				run.cancel()
 			}
 		}
@@ -132,9 +132,9 @@ func (h *Host) reportRequest(run *activeRun, a *wire.ArtifactManifest) error {
 	return nil
 }
 
-// decideReport and Start share the bridge lock with drain. Persist the only
+// decideResult and Start share the bridge lock with drain. Persist the only
 // decision before granting permission to publish on the result mount.
-func (h *Host) decideReport(run *activeRun, call *toolCall, decision, reason string) error {
+func (h *Host) decideResult(run *activeRun, call *toolCall, decision, reason string) error {
 	call.Decision, call.Reason = decision, reason
 	if call.timer != nil {
 		call.timer.Stop()
@@ -149,7 +149,7 @@ func (h *Host) decideReport(run *activeRun, call *toolCall, decision, reason str
 		}
 		output, _ := json.Marshal(map[string]string{"decision": decision, "reason": reason})
 		if err := h.appendEventLocked(filepath.Join(h.root, run.RunID), run, wire.Event{
-			Type: "permission", ID: call.CallID, ToolName: wire.ReportTool, Status: "resolved", Output: output,
+			Type: "permission", ID: call.CallID, ToolName: wire.ResultTool, Status: "resolved", Output: output,
 		}); err != nil {
 			return err
 		}
@@ -159,17 +159,17 @@ func (h *Host) decideReport(run *activeRun, call *toolCall, decision, reason str
 
 func (h *Host) sendDecision(run *activeRun, call *toolCall) error {
 	select {
-	case run.decisions <- wire.Control{Action: "report_decision", CallID: call.CallID, Decision: call.Decision, Reason: call.Reason}:
+	case run.decisions <- wire.Control{Action: "result_decision", CallID: call.CallID, Decision: call.Decision, Reason: call.Reason}:
 		return nil
 	default:
-		return errors.New("report decision pipe unavailable")
+		return errors.New("result decision pipe unavailable")
 	}
 }
 
-func (h *Host) revokeReports(run *activeRun, reason string) error {
+func (h *Host) revokeResults(run *activeRun, reason string) error {
 	for _, call := range run.calls {
 		if call.Decision == "" {
-			if err := h.decideReport(run, call, "deny", reason); err != nil {
+			if err := h.decideResult(run, call, "deny", reason); err != nil {
 				return err
 			}
 		}
@@ -177,7 +177,7 @@ func (h *Host) revokeReports(run *activeRun, reason string) error {
 	return nil
 }
 
-func (h *Host) reportPermission(rec record, req wire.Control) int {
+func (h *Host) resultPermission(rec record, req wire.Control) int {
 	if !wire.ValidCallID(req.CallID) || (req.Decision != "allow" && req.Decision != "deny") || req.Input != "" || req.Reason != "" {
 		return http.StatusConflict
 	}
@@ -187,12 +187,12 @@ func (h *Host) reportPermission(rec record, req wire.Control) int {
 				return http.StatusConflict
 			}
 			if !time.Now().Before(call.ExpiresAt) {
-				if err := h.decideReport(run, call, "deny", "expired"); err != nil {
+				if err := h.decideResult(run, call, "deny", "expired"); err != nil {
 					run.cancel()
 				}
 				return http.StatusConflict
 			}
-			if err := h.decideReport(run, call, req.Decision, "operator_decision"); err != nil {
+			if err := h.decideResult(run, call, req.Decision, "operator_decision"); err != nil {
 				run.cancel()
 				return http.StatusConflict
 			}
@@ -235,7 +235,7 @@ func (h *Host) prepareResult(cid, rid string) (string, error) {
 	return filepath.Join(h.resultRoot(), cid, rid), nil
 }
 
-func openReportPath(root, relative string, flags uint64) (*os.File, error) {
+func openResultPath(root, relative string, flags uint64) (*os.File, error) {
 	anchor, err := unix.Open(root, unix.O_PATH|unix.O_NOFOLLOW|unix.O_DIRECTORY|unix.O_CLOEXEC, 0)
 	if err != nil {
 		return nil, err
@@ -251,14 +251,14 @@ func openReportPath(root, relative string, flags uint64) (*os.File, error) {
 }
 
 func openRegular(root, relative string, max int64) (*os.File, error) {
-	f, err := openReportPath(root, relative, unix.O_RDONLY)
+	f, err := openResultPath(root, relative, unix.O_RDONLY)
 	if err != nil {
 		return nil, err
 	}
 	info, err := f.Stat()
 	if err != nil || !info.Mode().IsRegular() || info.Size() > max {
 		f.Close()
-		return nil, errors.New("invalid report file")
+		return nil, errors.New("invalid result file")
 	}
 	return f, nil
 }
@@ -276,7 +276,7 @@ func readBoundedJSON(root, relative string, dest any) error {
 		return err
 	}
 	if d.Decode(new(json.RawMessage)) != io.EOF {
-		return errors.New("additional report metadata")
+		return errors.New("additional result metadata")
 	}
 	return nil
 }
@@ -286,7 +286,7 @@ type completedArtifact struct {
 	Contents []byte `json:"-"`
 }
 
-func (h *Host) completedReport(rec record, id string, withContents bool) (completedArtifact, error) {
+func (h *Host) completedResult(rec record, id string, withContents bool) (completedArtifact, error) {
 	var result completedArtifact
 	relative := filepath.Join(".ap-omp", "result", rec.ConversationID, rec.RunID, id)
 	root := filepath.Dir(h.root)
@@ -295,11 +295,11 @@ func (h *Host) completedReport(rec record, id string, withContents bool) (comple
 	}
 	if result.ID != id || !result.Artifact.Valid() || !wire.ValidCallID(result.CallID) ||
 		stableArtifactID(rec.ConversationID, rec.RunID, result.CallID) != id {
-		return result, errors.New("invalid report identity")
+		return result, errors.New("invalid result identity")
 	}
 	var call toolCall
 	if err := readBoundedJSON(h.root, rec.RunID+"/call-"+id+".json", &call); err != nil || call.Decision != "allow" || call.ArtifactManifest != result.ArtifactManifest {
-		return result, errors.New("report not authorized")
+		return result, errors.New("result not authorized")
 	}
 	f, err := openRegular(root, relative+"/report.md", result.Size)
 	if err != nil {
@@ -318,14 +318,14 @@ func (h *Host) completedReport(rec record, id string, withContents bool) (comple
 		hash = sum.Sum(nil)
 	}
 	if err != nil || size != result.Size || hex.EncodeToString(hash) != result.SHA256 {
-		return result, errors.New("report bytes differ from authorized content")
+		return result, errors.New("result bytes differ from authorized content")
 	}
 	return result, nil
 }
 
-func (h *Host) reportCommitted(run *activeRun, a *wire.ArtifactManifest) error {
+func (h *Host) resultCommitted(run *activeRun, a *wire.ArtifactManifest) error {
 	if run.policy == "" || a == nil || !wire.ValidCallID(a.CallID) || !a.Artifact.Valid() || a.ID != stableArtifactID(run.ConversationID, run.RunID, a.CallID) {
-		return errors.New("invalid completed report reference")
+		return errors.New("invalid completed result reference")
 	}
 	h.mu.Lock()
 	defer h.mu.Unlock()
@@ -334,12 +334,12 @@ func (h *Host) reportCommitted(run *activeRun, a *wire.ArtifactManifest) error {
 			if existing == a.Artifact {
 				return nil
 			}
-			return errors.New("immutable report reference changed")
+			return errors.New("immutable result reference changed")
 		}
 	}
-	result, err := h.completedReport(run.record, a.ID, false)
+	result, err := h.completedResult(run.record, a.ID, false)
 	if err != nil || result.ArtifactManifest != *a || len(run.Artifacts) >= wire.MaxArtifacts {
-		return fmt.Errorf("validate report publication: %w", errors.Join(err, os.ErrInvalid))
+		return fmt.Errorf("validate result publication: %w", errors.Join(err, os.ErrInvalid))
 	}
 	// Copy on write: an observer can encode its earlier snapshot after releasing the lock.
 	run.Artifacts = append(append([]wire.Artifact(nil), run.Artifacts...), a.Artifact)
@@ -358,18 +358,18 @@ func (h *Host) serveArtifacts(w http.ResponseWriter, r *http.Request, rid, suffi
 	}
 	rec, err := readRecord(filepath.Join(h.root, rid))
 	if err != nil || rec.RunID != rid || rec.ConversationID != cid || rec.VolumeUID != volume {
-		http.Error(w, "original report scope unavailable", http.StatusGone)
+		http.Error(w, "original result scope unavailable", http.StatusGone)
 		return
 	}
 	if suffix != "artifacts" {
 		id := strings.TrimPrefix(suffix, "artifacts/")
-		if !reportID.MatchString(id) {
+		if !resultID.MatchString(id) {
 			http.NotFound(w, r)
 			return
 		}
-		result, err := h.completedReport(rec, id, true)
+		result, err := h.completedResult(rec, id, true)
 		if err != nil {
-			http.Error(w, "report missing or damaged", http.StatusGone)
+			http.Error(w, "result missing or damaged", http.StatusGone)
 			return
 		}
 		w.Header().Set("Content-Type", "application/octet-stream")
@@ -377,27 +377,27 @@ func (h *Host) serveArtifacts(w http.ResponseWriter, r *http.Request, rid, suffi
 		return
 	}
 	artifacts := []wire.Artifact{}
-	dir, err := openReportPath(filepath.Dir(h.root), filepath.Join(".ap-omp", "result", cid, rid), unix.O_RDONLY|unix.O_DIRECTORY)
+	dir, err := openResultPath(filepath.Dir(h.root), filepath.Join(".ap-omp", "result", cid, rid), unix.O_RDONLY|unix.O_DIRECTORY)
 	if err == nil {
 		defer dir.Close()
 		entries, err := dir.ReadDir(-1)
 		if err != nil {
-			http.Error(w, "unreadable report directory", http.StatusGone)
+			http.Error(w, "unreadable result directory", http.StatusGone)
 			return
 		}
 		for _, e := range entries {
-			if !reportID.MatchString(e.Name()) {
+			if !resultID.MatchString(e.Name()) {
 				continue
 			}
-			result, err := h.completedReport(rec, e.Name(), false)
+			result, err := h.completedResult(rec, e.Name(), false)
 			if err != nil || len(artifacts) == wire.MaxArtifacts {
-				http.Error(w, "invalid published report", http.StatusGone)
+				http.Error(w, "invalid published result", http.StatusGone)
 				return
 			}
 			artifacts = append(artifacts, result.Artifact)
 		}
 	} else if !errors.Is(err, os.ErrNotExist) {
-		http.Error(w, "unreadable report directory", http.StatusGone)
+		http.Error(w, "unreadable result directory", http.StatusGone)
 		return
 	}
 	w.Header().Set("Content-Type", "application/json")

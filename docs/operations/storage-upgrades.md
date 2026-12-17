@@ -20,11 +20,11 @@
 | 常驻环境与 Skills | 核对实例固定的镜像组合、原 PVC 及已注入的文件。还原 CP 数据库后，Worker 卷上后来写入的文件仍在。 |
 | MCP 与原生插件 | 核对 DB 中已接受的 MCP 摘要与集群 Secret 投影。Plugin 库条目和 Worker 原生安装状态分别保存，恢复库记录后需在 Worker 上核对已安装的插件。 |
 | 会话与运行历史 | 跨越 `00010` 会删除旧 CP 原生会话元数据（不可逆，需停写备份，不能让旧 CP 直接读新 schema），原生历史保存在 Worker 卷。对于 AP 自定义会话，控制面保存有序交互记录，Worker 保存 SDK 历史。核对同一会话的记录和续聊上下文。[AP 会话契约](../../contracts/agent-run/v1/paseo.md) |
-| AP Custom 配置 | 跨越 `00045` 前记录同账号既有 OMP Worker 和定义，在迁移副本上核对配置清单、已有会话和规则目标。新 Worker 在创建时选择 Custom，默认不选；升级保留旧兼容范围，不把历史内联 Skill 改成同名仓库资源。跨越 `00046` 时，旧版本未指定思考强度，内容 ID 不变。DB 保存创建选择、归属、分配、采用的官方版本和运行证据；恢复 DB 不会还原镜像、SDK 历史、报告文件或集群 Secret。 |
+| AP Custom 配置 | 跨越 `00045` 前记录同账号既有 OMP Worker 和定义，在迁移副本上核对配置清单、已有会话和规则目标。新 Worker 在创建时选择 Custom，默认不选；升级保留旧兼容范围，不把历史内联 Skill 改成同名仓库资源。跨越 `00046` 时，旧版本未指定思考强度，内容 ID 不变。DB 保存创建选择、归属、分配、采用的官方版本和运行证据；恢复 DB 不会还原镜像、SDK 历史、结果文件或集群 Secret。 |
 
 发布 `00049` 的控制面须包含 `00047` 和 `00048`，并在三项迁移齐备的合并基线上验证升级。生产使用的 `goose.Up` 会拒绝给已经应用 `00049` 的库补跑首次出现的 `00047` 和 `00048`。保留已有数据库备份，按 `46 → 47 → 48 → 49` 顺序演练。
 
-跨越 `00049` 时，在升级副本上复查一个有历史 Run 的 Profile。核对原 revision、contentId、会话与报告，再发布带原生工具选择的新 revision。受管 Profile 统一运行在 `ap-custom/v2`（历史 `ap-custom/v1` 运行时已退役），要求 Worker 实际交付 v2 资产。回退前停止接受新 Run，并按下节恢复升级前的数据库副本和配套镜像。还原数据库不能撤销已完成的外部工具操作。
+跨越 `00049` 时，在升级副本上复查一个有历史 Run 的 Profile。核对原 revision、contentId、会话与结果，再发布带原生工具选择的新 revision。受管 Profile 统一运行在 `ap-custom/v2`（历史 `ap-custom/v1` 运行时已退役），要求 Worker 实际交付 v2 资产。跨越 `00052` 时，控制面将自定义 Agent 的 `report` 列及触发/失败记录迁移为通用的 `result`，但保持历史 `agent_run_definitions` 行及其 `contentId` 摘要不可变；历史结果附件仍沿用原持久化文件名 `report.md`，且 CP ↔ Worker 内部 Observation 线缆键名保持 `report` 以兼容尚未同步更新的旧 `ap-custom/v2` Worker。引用已下架能力（`save_report`、`daily-report`、`handoff-summary` 或旧内置 MCP）的**个人配置（`source=mine`）**须在控制台配置编辑页显式移除旧能力、按需改选 `save_result` 并发布新 revision；已移除的**旧官方预设（如 `ap-daily-report`）**无法直接发布个人 revision，须重新创建或派生新的个人配置（若全为测试数据也可在升级前直接清理）。回退前停止接受新 Run，并按下节恢复升级前的数据库副本和配套镜像。还原数据库不能撤销已完成的外部工具操作。
 
 ## 生产切换与回退
 

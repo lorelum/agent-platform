@@ -98,7 +98,7 @@ func TestDefaultResponsesEndpointsStayStrictDecodable(t *testing.T) {
 		t.Fatal(err)
 	}
 	view, err := client.GetConfig(context.Background())
-	if err != nil || view.UpstreamBaseURL != "http://upstream.infra-prod.svc:3000" || *view.APIKey.Fingerprint != KeyFingerprint("test-upstream-key-1") {
+	if err != nil || view.UpstreamBaseURL != "http://upstream.example.svc:3000" || *view.APIKey.Fingerprint != KeyFingerprint("test-upstream-key-1") {
 		t.Fatalf("GET /admin/config: %+v %v", view, err)
 	}
 	groups, err := client.ListUpstreams(context.Background())

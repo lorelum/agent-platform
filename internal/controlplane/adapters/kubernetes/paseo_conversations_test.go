@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/tls"
 	"crypto/x509"
+	"database/sql"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -79,14 +80,17 @@ func TestPaseoAgentConversationTwoIdleTabsClientGoRequests(t *testing.T) {
 	firstVolumeRead := make(chan struct{})
 	allowVolumeRead := make(chan struct{})
 	started := make(chan wire.Manifest, 2)
+	const fixtureMCPSource = "mcp-111111111111111111111111"
+	const fixtureSkillName = "sample-skill"
 	bridge := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if dispatching.Load() {
 			switch r.Method {
 			case http.MethodHead:
-				w.Header().Set(wire.ReportCapability, "1")
+				w.Header().Set(wire.ResultCapability, "1")
 				if customVersion.Load() {
 					w.Header().Set(wire.CustomRuntimeCapability, customruntime.Version)
 					w.Header().Set(wire.SkillDirsCapability, "1")
+					w.Header().Set(wire.PolicyOverridesCapability, "1")
 				}
 				if customMCP.Load() {
 					w.Header().Set(wire.CustomMCPCapability, "1")
@@ -100,7 +104,7 @@ func TestPaseoAgentConversationTwoIdleTabsClientGoRequests(t *testing.T) {
 			case http.MethodGet:
 				if strings.HasSuffix(r.URL.Path, "/mcp-tools") {
 					w.Header().Set("Content-Type", "application/json")
-					_ = json.NewEncoder(w).Encode([]wire.MCPToolRef{{SourceID: customruntime.MCPSourceID, ToolName: "search", Policy: "ask"}})
+					_ = json.NewEncoder(w).Encode([]wire.MCPToolRef{{SourceID: fixtureMCPSource, ToolName: "search", Policy: "ask"}})
 					return
 				}
 			case http.MethodPost:
@@ -114,7 +118,7 @@ func TestPaseoAgentConversationTwoIdleTabsClientGoRequests(t *testing.T) {
 				started <- manifest
 				w.WriteHeader(http.StatusAccepted)
 				_ = json.NewEncoder(w).Encode(wire.Observation{RunID: manifest.RunID, PodUID: uid,
-					Revision: manifest.Revision, ContentID: manifest.ContentID, RuntimeVersion: manifest.RuntimeVersion, Status: wire.Succeeded, Report: "recovered"})
+					Revision: manifest.Revision, ContentID: manifest.ContentID, RuntimeVersion: manifest.RuntimeVersion, Status: wire.Succeeded, Result: "recovered"})
 				return
 			}
 		}
@@ -183,8 +187,36 @@ func TestPaseoAgentConversationTwoIdleTabsClientGoRequests(t *testing.T) {
 	operator := &Client{namespace: ns, clientset: clientset, bridge: trust, bridgeDial: func(ctx context.Context, network, _ string) (net.Conn, error) {
 		return (&net.Dialer{}).DialContext(ctx, network, bridge.Listener.Addr().String())
 	}}
-	store := bridgeMust(storage.Open(ctx, filepath.Join(t.TempDir(), "conversations.db")))
+	dbPath := filepath.Join(t.TempDir(), "conversations.db")
+	store := bridgeMust(storage.Open(ctx, dbPath))
 	defer store.Close()
+	seedV2Profile := func(defID string, rev int64, name string, skills map[string]string, mcpTools []wire.MCPToolRef) agentrun.Profile {
+		t.Helper()
+		db, err := sql.Open("sqlite", dbPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer db.Close()
+		if skills == nil {
+			skills = map[string]string{}
+		}
+		if mcpTools == nil {
+			mcpTools = []wire.MCPToolRef{}
+		}
+		def := agentrun.Definition{
+			Model: "offline/demo", SystemInstructions: "summarize",
+			Tools: []string{}, NativeTools: []string{}, ToolPolicies: map[string]string{},
+			Skills: skills, MCPTools: mcpTools, RuntimeVersion: customruntime.Version,
+		}
+		skillsJSON, _ := json.Marshal(def.Skills)
+		mcpJSON, _ := json.Marshal(def.MCPTools)
+		if _, err := db.ExecContext(ctx, `INSERT INTO agent_run_definitions(owner_user_id,definition_id,revision,profile_name,model,system_instructions,content_id,runtime_version,official_version,thinking_level,native_tools,tools,tool_policies,skills,mcp_tools)
+			VALUES(?,?,?,?,?,?,?,?,'','','[]','[]','{}',?,?)`,
+			"history-owner", defID, rev, name, def.Model, def.SystemInstructions, def.ContentID(), def.RuntimeVersion, string(skillsJSON), string(mcpJSON)); err != nil {
+			t.Fatal(err)
+		}
+		return agentrun.Profile{ProfileSummary: agentrun.ProfileSummary{ID: defID, Revision: rev, ContentID: def.ContentID()}}
+	}
 	owner := accounts.User{ID: "history-owner", Username: "history-owner", Enabled: true, Revision: 1}
 	if err := store.CreateAccount(ctx, owner); err != nil {
 		t.Fatal(err)
@@ -253,19 +285,19 @@ func TestPaseoAgentConversationTwoIdleTabsClientGoRequests(t *testing.T) {
 	if optimized >= baseline || optimizedBridge != 0 || baselineBridge != int64(polls*len(tabs)) {
 		t.Fatal("idle reads still probe the Worker or did not reduce Kubernetes requests")
 	}
-	bridgeMust(store.CreateProfile(ctx, owner.ID, "report", "", agentrun.ProfileContent{
-		Name: "Report", Model: "offline/demo", SystemInstructions: "write a report",
-		ProfileCapabilities: agentrun.ProfileCapabilities{Tools: []string{wire.ReportTool}, ToolPolicies: map[string]string{wire.ReportTool: "allow"}},
+	bridgeMust(store.CreateProfile(ctx, owner.ID, "result-writer", "", agentrun.ProfileContent{
+		Name: "Result", Model: "offline/demo", SystemInstructions: "write a result",
+		ProfileCapabilities: agentrun.ProfileCapabilities{Tools: []string{wire.ResultTool}, ToolPolicies: map[string]string{wire.ResultTool: "allow"}},
 	}))
-	assign("report")
-	t.Run("report dispatch recovers from PVC lookup timeout", func(t *testing.T) {
+	assign("result-writer")
+	t.Run("result dispatch recovers from PVC lookup timeout", func(t *testing.T) {
 		pauseVolumeRead.Store(true)
 		defer pauseVolumeRead.Store(false)
 		customVersion.Store(true)
 		defer customVersion.Store(false)
 		dispatching.Store(true)
 		defer dispatching.Store(false)
-		submission := agentrun.Submission{WorkerID: id, DefinitionID: "report", RequestKey: "volume-retry", Input: "work"}
+		submission := agentrun.Submission{WorkerID: id, DefinitionID: "result-writer", RequestKey: "volume-retry", Input: "work"}
 		receipt := bridgeMust(runs.Submit(ctx, owner.ID, submission))
 		dispatchCtx, stop := context.WithTimeout(t.Context(), 10*time.Second)
 		done := make(chan struct{})
@@ -285,12 +317,12 @@ func TestPaseoAgentConversationTwoIdleTabsClientGoRequests(t *testing.T) {
 				t.Fatalf("PVC timeout became terminal: %+v", r)
 			}
 			if r.Status == agentrun.Succeeded {
-				if starts.Load() != 1 || pvcReads.Load() < 2 || r.Report != "recovered" {
+				if starts.Load() != 1 || pvcReads.Load() < 2 || r.Result != "recovered" {
 					t.Fatalf("recovered Run %+v after %d PVC reads and %d starts", r, pvcReads.Load(), starts.Load())
 				}
 				m := <-started
 				if m.RunID != receipt.RunID || m.ConversationID != receipt.ConversationID || m.VolumeUID != claimUID || m.Mode != wire.Unattended ||
-					m.Revision != r.Revision || m.ToolPolicies[wire.ReportTool] != "allow" {
+					m.Revision != r.Revision || m.ToolPolicies[wire.ResultTool] != "allow" {
 					t.Fatalf("recovered wrong manifest: %+v", m)
 				}
 				if replay := bridgeMust(runs.Submit(ctx, owner.ID, submission)); replay != receipt {
@@ -317,16 +349,14 @@ func TestPaseoAgentConversationTwoIdleTabsClientGoRequests(t *testing.T) {
 		go func() { defer close(done); runs.Serve(dispatchCtx) }()
 		defer func() { stop(); <-done }()
 		plain := agentrun.ProfileContent{Name: "Summary", Model: "offline/demo", SystemInstructions: "summarize"}
-		skills := plain
-		skills.Skills = map[string]string{customruntime.SkillName: ""}
-		bridgeMust(store.CreateProfile(ctx, owner.ID, "with-skills", "", skills))
+		wantSkillMarker := customruntime.SkillDirMarker(fixtureSkillName)
+		seedV2Profile("with-skills", 1, "Summary", map[string]string{fixtureSkillName: wantSkillMarker}, nil)
 		assign("with-skills")
-		const sourceID = customruntime.MCPSourceID
-		withMCP := plain
-		withMCP.MCPTools = []wire.MCPToolRef{
+		const sourceID = fixtureMCPSource
+		mcpRefs := []wire.MCPToolRef{
 			{SourceID: sourceID, ToolName: "search", Policy: "ask"},
 		}
-		bridgeMust(store.CreateProfile(ctx, owner.ID, "with-mcp", "", withMCP))
+		seedV2Profile("with-mcp", 1, "Summary", nil, mcpRefs)
 		assign("with-mcp")
 		mcpRun := func(key string) agentrun.Receipt {
 			return bridgeMust(runs.Submit(ctx, owner.ID, agentrun.Submission{
@@ -341,7 +371,7 @@ func TestPaseoAgentConversationTwoIdleTabsClientGoRequests(t *testing.T) {
 			}
 			return bridgeMust(runs.Definitions(dispatchCtx, scope))
 		}
-		if defs := catalog(); len(defs) != 2 || defs[0].DefinitionID != "report" || defs[1].DefinitionID != "summary" ||
+		if defs := catalog(); len(defs) != 2 || defs[0].DefinitionID != "result-writer" || defs[1].DefinitionID != "summary" ||
 			len(defs[0].Commands) != 0 || len(defs[1].Commands) != 0 {
 			t.Fatalf("old runner catalog = %+v", defs)
 		}
@@ -379,10 +409,10 @@ func TestPaseoAgentConversationTwoIdleTabsClientGoRequests(t *testing.T) {
 		}
 		await(follow("compact", "/compact"), agentrun.Failed, agentrun.FailureRunCommandsUnavailable)
 		forced := bridgeMust(runs.Submit(dispatchCtx, owner.ID, agentrun.Submission{
-			WorkerID: id, DefinitionID: "report", RequestKey: "old-forced-report", Input: "/tool:save_report\u00a0write a report",
+			WorkerID: id, DefinitionID: "result-writer", RequestKey: "old-forced-result", Input: "/tool:save_result\u00a0write a result",
 		}))
 		await(forced, agentrun.Failed, agentrun.FailureRunCommandsUnavailable)
-		version := bridgeMust(store.PublishProfile(ctx, owner.ID, "summary", 1, skills))
+		version := seedV2Profile("summary", 2, "Summary", map[string]string{fixtureSkillName: wantSkillMarker}, nil)
 		if _, err := runs.StartConversation(dispatchCtx, workerScope, first.ConversationID, agentrun.ConversationInput{
 			MessageID: "old-assets-admit", Input: "continue",
 		}); !errors.Is(err, apperr.ErrConflict) {
@@ -414,31 +444,31 @@ func TestPaseoAgentConversationTwoIdleTabsClientGoRequests(t *testing.T) {
 		defs := catalog()
 		if len(defs) != 4 || defs[1].DefinitionID != "summary" || len(defs[1].Commands) != 2 ||
 			defs[2].DefinitionID != "with-mcp" || len(defs[2].Commands) != 2 || defs[2].Commands[1].Name != "mcp:"+sourceID+":search" ||
-			defs[1].Commands[0].Name != "compact" || defs[1].Commands[1].Name != "skill:"+customruntime.SkillName {
+			defs[1].Commands[0].Name != "compact" || defs[1].Commands[1].Name != "skill:"+fixtureSkillName {
 			t.Fatalf("upgraded runner catalog = %+v", defs)
 		}
-		if defs[0].DefinitionID != "report" || len(defs[0].Commands) != 2 || defs[0].Commands[1].Name != "tool:save_report" {
-			t.Fatalf("report command missing from upgraded runner catalog: %+v", defs[0])
+		if defs[0].DefinitionID != "result-writer" || len(defs[0].Commands) != 2 || defs[0].Commands[1].Name != "tool:save_result" {
+			t.Fatalf("result command missing from upgraded runner catalog: %+v", defs[0])
 		}
-		compact, skill, report, remote := defs[1].Commands[0], defs[1].Commands[1], defs[0].Commands[1], defs[2].Commands[1]
-		wantSkillMarker := customruntime.SkillDirMarker(customruntime.SkillName)
-		if compact.Description == "" || !strings.Contains(skill.Description, customruntime.SkillName) ||
-			strings.Contains(skill.Description, wantSkillMarker) || strings.Contains(skill.Description, "Separate completed work") ||
-			skill.ArgumentHint != "[input]" || report.Description == "" || report.ArgumentHint != "<instructions>" ||
+		compact, skill, resultCmd, remote := defs[1].Commands[0], defs[1].Commands[1], defs[0].Commands[1], defs[2].Commands[1]
+		if compact.Description == "" || !strings.Contains(skill.Description, fixtureSkillName) ||
+			strings.Contains(skill.Description, wantSkillMarker) ||
+			skill.ArgumentHint != "[input]" || resultCmd.Description == "" || resultCmd.ArgumentHint != "<instructions>" ||
 			!strings.Contains(remote.Description, "search") || strings.Contains(remote.Description, sourceID) || remote.ArgumentHint != "[JSON object]" {
-			t.Fatalf("invalid command metadata: compact=%+v skill=%+v report=%+v MCP=%+v", compact, skill, report, remote)
+			t.Fatalf("invalid command metadata: compact=%+v skill=%+v result=%+v MCP=%+v", compact, skill, resultCmd, remote)
 		}
 		workerScope.RunCapabilities.CommandsV2 = true
-		next := follow("new-assets", "/skill:"+customruntime.SkillName+" next")
+		workerScope.RunCapabilities.SkillDirs = true
+		next := follow("new-assets", "/skill:"+fixtureSkillName+" next")
 		await(next, agentrun.Succeeded, "")
-		if m := <-started; m.RunID != next.RunID || m.PreviousRunID != first.RunID || m.Skills[customruntime.SkillName] != wantSkillMarker {
+		if m := <-started; m.RunID != next.RunID || m.PreviousRunID != first.RunID || m.Skills[fixtureSkillName] != wantSkillMarker {
 			t.Fatalf("new runner received incorrect history or revision: %+v", m)
 		}
 		mcpReceipt := mcpRun("v2-mcp")
 		await(mcpReceipt, agentrun.Succeeded, "")
 		if m := <-started; m.RunID != mcpReceipt.RunID || m.Mode != wire.Unattended || m.VolumeUID != "" ||
-			len(m.MCPTools) != len(withMCP.MCPTools) || m.MCPTools[0] != withMCP.MCPTools[0] {
-			t.Fatalf("MCP dispatch lost the bound reference or used report storage: %+v", m)
+			len(m.MCPTools) != len(mcpRefs) || m.MCPTools[0] != mcpRefs[0] {
+			t.Fatalf("MCP dispatch lost the bound reference or used result storage: %+v", m)
 		}
 		profile, err := store.CreateProfile(ctx, owner.ID, "managed", "", agentrun.ProfileContent{
 			Name: "Managed", Model: plain.Model, SystemInstructions: "Use the approved runtime.",

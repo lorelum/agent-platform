@@ -234,7 +234,7 @@ func writeToken(t *testing.T, tok string) string {
 
 func TestK8sRESTGetParsesSecret(t *testing.T) {
 	api := newFakeAPIServer(t, map[string][]byte{
-		SecretKeyUpstreamBaseURL: []byte("http://upstream.infra-prod.svc:3000"),
+		SecretKeyUpstreamBaseURL: []byte("http://upstream.example.svc:3000"),
 		SecretKeyUpstreamAPIKey:  []byte("test-upstream-key-1"),
 	})
 	tokenFile := writeToken(t, "t0")
@@ -256,7 +256,7 @@ func TestK8sRESTGetParsesSecret(t *testing.T) {
 
 func TestK8sRESTTokenRereadPerRequest(t *testing.T) {
 	api := newFakeAPIServer(t, map[string][]byte{
-		SecretKeyUpstreamBaseURL: []byte("http://upstream.infra-prod.svc:3000"),
+		SecretKeyUpstreamBaseURL: []byte("http://upstream.example.svc:3000"),
 		SecretKeyUpstreamAPIKey:  []byte("k"),
 		SecretKeyAdminToken:      []byte("a"),
 	})
@@ -286,7 +286,7 @@ func TestK8sRESTTokenRereadPerRequest(t *testing.T) {
 
 func TestK8sRESTWatchEventKinds(t *testing.T) {
 	api := newFakeAPIServer(t, map[string][]byte{
-		SecretKeyUpstreamBaseURL: []byte("http://upstream.infra-prod.svc:3000"),
+		SecretKeyUpstreamBaseURL: []byte("http://upstream.example.svc:3000"),
 		SecretKeyUpstreamAPIKey:  []byte("k"),
 		SecretKeyAdminToken:      []byte("a"),
 	})
@@ -334,7 +334,7 @@ func TestK8sRESTWatchEventKinds(t *testing.T) {
 
 func TestK8sRESTWatchUnknownTypeErrors(t *testing.T) {
 	api := newFakeAPIServer(t, map[string][]byte{
-		SecretKeyUpstreamBaseURL: []byte("http://upstream.infra-prod.svc:3000"),
+		SecretKeyUpstreamBaseURL: []byte("http://upstream.example.svc:3000"),
 		SecretKeyUpstreamAPIKey:  []byte("k"),
 		SecretKeyAdminToken:      []byte("a"),
 	})
@@ -378,7 +378,7 @@ func TestK8sRESTWatchErrorFrameTerminatesWatch(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			api := newFakeAPIServer(t, map[string][]byte{
-				SecretKeyUpstreamBaseURL: []byte("http://upstream.infra-prod.svc:3000"),
+				SecretKeyUpstreamBaseURL: []byte("http://upstream.example.svc:3000"),
 				SecretKeyUpstreamAPIKey:  []byte("k"),
 				SecretKeyAdminToken:      []byte("a"),
 			})
@@ -418,7 +418,7 @@ func TestK8sRESTWatchErrorFrameTerminatesWatch(t *testing.T) {
 // ERROR 帧 → Watch 终止 → Store 立即/退避 relist 并重建 watch（端到端）。
 func TestK8sRESTStoreRecoversAfterErrorFrame(t *testing.T) {
 	api := newFakeAPIServer(t, map[string][]byte{
-		SecretKeyUpstreamBaseURL: []byte("http://upstream.infra-prod.svc:3000"),
+		SecretKeyUpstreamBaseURL: []byte("http://upstream.example.svc:3000"),
 		SecretKeyUpstreamAPIKey:  []byte("test-upstream-key-1"),
 		SecretKeyAdminToken:      []byte("test-admin-token-1"),
 	})
@@ -467,7 +467,7 @@ func TestK8sRESTWatch410Gone(t *testing.T) {
 // 返回明文 Secret 对象，导致 "unexpected end of JSON input" 重连循环。
 func TestK8sRESTWatchUsesCollectionWithFieldSelector(t *testing.T) {
 	api := newFakeAPIServer(t, map[string][]byte{
-		SecretKeyUpstreamBaseURL: []byte("http://upstream.infra-prod.svc:3000"),
+		SecretKeyUpstreamBaseURL: []byte("http://upstream.example.svc:3000"),
 		SecretKeyUpstreamAPIKey:  []byte("k"),
 		SecretKeyAdminToken:      []byte("a"),
 	})
@@ -514,7 +514,7 @@ func TestK8sRESTWatchUsesCollectionWithFieldSelector(t *testing.T) {
 func TestK8sRESTWatchPlainObjectResponseFailsLoudly(t *testing.T) {
 	marker := "marker-upstream-key-do-not-leak"
 	api := newFakeAPIServer(t, map[string][]byte{
-		SecretKeyUpstreamBaseURL: []byte("http://upstream.infra-prod.svc:3000"),
+		SecretKeyUpstreamBaseURL: []byte("http://upstream.example.svc:3000"),
 		SecretKeyUpstreamAPIKey:  []byte(marker),
 		SecretKeyAdminToken:      []byte("a"),
 	})
@@ -557,7 +557,7 @@ func containsSecret(s, marker string) string {
 func TestK8sRESTPlainObjectWatchRedactedThroughStore(t *testing.T) {
 	marker := "marker-upstream-key-do-not-leak"
 	api := newFakeAPIServer(t, map[string][]byte{
-		SecretKeyUpstreamBaseURL: []byte("http://upstream.infra-prod.svc:3000"),
+		SecretKeyUpstreamBaseURL: []byte("http://upstream.example.svc:3000"),
 		SecretKeyUpstreamAPIKey:  []byte(marker),
 		SecretKeyAdminToken:      []byte("a"),
 	})
@@ -595,7 +595,7 @@ func TestK8sRESTPlainObjectWatchRedactedThroughStore(t *testing.T) {
 
 func TestK8sRESTPatchMergePatchSemantics(t *testing.T) {
 	api := newFakeAPIServer(t, map[string][]byte{
-		SecretKeyUpstreamBaseURL: []byte("http://upstream.infra-prod.svc:3000"),
+		SecretKeyUpstreamBaseURL: []byte("http://upstream.example.svc:3000"),
 		SecretKeyUpstreamAPIKey:  []byte("k"),
 		SecretKeyAdminToken:      []byte("a"),
 	})
@@ -618,7 +618,7 @@ func TestK8sRESTPatchMergePatchSemantics(t *testing.T) {
 	if ct != "application/merge-patch+json" {
 		t.Fatalf("Content-Type: %s", ct)
 	}
-	if baseURL != "http://upstream.infra-prod.svc:3000" || adminTok != "a" {
+	if baseURL != "http://upstream.example.svc:3000" || adminTok != "a" {
 		t.Fatal("patch 不得覆盖未涉及的键")
 	}
 }
@@ -628,7 +628,7 @@ func TestK8sRESTPatchMergePatchSemantics(t *testing.T) {
 // ErrSecretConflict，写入不落盘；不带前置条件（空串）不受影响。
 func TestK8sRESTPatchPreconditionConflict(t *testing.T) {
 	api := newFakeAPIServer(t, map[string][]byte{
-		SecretKeyUpstreamBaseURL: []byte("http://upstream.infra-prod.svc:3000"),
+		SecretKeyUpstreamBaseURL: []byte("http://upstream.example.svc:3000"),
 		SecretKeyUpstreamAPIKey:  []byte("k"),
 		SecretKeyAdminToken:      []byte("a"),
 	})
@@ -661,7 +661,7 @@ func TestK8sRESTPatchPreconditionConflict(t *testing.T) {
 
 func TestK8sRESTStoreIntegrationWithStore(t *testing.T) {
 	api := newFakeAPIServer(t, map[string][]byte{
-		SecretKeyUpstreamBaseURL: []byte("http://upstream.infra-prod.svc:3000"),
+		SecretKeyUpstreamBaseURL: []byte("http://upstream.example.svc:3000"),
 		SecretKeyUpstreamAPIKey:  []byte("test-upstream-key-1"),
 		SecretKeyAdminToken:      []byte("test-admin-token-1"),
 	})
@@ -703,10 +703,10 @@ func TestK8sRESTStoreIntegrationWithStore(t *testing.T) {
 // 「凭据在 Secret 内拷贝」而非控制面传值。
 func TestK8sRESTActivateUpstreamAlias(t *testing.T) {
 	api := newFakeAPIServer(t, map[string][]byte{
-		SecretKeyUpstreamBaseURL: []byte("http://upstream.infra-prod.svc:3000"),
+		SecretKeyUpstreamBaseURL: []byte("http://upstream.example.svc:3000"),
 		SecretKeyUpstreamAPIKey:  []byte("test-upstream-key-1"),
 		SecretKeyAdminToken:      []byte("test-admin-token-1"),
-		PresetBaseURLKey("corp"): []byte("http://preset.infra-prod.svc:3000"),
+		PresetBaseURLKey("corp"): []byte("http://preset.example.svc:3000"),
 		PresetAPIKeyKey("corp"):  []byte("test-preset-key-corp"),
 		PresetBaseURLKey("half"): []byte("http://half.example:3000"), // 半配置（缺 key）
 	})
@@ -735,7 +735,7 @@ func TestK8sRESTActivateUpstreamAlias(t *testing.T) {
 	if result.Snapshot.ResourceVersion != "2" || result.Persistence.ResourceVersion != "2" {
 		t.Fatalf("activation must return its confirmed source version: %+v", result.Persistence)
 	}
-	if got := s.Load().Responses.Origin.String(); got != "http://preset.infra-prod.svc:3000" {
+	if got := s.Load().Responses.Origin.String(); got != "http://preset.example.svc:3000" {
 		t.Fatalf("快照未切到预置组: %s", got)
 	}
 	eventually(t, "写回同步", func() bool { return s.Persist().Status == PersistSynced })
@@ -746,10 +746,10 @@ func TestK8sRESTActivateUpstreamAlias(t *testing.T) {
 	presetBase := string(api.data[PresetBaseURLKey("corp")])
 	presetKey := string(api.data[PresetAPIKeyKey("corp")])
 	api.mu.Unlock()
-	if activeBase != "http://preset.infra-prod.svc:3000" || activeKey != "test-preset-key-corp" {
+	if activeBase != "http://preset.example.svc:3000" || activeKey != "test-preset-key-corp" {
 		t.Fatalf("生效槽 = (%q, %q)", activeBase, activeKey)
 	}
-	if presetBase != "http://preset.infra-prod.svc:3000" || presetKey != "test-preset-key-corp" {
+	if presetBase != "http://preset.example.svc:3000" || presetKey != "test-preset-key-corp" {
 		t.Fatalf("预置组键被意外改写: (%q, %q)", presetBase, presetKey)
 	}
 }

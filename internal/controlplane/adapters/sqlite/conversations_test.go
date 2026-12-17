@@ -119,7 +119,7 @@ func TestAgentConversationPlacementReplayAndFixedSnapshot(t *testing.T) {
 	job.Status, job.Revision = agentrun.Dispatching, v.Revision
 	// JSON escaping makes each valid item > 750 KiB. A count-only limit
 	// would emit both over the byte budget and skip the frozen backfill path.
-	text := strings.Repeat("\x01", wire.MaxReport)
+	text := strings.Repeat("\x01", wire.MaxResult)
 	firstBatch := []wire.Event{{RunID: job.RunID, Type: "assistant", ID: "item-a", Text: &text}, {RunID: job.RunID, Type: "assistant", ID: "item-b", Text: &text}}
 	if committed, err := store.RecordRunObservation(ctx, job, agentrun.Running, "", "", firstBatch); err != nil || !committed {
 		t.Fatal(err)
@@ -201,7 +201,7 @@ func TestAgentConversationPlacementReplayAndFixedSnapshot(t *testing.T) {
 		{"release-before-binding", agentrun.Cancelled, "release", false},
 		{"drain-before-claim", agentrun.Cancelled, "release_before_claim", true},
 		{"cancel-before-prompt", agentrun.Cancelled, wire.CancelledBeforePrompt, true},
-		{"report-capability-missing", agentrun.Failed, "worker_save_report_unavailable", true},
+		{"result-capability-missing", agentrun.Failed, "worker_save_result_unavailable", true},
 		{"stdio-mcp-before-prompt", agentrun.Failed, wire.UnsupportedTransport, true},
 		{"custom-runtime-version-mismatch", agentrun.Failed, agentrun.FailureCustomRuntimeUnavailable, true},
 		{"thinking-capability-missing", agentrun.Failed, agentrun.FailureThinkingLevelUnavailable, true},
@@ -407,8 +407,8 @@ func TestAgentRunCancelReceiptFencesStaleMissingClaim(t *testing.T) {
 			svc := agentrun.New(store, &lostRunStart{}, slog.New(slog.DiscardHandler))
 			definition := agentrun.Definition{Model: "offline/summary", SystemInstructions: "summarize", Tools: []string{}}
 			if legacySchema == 43 {
-				definition.Tools = []string{wire.ReportTool}
-				definition.ToolPolicies = map[string]string{wire.ReportTool: "ask"}
+				definition.Tools = []string{"save_report"}
+				definition.ToolPolicies = map[string]string{"save_report": "ask"}
 				definition.Skills = map[string]string{"brief": "Preserve the accepted skill body."}
 			}
 			if legacySchema != 0 {
@@ -424,16 +424,15 @@ func TestAgentRunCancelReceiptFencesStaleMissingClaim(t *testing.T) {
 				content := agentrun.ProfileContent{
 					Name: "Summary", Model: definition.Model, SystemInstructions: definition.SystemInstructions,
 					ProfileCapabilities: agentrun.ProfileCapabilities{
-						Tools:        []string{wire.ReportTool},
-						ToolPolicies: map[string]string{wire.ReportTool: "allow"},
-						Skills:       map[string]string{customruntime.SkillName: ""},
+						Tools:        []string{wire.ResultTool},
+						ToolPolicies: map[string]string{wire.ResultTool: "allow"},
 					},
 				}
 				if _, err := store.CreateProfile(ctx, scope.Owner, "summary", "", content); err != nil {
 					t.Fatal(err)
 				}
 				assignTestProfile(t, store, scope.Owner, scope.WorkerID, "summary")
-				scope.RunCapabilities = agentrun.RunCapabilities{Report: true, CommandsV2: true, CustomRuntimeVersion: customruntime.Version}
+				scope.RunCapabilities = agentrun.RunCapabilities{SaveResult: true, CommandsV2: true, CustomRuntimeVersion: customruntime.Version}
 			}
 			var first agentrun.Receipt
 			var err error
@@ -487,7 +486,7 @@ func TestAgentRunCancelReceiptFencesStaleMissingClaim(t *testing.T) {
 					t.Fatal(err)
 				}
 				store.db = upgraded.db
-				scope.RunCapabilities = agentrun.RunCapabilities{Report: true, CommandsV2: true}
+				scope.RunCapabilities = agentrun.RunCapabilities{SaveResult: true, CommandsV2: true}
 				defs, err := svc.Definitions(ctx, scope)
 				if err != nil || len(defs) != 1 || defs[0].DefinitionID != "summary" || defs[0].Model != definition.Model {
 					t.Fatalf("legacy definition missing after upgrade: %+v, %v", defs, err)
@@ -565,8 +564,8 @@ func TestAgentRunCancelReceiptFencesStaleMissingClaim(t *testing.T) {
 			}
 			if legacySchema == 43 {
 				migrated, bound, err := store.BindAgentRun(ctx, jobs[0], scope.PodUID)
-				if err != nil || !bound || migrated.ContentID != definition.ContentID() || migrated.Revision != 1 ||
-					len(migrated.Tools) != 1 || migrated.Tools[0] != wire.ReportTool || migrated.ToolPolicies[wire.ReportTool] != "ask" ||
+				if err != nil || !bound || migrated.ContentID != definition.ContentID() || migrated.Definition.ContentID() != migrated.ContentID || migrated.Revision != 1 ||
+					len(migrated.Tools) != 1 || migrated.Tools[0] != "save_report" || migrated.ToolPolicies["save_report"] != "ask" ||
 					migrated.Skills["brief"] != definition.Skills["brief"] || len(migrated.MCPTools) != 0 {
 					t.Fatalf("v43 definition changed across upgrade: %+v, bound=%t, err=%v", migrated, bound, err)
 				}

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # ============================================================
-# verify.sh —— 基线基础设施冒烟（AP-08 B6；worker 供给面已退役 #110）
+# verify.sh —— 基线基础设施冒烟
 # 检查:
 #   ① Pod 全部 Running/Ready
 #   ② PVC 全部 Bound
@@ -72,7 +72,7 @@ else
   bad "RBAC verbs 异常: ${verbs:-未读取到}"
 fi
 
-# 通配 IngressRoute 的后端由 infra-gitops 配置为 paseo-central。
+# 通配入口的后端由集群静态清单配置为 paseo-central。
 central_ep="$("${KUBECTL}" -n "${NS}" get endpoints paseo-central \
   -o jsonpath='{.subsets[0].addresses[0].ip}' 2>/dev/null || true)"
 if [ -n "${central_ep}" ]; then
@@ -82,7 +82,7 @@ else
 fi
 
 echo "== ④ 人工项（无法脚本化）=="
-echo "  - 手机 Paseo app 配对（fresh namespace 首次）：ctr-<hex12>.agent.internal.lorelum.com + 密码"
+echo "  - 手机 Paseo app 配对（fresh namespace 首次）：ctr-<hex12>.agent.example.internal + 密码"
 echo "  - 发一条消息并收到回复（私有 Traefik → Paseo Central → Worker Bridge → 原生 Agent → 模型网关）"
 
 if [ "${fail}" -eq 0 ]; then

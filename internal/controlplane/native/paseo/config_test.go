@@ -20,13 +20,13 @@ func parseConfig(t *testing.T, raw string) map[string]any {
 
 func TestWithHostnamesReplacesAndPreservesUnknownData(t *testing.T) {
 	in := `{"version":1,"daemon":{"listen":"127.0.0.1:6767","hostnames":["localhost","stale.example"],"relay":{"enabled":false}},"future":{"nested":[1,2]},"agents":{"providers":{"copilot":{"enabled":false}}}}`
-	out, err := WithHostnames(in, []string{"localhost", "ctr-8ac18cbbc01a.agent.internal.lorelum.com"})
+	out, err := WithHostnames(in, []string{"localhost", "ctr-000000000001.agent.example.internal"})
 	if err != nil {
 		t.Fatal(err)
 	}
 	doc := parseConfig(t, out)
 	want := parseConfig(t, in)
-	want["daemon"].(map[string]any)["hostnames"] = []any{"localhost", "ctr-8ac18cbbc01a.agent.internal.lorelum.com"}
+	want["daemon"].(map[string]any)["hostnames"] = []any{"localhost", "ctr-000000000001.agent.example.internal"}
 	if !reflect.DeepEqual(doc, want) {
 		t.Fatalf("only daemon.hostnames may change:\ngot:  %#v\nwant: %#v", doc, want)
 	}

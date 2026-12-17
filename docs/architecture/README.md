@@ -1,6 +1,6 @@
 # 当前架构与所有权
 
-本文描述 [ADR 0033](../adr/0033-domain-ownership-and-controlplane.md) 的源码落点，不是部署或 live 验收证明。运维步骤见[操作手册](../operations/ops-runbook.md)，历史验收与有限测量证据见 [acceptance](../acceptance/)。
+本文描述 [ADR 0033](../adr/0033-domain-ownership-and-controlplane.md) 的源码落点，不是部署或 live 验收证明。运维步骤见[操作手册](../operations/ops-runbook.md)。
 
 ## 运行与信任边界
 
@@ -15,7 +15,7 @@
   ├─ Worker bridge ← 私网 mTLS ← Paseo Central ← 原生客户端
   │  Central 持有 Host/会话；AP 准入并核验 Pod UID，Worker 运行原生进程。
   ├─ Worker Run host ← 私网 mTLS 4601 ← CP runworker
-  │  CP 绑定定义和 Pod 并保存汇报，Worker 监管 OMP SDK 进程并保存历史。
+  │  CP 绑定定义和 Pod 并保存结果，Worker 监管 OMP SDK 进程并保存历史。
   ├─ TS ops-runtime ← CP 认证 TCP IPC :4600：受限文件/加载操作
   └─ 原生模型请求 → 网关常驻入口 :8080 → 对应协议出口
 
@@ -26,7 +26,7 @@
 
 CP 是 Go 二进制与嵌入的静态控制台，本地和生产均不启动 Node/TS 子进程。配置 Kubernetes 时装配 worker TCP IPC；未配置时只提供本地 HTTP/DB，worker 操作不可用。各 Agent 共用环境不是安全隔离；独立资产镜像不意味着实例可以逐组件自动升级。
 
-Paseo/原生客户端拥有原生 thread/turn/session。CP 对 AP 自定义 OMP Run 保存受理、绑定和汇报，SDK 会话和历史留在 Worker。平台静态期望态由部署方的外部 GitOps / 静态 K8s 清单仓库管理，本仓交付程序、镜像、bootstrap 和参照，CP 只管理动态资源。
+Paseo/原生客户端拥有原生 thread/turn/session。CP 对 AP 自定义 OMP Run 保存受理、绑定和结果，SDK 会话和历史留在 Worker。平台静态期望态由部署方的外部 GitOps / 静态 K8s 清单仓库管理，本仓交付程序、镜像、bootstrap 和参照，CP 只管理动态资源。
 
 ## 目录、规则与模型归属
 
@@ -42,7 +42,7 @@ Paseo/原生客户端拥有原生 thread/turn/session。CP 对 AP 自定义 OMP 
 | `internal/controlplane/assembly/plugins` | 公共 Git/HTTPS/npm marketplace 清单发现与条目库、原生 Plugin 显式安装/启停/更新及 Hook 审阅信任编排 | 后台同步、第二份 Worker 插件期望态、独立 Hook 编辑器；安装成功或启用状态不替代 Hook 信任 |
 | `internal/controlplane/usecase` | 创建时校验 Responses 生效上游、Codex profile、必选 GitHub 与可选 Lark，并原子固定首次输入；显式整组更新与必要配置准备；资源就绪后首次装配 | 已创建环境的 GitHub 补绑定、切换/断开，Lark 显式注入政策，全局 Manager、第二个 reconciler 或装配状态机 |
 | `internal/controlplane/execution` | 执行事实、终止/产物、资源契约；`environment` 管任务镜像准入，`service` 管运行交付，`protocol`/`pod` 保持签名与 Pod 程序边界 | 常驻 wake 或会话治理 |
-| `internal/controlplane/agentrun` | 私有定义版本、来源请求幂等、一次性 Run 派发、证据与汇报 | 原生交互、任务环境调度 |
+| `internal/controlplane/agentrun` | 私有定义版本、来源请求幂等、一次性 Run 派发、证据与结果 | 原生交互、任务环境调度 |
 | `internal/controlplane/native/{codex,omp,pi,paseo}` | 原生格式、参数、路径、发现、身份及加载语义 | HTTP、SQLite、client-go、完整环境登记对象 |
 | `internal/controlplane/adapters` | `httpapi`、`sqlite`、`kubernetes`、`workerops`、`runworker`、`github`、`gatewayclient`、`registry` 的技术实现。OCI registry 只检查元数据，准入政策仍归 execution | 来源、账号、快照和内容选择政策 |
 | `internal/controlplane/config` / `internal/controlplane/support/{apperr,audit,secretpolicy,workerimage}` | CP 启动配置 / 共享错误身份、审计事件、普通 JSON 敏感拦截与镜像引用校验 | 镜像服务、后台流程或用户装配引擎 |
@@ -106,7 +106,7 @@ release/wake、Pod 替换、恢复与显式再次应用/程序维护不同。配
 - `agents/omp/resident/runner`：AP 自定义 OMP 会话入口，使用 `omp-assets` 锁定的 SDK。Worker 在创建时固定是否支持 Custom；Profile 可随时分配和移除，不安装资源。普通 OMP、Codex 和已有环境装配不从 Profile 继承资源。
   受管能力在 `internal/workercontract/customruntime/custom-runtime.json` 登记，控制面和 OMP 镜像读取同一文件。增加文本 Skill 时登记名称和指令；增加自定义工具时同时在 `runner/run.ts` 的 `registeredTools` 登记受信处理器并随 OMP 镜像交付。HTTP MCP 按服务 ID 和原始工具名登记策略，端点凭据保存在 Worker 的集群 Secret。Profile 保存所选条目，发布后由 Run 的 revision 和 contentId 绑定。
 - `workers/ops-runtime`：公共受限执行端。测试清单由 `package.json` 唯一登记，文件级串行执行以避免多份 SDK 争抢启动资源；用例内的并发/断连验证不变。`ipc`、`paseo`、`agents`、`skills`、`instructions`、`mcp`、`plugins`、`lark` 保留实际分工；不决定来源选择，不增加任意 shell/路径入口。Lark 只执行固定原生命令，授权等待不长期占用公共 native writer，取消先等子进程关闭再回读；不传 token/device_code。MCP IPC 只传接受摘要、目标与 Reload 选择，敏感输入来自 Secret 投影；只读原生回读不证明连接。Plugin 生命周期沿固定原生能力，与 Hook 信任/开关分离；Codex 显式更新指定原生市场，OMP 更新指定插件，均不重写启用选择或授予内容信任。GitHub Secret 投影无需新增 IPC。
-- `web/src/features/{environments,assembly,custom-agents,executions,gateway,runtime-assets}`：页面、请求与状态归所属功能。`custom-agents` 管理账号 Profile、运行环境条目及触发配置；文本和原件详情复用 `executions`。`api` 保留基础客户端和生成类型，`shared` 保留复用的展示、编辑和认证设施。
+- `web/src/features/{environments,assembly,custom-agents,executions,gateway,runtime-assets}`：页面、请求与状态归所属功能。`custom-agents` 管理账号 Profile、运行环境条目及触发配置；文本和结果文件详情复用 `executions`。`api` 保留基础客户端和生成类型，`shared` 保留复用的展示、编辑和认证设施。
 - 按通信双方定位契约与消费者：
 
 | 通信双方 | 契约与消费者 |

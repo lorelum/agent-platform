@@ -151,18 +151,17 @@ func setPaseoExposureEnv(t *testing.T) {
 	setKubernetesEnv(t)
 
 	t.Setenv("CONTROL_PLANE_PASEO_EXPOSURE_ENABLED", "true")
-	t.Setenv("CONTROL_PLANE_PASEO_DOMAIN_SUFFIX", "lorelum.com")
+	t.Setenv("CONTROL_PLANE_PASEO_DOMAIN_SUFFIX", "example.com")
 }
 
 func TestLoadPaseoExposureValid(t *testing.T) {
 	setPaseoExposureEnv(t)
-	// 生产实际值为一级域（#166：lorelum.com）——正例锁定该形态，
-	// 防 domainSuffixRe 未来收紧把 live 值悄悄拒掉
+	// 一级域后缀（如 example.com）正例锁定该形态，防 domainSuffixRe 未来收紧误拒。
 	c, err := Load()
 	if err != nil {
 		t.Fatalf("合法暴露面配置应通过（一级后缀）: %v", err)
 	}
-	if !c.PaseoExposureEnabled || c.PaseoDomainSuffix != "lorelum.com" {
+	if !c.PaseoExposureEnabled || c.PaseoDomainSuffix != "example.com" {
 		t.Fatalf("配置未生效: %+v", c)
 	}
 }
@@ -170,12 +169,12 @@ func TestLoadPaseoExposureValid(t *testing.T) {
 // The deployed Central admission domain uses a multi-label suffix.
 func TestLoadPaseoExposureValidMultiLabelSuffix(t *testing.T) {
 	setPaseoExposureEnv(t)
-	t.Setenv("CONTROL_PLANE_PASEO_DOMAIN_SUFFIX", "agent.internal.lorelum.com")
+	t.Setenv("CONTROL_PLANE_PASEO_DOMAIN_SUFFIX", "agent.example.internal")
 	c, err := Load()
 	if err != nil {
 		t.Fatalf("合法暴露面配置应通过（多标签后缀）: %v", err)
 	}
-	if c.PaseoDomainSuffix != "agent.internal.lorelum.com" {
+	if c.PaseoDomainSuffix != "agent.example.internal" {
 		t.Fatalf("配置未生效: %+v", c)
 	}
 }
@@ -183,7 +182,7 @@ func TestLoadPaseoExposureValidMultiLabelSuffix(t *testing.T) {
 func TestLoadPaseoExposureRequiresKubernetes(t *testing.T) {
 	// 未配置 K8s 而启用暴露面 → fail-closed
 	t.Setenv("CONTROL_PLANE_PASEO_EXPOSURE_ENABLED", "true")
-	t.Setenv("CONTROL_PLANE_PASEO_DOMAIN_SUFFIX", "lorelum.com")
+	t.Setenv("CONTROL_PLANE_PASEO_DOMAIN_SUFFIX", "example.com")
 	if _, err := Load(); err == nil || !strings.Contains(err.Error(), "Kubernetes") {
 		t.Fatalf("无 K8s 配置启用暴露面应报错, got %v", err)
 	}

@@ -9,7 +9,7 @@ description: 为 AgentPlatform 创建、更新或审阅 GitHub issue。基于仓
 
 ## 一、取证与定位
 
-1. **先查重与关联**：用 `gh issue list --repo lorelum/agent-platform --state all --search "<关键词>"` 定位同题或前置 issue，读正文、状态与已接受评论。若是已有 issue 的细化或结论回填，优先原地更新，不另开重复 issue；只有拆分出可独立交付的子问题时才新建并互链。
+1. **先查重与关联**：用 `gh issue list --state all --search "<关键词>"` 定位同题或前置 issue，读正文、状态与已接受评论。若是已有 issue 的细化或结论回填，优先原地更新，不另开重复 issue；只有拆分出可独立交付的子问题时才新建并互链。
 2. **沿真源核对现状**：从 `docs/architecture/README.md` 定位所有者与协议入口，核对实际源码、契约（`contracts/`）、相关 ADR 或部署真源。把查到的具体事实直接写进正文并附路径/链接，不只甩一个文件名。
 3. **区分事实层级**：正文里明确区分「仓库已证实事实」「用户报告现象」「待证实推测」「已定结论」和「待拍板问题」。查不到且会改变设计的事实，在草稿里标明并向用户聚焦确认，不靠猜测补全。
 
@@ -25,9 +25,9 @@ description: 为 AgentPlatform 创建、更新或审阅 GitHub issue。基于仓
 
 ## 三、红线与边界
 
-- **公开自包含**：只引用仓库路径、Issue、PR、commit 或公开规范；不写私有内网域名、生产节点名、私有仓库直链或内部文档/工单编号；必要结论直接写进正文。
+- **内容脱敏**：正文、示例与贴入的命令输出或排障日志须使用标准占位符，不写入真实环境域名、IP、宿主机名、个人身份信息、外部受限链接或密钥值。
 - **密钥与只读边界**：密钥值仅存集群 Secret，不贴进正文、示例或日志（Secret 名与 `$ENV_VAR` 引用不算值）。开 issue 期间不修改代码、契约、部署物或执行提交/推送。
-- **跨仓协同写清所有权**：涉及 Paseo Central、外部 GitOps/静态清单等外部仓库时，分仓写明各自改动边界、接口冻结点、本仓可独立验收的范围以及联合验收条件。
+- **跨仓协同写清所有权**：涉及 Paseo Central 或外部部署清单等外部仓库时，分仓写明各自改动边界、接口冻结点、本仓可独立验收的范围以及联合验收条件。
 - **是否需要 ADR**：按 `ap-adr` 独立判断，不把每个功能 issue 都绑定新 ADR，也不因缺 ADR 阻塞 issue 对齐。
 
 ## 四、发布前冷读（逐条不过关就补齐）
@@ -44,6 +44,6 @@ description: 为 AgentPlatform 创建、更新或审阅 GitHub issue。基于仓
 
 - 请求起草、讨论或审阅时只输出文本，不直接写 GitHub。
 - 获准创建或更新时：
-  1. 更新已有 issue 前先 `gh issue view <N> --repo lorelum/agent-platform --json title,body,comments,state` 回读，保留原有的已接受结论、有效验收、勾选状态与链接，只补齐本次授权的变化。
-  2. 将最终正文写入仓库外系统临时文件（Windows PowerShell 可用 `Join-Path $env:TEMP "ap-issue-body.md"`），执行 `gh issue create --repo lorelum/agent-platform --title "<标题>" --body-file <临时文件>` 或 `gh issue edit <N> --repo lorelum/agent-platform --body-file <临时文件>`。
+  1. 更新已有 issue 前先 `gh issue view <N> --json title,body,comments,state` 回读，保留原有的已接受结论、有效验收、勾选状态与链接，只补齐本次授权的变化。
+  2. 将最终正文写入仓库外系统临时文件（Windows PowerShell 可用 `Join-Path $env:TEMP "ap-issue-body.md"`），执行 `gh issue create --title "<标题>" --body-file <临时文件>` 或 `gh issue edit <N> --body-file <临时文件>`。
   3. 回读刚写入的标题与正文，确认渲染正常、无模板占位符残留，删除临时文件，向用户返回 issue URL 和仍待拍板的实质问题。

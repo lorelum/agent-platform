@@ -8,8 +8,8 @@ import { afterEach, expect, it, vi } from 'vitest';
 import Automation from '@/features/custom-agents/Automation';
 import type { Schemas } from '@/api/client';
 
-const worker = { workerId: 'ctr-000000000001', workerName: '环境 A', profileId: 'daily', name: '日报助手', source: 'mine', revision: 2 } satisfies Schemas['CustomAgentAssignment'];
-const schedule = { id: 'morning', definitionId: 'daily', workerId: worker.workerId, input: '保存日报', cron: '0 9 * * *', timezone: 'Asia/Shanghai', enabled: true, requiresReport: true, nextDue: '2026-12-10T01:00:00Z' } satisfies Schemas['AgentSchedule'];
+const worker = { workerId: 'ctr-000000000001', workerName: '环境 A', profileId: 'summary', name: '摘要助手', source: 'mine', revision: 2 } satisfies Schemas['CustomAgentAssignment'];
+const schedule = { id: 'morning', definitionId: 'summary', workerId: worker.workerId, input: '保存结果', cron: '0 9 * * *', timezone: 'Asia/Shanghai', enabled: true, requiresResult: true, nextDue: '2026-12-10T01:00:00Z' } satisfies Schemas['AgentSchedule'];
 const cleanup: Array<() => Promise<void>> = [];
 afterEach(async () => { for (const fn of cleanup.splice(0)) await fn(); vi.restoreAllMocks(); vi.unstubAllGlobals(); });
 async function mount(receipts: Partial<Schemas['AgentTrigger']>[], assigned: boolean, respond?: (url: string) => Response | undefined) {
@@ -29,14 +29,14 @@ async function mount(receipts: Partial<Schemas['AgentTrigger']>[], assigned: boo
     if (url === '/v1/agent-triggers?scheduleId=morning') return Response.json({ triggers: receipts.map(t => ({ recordedAt: '2026-12-09T01:00:00Z', timezone: 'Asia/Shanghai', ...t })) });
     if (url === '/v1/agent-runs/old-run') {
       runReads++;
-      return Response.json({ runId: 'old-run', definitionId: 'daily', workerId: worker.workerId, conversationId: 'conversation-1', source: 'trigger',
-        mode: 'unattended', status: 'succeeded', revision: 1, contentId: 'sha256:old', artifacts: [], report: '文本已交付', trigger: receipts[0] });
+      return Response.json({ runId: 'old-run', definitionId: 'summary', workerId: worker.workerId, conversationId: 'conversation-1', source: 'trigger',
+        mode: 'unattended', status: 'succeeded', revision: 1, contentId: 'sha256:old', artifacts: [], result: '文本已交付', trigger: receipts[0] });
     }
     throw new Error(`Unexpected request ${url}`);
   });
   vi.stubGlobal('fetch', fetcher);
   const client = new QueryClient({ defaultOptions: { queries: { retry: false }, mutations: { retry: false } } });
-  const router = createMemoryRouter([{ path: '/', element: <Automation workers={assigned ? [worker] : []} profileId="daily" /> }]);
+  const router = createMemoryRouter([{ path: '/', element: <Automation workers={assigned ? [worker] : []} profileId="summary" /> }]);
   const host = document.createElement('div'); document.body.append(host);
   const root = createRoot(host);
   cleanup.push(async () => { await act(async () => root.unmount()); client.clear(); router.dispose(); host.remove(); });
@@ -71,9 +71,9 @@ it('shows the newest non-dispatch instead of presenting an older successful Run,
   await visible(host, '已暂停');
   expect(host.textContent).not.toContain(nextDue);
 });
-it('keeps the actual bound revision and missing required original distinct from a successful run', async () => {
-  const { host } = await mount([{ status: 'accepted', runId: 'old-run', requiresReport: true }], true);
-  await visible(host, '已完成 · 缺少原件');
+it('keeps the actual bound revision and missing required result file distinct from a successful run', async () => {
+  const { host } = await mount([{ status: 'accepted', runId: 'old-run', requiresResult: true }], true);
+  await visible(host, '已完成 · 缺少结果文件');
   const latest = host.querySelector<HTMLElement>('section[aria-label="上次触发"]')!;
   const expectedTime = '2026/12/09 09:00';
   expect(latest.querySelector('time')?.textContent).toBe(expectedTime);
@@ -86,10 +86,10 @@ it('keeps the actual bound revision and missing required original distinct from 
   expect(dialog.querySelector('details')?.textContent).toContain('配置版本：r1');
   expect(dialog.textContent).not.toContain('sha256:old');
   expect(dialog.textContent).not.toContain('old-run');
-  expect(dialog.textContent).toContain('未登记要求的原件');
+  expect(dialog.textContent).toContain('未登记要求的结果文件');
 });
 
-it('opens the clicked schedule even when another Worker has a cached report at the same time', async () => {
+it('opens the clicked schedule even when another Worker has a cached result at the same time', async () => {
   const { host } = await mount([{ status: 'accepted', runId: 'old-run' }], true, url => {
     if (url === '/v1/agent-schedules') return Response.json([schedule, { ...schedule, id: 'other', workerId: 'worker-b' }]);
     if (url === '/v1/agent-triggers?scheduleId=other') return Response.json({ triggers: [] });
@@ -105,9 +105,9 @@ it('opens the clicked schedule even when another Worker has a cached report at t
 });
 
 it('keeps an unknown Run distinct from both a dispatch refusal and a success', async () => {
-  const { host } = await mount([{ status: 'accepted', runId: 'uncertain', requiresReport: true }], true, url =>
+  const { host } = await mount([{ status: 'accepted', runId: 'uncertain', requiresResult: true }], true, url =>
     url === '/v1/agent-runs/uncertain' ? Response.json({ status: 'unknown', revision: 1, artifacts: [], failure: 'worker_pod_replaced' }) : undefined);
-  await visible(host, '结果未知 · 缺少原件');
+  await visible(host, '结果未知 · 缺少结果文件');
   await click('查看结果', host);
   const dialog = document.querySelector<HTMLElement>('[role="dialog"]')!;
   await visible(dialog, '结果未知');
@@ -115,14 +115,14 @@ it('keeps an unknown Run distinct from both a dispatch refusal and a success', a
   expect(dialog.textContent).not.toContain('未派发');
 });
 
-it('opens older event receipts in place, reindexes originals and downloads only the selected Run’s bytes', async () => {
-  const artifact = { artifactId: 'report-id', name: 'report.md', size: 9, sha256: 'report-digest' };
-  const event = { id: 'delivery', workerId: worker.workerId, definitionId: 'daily', requiresReport: true, enabled: true,
-    eventType: 'deployment', inputTemplate: 'report', source: 'git', secretRef: 'rule-secret' };
+it('opens older event receipts in place, reindexes result files and downloads only the selected Run’s bytes', async () => {
+  const artifact = { artifactId: 'result-id', name: 'result.md', size: 9, sha256: 'result-digest' };
+  const event = { id: 'delivery', workerId: worker.workerId, definitionId: 'summary', requiresResult: true, enabled: true,
+    eventType: 'deployment', inputTemplate: 'summarize', source: 'git', secretRef: 'rule-secret' };
   const recent = { id: 'new-event', recordedAt: '2026-12-09T12:00:00Z', eventId: 'newest', reason: 'rule_disabled', status: 'not_dispatched' };
-  const prior = { id: 'old-event', recordedAt: '2026-12-08T12:00:00Z', ruleId: event.id, eventId: 'previous', runId: 'event-run', requiresReport: true, status: 'accepted' };
-  const result = { runId: 'event-run', definitionId: 'daily', workerId: worker.workerId, conversationId: 'event-conversation',
-    source: 'trigger', mode: 'unattended', status: 'succeeded', revision: 2, contentId: 'event-digest', report: '部署报告', trigger: prior };
+  const prior = { id: 'old-event', recordedAt: '2026-12-08T12:00:00Z', ruleId: event.id, eventId: 'previous', runId: 'event-run', requiresResult: true, status: 'accepted' };
+  const result = { runId: 'event-run', definitionId: 'summary', workerId: worker.workerId, conversationId: 'event-conversation',
+    source: 'trigger', mode: 'unattended', status: 'succeeded', revision: 2, contentId: 'event-digest', result: '部署结果', trigger: prior };
   let indexed = false;
   let plainReads = 0;
   let downloadStatus = 503;
@@ -134,7 +134,7 @@ it('opens older event receipts in place, reindexes originals and downloads only 
     if (url === `${path}?refreshArtifacts=true`) indexed = true;
     if (url === path) plainReads++;
     if (url === path || url === `${path}?refreshArtifacts=true`) return Response.json({ ...result, artifacts: indexed ? [artifact] : [] });
-    if (url === `${path}/artifacts/report-id`) return new Response(downloadStatus === 200 ? '# report\n' : '', { status: downloadStatus });
+    if (url === `${path}/artifacts/result-id`) return new Response(downloadStatus === 200 ? '# result\n' : '', { status: downloadStatus });
   });
   await click('事件规则', host);
   await visible(host, '未派发：规则已停用');
@@ -147,32 +147,32 @@ it('opens older event receipts in place, reindexes originals and downloads only 
   expect(dialog.querySelector('time')?.dateTime).toBe(prior.recordedAt);
   expect(dialog.textContent).not.toContain(prior.runId);
   await click('查看结果', dialog);
-  await visible(dialog, '部署报告');
-  expect(dialog.textContent).toContain('未登记要求的原件');
+  await visible(dialog, '部署结果');
+  expect(dialog.textContent).toContain('未登记要求的结果文件');
   const disclosure = dialog.querySelector('details')!;
   expect(disclosure.open).toBe(false);
   await act(async () => disclosure.querySelector('summary')!.click());
   expect(disclosure.open).toBe(true);
-  await click('刷新原件索引', dialog);
-  await visible(dialog, '已刷新，当前登记原件 1 个');
+  await click('刷新结果文件索引', dialog);
+  await visible(dialog, '已刷新，当前登记结果文件 1 个');
   expect(plainReads).toBe(1);
-  expect(dialog.textContent).not.toContain('未登记要求的原件');
-  await click('下载 report.md', dialog);
+  expect(dialog.textContent).not.toContain('未登记要求的结果文件');
+  await click('下载 result.md', dialog);
   await visible(dialog, 'Worker 暂离线');
   downloadStatus = 410;
-  await click('下载 report.md', dialog);
-  await visible(dialog, '原件不可用');
-  expect(dialog.textContent).toContain('部署报告');
+  await click('下载 result.md', dialog);
+  await visible(dialog, '结果文件不可用');
+  expect(dialog.textContent).toContain('部署结果');
   downloadStatus = 200;
-  const create = vi.fn((_blob: Blob) => 'blob:report-fixture');
+  const create = vi.fn((_blob: Blob) => 'blob:result-fixture');
   vi.stubGlobal('URL', class extends URL { static createObjectURL = create; static revokeObjectURL = vi.fn(); });
   const download = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(function (this: HTMLAnchorElement) {
-    expect(this.download).toBe('report.md'); expect(this.href).toBe('blob:report-fixture');
+    expect(this.download).toBe('result.md'); expect(this.href).toBe('blob:result-fixture');
   });
-  await click('下载 report.md', dialog);
-  await visible(dialog, '已开始下载 report.md');
+  await click('下载 result.md', dialog);
+  await visible(dialog, '已开始下载 result.md');
   expect(download).toHaveBeenCalledTimes(1);
-  expect(await create.mock.calls[0][0].text()).toBe('# report\n');
+  expect(await create.mock.calls[0][0].text()).toBe('# result\n');
   await click('返回触发记录', dialog);
   await visible(dialog, '已完成');
   expect(dialog.querySelector('time')?.dateTime).toBe(prior.recordedAt);

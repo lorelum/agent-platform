@@ -16,7 +16,7 @@ import (
 func TestAgentScheduleTransactionsFencePauseAndRecordReleasedTarget(t *testing.T) {
 	store := openTestStore(t)
 	ctx := t.Context()
-	const owner = "report-owner"
+	const owner = "result-owner"
 	const worker = "ctr-000000000010"
 	if _, err := store.db.ExecContext(ctx, `INSERT INTO accounts(id,username,password_hash,admin,enabled,credential_revision) VALUES (?,?,'',0,1,1)`, owner, owner); err != nil {
 		t.Fatal(err)
@@ -26,7 +26,7 @@ func TestAgentScheduleTransactionsFencePauseAndRecordReleasedTarget(t *testing.T
 	}
 	if _, err := store.CreateProfile(ctx, owner, "daily", "", agentrun.ProfileContent{
 		Name: "Daily", Model: "offline/demo", SystemInstructions: "Summarize",
-		ProfileCapabilities: agentrun.ProfileCapabilities{Tools: []string{wire.ReportTool}, ToolPolicies: map[string]string{wire.ReportTool: "allow"}},
+		ProfileCapabilities: agentrun.ProfileCapabilities{Tools: []string{wire.ResultTool}, ToolPolicies: map[string]string{wire.ResultTool: "allow"}},
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -34,7 +34,7 @@ func TestAgentScheduleTransactionsFencePauseAndRecordReleasedTarget(t *testing.T
 	firstFold := time.Date(2026, 11, 1, 5, 30, 0, 0, time.UTC)
 	secondFold := firstFold.Add(time.Hour)
 	afterFold := secondFold.Add(24 * time.Hour)
-	cfg := agentrun.Schedule{TriggerTarget: agentrun.TriggerTarget{WorkerID: worker, DefinitionID: "daily", Enabled: true, RequiresReport: true},
+	cfg := agentrun.Schedule{TriggerTarget: agentrun.TriggerTarget{WorkerID: worker, DefinitionID: "daily", Enabled: true, RequiresResult: true},
 		Input: "daily work", Cron: "30 1 * * *", Timezone: "America/New_York", NextDue: &firstFold}
 	plan, err := store.SaveSchedule(ctx, owner, "", cfg)
 	if err != nil {
@@ -150,7 +150,7 @@ func TestAgentRunReleaseIntentSurvivesControlPlaneRestart(t *testing.T) {
 	ctx := t.Context()
 	path := filepath.Join(t.TempDir(), "release.db")
 	store := openTestStoreAt(t, path)
-	const owner, worker, originalPod = "report-owner", "ctr-000000000011", "original-pod"
+	const owner, worker, originalPod = "result-owner", "ctr-000000000011", "original-pod"
 	if _, err := store.db.ExecContext(ctx, `INSERT INTO accounts(id,username,password_hash,admin,enabled,credential_revision) VALUES (?,?,'',0,1,1)`, owner, owner); err != nil {
 		t.Fatal(err)
 	}
@@ -222,14 +222,14 @@ func TestAgentScheduleStartupCoalescesMissedMinutesAndRunsTheCurrentMinute(t *te
 	}
 	if _, err := store.CreateProfile(ctx, owner, "daily", "", agentrun.ProfileContent{
 		Name: "Daily", Model: "offline/demo", SystemInstructions: "Summarize",
-		ProfileCapabilities: agentrun.ProfileCapabilities{Tools: []string{wire.ReportTool}, ToolPolicies: map[string]string{wire.ReportTool: "allow"}},
+		ProfileCapabilities: agentrun.ProfileCapabilities{Tools: []string{wire.ResultTool}, ToolPolicies: map[string]string{wire.ResultTool: "allow"}},
 	}); err != nil {
 		t.Fatal(err)
 	}
 	assignTestProfile(t, store, owner, worker, "daily")
 	started := time.Now().UTC().Truncate(time.Minute)
 	due := started.Add(-4 * time.Minute)
-	cfg := agentrun.Schedule{TriggerTarget: agentrun.TriggerTarget{WorkerID: worker, DefinitionID: "daily", Enabled: true, RequiresReport: true},
+	cfg := agentrun.Schedule{TriggerTarget: agentrun.TriggerTarget{WorkerID: worker, DefinitionID: "daily", Enabled: true, RequiresResult: true},
 		Input: "nightly work", Cron: "* * * * *", Timezone: "Asia/Shanghai", NextDue: &due}
 	plan, err := store.SaveSchedule(ctx, owner, "", cfg)
 	if err != nil {
@@ -267,7 +267,7 @@ func TestAgentScheduleStartupCoalescesMissedMinutesAndRunsTheCurrentMinute(t *te
 	}
 }
 
-func TestAgentScheduleUsesLatestReportSelection(t *testing.T) {
+func TestAgentScheduleUsesLatestResultSelection(t *testing.T) {
 	store := openTestStore(t)
 	ctx := t.Context()
 	const owner, worker = "schedule-owner", "ctr-000000000019"
@@ -276,34 +276,34 @@ func TestAgentScheduleUsesLatestReportSelection(t *testing.T) {
 		t.Fatal(err)
 	}
 	d := agentrun.ProfileContent{Name: "Daily", Model: "offline/demo", SystemInstructions: "Summarize",
-		ProfileCapabilities: agentrun.ProfileCapabilities{Tools: []string{wire.ReportTool}, ToolPolicies: map[string]string{wire.ReportTool: "allow"}}}
+		ProfileCapabilities: agentrun.ProfileCapabilities{Tools: []string{wire.ResultTool}, ToolPolicies: map[string]string{wire.ResultTool: "allow"}}}
 	if _, err := store.CreateProfile(ctx, owner, "daily", "", d); err != nil {
 		t.Fatal(err)
 	}
 	assignTestProfile(t, store, owner, worker, "daily")
 	due := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
-	cfg := agentrun.Schedule{TriggerTarget: agentrun.TriggerTarget{WorkerID: worker, DefinitionID: "daily", Enabled: true, RequiresReport: true},
+	cfg := agentrun.Schedule{TriggerTarget: agentrun.TriggerTarget{WorkerID: worker, DefinitionID: "daily", Enabled: true, RequiresResult: true},
 		Input: "nightly work", Cron: "* * * * *", Timezone: "UTC", NextDue: &due}
 	plan, err := store.SaveSchedule(ctx, owner, "", cfg)
 	if err != nil {
 		t.Fatal(err)
 	}
-	d.ToolPolicies[wire.ReportTool] = "ask"
+	d.ToolPolicies[wire.ResultTool] = "ask"
 	if _, err := store.PublishProfile(ctx, owner, "daily", 1, d); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := store.SaveSchedule(ctx, owner, "", cfg); !errors.Is(err, apperr.ErrNotFound) {
-		t.Fatalf("saved a report schedule with an interactive-only policy: %v", err)
+		t.Fatalf("saved a result schedule with an interactive-only policy: %v", err)
 	}
 	if fresh, err := store.AcceptSchedule(ctx, plan, due, nil, due.Add(time.Minute), func(context.Context, agentrun.Scope) bool {
-		t.Error("report-ineligible target probed Worker")
+		t.Error("result-ineligible target probed Worker")
 		return true
 	}); err != nil || fresh {
-		t.Fatalf("dispatched after losing report authority: %t, %v", fresh, err)
+		t.Fatalf("dispatched after losing result authority: %t, %v", fresh, err)
 	}
 	history, err := store.Triggers(ctx, owner, "", plan.ID, 0)
-	if err != nil || len(history.Triggers) != 1 || history.Triggers[0].Reason != "report_policy_unavailable" || history.Triggers[0].RunID != "" {
-		t.Fatalf("wrong report policy receipt: %+v, %v", history, err)
+	if err != nil || len(history.Triggers) != 1 || history.Triggers[0].Reason != "result_policy_unavailable" || history.Triggers[0].RunID != "" {
+		t.Fatalf("wrong result policy receipt: %+v, %v", history, err)
 	}
 }
 
@@ -315,7 +315,7 @@ func TestAgentScheduleOverrideProbesOnlyLiveAuthorizedOccurrence(t *testing.T) {
 		t.Fatal(err)
 	}
 	profile := agentrun.ProfileContent{Name: "Daily", Model: "offline/demo", SystemInstructions: "Summarize",
-		ProfileCapabilities: agentrun.ProfileCapabilities{Tools: []string{wire.ReportTool}, ToolPolicies: map[string]string{wire.ReportTool: "ask"}}}
+		ProfileCapabilities: agentrun.ProfileCapabilities{Tools: []string{wire.ResultTool}, ToolPolicies: map[string]string{wire.ResultTool: "ask"}}}
 	if _, err := store.CreateProfile(ctx, owner, "daily", "", profile); err != nil {
 		t.Fatal(err)
 	}

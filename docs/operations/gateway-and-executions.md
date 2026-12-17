@@ -37,7 +37,7 @@ control-plane --configure-worker-image=pi \
 
 **启用前置**：
 - 部署方在外部 GitOps / 静态清单中准备独立 `agent-admission` 命名空间，并配置覆盖全部探针 Pod 的 **deny-all NetworkPolicy**（同时阻断 Ingress 与 Egress 含 DNS）；CP 在准入前校验策略存在且无任何放行规则，缺失或放宽即失败关闭。
-- CP ServiceAccount 在 `agent-admission` 拥有 `pods`（create/get/delete）与 `networkpolicies`（list）权限；各命名空间（`agents`、`agent-admission`、`agent-executions`）的 ServiceAccount 配置有效私有镜像拉取 Secret（`ghcr-pull`）。CP 通过 `DOCKER_CONFIG=/var/run/agent-platform/registry` 只读挂载 `config.json` 检查私有镜像元数据（不带 credential helper）。
+- CP ServiceAccount 在 `agent-admission` 拥有 `pods`（create/get/delete）与 `networkpolicies`（list）权限；如使用私有镜像仓库，各命名空间（`agents`、`agent-admission`、`agent-executions`）的 ServiceAccount 需配置有效的镜像拉取 Secret（`imagePullSecret`）。CP 通过 `DOCKER_CONFIG=/var/run/agent-platform/registry` 只读挂载 `config.json` 检查私有镜像元数据（不带 credential helper）。
 - 同时配置 `CONTROL_PLANE_ADMISSION_NAMESPACE` 与逗号分隔的 `CONTROL_PLANE_ENVIRONMENT_REGISTRIES`（如 `ghcr.io/example/tasks/`，必须带尾 `/`）；只配其一启动失败关闭。
 
 **登记与重新准入**：

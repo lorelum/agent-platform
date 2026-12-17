@@ -34,8 +34,8 @@ func checkManagedRunBinding(t *testing.T, report bool, wantVolume string) {
 	}
 	p.ThinkingLevel = "high"
 	if report {
-		p.Tools = []string{"save_report"}
-		p.ToolPolicies = map[string]string{"save_report": "allow"}
+		p.Tools = []string{"save_result"}
+		p.ToolPolicies = map[string]string{"save_result": "allow"}
 	}
 	second, err := store.PublishProfile(ctx, owner, id, 1, p)
 	if err != nil {

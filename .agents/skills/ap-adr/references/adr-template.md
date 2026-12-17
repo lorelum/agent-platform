@@ -5,7 +5,7 @@
 ````markdown
 # ADR NNNN: <清晰的架构主题>
 
-- **状态**：Proposed（或 Accepted，附可追踪依据如 [#123](https://github.com/lorelum/agent-platform/issues/123)）
+- **状态**：Proposed（或 Accepted，附可追踪依据如 `#123`）
 - **关联范围**：<所属领域 / 核心模块 / 涉及的跨仓边界，一行说清>
 
 ## 决策摘要
@@ -62,5 +62,5 @@
 
 - 契约：`<contracts/...>`
 - 实现入口：`<internal/...>` / `<workers/...>`
-- 运维与验收：`<docs/operations/...>` / `<docs/acceptance/...>`（操作步骤与实测日志放对应文档，不复制到 ADR）
+- 运维文档：`<docs/operations/...>`（操作步骤放运维文档，不复制到 ADR）
 ````

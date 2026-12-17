@@ -300,6 +300,28 @@ function ProfileForm({ profile, creating }: { profile?: Profile; creating: boole
                           }
                         }
                   }
+                  onRemove={
+                    disabled
+                      ? undefined
+                      : (kind, name, sourceId) => {
+                          if (kind === 'nativeTool') {
+                            change('selections', { ...selected, nativeTools: selected.nativeTools.filter((item) => item !== name) });
+                          } else if (kind === 'skill') {
+                            const skills = { ...selected.skills };
+                            delete skills[name];
+                            change('selections', { ...selected, skills });
+                          } else if (kind === 'tool') {
+                            const toolPolicies = { ...selected.toolPolicies };
+                            delete toolPolicies[name];
+                            change('selections', { ...selected, tools: selected.tools.filter((item) => item !== name), toolPolicies });
+                          } else if (kind === 'mcp') {
+                            change('selections', {
+                              ...selected,
+                              mcpTools: selected.mcpTools.filter((tool) => tool.sourceId !== sourceId || tool.toolName !== name),
+                            });
+                          }
+                        }
+                  }
                 />
               </div>
             </section>
@@ -357,7 +379,7 @@ function RevisionHistory({ id, onClose }: { id: string; onClose: () => void }) {
           </div>
           <div className="stack-sm">
             <h3>{snapshot.name} · 系统指令</h3>
-            <p className="run-report-body">{snapshot.systemInstructions}</p>
+            <p className="run-result-body">{snapshot.systemInstructions}</p>
           </div>
           <div className="stack-sm">
             <h3 className="row"><Icon name="package" size={16} />所选能力</h3>
