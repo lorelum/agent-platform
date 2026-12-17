@@ -11,8 +11,8 @@ type TriggerPage = Schemas['AgentTriggerPage'];
 type Trigger = Schemas['AgentTrigger'];
 type Run = Schemas['AgentRun'];
 
-function missingOriginal(trigger: Trigger, run: Run) {
-  return trigger.requiresReport && !activeRun[run.status] && !run.artifacts.length;
+function missingResultFile(trigger: Trigger, run: Run) {
+  return trigger.requiresResult && !activeRun[run.status] && !run.artifacts.length;
 }
 
 const timeOptions: Intl.DateTimeFormatOptions = { year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' };
@@ -31,7 +31,7 @@ export function ReceiptOutcome({ trigger, run }: { trigger: Trigger; run?: Run }
     ? `未派发：${triggerReason(trigger.reason)}`
     : !run
       ? '已受理'
-      : runStatus[run.status] + (missingOriginal(trigger, run) ? ' · 缺少原件' : '');
+      : runStatus[run.status] + (missingResultFile(trigger, run) ? ' · 缺少结果文件' : '');
   return (
     <div className="row small">
       <span className="muted">
@@ -131,7 +131,7 @@ export function RunDetail({ id, receipt, workerId }: { id: string; receipt?: Tri
   const [error, setError] = useState<unknown>(null);
   useEffect(() => () => operation.current?.abort(), []);
 
-  async function useOriginal(artifact?: Schemas['AgentRunArtifact']) {
+  async function useResultFile(artifact?: Schemas['AgentRunArtifact']) {
     if (operation.current) return;
     const current = new AbortController();
     operation.current = current;
@@ -146,7 +146,7 @@ export function RunDetail({ id, receipt, workerId }: { id: string; receipt?: Tri
         const refreshed = await readJson<Run>(response);
         current.signal.throwIfAborted();
         client.setQueryData(['agent-run', id], refreshed);
-        setFeedback(`已刷新，当前登记原件 ${refreshed.artifacts.length} 个。`);
+        setFeedback(`已刷新，当前登记结果文件 ${refreshed.artifacts.length} 个。`);
         return;
       }
       const blob = await response.blob();
@@ -161,7 +161,7 @@ export function RunDetail({ id, receipt, workerId }: { id: string; receipt?: Tri
     } catch (cause) {
       if (current.signal.aborted) return;
       if (cause instanceof ApiError && cause.status === 503) setError(new Error('Worker 暂离线，请在恢复后重试。'));
-      else if (cause instanceof ApiError && cause.status === 410) setError(new Error('原件不可用，请核对 Worker 的原数据卷或备份。'));
+      else if (cause instanceof ApiError && cause.status === 410) setError(new Error('结果文件不可用，请核对 Worker 的原数据卷或备份。'));
       else setError(cause);
     } finally {
       if (operation.current === current) operation.current = null;
@@ -178,15 +178,15 @@ export function RunDetail({ id, receipt, workerId }: { id: string; receipt?: Tri
       {run.isPending ? <Loading /> : null}
       {data ? (
         <>
-          {data.report ? (
-            <p className="run-report-body" aria-label="文本汇报" tabIndex={(data.artifacts ?? []).length ? 0 : undefined}>
-              {data.report}
+          {data.result ? (
+            <p className="run-result-body" aria-label="文本结果" tabIndex={(data.artifacts ?? []).length ? 0 : undefined}>
+              {data.result}
             </p>
           ) : !(data.artifacts ?? []).length ? (
-            <p className="muted small">{activeRun[data.status] ? '等待报告' : '暂无文本汇报'}</p>
+            <p className="muted small">{activeRun[data.status] ? '等待结果' : '暂无文本结果'}</p>
           ) : null}
           {(data.artifacts ?? []).length > 0 ? (
-            <ul className="row" style={{ listStyle: 'none', padding: 0 }} aria-label="原件">
+            <ul className="row" style={{ listStyle: 'none', padding: 0 }} aria-label="结果文件">
               {(data.artifacts ?? []).map((file) => (
                 <li key={file.artifactId}>
                   <button
@@ -194,7 +194,7 @@ export function RunDetail({ id, receipt, workerId }: { id: string; receipt?: Tri
                     className="btn btn-small"
                     disabled={working}
                     aria-label={`下载 ${file.name}`}
-                    onClick={() => void useOriginal(file)}
+                    onClick={() => void useResultFile(file)}
                   >
                     <Icon name="download" size={14} /><span>{file.name}</span>
                   </button>
@@ -216,9 +216,9 @@ export function RunDetail({ id, receipt, workerId }: { id: string; receipt?: Tri
               <p>会话：<code className="mono">{data.conversationId}</code></p>
             </div>
           )}
-          {trigger && missingOriginal(trigger, data) ? (
+          {trigger && missingResultFile(trigger, data) ? (
             <FeedbackBanner tone="warning">
-              未登记要求的原件。{data.revision !== undefined ? '可在交付详情中刷新索引。' : null}
+              未登记要求的结果文件。{data.revision !== undefined ? '可在交付详情中刷新索引。' : null}
             </FeedbackBanner>
           ) : null}
           {data.revision !== undefined || data.failure ? (
@@ -232,8 +232,8 @@ export function RunDetail({ id, receipt, workerId }: { id: string; receipt?: Tri
                 {data.failure ? <p>运行原因：{data.failure}</p> : null}
                 {data.revision !== undefined ? (
                   <div>
-                    <button type="button" className="btn btn-small" disabled={working} onClick={() => void useOriginal()}>
-                      刷新原件索引
+                    <button type="button" className="btn btn-small" disabled={working} onClick={() => void useResultFile()}>
+                      刷新结果文件索引
                     </button>
                   </div>
                 ) : null}

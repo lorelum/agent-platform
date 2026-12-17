@@ -27,8 +27,8 @@ var (
 // FailureStartUnclaimed is persisted only for a definitive start refusal.
 const FailureStartUnclaimed = "worker_start_rejected_before_claim"
 
-// FailureSaveReportUnavailable is recorded by CP before sending Start.
-const FailureSaveReportUnavailable = "worker_save_report_unavailable"
+// FailureSaveResultUnavailable is recorded by CP before sending Start.
+const FailureSaveResultUnavailable = "worker_save_result_unavailable"
 
 // FailureRunCommandsUnavailable is recorded by CP before sending Start.
 const FailureRunCommandsUnavailable = "worker_run_commands_unavailable"
@@ -261,9 +261,9 @@ func (s *Service) stepWithObserve(parent, obsParent context.Context, activeObser
 	var obs wire.Observation
 	started := false
 	if job.Status == Accepted {
-		reportTarget, supportsReports := target.(artifactTarget)
-		if supportsReports {
-			job.VolumeUID = reportTarget.ReportVolumeUID()
+		resultTarget, supportsResults := target.(artifactTarget)
+		if supportsResults {
+			job.VolumeUID = resultTarget.ResultVolumeUID()
 		}
 		if runtime, ok := target.(interface{ CustomRuntimeVersion() string }); ok {
 			job.ObservedRuntimeVersion = runtime.CustomRuntimeVersion()
@@ -290,10 +290,10 @@ func (s *Service) stepWithObserve(parent, obsParent context.Context, activeObser
 		job.DispatchAt = time.Now()
 		job.RequiredRuntimeVersion = version.RuntimeVersion
 		cmd, commandErr := wire.ParseRunCommand(job.Input)
-		if commandErr == nil && cmd.Kind == "tool" && cmd.Name == wire.ReportTool &&
+		if commandErr == nil && cmd.Kind == "tool" && cmd.Name == wire.ResultTool &&
 			version.RuntimeVersion == customruntime.Version && job.Mode == wire.Unattended &&
-			version.ToolPolicies[wire.ReportTool] == "ask" {
-			return true, s.recordAgentRun(parent, job, Failed, "", wire.ReportApprovalRequiredBeforePrompt)
+			version.ToolPolicies[wire.ResultTool] == "ask" {
+			return true, s.recordAgentRun(parent, job, Failed, "", wire.ResultApprovalRequiredBeforePrompt)
 		}
 		if version.RuntimeVersion != "" && !customruntime.Compatible(version.RuntimeVersion, job.ObservedRuntimeVersion) {
 			return true, s.recordAgentRun(parent, job, Failed, "", FailureCustomRuntimeUnavailable)
@@ -310,15 +310,15 @@ func (s *Service) stepWithObserve(parent, obsParent context.Context, activeObser
 				return true, s.recordAgentRun(parent, job, Failed, "", FailureThinkingLevelUnavailable)
 			}
 		}
-		if job.RequiresReport && (!version.NeedsReportVolume(job.Mode) || version.ToolPolicies[wire.ReportTool] != "allow") {
-			return true, s.recordAgentRun(parent, job, Failed, "", FailureSaveReportUnavailable)
+		if job.RequiresResult && (!version.NeedsResultVolume(job.Mode) || version.ToolPolicies[wire.ResultTool] != "allow") {
+			return true, s.recordAgentRun(parent, job, Failed, "", FailureSaveResultUnavailable)
 		}
 		if commandErr == nil {
 			selected := true
 			switch cmd.Kind {
 			case "tool":
 				if version.RuntimeVersion != customruntime.Version {
-					selected = cmd.Name == wire.ReportTool
+					selected = cmd.Name == wire.ResultTool
 				} else {
 					policy := version.ToolPolicies[cmd.Name]
 					selected = slices.Contains(version.NativeTools, cmd.Name) ||
@@ -343,24 +343,16 @@ func (s *Service) stepWithObserve(parent, obsParent context.Context, activeObser
 		if manifest.RequiresRunCommandsV2() && !supportsRunCommandsV2(target) {
 			return true, s.recordAgentRun(parent, job, Failed, "", FailureRunCommandsUnavailable)
 		}
-		if version.NeedsReportVolume(job.Mode) {
+		if version.NeedsResultVolume(job.Mode) {
 			if job.VolumeUID == "" {
-				return true, s.recordAgentRun(parent, job, Failed, "", FailureSaveReportUnavailable)
+				return true, s.recordAgentRun(parent, job, Failed, "", FailureSaveResultUnavailable)
 			}
 			manifest.VolumeUID = job.VolumeUID
 		}
 		if manifest.RuntimeVersion == customruntime.Version && len(manifest.Skills) != 0 {
 			capable, ok := target.(interface{ SupportsSkillDirs() bool })
 			if !ok || !capable.SupportsSkillDirs() {
-				downgraded := make(map[string]string, len(manifest.Skills))
-				for name := range manifest.Skills {
-					if !customruntime.IsLegacyV2InlineSkill(name) {
-						return true, s.recordAgentRun(parent, job, Failed, "", FailureSkillDirsUnavailable)
-					}
-					// Older v2 Workers accept "" for legacy built-in skills and reject "dir:<name>".
-					downgraded[name] = ""
-				}
-				manifest.Skills = downgraded
+				return true, s.recordAgentRun(parent, job, Failed, "", FailureSkillDirsUnavailable)
 			}
 		}
 		// Only the Start RPC owns this budget. Target discovery and the binding
@@ -530,8 +522,8 @@ func supportsRunCommandsV2(target Target) bool {
 	return ok && capable.SupportsRunCommandsV2()
 }
 
-func (s *Service) recordAgentRun(ctx context.Context, job Job, status, report, failure string) error {
-	err := s.store.RecordAgentRun(ctx, job, status, report, failure)
+func (s *Service) recordAgentRun(ctx context.Context, job Job, status, result, failure string) error {
+	err := s.store.RecordAgentRun(ctx, job, status, result, failure)
 	if err == nil {
 		s.notifyConversationEvents(job.ConversationID)
 	}
@@ -578,10 +570,10 @@ func (s *Service) recordObservation(parent context.Context, job Job, obs wire.Ob
 			}
 			committed, err = s.store.RecordRunObservation(parent, job, status, "", "", obs.Events, obs.Artifacts...)
 		case wire.Succeeded:
-			committed, err = s.store.RecordRunObservation(parent, job, Succeeded, obs.Report, "", obs.Events, obs.Artifacts...)
+			committed, err = s.store.RecordRunObservation(parent, job, Succeeded, obs.Result, "", obs.Events, obs.Artifacts...)
 		case wire.Failed, wire.Unknown, wire.Cancelled:
 			switch obs.Failure {
-			case FailureThinkingLevelUnavailable, FailureCustomRuntimeUnavailable, FailureStartUnclaimed, FailureSaveReportUnavailable, FailureRunCommandsUnavailable, FailureReleaseUnclaimed, FailureClaimUnconfirmed, FailureObservationUnavailable, FailureSkillDirsUnavailable:
+			case FailureThinkingLevelUnavailable, FailureCustomRuntimeUnavailable, FailureStartUnclaimed, FailureSaveResultUnavailable, FailureRunCommandsUnavailable, FailureReleaseUnclaimed, FailureClaimUnconfirmed, FailureObservationUnavailable, FailureSkillDirsUnavailable:
 				obs.Failure = "runner_failed"
 			}
 			committed, err = s.store.RecordRunObservation(parent, job, obs.Status, "", obs.Failure, obs.Events, obs.Artifacts...)

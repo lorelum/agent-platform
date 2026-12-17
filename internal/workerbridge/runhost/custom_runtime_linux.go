@@ -30,24 +30,28 @@ func installedBundle(dir string) *customBundle {
 		return nil
 	}
 	b, err := customruntime.ParseInstalled(data)
-	if err != nil {
+	if err != nil || !verifyBundleAssets(dir, b) {
 		return nil
 	}
-	for _, rel := range [...]string{"tools/save-report.ts", "native-tools.ts"} {
+	return &b
+}
+
+func verifyBundleAssets(dir string, b customBundle) bool {
+	for _, rel := range [...]string{"tools/save-result.ts", "native-tools.ts"} {
 		if info, err := os.Stat(filepath.Join(dir, rel)); err != nil || !info.Mode().IsRegular() || info.Size() == 0 {
-			return nil
+			return false
 		}
 	}
 	for _, skillDir := range b.SkillDirs {
 		if !wire.ValidSkillName(skillDir) {
-			return nil
+			return false
 		}
 		info, err := os.Stat(filepath.Join(dir, "skills", skillDir, "SKILL.md"))
 		if err != nil || !info.Mode().IsRegular() || info.Size() == 0 {
-			return nil
+			return false
 		}
 	}
-	return &b
+	return true
 }
 
 func selectRuntime(b *customBundle, m *wire.Manifest) bool {
@@ -90,24 +94,16 @@ func customMCPSource(path, id string) (mcpprojection.Source, string, string) {
 		return mcpprojection.Source{}, "", wire.MCPSourceInvalid
 	}
 	var config struct {
-		managedSource
 		Sources map[string]managedSource `json:"sources"`
 	}
 	dec := json.NewDecoder(bytes.NewReader(raw))
 	dec.DisallowUnknownFields()
-	if dec.Decode(&config) != nil || dec.Decode(new(json.RawMessage)) != io.EOF {
+	if dec.Decode(&config) != nil || dec.Decode(new(json.RawMessage)) != io.EOF || config.Sources == nil {
 		return mcpprojection.Source{}, "", wire.MCPSourceInvalid
 	}
-	source := config.managedSource
-	if config.Sources != nil {
-		if source.URL != "" || source.Headers != nil || source.Transport != "" {
-			return mcpprojection.Source{}, "", wire.MCPSourceInvalid
-		}
-		var ok bool
-		source, ok = config.Sources[id]
-		if !ok {
-			return mcpprojection.Source{}, "", wire.MCPSourceUnavailable
-		}
+	source, ok := config.Sources[id]
+	if !ok {
+		return mcpprojection.Source{}, "", wire.MCPSourceUnavailable
 	}
 	if source.Transport != "" && source.Transport != "http" {
 		return mcpprojection.Source{}, "", wire.UnsupportedTransport
@@ -115,9 +111,6 @@ func customMCPSource(path, id string) (mcpprojection.Source, string, string) {
 	u, err := url.Parse(source.URL)
 	if err != nil || u.User != nil || u.Hostname() == "" || u.Fragment != "" || (u.Scheme != "http" && u.Scheme != "https") {
 		return mcpprojection.Source{}, "", wire.MCPSourceInvalid
-	}
-	if config.Sources == nil && id != customruntime.MCPSourceID {
-		return mcpprojection.Source{}, "", wire.MCPSourceUnavailable
 	}
 	selected, _ := json.Marshal(source)
 	digest := sha256.Sum256(selected)

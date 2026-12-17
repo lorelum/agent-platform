@@ -151,7 +151,7 @@ func (w *Workers) target(ctx context.Context, job agentrun.Job) (*target, error)
 		if err := t.probe(ctx, job.RunID, false); err != nil {
 			return nil, err
 		}
-		if t.capabilities.Report {
+		if t.capabilities.SaveResult {
 			t.volumeUID, err = w.cluster.AgentRunVolumeUID(ctx, worker.ID, refs)
 			if err != nil {
 				return nil, err
@@ -172,7 +172,7 @@ type target struct {
 
 func (t *target) PodUID() string { return t.uid }
 
-func (t *target) ReportVolumeUID() string { return t.volumeUID }
+func (t *target) ResultVolumeUID() string { return t.volumeUID }
 
 func (t *target) SupportsRunCommandsV2() bool { return t.capabilities.CommandsV2 }
 
@@ -194,7 +194,7 @@ func (t *target) probe(ctx context.Context, id string, interactive bool) error {
 		return fmt.Errorf("probe Agent Run Worker HTTP status %d: %w", resp.StatusCode, agentrun.ErrUnavailable)
 	}
 	t.capabilities = agentrun.RunCapabilities{
-		Report:               resp.Header.Get(wire.ReportCapability) == "1",
+		SaveResult:           resp.Header.Get(wire.ResultCapability) == "1",
 		CommandsV2:           resp.Header.Get(wire.RunCommandsV2Capability) == "1",
 		ThinkingLevel:        resp.Header.Get(wire.ThinkingLevelCapability) == "1",
 		PolicyOverrides:      resp.Header.Get(wire.PolicyOverridesCapability) == "1",
@@ -205,11 +205,11 @@ func (t *target) probe(ctx context.Context, id string, interactive bool) error {
 	return nil
 }
 
-func (t *target) reportResponse(ctx context.Context, path string, q wire.ArtifactQuery) (io.ReadCloser, error) {
+func (t *target) resultResponse(ctx context.Context, path string, q wire.ArtifactQuery) (io.ReadCloser, error) {
 	query := url.Values{"conversationId": {q.ConversationID}, "volumeUid": {q.VolumeUID}}
 	resp, err := t.exchange(ctx, http.MethodGet, path+"?"+query.Encode(), nil)
 	if err != nil {
-		return nil, fmt.Errorf("read report from Worker: %w", agentrun.ErrUnavailable)
+		return nil, fmt.Errorf("read result from Worker: %w", agentrun.ErrUnavailable)
 	}
 	if resp.StatusCode == http.StatusOK {
 		return resp.Body, nil
@@ -222,7 +222,7 @@ func (t *target) reportResponse(ctx context.Context, path string, q wire.Artifac
 }
 
 func (t *target) Artifacts(ctx context.Context, id string, q wire.ArtifactQuery) ([]wire.Artifact, error) {
-	body, err := t.reportResponse(ctx, id+"/artifacts", q)
+	body, err := t.resultResponse(ctx, id+"/artifacts", q)
 	if err != nil {
 		return nil, err
 	}
@@ -235,7 +235,7 @@ func (t *target) Artifacts(ctx context.Context, id string, q wire.ArtifactQuery)
 }
 
 func (t *target) Artifact(ctx context.Context, id, artifactID string, q wire.ArtifactQuery) ([]byte, error) {
-	body, err := t.reportResponse(ctx, id+"/artifacts/"+artifactID, q)
+	body, err := t.resultResponse(ctx, id+"/artifacts/"+artifactID, q)
 	if err != nil {
 		return nil, err
 	}
@@ -308,7 +308,7 @@ func (t *target) request(ctx context.Context, method, id string, body io.Reader)
 	if resp.StatusCode != http.StatusOK && resp.StatusCode != http.StatusAccepted {
 		return obs, fmt.Errorf("Agent Run Worker HTTP status %d", resp.StatusCode)
 	}
-	if err := json.NewDecoder(io.LimitReader(resp.Body, wire.MaxReport*6+wire.EventPageBytes+(16<<10))).Decode(&obs); err != nil {
+	if err := json.NewDecoder(io.LimitReader(resp.Body, wire.MaxResult*6+wire.EventPageBytes+(16<<10))).Decode(&obs); err != nil {
 		return obs, fmt.Errorf("decode Agent Run observation: %w", err)
 	}
 	return obs, nil

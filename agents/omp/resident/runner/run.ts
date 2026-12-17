@@ -14,12 +14,12 @@ import { SessionManager } from '@oh-my-pi/pi-coding-agent/session/session-manage
 import { cfgRetryFallbackChains } from '@oh-my-pi/pi-coding-agent/session/settings';
 import { parseCliThinkingLevel, resolveConfiguredThinkingLevel } from '@oh-my-pi/pi-coding-agent/thinking/levels';
 import { nativeTools as selectedNativeTools, UnsupportedNativeTool } from './native-tools';
-import { reportTool, type ReportTool } from './tools/save-report';
+import { resultTool, type ResultTool } from './tools/save-result';
 
 // The real bridge owns stdin and the process. Stdout is reserved for frames.
 console.log = console.info = console.debug = console.error.bind(console);
 
-const maxReportBytes = 128 * 1024;
+const maxResultBytes = 128 * 1024;
 const send = (frame: object) => {
   const { promise, resolve, reject } = Promise.withResolvers<void>();
   process.stdout.write(JSON.stringify(frame) + '\n', err => err ? reject(err) : resolve());
@@ -87,7 +87,7 @@ const maxInlineSkillMDBytes = 32 * 1024;
 const maxTotalInlineSkillMDBytes = 64 * 1024;
 const reservedCommand = /^(?:\/(?:skill|tool|mcp):|\/compact(?:\s|$))/;
 type FactoryContext = { conversationId: string; runId: string; send: typeof send };
-type FactoryTool = { tool: CustomTool; decide?: ReportTool['decide'] };
+type FactoryTool = { tool: CustomTool; decide?: ResultTool['decide'] };
 type ToolFactory = (context: FactoryContext) => FactoryTool;
 type ToolDecision = { decision: string; reason?: string };
 type MCPReply = { result?: string; error?: string };
@@ -163,7 +163,7 @@ export function formatExplicitSkillDirPrompt(skill: LoadedSkillDir, hasReadTool:
 }
 
 export const registeredTools: Readonly<Record<string, ToolFactory>> = {
-  save_report: ({ conversationId, runId, send }) => reportTool(conversationId, runId, send),
+  save_result: ({ conversationId, runId, send }) => resultTool(conversationId, runId, send),
 };
 
 class BridgeRequests<Reply> {
@@ -195,7 +195,7 @@ class BridgeRequests<Reply> {
 
 function customTool(factory: ToolFactory, context: FactoryContext, name: string, decisions: BridgeRequests<ToolDecision>): FactoryTool {
   const registration = factory(context);
-  if (registration.tool.name !== name || Boolean(registration.decide) !== (name === 'save_report')) {
+  if (registration.tool.name !== name || Boolean(registration.decide) !== (name === 'save_result')) {
     throw new Error('invalid custom tool registration');
   }
   if (registration.decide) return registration;
@@ -287,7 +287,7 @@ export async function run(factories = registeredTools, skillDirsRoot = '/run/age
         skillDirByName.set(dir, loaded);
       }
     }
-    let reportDecision: ReportTool['decide'] | undefined;
+    let resultDecision: ResultTool['decide'] | undefined;
     const selectedCustomTools: CustomTool[] = [];
     const toolDecisions = new BridgeRequests<ToolDecision>();
     if (selected.length !== 0) {
@@ -295,7 +295,7 @@ export async function run(factories = registeredTools, skillDirsRoot = '/run/age
       if (typeof conversationId !== 'string' || !object(toolPolicies) || Object.keys(toolPolicies).length !== selected.length ||
           (mode !== 'interactive' && mode !== 'unattended')) throw new Error('invalid custom tool policies');
       for (const name of selected) {
-        if (typeof name !== 'string' || (!capabilitySelection && name !== 'save_report') || !Object.hasOwn(factories, name)) {
+        if (typeof name !== 'string' || (!capabilitySelection && name !== 'save_result') || !Object.hasOwn(factories, name)) {
           failure = 'custom_tool_unsupported';
           throw new Error('unknown runner custom tool');
         }
@@ -303,7 +303,7 @@ export async function run(factories = registeredTools, skillDirsRoot = '/run/age
         if (policy !== 'allow' && policy !== 'deny' && policy !== 'ask') throw new Error('invalid custom tool policy');
         const { tool, decide } = customTool(factories[name], { conversationId, runId, send }, name, toolDecisions);
         selectedCustomTools.push(tool);
-        if (name === 'save_report') reportDecision = decide;
+        if (name === 'save_result') resultDecision = decide;
       }
     } else if (manifest.toolPolicies !== undefined) {
       throw new Error('unexpected zero-tool policy');
@@ -386,11 +386,11 @@ export async function run(factories = registeredTools, skillDirsRoot = '/run/age
         preloadedCustomToolPaths: [], disableExtensionDiscovery: true, enableMCP: false, enableLsp: false,
         restrictToolNames: true, allowRestrictedCustomTools: customTools.length !== 0,
         // Capability selection grants native tools inside the run sandbox.
-        // Report and managed MCP authorizations still belong to the bridge.
+        // Result file and managed MCP authorizations still belong to the bridge.
         autoApprove: toolNames.length !== 0,
         customTools, toolNames,
       });
-      let terminal: { type: 'succeeded'; report: string } | { type: 'cancelled' };
+      let terminal: { type: 'succeeded'; result: string } | { type: 'cancelled' };
       try {
         if (thinking !== undefined && session.configuredThinkingLevel() !== thinking) {
           failure = 'thinking_level_unsupported';
@@ -462,7 +462,7 @@ export async function run(factories = registeredTools, skillDirsRoot = '/run/age
             // Unknown calls still get SDK tool-error results, but are not local executions.
             if (!selectedNames.has(event.toolName) || mcpNames.has(event.toolName)) return;
             if (event.type === 'tool_execution_start' && event.toolName === forced?.[1]) forcedInvoked = true;
-            // Tool arguments can contain the entire report. Only publish lifecycle metadata.
+            // Tool arguments can contain the entire result file. Only publish lifecycle metadata.
             void send({ type: 'event', event: {
               type: 'tool', id: event.toolCallId, toolName: event.toolName,
               status: event.type === 'tool_execution_start' ? 'running' : event.isError ? 'failed' : 'completed',
@@ -490,7 +490,7 @@ export async function run(factories = registeredTools, skillDirsRoot = '/run/age
           const now = Date.now();
           if (event.type !== 'message_end' && now < nextUpdate) return;
           const text = textOf(event.message);
-          if (text === published || Buffer.byteLength(text) > maxReportBytes) return;
+          if (text === published || Buffer.byteLength(text) > maxResultBytes) return;
           nextUpdate = now + 250;
           publish(text);
         });
@@ -500,9 +500,9 @@ export async function run(factories = registeredTools, skillDirsRoot = '/run/age
             if (next.done || finished) return;
             const request: unknown = JSON.parse(next.value);
             if (!object(request)) continue;
-            if (request.action === 'report_decision' && typeof request.callId === 'string' &&
+            if (request.action === 'result_decision' && typeof request.callId === 'string' &&
                 typeof request.decision === 'string' && typeof request.reason === 'string') {
-              reportDecision?.(request.callId, { decision: request.decision, reason: request.reason });
+              resultDecision?.(request.callId, { decision: request.decision, reason: request.reason });
               continue;
             }
             if (request.action === 'tool_decision' && typeof request.callId === 'string' &&
@@ -603,16 +603,16 @@ export async function run(factories = registeredTools, skillDirsRoot = '/run/age
         if (interrupted && (lastAssistant?.stopReason === 'aborted' || !lastAssistant)) {
           terminal = { type: 'cancelled' };
         } else if (manualCompact) {
-          terminal = { type: 'succeeded', report: published };
+          terminal = { type: 'succeeded', result: published };
         } else {
           const message = lastAssistant;
           if (!message || message.stopReason !== 'stop' || (forced && !forcedInvoked)) throw new Error('model did not finish');
-          const report = textOf(message);
-          failure = 'empty_report';
-          if (!report.trim()) throw new Error('empty report');
-          failure = 'report_too_large';
-          if (Buffer.byteLength(report) > maxReportBytes) throw new Error('large report');
-          terminal = { type: 'succeeded', report };
+          const resultText = textOf(message);
+          failure = 'empty_result';
+          if (!resultText.trim()) throw new Error('empty result');
+          failure = 'result_too_large';
+          if (Buffer.byteLength(resultText) > maxResultBytes) throw new Error('large result');
+          terminal = { type: 'succeeded', result: resultText };
         }
       } finally {
         await session.dispose();

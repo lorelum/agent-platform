@@ -1,4 +1,4 @@
-// Package agentrun owns published definitions, accepted runs, and their reports.
+// Package agentrun owns published definitions, accepted runs, and their results.
 package agentrun
 
 import (
@@ -49,8 +49,8 @@ type Definition struct {
 	ThinkingLevel      string            `json:"thinkingLevel,omitempty"`
 }
 
-func (d Definition) NeedsReportVolume(mode string) bool {
-	return wire.ReportVolumeRequired(d.RuntimeVersion, d.ToolPolicies[wire.ReportTool], mode)
+func (d Definition) NeedsResultVolume(mode string) bool {
+	return wire.ResultVolumeRequired(d.RuntimeVersion, d.ToolPolicies[wire.ResultTool], mode)
 }
 
 func (d Definition) Validate(id string) error {
@@ -133,7 +133,7 @@ type Run struct {
 	ContentID              string          `json:"contentId,omitempty"`
 	RequiredRuntimeVersion string          `json:"requiredRuntimeVersion,omitempty"`
 	ObservedRuntimeVersion string          `json:"observedRuntimeVersion,omitempty"`
-	Report                 string          `json:"report,omitempty"`
+	Result                 string          `json:"result,omitempty"`
 	Failure                string          `json:"failure,omitempty"`
 	Mode                   string          `json:"mode"`
 	Source                 string          `json:"source"`
@@ -151,7 +151,7 @@ type Job struct {
 	PreviousRunID          string
 	WorkerCursor           int64
 	CancelConfirmed        bool
-	RequiresReport         bool
+	RequiresResult         bool
 	AcceptedAt, DispatchAt time.Time
 	Draining               bool
 }

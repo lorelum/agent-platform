@@ -154,12 +154,12 @@ func TestIsolatedNativeToolWorkerCommandArgs(t *testing.T) {
 
 	t.Run("Runner skills dir is masked by tmpfs and only selected skills are mounted read-only", func(t *testing.T) {
 		runnerDir := t.TempDir()
-		skillDir := filepath.Join(runnerDir, "skills", "daily-report")
+		skillDir := filepath.Join(runnerDir, "skills", "sample-skill")
 		if err := os.MkdirAll(skillDir, 0755); err != nil {
 			t.Fatal(err)
 		}
 		skillCtx := runhost.WithSkillMounts(ctx, []runhost.SkillMount{
-			{HostPath: skillDir, Directory: "daily-report"},
+			{HostPath: skillDir, Directory: "sample-skill"},
 		})
 		for name, cmd := range map[string]*exec.Cmd{
 			"run":     isolatedRunCommandFor(skillCtx, bridgeBwrap, ompProgramDir, runnerDir, "/run/state", ""),
@@ -169,8 +169,8 @@ func TestIsolatedNativeToolWorkerCommandArgs(t *testing.T) {
 			if !hasArgSeq(cmd.Args, "--tmpfs", "/opt/agents/omp/runner/skills") {
 				t.Fatalf("%s missing tmpfs mask for /opt/agents/omp/runner/skills in %q", name, cmd.Args)
 			}
-			if !hasArgSeq(cmd.Args, "--dir", "/run/agent/skills", "--ro-bind", skillDir, "/run/agent/skills/daily-report") {
-				t.Fatalf("%s missing selective ro-bind for daily-report in %q", name, cmd.Args)
+			if !hasArgSeq(cmd.Args, "--dir", "/run/agent/skills", "--ro-bind", skillDir, "/run/agent/skills/sample-skill") {
+				t.Fatalf("%s missing selective ro-bind for sample-skill in %q", name, cmd.Args)
 			}
 		}
 		unselected := isolatedRunCommandFor(ctx, bridgeBwrap, ompProgramDir, runnerDir, "/run/state", "")

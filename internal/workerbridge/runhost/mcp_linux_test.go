@@ -213,6 +213,7 @@ func TestMCPHTTPDeletesSessionOnInitializationFailure(t *testing.T) {
 }
 
 func TestManagedMCPProjectsAndDispatchesOnlySelectedAndApproved(t *testing.T) {
+	const firstID = "mcp-111111111111111111111111"
 	const secondID = "mcp-000000000000000000000493"
 	var calls, requests, secondRequests atomic.Int32
 	type methodCounts struct{ initialize, list, call atomic.Int32 }
@@ -283,7 +284,7 @@ func TestManagedMCPProjectsAndDispatchesOnlySelectedAndApproved(t *testing.T) {
 	root := t.TempDir()
 	sourceFile := filepath.Join(root, "source.json")
 	config := fmt.Sprintf(`{"sources":{%q:{"url":%q,"headers":{"Authorization":"Bearer fixture-first"}},%q:{"url":%q,"headers":{"Authorization":"Bearer fixture-second"}}}}`,
-		customruntime.MCPSourceID, source.URL+"/first", secondID, source.URL+"/second")
+		firstID, source.URL+"/first", secondID, source.URL+"/second")
 	if err := os.WriteFile(sourceFile, []byte(config), 0600); err != nil {
 		t.Fatal(err)
 	}
@@ -294,9 +295,9 @@ func TestManagedMCPProjectsAndDispatchesOnlySelectedAndApproved(t *testing.T) {
 	}
 	run := &activeRun{record: record{Observation: wire.Observation{RunID: runID}}}
 	h := &Host{ctx: t.Context(), root: root, active: map[string]*activeRun{runID: run}}
-	first := wire.MCPToolRef{SourceID: customruntime.MCPSourceID, ToolName: "lookup", Policy: "allow"}
+	first := wire.MCPToolRef{SourceID: firstID, ToolName: "lookup", Policy: "allow"}
 	second := wire.MCPToolRef{SourceID: secondID, ToolName: "lookup", Policy: "allow"}
-	ask := wire.MCPToolRef{SourceID: customruntime.MCPSourceID, ToolName: "search", Policy: "ask"}
+	ask := wire.MCPToolRef{SourceID: firstID, ToolName: "search", Policy: "ask"}
 	m := wire.Manifest{RuntimeVersion: customruntime.Version, Mode: wire.Interactive}
 	unavailable := filepath.Join(root, "absent.json")
 	invalid := filepath.Join(root, "invalid.json")
@@ -340,7 +341,7 @@ func TestManagedMCPProjectsAndDispatchesOnlySelectedAndApproved(t *testing.T) {
 		t.Fatalf("ask startup contacted MCP or lost the selected tool: %+v (%s)", tools, failure)
 	}
 	digest := digests[[2]string{ask.SourceID, ask.ToolName}]
-	frame := runnerFrame{Frame: wire.Frame{Type: "mcp_call"}, SourceID: customruntime.MCPSourceID, ToolName: "search", CallID: "model-1", Arguments: json.RawMessage(`{}`)}
+	frame := runnerFrame{Frame: wire.Frame{Type: "mcp_call"}, SourceID: firstID, ToolName: "search", CallID: "model-1", Arguments: json.RawMessage(`{}`)}
 	for _, test := range []struct{ mode, toolName, failure string }{
 		{wire.Unattended, "search", wire.MCPApprovalDenied},
 		{wire.Interactive, "other", wire.MCPToolNotSelected},

@@ -62,7 +62,7 @@ digest=$(sha256sum "$snapshot" | cut -d' ' -f1)
 mv "$snapshot" "$fixture/platform-mcp/$digest.json"
 printf '%s\n' "$digest" > "$fixture/codex-config/mcp-digest"
 mkdir -p "$fixture/custom-mcp" "$fixture/web-search"
-printf '%s\n' '{"url":"http://127.0.0.1:18766/custom","headers":{"X-Smoke-Fixture":"custom-only"}}' > "$fixture/custom-mcp/source.json"
+printf '%s\n' '{"sources":{"mcp-111111111111111111111111":{"url":"http://127.0.0.1:18766/custom","headers":{"X-Smoke-Fixture":"custom-only"}}}}' > "$fixture/custom-mcp/source.json"
 printf '%s\n' '{"providers":[{"provider":"tavily","apiKey":"smoke-tavily-secret","endpoint":"http://127.0.0.1:18766/tavily"},{"provider":"exa","apiKey":"smoke-exa-secret","endpoint":"http://127.0.0.1:18766/exa"}]}' > "$fixture/web-search/config.json"
 cp workers/resident/test/bridge-image-probe.mjs "$fixture/probe.mjs"
 cp workers/resident/test/agent-run-image-probe.mjs "$fixture/run-probe.mjs"
@@ -186,7 +186,7 @@ docker exec -w /workspace "$container" sh -eu -c '
 timeout 60s docker exec "$container" node /fixture/probe.mjs
 echo "Bridge live entrypoint, native terminal and RPC smoke: $((SECONDS - process_start))s"
 process_start=$SECONDS
-# Covers multiple independent SDK processes for both interactive turns and report delivery.
+# Covers multiple independent SDK processes for both interactive turns and result file delivery.
 timeout 300s docker exec "$container" node /fixture/run-probe.mjs
 echo "Bridge live Agent Run probe: $((SECONDS - process_start))s"
 process_start=$SECONDS

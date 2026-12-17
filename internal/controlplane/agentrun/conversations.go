@@ -52,7 +52,7 @@ var (
 )
 
 type RunCapabilities struct {
-	Report               bool
+	SaveResult           bool
 	CommandsV2           bool
 	ThinkingLevel        bool
 	PolicyOverrides      bool
@@ -62,13 +62,13 @@ type RunCapabilities struct {
 }
 
 type DefinitionSummary struct {
-	DefinitionID                       string            `json:"definitionId"`
-	Model                              string            `json:"model"`
-	ThinkingLevel                      string            `json:"thinkingLevel,omitempty"`
-	Commands                           []Command         `json:"commands,omitempty"`
-	NeedsReport, NeedsSkills, NeedsMCP bool              `json:"-"`
-	RuntimeVersion                     string            `json:"-"`
-	ManagedMCP                         []wire.MCPToolRef `json:"-"`
+	DefinitionID                           string            `json:"definitionId"`
+	Model                                  string            `json:"model"`
+	ThinkingLevel                          string            `json:"thinkingLevel,omitempty"`
+	Commands                               []Command         `json:"commands,omitempty"`
+	NeedsSaveResult, NeedsSkills, NeedsMCP bool              `json:"-"`
+	RuntimeVersion                         string            `json:"-"`
+	ManagedMCP                             []wire.MCPToolRef `json:"-"`
 }
 
 type Command struct {
@@ -265,7 +265,7 @@ func (s *Service) Definitions(ctx context.Context, scope Scope) ([]DefinitionSum
 			continue
 		}
 		if d.RuntimeVersion != "" && !customruntime.Compatible(d.RuntimeVersion, capabilities.CustomRuntimeVersion) ||
-			d.NeedsReport && !capabilities.Report ||
+			d.NeedsSaveResult && !capabilities.SaveResult ||
 			d.NeedsSkills && !capabilities.CommandsV2 ||
 			d.NeedsMCP && !capabilities.CommandsV2 {
 			continue
@@ -349,7 +349,7 @@ func (s *Service) StartConversation(ctx context.Context, scope Scope, cid string
 	if wire.ReservedRunCommand(input.Input) {
 		cmd, err := wire.ParseRunCommand(input.Input)
 		if strings.HasPrefix(input.Input, "/mcp") ||
-			strings.HasPrefix(input.Input, "/tool") && (err != nil || cmd.Name != wire.ReportTool) {
+			strings.HasPrefix(input.Input, "/tool") && (err != nil || cmd.Name != wire.ResultTool) {
 			return Receipt{}, apperr.ErrInvalid
 		}
 		switch cmd.Kind {
@@ -369,7 +369,7 @@ var (
 
 func (s *Service) StartCommandConversation(ctx context.Context, scope Scope, cid string, input ConversationInput) (Receipt, error) {
 	cmd, err := wire.ParseRunCommand(input.Input)
-	if err != nil || (cmd.Kind != "mcp" && (cmd.Kind != "tool" || cmd.Name == wire.ReportTool)) {
+	if err != nil || (cmd.Kind != "mcp" && (cmd.Kind != "tool" || cmd.Name == wire.ResultTool)) {
 		return Receipt{}, apperr.ErrInvalid
 	}
 	supported := scope.RunCapabilities.CommandsV2

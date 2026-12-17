@@ -235,7 +235,7 @@ func (h *Host) executeRunnerTool(ctx context.Context, dir string, run *activeRun
 func (h *Host) decideRunnerTool(ctx context.Context, dir string, run *activeRun, m wire.Manifest, frame runnerFrame) runnerToolReply {
 	reply := runnerToolReply{Action: "tool_decision", CallID: frame.CallID, Decision: "deny"}
 	switch policy := m.ToolPolicies[frame.ToolName]; {
-	case frame.ToolName == wire.ReportTool || policy == "":
+	case frame.ToolName == wire.ResultTool || policy == "":
 		reply.Reason = "tool_not_selected"
 	case ctx.Err() != nil:
 		reply.Reason = "cancelled"

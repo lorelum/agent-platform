@@ -12,10 +12,10 @@ import (
 	"github.com/lorelum/agent-platform/internal/controlplane/support/apperr"
 )
 
-var ErrArtifactUnavailable = errors.New("original report is missing, damaged, or the original volume was replaced")
+var ErrArtifactUnavailable = errors.New("result file is missing, damaged, or the original volume was replaced")
 
 type artifactTarget interface {
-	ReportVolumeUID() string
+	ResultVolumeUID() string
 	Artifacts(context.Context, string, wire.ArtifactQuery) ([]wire.Artifact, error)
 	Artifact(context.Context, string, string, wire.ArtifactQuery) ([]byte, error)
 }
@@ -34,7 +34,7 @@ func validArtifacts(artifacts []wire.Artifact) bool {
 	return true
 }
 
-func (s *Service) reportTarget(ctx context.Context, owner string, run Run) (artifactTarget, error) {
+func (s *Service) resultTarget(ctx context.Context, owner string, run Run) (artifactTarget, error) {
 	if s.workers == nil {
 		return nil, ErrUnavailable
 	}
@@ -43,16 +43,16 @@ func (s *Service) reportTarget(ctx context.Context, owner string, run Run) (arti
 		if errors.Is(err, ErrArtifactUnavailable) {
 			return nil, err
 		}
-		return nil, fmt.Errorf("report Worker is unavailable: %w", ErrUnavailable)
+		return nil, fmt.Errorf("result Worker is unavailable: %w", ErrUnavailable)
 	}
-	reports, ok := target.(artifactTarget)
-	if !ok || reports.ReportVolumeUID() == "" {
+	results, ok := target.(artifactTarget)
+	if !ok || results.ResultVolumeUID() == "" {
 		return nil, ErrUnavailable
 	}
-	if reports.ReportVolumeUID() != run.VolumeUID {
+	if results.ResultVolumeUID() != run.VolumeUID {
 		return nil, ErrArtifactUnavailable
 	}
-	return reports, nil
+	return results, nil
 }
 
 // RefreshArtifacts recovers the index without treating a new Pod as evidence of
@@ -64,7 +64,7 @@ func (s *Service) RefreshArtifacts(ctx context.Context, owner, id string) (Run, 
 	}
 	ctx, cancel := context.WithTimeout(ctx, 6*time.Second)
 	defer cancel()
-	target, err := s.reportTarget(ctx, owner, run)
+	target, err := s.resultTarget(ctx, owner, run)
 	if err != nil {
 		return run, err
 	}
@@ -92,7 +92,7 @@ func (s *Service) DownloadArtifact(ctx context.Context, owner, id, artifactID st
 		}
 		ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 		defer cancel()
-		target, err := s.reportTarget(ctx, owner, run)
+		target, err := s.resultTarget(ctx, owner, run)
 		if err != nil {
 			return a, nil, err
 		}

@@ -32,7 +32,7 @@ type TriggerTarget struct {
 	WorkerID       string `json:"workerId"`
 	DefinitionID   string `json:"definitionId"`
 	Enabled        bool   `json:"enabled"`
-	RequiresReport bool   `json:"requiresReport"`
+	RequiresResult bool   `json:"requiresResult"`
 }
 
 func (t TriggerTarget) validate() error {
@@ -87,7 +87,7 @@ type Trigger struct {
 	EventID        string     `json:"eventId,omitempty"`
 	DefinitionID   string     `json:"definitionId"`
 	WorkerID       string     `json:"workerId"`
-	RequiresReport bool       `json:"requiresReport"`
+	RequiresResult bool       `json:"requiresResult"`
 	InputSHA256    string     `json:"inputSha256,omitempty"`
 	RecordedAt     time.Time  `json:"recordedAt"`
 	ScheduledAt    *time.Time `json:"scheduledAt,omitempty"`

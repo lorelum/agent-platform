@@ -357,7 +357,7 @@ function RevisionHistory({ id, onClose }: { id: string; onClose: () => void }) {
           </div>
           <div className="stack-sm">
             <h3>{snapshot.name} · 系统指令</h3>
-            <p className="run-report-body">{snapshot.systemInstructions}</p>
+            <p className="run-result-body">{snapshot.systemInstructions}</p>
           </div>
           <div className="stack-sm">
             <h3 className="row"><Icon name="package" size={16} />所选能力</h3>

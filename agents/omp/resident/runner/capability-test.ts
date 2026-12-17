@@ -23,9 +23,9 @@ if (process.argv[3] === 'fixture-runner') {
   const root = await mkdtemp(join(tmpdir(), 'runner-capabilities-'));
   const projection = '/etc/omp-config/models.yml';
   const scenarios = new Map([
-    ['report-only', { tools: ['save_report'], commands: ['save_report'], policy: 'allow' }],
+    ['result-only', { tools: ['save_result'], commands: ['save_result'], policy: 'allow' }],
     ['double-only', { tools: ['double'], commands: ['double'], policy: 'allow' }],
-    ['both', { tools: ['save_report', 'double'], commands: ['double', 'save_report'], policy: 'allow' }],
+    ['both', { tools: ['save_result', 'double'], commands: ['double', 'save_result'], policy: 'allow' }],
     ['unknown-native', { tools: [], commands: [], policy: 'allow' }],
     ['denied', { tools: ['double'], commands: ['double'], policy: 'deny' }],
   ]);
@@ -38,7 +38,7 @@ if (process.argv[3] === 'fixture-runner') {
     const tools = new Map(body.tools.map(({ function: tool }) => [tool.name, tool.parameters]));
     assert.deepEqual([...tools.keys()].sort(), [...scenario.tools].sort());
     if (scenario.tools.includes('double')) assert.equal(tools.get('double').properties.value.type, 'number');
-    if (scenario.tools.includes('save_report')) assert.equal(tools.get('save_report').properties.markdown.type, 'string');
+    if (scenario.tools.includes('save_result')) assert.equal(tools.get('save_result').properties.markdown.type, 'string');
     const results = body.messages.filter(message => message.role === 'tool');
     for (const result of results) {
       if (result.tool_call_id === 'call_double') {
@@ -49,7 +49,7 @@ if (process.argv[3] === 'fixture-runner') {
       }
     }
     const next = scenario.commands[results.length];
-    const args = next === 'double' ? { value: 21 } : { name: 'fixture.md', markdown: 'fixture report\n' };
+    const args = next === 'double' ? { value: 21 } : { name: 'fixture.md', markdown: 'fixture result\n' };
     const delta = next ? { role: 'assistant', tool_calls: [{ index: 0, id: `call_${next}`, type: 'function',
       function: { name: next, arguments: JSON.stringify(args) } }] } : { role: 'assistant', content: 'fixture complete' };
     const event = (delta, finish_reason) => `data: ${JSON.stringify({ id: 'fixture-capability', object: 'chat.completion.chunk',
@@ -94,12 +94,12 @@ if (process.argv[3] === 'fixture-runner') {
                 requested.push(frame.toolName);
                 send({ action: 'tool_decision', callId: frame.callId, decision: scenario.policy, reason: 'fixture_denied' });
                 break;
-              case 'report_request':
-                requested.push('save_report');
-                send({ action: 'report_decision', callId: frame.artifact.callId, decision: 'allow', reason: '' });
+              case 'result_request':
+                requested.push('save_result');
+                send({ action: 'result_decision', callId: frame.artifact.callId, decision: 'allow', reason: '' });
                 break;
-              case 'report_committed':
-                assert.equal(await readFile(`/run/agent/result/${frame.artifact.artifactId}/report.md`, 'utf8'), 'fixture report\n');
+              case 'result_committed':
+                assert.equal(await readFile(`/run/agent/result/${frame.artifact.artifactId}/result.md`, 'utf8'), 'fixture result\n');
                 break;
               case 'succeeded':
               case 'failed':
@@ -114,7 +114,7 @@ if (process.argv[3] === 'fixture-runner') {
         assert.ok(!timedOut, `scenario ${name} timed out after ${scenarioTimeoutMs}ms without terminal frame`);
         assert.deepEqual(terminal, name === 'unknown' ? { type: 'failed', failure: 'custom_tool_unsupported' }
           : name === 'unknown-native' ? { type: 'failed', failure: 'native_tool_unsupported' }
-          : { type: 'succeeded', report: 'fixture complete' });
+          : { type: 'succeeded', result: 'fixture complete' });
         assert.deepEqual(requested, scenario.commands);
       } finally {
         proc.kill();

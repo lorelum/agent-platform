@@ -9,8 +9,7 @@ export type Runtime = Schemas['CustomAgentRuntime'];
 type SourceFilter = 'all' | 'official';
 export const sourceLabel = { official: '官方预设', mine: '我的配置', legacy: '旧版配置' };
 export const revisionLabel = (p: Pick<Profile, 'revision' | 'availableVersion'>) => p.revision > 0 ? `r${p.revision}` : `尚未采用${p.availableVersion ? ` · ${p.availableVersion}` : ''}`;
-// This reserved ID is protected even for an account's pre-profile legacy collision.
-export const canDeleteProfile = (p: Pick<Profile, 'id' | 'source'>) => p.source !== 'official' && p.id !== 'ap-daily-report';
+export const canDeleteProfile = (p: Pick<Profile, 'id' | 'source'>) => p.source !== 'official';
 export const profileRoute = (id: string) => `/custom-agents/p/${encodeURIComponent(id)}`;
 export const workerRoute = (id: string) => `/environments/${encodeURIComponent(id)}?tab=agents`;
 export function dailyTime(cron: string) {

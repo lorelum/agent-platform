@@ -15,7 +15,7 @@ const result = (details: object, isError = false): AgentToolResult<object> => ({
 type Decision = { decision: string; reason: string };
 type Manifest = { artifactId: string; callId: string; name: string; size: number; sha256: string };
 
-export interface ReportTool {
+export interface ResultTool {
   tool: CustomTool<typeof parameters>;
   decide(callId: string, decision: Decision): void;
 }
@@ -41,10 +41,10 @@ function syncDir(path: string) {
 
 function publish(manifest: Manifest, bytes: Uint8Array) {
   const destination = join(root, manifest.artifactId);
-  if (lstatSync(destination, { throwIfNoEntry: false })) throw new Error('report identity already published');
+  if (lstatSync(destination, { throwIfNoEntry: false })) throw new Error('result identity already published');
   const temporary = mkdtempSync(join(root, '.pending-'));
   try {
-    file(join(temporary, 'report.md'), bytes);
+    file(join(temporary, 'result.md'), bytes);
     file(join(temporary, 'complete.json'), JSON.stringify(manifest));
     syncDir(temporary);
     renameSync(temporary, destination);
@@ -54,18 +54,18 @@ function publish(manifest: Manifest, bytes: Uint8Array) {
   }
 }
 
-export function reportTool(conversationId: string, runId: string, send: (frame: object) => Promise<void>): ReportTool {
+export function resultTool(conversationId: string, runId: string, send: (frame: object) => Promise<void>): ResultTool {
   const pending = new Map<string, (decision: Decision) => void>();
   const calls = new Map<string, { manifest: Manifest; outcome: Promise<AgentToolResult<object>> }>();
   const tool: CustomTool<typeof parameters> = {
-    name: 'save_report', label: 'Save Markdown report', loadMode: 'essential', strict: true,
-    description: 'Save the Markdown report as an original attachment to this run. Pass one plain filename ending in .md and the exact Markdown to deliver.',
+    name: 'save_result', label: 'Save Markdown result', loadMode: 'essential', strict: true,
+    description: 'Save a Markdown result file as an attachment to this run. Pass one plain filename ending in .md and the exact Markdown content to deliver.',
     parameters,
     async execute(callId, { name, markdown }, _update, _context, signal) {
       const size = Buffer.byteLength(markdown);
       if (!/^[!-~]{1,128}$/.test(callId) || name.trim() !== name || !name.endsWith('.md') ||
           !name.slice(0, -3).trim() || /[\\/:\p{Cc}\p{Cf}]/u.test(name) || Buffer.byteLength(name) > 255 || size > 1024 * 1024) {
-        return result({ reason: 'invalid_report' }, true);
+        return result({ reason: 'invalid_result' }, true);
       }
       const manifest: Manifest = { artifactId: hash(`${conversationId}\n${runId}\n${callId}`), callId, name, size, sha256: hash(markdown) };
       const prior = calls.get(callId);
@@ -82,15 +82,15 @@ export function reportTool(conversationId: string, runId: string, send: (frame: 
         signal?.addEventListener('abort', abort, { once: true });
         pending.set(callId, waiting.resolve);
         try {
-          await send({ type: 'report_request', artifact: manifest });
+          await send({ type: 'result_request', artifact: manifest });
           const decision = await waiting.promise;
           if (decision.decision !== 'allow' || signal?.aborted) return result({ reason: signal?.aborted ? 'cancelled' : decision.reason }, true);
           try {
             publish(manifest, Buffer.from(markdown));
           } catch {
-            return result({ reason: 'report_not_delivered' }, true);
+            return result({ reason: 'result_not_delivered' }, true);
           }
-          await send({ type: 'report_committed', artifact: manifest });
+          await send({ type: 'result_committed', artifact: manifest });
           return result({ name, size, artifactId: manifest.artifactId, sha256: manifest.sha256 });
         } finally {
           pending.delete(callId);

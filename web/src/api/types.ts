@@ -256,7 +256,7 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** @description Return the account's Run status, bound revision, text, source, and registered reports. */
+        /** @description Return the account's Run status, bound revision, text, source, and registered result files. */
         get: operations["getAgentRun"];
         put?: never;
         post?: never;
@@ -2291,7 +2291,7 @@ export interface components {
             /** @description Version observed from the authenticated target Pod at binding. */
             observedRuntimeVersion?: string;
             /** @description Final assistant text on success. */
-            report?: string;
+            result?: string;
             /** @description Diagnostic code for failed or unknown runs. */
             failure?: string;
             /** @enum {string} */
@@ -2312,8 +2312,8 @@ export interface components {
             workerId: string;
             definitionId: string;
             enabled: boolean;
-            /** @description Expect a downloadable original on each accepted Run. */
-            requiresReport: boolean;
+            /** @description Expect a downloadable result file on each accepted Run. */
+            requiresResult: boolean;
         };
         AgentEventRuleInput: components["schemas"]["AgentTriggerTarget"] & {
             source: string;
@@ -2355,7 +2355,7 @@ export interface components {
             eventId?: string;
             workerId: string;
             definitionId: string;
-            requiresReport: boolean;
+            requiresResult: boolean;
             /** Format: date-time */
             recordedAt: string;
             /** Format: date-time */
@@ -3817,7 +3817,7 @@ export interface components {
     };
     responses: {
         /** @description The original Worker was deleted, the bound volume was replaced, or the file is missing or damaged. */
-        ReportUnavailable: {
+        ResultUnavailable: {
             headers: {
                 [name: string]: unknown;
             };
@@ -3826,7 +3826,7 @@ export interface components {
             };
         };
         /** @description The Worker is temporarily unavailable. Retry after it becomes available. */
-        ReportWorkerOffline: {
+        ResultWorkerOffline: {
             headers: {
                 [name: string]: unknown;
             };
@@ -4475,8 +4475,8 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
-            410: components["responses"]["ReportUnavailable"];
-            503: components["responses"]["ReportWorkerOffline"];
+            410: components["responses"]["ResultUnavailable"];
+            503: components["responses"]["ResultWorkerOffline"];
             default: components["responses"]["Internal"];
         };
     };
@@ -4492,7 +4492,7 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
-            /** @description Original Markdown bytes from the bound Worker's retained volume. */
+            /** @description Original result file bytes from the bound Worker's retained volume. */
             200: {
                 headers: {
                     /** @description attachment with encoded display filename */
@@ -4504,8 +4504,8 @@ export interface operations {
                 };
             };
             404: components["responses"]["NotFound"];
-            410: components["responses"]["ReportUnavailable"];
-            503: components["responses"]["ReportWorkerOffline"];
+            410: components["responses"]["ResultUnavailable"];
+            503: components["responses"]["ResultWorkerOffline"];
             default: components["responses"]["Internal"];
         };
     };

@@ -21,6 +21,6 @@ const reasons: Record<string, string> = {
   worker_unavailable: 'Worker 不可用', account_disabled: '账号已禁用', definition_unavailable: '定义不可用',
   dispatch_unavailable: '运行派发不可用', compaction_requires_history: '压缩上下文需要已有对话历史',
   custom_runtime_disabled: '此 Worker 未启用 Custom', profile_not_assigned: '此配置已从 Worker 移除',
-  report_policy_unavailable: '当前配置不支持无人值守交付原件',
+  result_policy_unavailable: '当前配置不支持无人值守保存结果文件',
 };
 export function triggerReason(code: string | undefined) { return code ? (reasons[code] ?? code) : '未提供原因'; }

@@ -17,25 +17,33 @@ import (
 )
 
 func TestCustomLookupRequiresAnExplicitHTTPSource(t *testing.T) {
+	const testSourceID = "mcp-111111111111111111111111"
 	path := filepath.Join(t.TempDir(), "source.json")
-	if _, digest, failure := customMCPSource(path, customruntime.MCPSourceID); digest != "" || failure != wire.MCPSourceUnavailable {
+	if _, digest, failure := customMCPSource(path, testSourceID); digest != "" || failure != wire.MCPSourceUnavailable {
 		t.Fatalf("missing source = %q, want %q", failure, wire.MCPSourceUnavailable)
 	}
-	for _, config := range []string{"", `{"command":"native-server"}`, `{"url":"file:///tmp/server"}`, `{"url":"https://example.invalid/","stdio":true}`} {
+	for _, config := range []string{
+		"",
+		`{"command":"native-server"}`,
+		`{"url":"https://example.invalid/"}`,
+		`{"sources":{"` + testSourceID + `":{"url":"file:///tmp/server"}}}`,
+		`{"sources":{"` + testSourceID + `":{"url":"https://example.invalid/","stdio":true}}}`,
+	} {
 		if err := os.WriteFile(path, []byte(config), 0600); err != nil {
 			t.Fatal(err)
 		}
-		if _, digest, failure := customMCPSource(path, customruntime.MCPSourceID); digest != "" || failure != wire.MCPSourceInvalid {
-			t.Fatalf("invalid source = %q, want %q", failure, wire.MCPSourceInvalid)
+		if _, digest, failure := customMCPSource(path, testSourceID); digest != "" || failure != wire.MCPSourceInvalid {
+			t.Fatalf("invalid source %s = %q, want %q", config, failure, wire.MCPSourceInvalid)
 		}
 	}
 }
 
 func TestRuntimeSelectionEnforcesInstalledV2Scope(t *testing.T) {
 	inventory := customruntime.Inventory()
+	inventory.SkillDirs = []string{"sample-skill"}
 	manifest := wire.Manifest{
 		RuntimeVersion: customruntime.Version, NativeTools: []string{"read"},
-		Tools: []string{}, Skills: map[string]string{"handoff-summary": ""},
+		Tools: []string{}, Skills: map[string]string{"sample-skill": ""},
 	}
 	if selectRuntime(nil, &manifest) {
 		t.Fatal("a host without the v2 inventory admitted v2")
@@ -44,15 +52,11 @@ func TestRuntimeSelectionEnforcesInstalledV2Scope(t *testing.T) {
 		t.Fatal("v2 selection rejected")
 	}
 	if len(manifest.NativeTools) != 1 || manifest.NativeTools[0] != "read" ||
-		len(manifest.Skills) != 1 || manifest.Skills["handoff-summary"] != customruntime.SkillDirMarker("handoff-summary") ||
+		len(manifest.Skills) != 1 || manifest.Skills["sample-skill"] != customruntime.SkillDirMarker("sample-skill") ||
 		len(manifest.Tools) != 0 || len(manifest.MCPTools) != 0 {
 		t.Fatalf("installed capabilities escaped selection: %#v", manifest)
 	}
-	manifest.Skills["handoff-summary"] = "Summarize the supplied handoff notes. Identify completed work, open questions, and the next owner's first action."
-	if !selectRuntime(&inventory, &manifest) || manifest.Skills["handoff-summary"] != customruntime.SkillDirMarker("handoff-summary") {
-		t.Fatalf("legacy v2 inline skill body was not accepted and normalized: %#v", manifest.Skills)
-	}
-	manifest.Skills["handoff-summary"] = "not installed"
+	manifest.Skills["sample-skill"] = "not installed"
 	if selectRuntime(&inventory, &manifest) {
 		t.Fatal("admitted caller-supplied skill text")
 	}
@@ -67,7 +71,7 @@ func TestExplicitNativeToolRequiresRunSelection(t *testing.T) {
 	m := wire.Manifest{
 		RuntimeVersion: customruntime.Version, Input: "/tool:read inspect notes",
 		ConversationID: "11111111-1111-1111-1111-111111111111",
-		PreviousRunID: "22222222-2222-2222-2222-222222222222",
+		PreviousRunID:  "22222222-2222-2222-2222-222222222222",
 	}
 	if _, _, got := h.execute(t.Context(), h.root, m, &activeRun{}); got != wire.RunCommandNotSelected {
 		t.Fatalf("unselected native tool: %s", got)
@@ -105,7 +109,7 @@ func TestResolveRunnerDirAndResidentCapabilities(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(customDir, "custom-runtime.json"), bundleRaw, 0444); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(customDir, "tools", "save-report.ts"), []byte("export {};\n"), 0444); err != nil {
+	if err := os.WriteFile(filepath.Join(customDir, "tools", "save-result.ts"), []byte("export {};\n"), 0444); err != nil {
 		t.Fatal(err)
 	}
 	// Missing native-tools.ts must fail closed without advertising v2 capabilities.
@@ -120,18 +124,20 @@ func TestResolveRunnerDirAndResidentCapabilities(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(customDir, "native-tools.ts"), []byte("export {};\n"), 0444); err != nil {
 		t.Fatal(err)
 	}
-	// Fail-closed: missing packaged skills/<dir>/SKILL.md keeps customBundle nil.
-	if b := installedBundle(customDir); b != nil {
-		t.Fatalf("installedBundle succeeded without packaged skill directories: %+v", b)
+	// Fail-closed: a bundle declaring a skillDir whose skills/<dir>/SKILL.md is missing must fail verification.
+	withSkill := customruntime.Inventory()
+	withSkill.SkillDirs = []string{"sample-skill"}
+	if verifyBundleAssets(customDir, withSkill) {
+		t.Fatal("verifyBundleAssets succeeded without packaged skill directory")
 	}
-	for _, skillDir := range customruntime.Inventory().SkillDirs {
-		dir := filepath.Join(customDir, "skills", skillDir)
-		if err := os.MkdirAll(dir, 0755); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(filepath.Join(dir, "SKILL.md"), []byte("# "+skillDir+"\n"), 0444); err != nil {
-			t.Fatal(err)
-		}
+	if err := os.MkdirAll(filepath.Join(customDir, "skills", "sample-skill"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(customDir, "skills", "sample-skill", "SKILL.md"), []byte("# sample-skill\n"), 0444); err != nil {
+		t.Fatal(err)
+	}
+	if !verifyBundleAssets(customDir, withSkill) {
+		t.Fatal("verifyBundleAssets rejected valid packaged skill directory")
 	}
 	h, err := residentAt(t.Context(), "pod-uid-1", t.TempDir(), got, nil, nil)
 	if err != nil {
@@ -146,7 +152,7 @@ func TestResolveRunnerDirAndResidentCapabilities(t *testing.T) {
 	h.ServeHTTP(out, req)
 	if out.Code != http.StatusNoContent ||
 		out.Header().Get("X-AP-Agent-Conversations") != "1" ||
-		out.Header().Get(wire.ReportCapability) != "1" ||
+		out.Header().Get(wire.ResultCapability) != "1" ||
 		out.Header().Get(wire.RunCommandsV2Capability) != "1" ||
 		out.Header().Get(wire.ThinkingLevelCapability) != "1" ||
 		out.Header().Get(wire.CustomRuntimeCapability) != customruntime.Version ||
@@ -161,16 +167,15 @@ func TestResolveRunnerDirAndResidentCapabilities(t *testing.T) {
 
 func TestSkillDirBootstrapAndMounts(t *testing.T) {
 	assetDir := t.TempDir()
-	for _, skillDir := range customruntime.Inventory().SkillDirs {
-		dir := filepath.Join(assetDir, "skills", skillDir)
-		if err := os.MkdirAll(dir, 0755); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(filepath.Join(dir, "SKILL.md"), []byte("# "+skillDir+"\n"), 0444); err != nil {
-			t.Fatal(err)
-		}
+	dir := filepath.Join(assetDir, "skills", "sample-skill")
+	if err := os.MkdirAll(dir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "SKILL.md"), []byte("# sample-skill\n"), 0444); err != nil {
+		t.Fatal(err)
 	}
 	inv := customruntime.Inventory()
+	inv.SkillDirs = []string{"sample-skill"}
 	bootstrapOut := filepath.Join(t.TempDir(), "bootstrap.json")
 	var seenMounts []SkillMount
 	h := &Host{
@@ -179,7 +184,7 @@ func TestSkillDirBootstrapAndMounts(t *testing.T) {
 		customBundle: &inv,
 		command: func(ctx context.Context, _, _ string) *exec.Cmd {
 			seenMounts = SkillMountsFromContext(ctx)
-			cmd := exec.CommandContext(ctx, "sh", "-c", `read -r line; printf '%s' "$line" > "$BOOTSTRAP_OUT"; echo '{"type":"ready"}'; read -r inp; echo '{"type":"succeeded","report":"ok"}'`)
+			cmd := exec.CommandContext(ctx, "sh", "-c", `read -r line; printf '%s' "$line" > "$BOOTSTRAP_OUT"; echo '{"type":"ready"}'; read -r inp; echo '{"type":"succeeded","result":"ok"}'`)
 			cmd.Env = append(os.Environ(), "BOOTSTRAP_OUT="+bootstrapOut)
 			return cmd
 		},
@@ -192,10 +197,10 @@ func TestSkillDirBootstrapAndMounts(t *testing.T) {
 		ContentID:          "sha256:abc",
 		Model:              "offline/model",
 		SystemInstructions: "Use skill.",
-		Input:              "/skill:daily-report summarize",
+		Input:              "/skill:sample-skill summarize",
 		Tools:              []string{},
 		NativeTools:        []string{"read"},
-		Skills:             map[string]string{"daily-report": customruntime.SkillDirMarker("daily-report")},
+		Skills:             map[string]string{"sample-skill": customruntime.SkillDirMarker("sample-skill")},
 		RuntimeVersion:     customruntime.Version,
 		Mode:               wire.Interactive,
 	}
@@ -203,11 +208,11 @@ func TestSkillDirBootstrapAndMounts(t *testing.T) {
 	if err := os.MkdirAll(runDir, 0700); err != nil {
 		t.Fatal(err)
 	}
-	status, report, failure := h.execute(t.Context(), runDir, m, &activeRun{record: record{Observation: wire.Observation{RunID: m.RunID}}})
-	if status != wire.Succeeded || report != "ok" || failure != "" {
-		t.Fatalf("execute = (%s, %q, %q), want succeeded", status, report, failure)
+	status, result, failure := h.execute(t.Context(), runDir, m, &activeRun{record: record{Observation: wire.Observation{RunID: m.RunID}}})
+	if status != wire.Succeeded || result != "ok" || failure != "" {
+		t.Fatalf("execute = (%s, %q, %q), want succeeded", status, result, failure)
 	}
-	if len(seenMounts) != 1 || seenMounts[0].Directory != "daily-report" || seenMounts[0].HostPath != filepath.Join(assetDir, "skills", "daily-report") {
+	if len(seenMounts) != 1 || seenMounts[0].Directory != "sample-skill" || seenMounts[0].HostPath != filepath.Join(assetDir, "skills", "sample-skill") {
 		t.Fatalf("unexpected mounts: %+v", seenMounts)
 	}
 	raw, err := os.ReadFile(bootstrapOut)
@@ -222,7 +227,7 @@ func TestSkillDirBootstrapAndMounts(t *testing.T) {
 		t.Fatalf("directory skills should not remain in bootstrap.skills: %v", boot)
 	}
 	dirs, _ := boot["skillDirs"].([]any)
-	if len(dirs) != 1 || dirs[0] != "daily-report" {
-		t.Fatalf("expected bootstrap.skillDirs=[daily-report], got %v", boot["skillDirs"])
+	if len(dirs) != 1 || dirs[0] != "sample-skill" {
+		t.Fatalf("expected bootstrap.skillDirs=[sample-skill], got %v", boot["skillDirs"])
 	}
 }

@@ -308,7 +308,7 @@ paths:
     get:
       tags: [agent-runs]
       operationId: getAgentRun
-      description: Return the account's Run status, bound revision, text, source, and registered reports.
+      description: Return the account's Run status, bound revision, text, source, and registered result files.
       parameters:
         - in: path
           name: runId
@@ -329,8 +329,8 @@ paths:
           content:
             application/json:
               schema: { $ref: '#/components/schemas/ErrorResponse' }
-        '410': { $ref: '#/components/responses/ReportUnavailable' }
-        '503': { $ref: '#/components/responses/ReportWorkerOffline' }
+        '410': { $ref: '#/components/responses/ResultUnavailable' }
+        '503': { $ref: '#/components/responses/ResultWorkerOffline' }
         default: { $ref: '#/components/responses/Internal' }
   /v1/agent-runs/{runId}/artifacts/{artifactId}:
     get:
@@ -341,15 +341,15 @@ paths:
         - { in: path, name: artifactId, required: true, schema: { type: string } }
       responses:
         '200':
-          description: Original Markdown bytes from the bound Worker's retained volume.
+          description: Original result file bytes from the bound Worker's retained volume.
           headers:
             Content-Disposition: { schema: { type: string }, description: attachment with encoded display filename }
           content:
             text/markdown:
               schema: { type: string, format: binary }
         '404': { $ref: '#/components/responses/NotFound' }
-        '410': { $ref: '#/components/responses/ReportUnavailable' }
-        '503': { $ref: '#/components/responses/ReportWorkerOffline' }
+        '410': { $ref: '#/components/responses/ResultUnavailable' }
+        '503': { $ref: '#/components/responses/ResultWorkerOffline' }
         default: { $ref: '#/components/responses/Internal' }
   /v1/agent-event-rules:
     get:
@@ -3762,12 +3762,12 @@ components:
         type: string
         enum: [responses, chat, messages]
   responses:
-    ReportUnavailable:
+    ResultUnavailable:
       description: The original Worker was deleted, the bound volume was replaced, or the file is missing or damaged.
       content:
         application/json:
           schema: { $ref: '#/components/schemas/ErrorResponse' }
-    ReportWorkerOffline:
+    ResultWorkerOffline:
       description: The Worker is temporarily unavailable. Retry after it becomes available.
       content:
         application/json:
@@ -4062,7 +4062,7 @@ components:
             contentId: { type: string }
             requiredRuntimeVersion: { type: string, description: Managed runtime version required by the bound revision. }
             observedRuntimeVersion: { type: string, description: Version observed from the authenticated target Pod at binding. }
-            report: { type: string, description: Final assistant text on success. }
+            result: { type: string, description: Final assistant text on success. }
             failure: { type: string, description: Diagnostic code for failed or unknown runs. }
             source: { type: string, enum: [api, manual, continuation, trigger] }
             mode: { type: string, enum: [interactive, unattended] }
@@ -4081,12 +4081,12 @@ components:
         sha256: { type: string, pattern: '^[a-f0-9]{64}$' }
     AgentTriggerTarget:
       type: object
-      required: [workerId, definitionId, enabled, requiresReport]
+      required: [workerId, definitionId, enabled, requiresResult]
       properties:
         workerId: { type: string, pattern: '^ctr-[a-f0-9]{12}$' }
         definitionId: { type: string, pattern: '^[a-z][a-z0-9-]{0,62}$' }
         enabled: { type: boolean }
-        requiresReport: { type: boolean, description: Expect a downloadable original on each accepted Run. }
+        requiresResult: { type: boolean, description: Expect a downloadable result file on each accepted Run. }
     AgentEventRuleInput:
       allOf:
         - $ref: '#/components/schemas/AgentTriggerTarget'
@@ -4123,7 +4123,7 @@ components:
             nextDue: { type: string, format: date-time, description: Next UTC instant while enabled. }
     AgentTrigger:
       type: object
-      required: [id, source, workerId, definitionId, recordedAt, requiresReport, status]
+      required: [id, source, workerId, definitionId, recordedAt, requiresResult, status]
       properties:
         id: { type: string, format: uuid }
         ruleId: { type: string, format: uuid }
@@ -4132,7 +4132,7 @@ components:
         eventId: { type: string }
         workerId: { type: string }
         definitionId: { type: string }
-        requiresReport: { type: boolean }
+        requiresResult: { type: boolean }
         recordedAt: { type: string, format: date-time }
         scheduledAt: { type: string, format: date-time }
         missedUntil: { type: string, format: date-time, description: Exclusive end of the offline interval. }
