@@ -96,7 +96,7 @@ func TestAdminGetConfig(t *testing.T) {
 	if code != http.StatusOK {
 		t.Fatalf("got %d", code)
 	}
-	if m["upstreamBaseURL"] != "http://upstream.infra-prod.svc:3000" {
+	if m["upstreamBaseURL"] != "http://upstream.example.svc:3000" {
 		t.Fatalf("upstreamBaseURL: %v", m["upstreamBaseURL"])
 	}
 	apiKey, _ := m["apiKey"].(map[string]any)

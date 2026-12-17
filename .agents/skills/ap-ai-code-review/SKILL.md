@@ -9,7 +9,7 @@ description: 审查 AgentPlatform 的 PR、commit 或工作区 diff，以仓库�
 
 ## 一、审查流程
 
-1. **定基线**：PR 通过 `gh pr view <N> --repo lorelum/agent-platform --json baseRefName,headRefOid` 与 `gh pr diff <N> --repo lorelum/agent-platform` 确认真实差异；工作区分别检查已提交、暂存、未暂存与相关未跟踪文件；仅有 patch 时标明可见范围。先读关联 issue 的验收与已接受结论。
+1. **定基线**：PR 通过 `gh pr view <N> --json baseRefName,headRefOid` 与 `gh pr diff <N>` 确认真实差异；工作区分别检查已提交、暂存、未暂存与相关未跟踪文件；仅有 patch 时标明可见范围。先读关联 issue 的验收与已接受结论。
 2. **沿调用链读上下文**：沿改动追实际调用方、数据流与消费方；跨进程/跨边界先查 `docs/architecture/README.md` 定位协议两端。库或工具行为有争议查 lockfile 与官方文档，不靠记忆。
 3. **按风险取证（保持工作区只读）**：选能证实或证伪具体故障的最小检查（受影响包 Go test/vet、CI 边界脚本 `check-k8s-imports.sh`/`check-image-inputs.sh`），不默认全量或启动服务。默认不改代码/生成物：核对 `web/src/api/types.ts` 漂移时用 `openapi-typescript` 输出到系统临时文件再 diff（不就地覆写）；TS 侧优先跑 `npm run typecheck`，避免 `npm test` 写脏构建产物或受跟踪文件。未跑的检查如实记入未覆盖。
 4. **按 A → B → C 审查**，输出前参照 `references/review-output.md` 整理结论并校准 findings。默认不改代码，除非用户要求。
@@ -63,4 +63,4 @@ description: 审查 AgentPlatform 的 PR、commit 或工作区 diff，以仓库�
 
 ## 边界
 
-不接 CI/bot，不自动阻塞合并；只有用户要求或具体风险需要时针对受影响文件复查，不设修复后再审批回环。公开审查结论自包含，不引用私有内网域名、生产节点名、私有仓库直链或内部文档/工单编号。
+不接 CI/bot，不自动阻塞合并；只有用户要求或具体风险需要时针对受影响文件复查，不设修复后再审批回环。

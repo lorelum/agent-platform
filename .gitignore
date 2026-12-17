@@ -22,7 +22,7 @@ Thumbs.db
 *.agekey
 
 # ────────────────────────────────────────────────────────────
-# deploy 明文防线（密文 *.enc.yaml 与 .sops.yaml 提交，见 deploy/README.md）
+# deploy 明文防线（真实 Secret 仅在集群侧创建，仓库只保留 *.example）
 # ────────────────────────────────────────────────────────────
 deploy/baseline/manifests/secrets.yaml
 deploy/baseline/users.txt

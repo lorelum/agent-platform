@@ -62,7 +62,7 @@ servers:
     description: 管理面（独立 ClusterIP Service，仅控制面/运维命名空间可达）
   - name: exec-plane
     url: http://gateway-exec:8082
-    description: 执行入口（ADR 0021 §2；Service 与 NetworkPolicy 归 infra-gitops），见顶层 x-execution-entry
+    description: 执行入口（ADR 0021 §2；Service 与 NetworkPolicy 由外部部署清单管理），见顶层 x-execution-entry
 
 paths:
   /v1/responses:

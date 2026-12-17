@@ -45,12 +45,10 @@ concurrency:
 permissions:
   contents: read
 
-# 执行面（#150）：所有 job 的 runs-on 由 repo variable CI_RUNNER 决定——
-#   未设置 → GitHub 托管机（与切换前完全一致，即默认态）；
-#   设为 ["self-hosted","Linux","X64","ap-ci"] → 自托管 runner（运行分钟不计费）。
-# 切换与回滚都是改/删这一个变量：零 PR、零代码改动。必需性：runner 掉线时匹配
-# 不到标签的 job 是排队等待而非快速失败，逃生门只能是"把变量删回默认"。
-# 标签大小写照 runner 实报写（API 报 Linux/X64，与文档示例的 linux/x64 不同）。
+# 执行面：所有 job 的 runs-on 由 repo variable CI_RUNNER 决定——
+#   未设置 → GitHub 托管机（默认 ubuntu-24.04）；
+#   设置自定义 JSON 标签数组时切换至对应 runner。
+# 切换与回滚只需修改或删除该变量，无需改动 workflow 代码。
 jobs:
   verify:
     name: verify · Go/TS, web and contracts
@@ -247,7 +245,7 @@ jobs:
         if: steps.filter.outputs.pi-runtime == 'true' || steps.production-ci.outputs.rebuild == 'true'
         working-directory: agents/pi/execution
         run: |
-          npm ci --ignore-scripts --no-audit --no-fund --registry=https://registry.npmmirror.com
+          npm ci --ignore-scripts --no-audit --no-fund --registry=${{ vars.CI_NPM_REGISTRY || 'https://registry.npmjs.org' }}
           npm test
 
       - name: Verify Web and Go/TS in parallel
@@ -332,8 +330,7 @@ jobs:
   image-build:
     name: docker build (no push)
     runs-on: ${{ fromJSON(vars.CI_RUNNER || '["ubuntu-24.04"]') }}
-    # 自托管 runner（#150）live 实测单次 15–21min（ap-ci-1，与生产争 CPU + 国际
-    # 链路拉依赖），20min 红线会被顶穿直接 fail；托管机单次 <8min 不受影响
+    # 预留足够构建超时预算，覆盖冷缓存与多镜像构建场景。
     timeout-minutes: 40
     needs: [verify]
     if: >-
@@ -370,6 +367,7 @@ jobs:
         with:
           context: .
           file: deploy/platform/Dockerfile.control-plane
+          build-args: GOPROXY=${{ vars.CI_GOPROXY || 'https://proxy.golang.org,direct' }}
           push: false
           load: true
           tags: agent-platform/control-plane:ci
@@ -416,6 +414,7 @@ jobs:
         with:
           context: .
           file: workers/resident/Dockerfile
+          build-args: NPM_REGISTRY=${{ vars.CI_NPM_REGISTRY || 'https://registry.npmjs.org' }}
           push: false
           load: true
           tags: agent-platform/resident-worker:ci
@@ -428,6 +427,7 @@ jobs:
         with:
           context: .
           file: agents/codex/resident/Dockerfile
+          build-args: NPM_REGISTRY=${{ vars.CI_NPM_REGISTRY || 'https://registry.npmjs.org' }}
           push: false
           load: true
           tags: agent-platform/codex-assets:ci
@@ -440,6 +440,7 @@ jobs:
         with:
           context: .
           file: agents/omp/resident/Dockerfile
+          build-args: NPM_REGISTRY=${{ vars.CI_NPM_REGISTRY || 'https://registry.npmjs.org' }}
           push: false
           load: true
           tags: agent-platform/omp-assets:ci
@@ -484,6 +485,7 @@ jobs:
         with:
           context: agents/pi/execution
           file: agents/pi/execution/Dockerfile
+          build-args: NPM_REGISTRY=${{ vars.CI_NPM_REGISTRY || 'https://registry.npmjs.org' }}
           push: false
           load: true
           tags: agent-platform/pi-runtime:ci
@@ -586,6 +588,7 @@ jobs:
         with:
           context: .
           file: deploy/platform/Dockerfile.control-plane
+          build-args: GOPROXY=${{ vars.CI_GOPROXY || 'https://proxy.golang.org,direct' }}
           push: true
           tags: |
             ghcr.io/${{ env.IMAGE_REPOSITORY }}/control-plane:main
@@ -606,6 +609,7 @@ jobs:
         with:
           context: .
           file: workers/resident/Dockerfile
+          build-args: NPM_REGISTRY=${{ vars.CI_NPM_REGISTRY || 'https://registry.npmjs.org' }}
           push: true
           tags: |
             ghcr.io/${{ env.IMAGE_REPOSITORY }}/resident-worker:main
@@ -626,6 +630,7 @@ jobs:
         with:
           context: .
           file: agents/codex/resident/Dockerfile
+          build-args: NPM_REGISTRY=${{ vars.CI_NPM_REGISTRY || 'https://registry.npmjs.org' }}
           push: true
           tags: |
             ghcr.io/${{ env.IMAGE_REPOSITORY }}/codex-assets:main
@@ -646,6 +651,7 @@ jobs:
         with:
           context: .
           file: agents/omp/resident/Dockerfile
+          build-args: NPM_REGISTRY=${{ vars.CI_NPM_REGISTRY || 'https://registry.npmjs.org' }}
           push: true
           tags: |
             ghcr.io/${{ env.IMAGE_REPOSITORY }}/omp-assets:main
@@ -686,6 +692,7 @@ jobs:
         with:
           context: agents/pi/execution
           file: agents/pi/execution/Dockerfile
+          build-args: NPM_REGISTRY=${{ vars.CI_NPM_REGISTRY || 'https://registry.npmjs.org' }}
           push: true
           tags: |
             ghcr.io/${{ env.IMAGE_REPOSITORY }}/pi-runtime:main
@@ -774,12 +781,7 @@ jobs:
       - name: Retag all images from sha digest
         run: |
           set -euo pipefail
-          # nginx 版 llm-gateway 已退役（#66 切换）：镜像不再构建/retag，
-          # 既有 baseline-v1.x tag 留存 GHCR 供手动 tag 直拉
-          # （rollback.sh 已随静态面接管退役，ADR 0016——回滚 = infra-gitops
-          #   git revert / bump PR 回退旧 tag；紧急路径 kubectl set image 须先
-          #   flux suspend，否则下轮 reconcile（≤10m）顶回，见 infra-gitops
-          #   apps/prod/agents/README 紧急刹车条目）
+          # 静态部署面与回滚由外部 GitOps 仓库或集群静态清单管理（见 ADR 0016）。
           for img in control-plane resident-worker codex-assets omp-assets llm-gateway-v2 pi-runtime; do
             echo ">> ${img}:${RELEASE_TAG} <- sha-${SHORT_SHA}"
             docker buildx imagetools create \

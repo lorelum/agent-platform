@@ -1,6 +1,6 @@
 # Architecture Decision Records (ADR)
 
-ADR 记录当前架构、必要理由与安全/恢复边界；与实现同步修正文档，不保存日期、取代链或修订流水账。验收记录与运维步骤分别归 `docs/acceptance/` 和 `docs/operations/`。
+ADR 记录当前架构、必要理由与安全/恢复边界；与实现同步修正文档，不保存日期、取代链或修订流水账。运维步骤归 `docs/operations/`。
 
 ## 约定
 

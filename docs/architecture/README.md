@@ -1,6 +1,6 @@
 # 当前架构与所有权
 
-本文描述 [ADR 0033](../adr/0033-domain-ownership-and-controlplane.md) 的源码落点，不是部署或 live 验收证明。运维步骤见[操作手册](../operations/ops-runbook.md)，历史验收与有限测量证据见 [acceptance](../acceptance/)。
+本文描述 [ADR 0033](../adr/0033-domain-ownership-and-controlplane.md) 的源码落点，不是部署或 live 验收证明。运维步骤见[操作手册](../operations/ops-runbook.md)。
 
 ## 运行与信任边界
 

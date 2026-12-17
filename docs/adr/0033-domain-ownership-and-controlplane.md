@@ -57,7 +57,7 @@
 
 按变化原因和事实所有者划分，保留单进程事务和明确互斥，避免以通用配置对象抹平来源与效果。新增独立信任边界、新运行拓扑或新核心能力域时，应单独建立 ADR 并在上表挂链，不再把详细规则堆入本总纲。
 
-普通恢复不读取最新 Skills/指令/MCP 模板，OMP 使用已接受实例快照，GitHub 使用原共享连接的当前 OAuth Secret。当前源码落点归 `docs/architecture`，操作步骤归 `docs/operations`，历史实测归 `docs/acceptance`。
+普通恢复不读取最新 Skills/指令/MCP 模板，OMP 使用已接受实例快照，GitHub 使用原共享连接的当前 OAuth Secret。当前源码落点归 `docs/architecture`，操作步骤归 `docs/operations`。
 
 ## 后果与重新评估条件
 

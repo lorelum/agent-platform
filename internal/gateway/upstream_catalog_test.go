@@ -248,9 +248,9 @@ func TestDataPlaneModelsSelectsProtocolSlot(t *testing.T) {
 		name, path, host, query, auth, xKey, version string
 		hdr                                          map[string]string
 	}{
-		{"缺省 responses 剥离入站凭据", "/v1/models", "upstream.infra-prod.svc:3000", "", "Bearer test-upstream-key-1", "", "",
+		{"缺省 responses 剥离入站凭据", "/v1/models", "upstream.example.svc:3000", "", "Bearer test-upstream-key-1", "", "",
 			map[string]string{"Authorization": "Bearer client-token", "x-api-key": "client-key"}},
-		{"responses 原样保留已有查询编码", "/v1/models?b=two%20words&a=%2f", "upstream.infra-prod.svc:3000", "b=two%20words&a=%2f", "Bearer test-upstream-key-1", "", "", nil},
+		{"responses 原样保留已有查询编码", "/v1/models?b=two%20words&a=%2f", "upstream.example.svc:3000", "b=two%20words&a=%2f", "Bearer test-upstream-key-1", "", "", nil},
 		{"chat 只删除编码后的协议参数", "/v1/models?b=two%20words&pro%74ocol=chat&a=%2f", "chat.example:3000", "b=two%20words&a=%2f", "Bearer chat-key", "", "", nil}, {"chat 保留其他查询参数", "/v1/models?protocol=chat&limit=5", "chat.example:3000", "limit=5", "Bearer chat-key", "", "",
 			map[string]string{"Authorization": "Bearer client-token"}},
 		{"messages 注入 x-api-key 与默认版本", "/v1/models?protocol=messages", "messages.example:3000", "", "", "msg-key", "2023-06-01",

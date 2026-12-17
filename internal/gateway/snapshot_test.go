@@ -134,7 +134,7 @@ func TestValidateSecretStrings(t *testing.T) {
 func TestBuildSnapshot(t *testing.T) {
 	now := time.Date(2026, 9, 9, 12, 0, 0, 0, time.UTC)
 	fields := map[string][]byte{
-		SecretKeyUpstreamBaseURL: []byte("http://upstream.infra-prod.svc:3000"),
+		SecretKeyUpstreamBaseURL: []byte("http://upstream.example.svc:3000"),
 		SecretKeyUpstreamAPIKey:  []byte("test-upstream-key-1"),
 		SecretKeyAdminToken:      []byte("test-admin-token-1"),
 	}
@@ -142,7 +142,7 @@ func TestBuildSnapshot(t *testing.T) {
 	if err != nil {
 		t.Fatalf("buildSnapshot: %v", err)
 	}
-	if snap.Generation != 7 || snap.Responses.Origin.String() != "http://upstream.infra-prod.svc:3000" ||
+	if snap.Generation != 7 || snap.Responses.Origin.String() != "http://upstream.example.svc:3000" ||
 		snap.Responses.APIKey != "test-upstream-key-1" || snap.MaxBodyBytes != 4096 || !snap.LoadedAt.Equal(now) {
 		t.Fatalf("快照字段不符: %+v", snap)
 	}
