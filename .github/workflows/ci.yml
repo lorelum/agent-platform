@@ -367,7 +367,9 @@ jobs:
         with:
           context: .
           file: deploy/platform/Dockerfile.control-plane
-          build-args: GOPROXY=${{ vars.CI_GOPROXY || 'https://proxy.golang.org,direct' }}
+          build-args: |
+            GOPROXY=${{ vars.CI_GOPROXY || 'https://proxy.golang.org,direct' }}
+            NPM_REGISTRY=${{ vars.CI_NPM_REGISTRY || 'https://registry.npmjs.org' }}
           push: false
           load: true
           tags: agent-platform/control-plane:ci
@@ -588,7 +590,9 @@ jobs:
         with:
           context: .
           file: deploy/platform/Dockerfile.control-plane
-          build-args: GOPROXY=${{ vars.CI_GOPROXY || 'https://proxy.golang.org,direct' }}
+          build-args: |
+            GOPROXY=${{ vars.CI_GOPROXY || 'https://proxy.golang.org,direct' }}
+            NPM_REGISTRY=${{ vars.CI_NPM_REGISTRY || 'https://registry.npmjs.org' }}
           push: true
           tags: |
             ghcr.io/${{ env.IMAGE_REPOSITORY }}/control-plane:main
