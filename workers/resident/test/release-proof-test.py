@@ -1,7 +1,9 @@
 import importlib.util
+import io
 import json
 import os
 from pathlib import Path
+import subprocess
 import sys
 import tempfile
 from types import SimpleNamespace
@@ -183,6 +185,198 @@ class PublishedCandidate(unittest.TestCase):
                         smoke.main()
                     self.assertFalse(current.exists())
                     verify.assert_not_called()
+
+    def test_agent_cli_arguments_match_manifest_strictly(self):
+        repositories = ['registry/base', 'registry/codex', 'registry/omp']
+        digests = {repo: repo + '@sha256:' + str(i) * 64 for i, repo in enumerate(repositories)}
+        with tempfile.TemporaryDirectory() as tmp, \
+                patch.object(smoke, 'resolve_published', side_effect=lambda ref: digests[ref.rsplit(':', 1)[0]]), \
+                patch.object(smoke, 'published_smoke_inputs', return_value='1' * 64), \
+                patch.object(smoke, 'run') as docker, patch.object(smoke, 'verify') as verify:
+            docker.return_value.stdout = 'linux/amd64\n'
+            candidate = Path(tmp, 'candidate.json')
+
+            # Repeatable --agent works in any order and produces the complete candidate.
+            with patch.object(sys, 'argv', [
+                'smoke', 'registry/base:v1',
+                '--agent', 'omp=registry/omp:v1',
+                '--agent', 'codex=registry/codex:v1',
+                '--candidate', str(candidate),
+            ]):
+                smoke.main()
+                verify.assert_called_once_with(
+                    digests['registry/base'], digests['registry/codex'], digests['registry/omp'],
+                    False, None, False, False, False,
+                )
+                output = json.loads(candidate.read_text(encoding='utf-8'))
+                self.assertEqual(list(output['agents'].keys()), ['codex', 'omp'])
+                self.assertEqual(output['agents']['codex'], {'repository': 'registry/codex', 'tag': 'v1'})
+                self.assertEqual(output['agents']['omp'], {'repository': 'registry/omp', 'tag': 'v1'})
+
+            # Missing, extra, unknown, duplicate, mixed, and malformed agent arguments must all fail closed.
+            bad_invocations = (
+                ['smoke', 'registry/base:v1', '--agent', 'codex=registry/codex:v1'],
+                ['smoke', 'registry/base:v1', 'registry/codex:v1'],
+                ['smoke', 'registry/base:v1', 'registry/codex:v1', 'registry/omp:v1', 'registry/extra:v1'],
+                ['smoke', 'registry/base:v1', '--agent', 'codex=registry/codex:v1',
+                 '--agent', 'omp=registry/omp:v1', '--agent', 'agy=registry/agy:v1'],
+                ['smoke', 'registry/base:v1', '--agent', 'codex=registry/codex:v1',
+                 '--agent', 'codex=registry/codex:v2', '--agent', 'omp=registry/omp:v1'],
+                ['smoke', 'registry/base:v1', 'registry/codex:v1', '--agent', 'omp=registry/omp:v1'],
+                ['smoke', 'registry/base:v1', '--agent', 'codex', '--agent', 'omp=registry/omp:v1'],
+                ['smoke', 'registry/base:v1', '--agent', 'codex=', '--agent', 'omp=registry/omp:v1'],
+            )
+            for argv in bad_invocations:
+                candidate.unlink(missing_ok=True)
+                verify.reset_mock()
+                stderr = io.StringIO()
+                with patch.object(sys, 'argv', [*argv, '--candidate', str(candidate)]), \
+                        patch.object(sys, 'stderr', stderr):
+                    with self.assertRaises(SystemExit) as ctx:
+                        smoke.main()
+                    self.assertEqual(ctx.exception.code, 2, argv)
+                self.assertFalse(candidate.exists(), argv)
+                verify.assert_not_called()
+
+    def test_published_smoke_inputs_binds_real_manifest_git_commit(self):
+        repo_root = Path(__file__).resolve().parents[3]
+        manifest_rel = Path(smoke.MANIFEST_RELPATH)
+        original_manifest = (repo_root / manifest_rel).read_text(encoding='utf-8')
+
+        with tempfile.TemporaryDirectory() as tmp:
+            git_dir = Path(tmp, 'repo')
+            git_dir.mkdir()
+
+            def git(*args):
+                subprocess.run(['git', *args], cwd=git_dir, check=True, capture_output=True, text=True)
+
+            git('init')
+            git('config', 'user.email', 'test@example.com')
+            git('config', 'user.name', 'Test User')
+            git('config', 'commit.gpgsign', 'false')
+
+            # Seed minimal tracked files matching published_smoke_inputs() paths.
+            for rel_path, content in (
+                ('workers/resident/test/placeholder.txt', 'smoke\n'),
+                ('.dockerignore', '*.log\n'),
+                ('.github/workflows/ci.yml', 'name: CI\n'),
+                ('agents/omp/resident/runner/capability-test.ts', 'export {};\n'),
+                ('internal/controlplane/native/codex/defaults/model-catalog.json', '{}\n'),
+                (smoke.MANIFEST_RELPATH, original_manifest),
+            ):
+                target = git_dir / rel_path
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.write_text(content, encoding='utf-8')
+            git('add', '.')
+            git('commit', '-m', 'commit 1: initial manifest')
+
+            # Call the REAL published_smoke_inputs() without mocking hash computation.
+            hash_v1 = smoke.published_smoke_inputs(root=git_dir)
+            self.assertEqual(len(hash_v1), 64)
+
+            # Mutate ONLY resident-agents.json and commit.
+            mutated = json.loads(original_manifest)
+            mutated['agents'][0]['displayName'] = 'Codex Updated'
+            (git_dir / manifest_rel).write_text(json.dumps(mutated, indent=2) + '\n', encoding='utf-8')
+            git('add', smoke.MANIFEST_RELPATH)
+            git('commit', '-m', 'commit 2: manifest changed only')
+
+            hash_v2 = smoke.published_smoke_inputs(root=git_dir)
+            self.assertEqual(len(hash_v2), 64)
+            self.assertNotEqual(hash_v1, hash_v2)
+
+            # Identical images, platform, and scope must NOT reuse prior proof across manifest change.
+            commit = 'a' * 40
+            composition = {
+                'base': 'registry/base@sha256:' + '0' * 64,
+                'agents': {
+                    'codex': 'registry/codex@sha256:' + '1' * 64,
+                    'omp': 'registry/omp@sha256:' + '2' * 64,
+                },
+                'ghVersion': '2.97.0',
+                'mcpVersion': '1',
+                'larkVersion': '1.0.99',
+                'pluginInstallVersion': '2',
+                'workerTerminalVersion': '1',
+                'workerSkillsVersion': '1',
+                'ompCustomImageVolumeVersion': '1',
+            }
+            prior_path = Path(tmp, 'prior-proof.json')
+            prior_path.write_text(json.dumps({
+                'commit': commit,
+                'platform': 'linux/amd64',
+                'composition': composition,
+                'smokeInputs': hash_v1,
+                'scope': 'matrix',
+            }), encoding='utf-8')
+            current_record = {
+                'commit': commit,
+                'platform': 'linux/amd64',
+                'composition': composition,
+                'smokeInputs': hash_v2,
+                'scope': 'core',
+            }
+            for release in (False, True):
+                scope, reused = smoke.proof_decision(prior_path, commit, current_record, release=release)
+                self.assertFalse(reused, f'release={release} must not reuse proof when manifest hash changed')
+                self.assertEqual(scope, 'core')
+
+    def test_corrupted_and_agent_mismatched_proofs_rejected_on_both_main_and_release(self):
+        commit = 'a' * 40
+        base_comp = {
+            'base': 'registry/base@sha256:' + '0' * 64,
+            'agents': {
+                'codex': 'registry/codex@sha256:' + '1' * 64,
+                'omp': 'registry/omp@sha256:' + '2' * 64,
+            },
+            'ghVersion': '2.97.0',
+            'mcpVersion': '1',
+            'larkVersion': '1.0.99',
+            'pluginInstallVersion': '2',
+            'workerTerminalVersion': '1',
+            'workerSkillsVersion': '1',
+            'ompCustomImageVolumeVersion': '1',
+        }
+        record = {
+            'commit': commit,
+            'platform': 'linux/amd64',
+            'composition': base_comp,
+            'smokeInputs': '1' * 64,
+            'scope': 'core',
+        }
+        with tempfile.TemporaryDirectory() as tmp:
+            proof = Path(tmp, 'proof.json')
+
+            # Corrupted JSON, duplicate keys in an otherwise valid proof, missing required agent, extra agent:
+            # rejected in BOTH main and release.
+            valid_json = json.dumps(record)
+            duplicate_key_valid_proof = valid_json[:-1] + f', "commit": "{commit}"}}'
+            bad_payloads = (
+                '{not valid json',
+                duplicate_key_valid_proof,
+                json.dumps({**record, 'composition': {**base_comp, 'agents': {'codex': base_comp['agents']['codex']}}}),
+                json.dumps({**record, 'composition': {**base_comp, 'agents': {**base_comp['agents'], 'extra': 'registry/extra@sha256:' + '3' * 64}}}),
+            )
+            for payload in bad_payloads:
+                proof.write_text(payload, encoding='utf-8')
+                for release in (False, True):
+                    with self.assertRaises(ValueError, msg=f'release={release}, payload={payload!r}'):
+                        smoke.proof_decision(proof, commit, record, release=release)
+
+            # Legal prior proof with different image digest: main re-verifies, release rejects.
+            changed_digest = {
+                **record,
+                'composition': {
+                    **base_comp,
+                    'agents': {**base_comp['agents'], 'omp': 'registry/omp@sha256:' + '9' * 64},
+                },
+            }
+            proof.write_text(json.dumps(changed_digest), encoding='utf-8')
+            scope, reused = smoke.proof_decision(proof, commit, record, release=False)
+            self.assertFalse(reused)
+            self.assertEqual(scope, 'core')
+            with self.assertRaisesRegex(ValueError, 'does not match the verified main composition'):
+                smoke.proof_decision(proof, commit, record, release=True)
 
 
 if __name__ == '__main__':

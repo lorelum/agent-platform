@@ -51,6 +51,7 @@ RUN git config --system --add credential.https://github.com.helper '' \
 ENV PATH="/opt/agents/codex/node_modules/.bin:/opt/agents/omp/bin:${PATH}"
 
 COPY workers/resident/supervisord.conf /etc/supervisor/supervisord.conf
+COPY --chmod=0444 internal/workercontract/residentagents/resident-agents.json /etc/agent-platform/resident-agents.json
 COPY --chmod=755 workers/resident/resident-start /usr/local/bin/resident-start
 COPY --chmod=755 workers/resident/mcp-config /usr/local/bin/mcp-config
 COPY workers/resident/omp-plugin-inventory.mjs /usr/local/lib/omp-plugin-inventory.mjs

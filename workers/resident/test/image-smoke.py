@@ -1,4 +1,4 @@
-"""Fixed Codex+OMP composition smoke. Offline provider requests, no registry writes or real credentials."""
+"""Fixed resident composition smoke. Offline provider requests, no registry writes or real credentials."""
 import argparse
 from concurrent.futures import ThreadPoolExecutor
 from hashlib import sha256
@@ -9,6 +9,74 @@ import re
 import subprocess
 from time import monotonic
 import uuid
+
+MANIFEST_RELPATH = "internal/workercontract/residentagents/resident-agents.json"
+
+
+def load_resident_agents(root=None):
+    repo_root = Path(root) if root is not None else Path(__file__).resolve().parents[3]
+    manifest_file = repo_root / MANIFEST_RELPATH
+    data = json.loads(manifest_file.read_text(encoding="utf-8"))
+    agents = data.get("agents")
+    if not isinstance(agents, list) or not agents:
+        raise ValueError(f"{MANIFEST_RELPATH} must declare at least one resident agent")
+    result = []
+    seen = set()
+    for entry in agents:
+        if not isinstance(entry, dict):
+            raise ValueError(f"Invalid agent entry in {MANIFEST_RELPATH}")
+        agent_id = entry.get("id")
+        image_name = entry.get("imageName")
+        delivery = entry.get("delivery")
+        mount_path = delivery.get("mountPath") if isinstance(delivery, dict) else None
+        if (
+            not isinstance(agent_id, str) or not re.fullmatch(r"[a-z0-9-]+", agent_id) or agent_id in seen
+            or not isinstance(image_name, str) or not re.fullmatch(r"[a-z0-9-]+", image_name)
+            or not isinstance(mount_path, str) or not mount_path.startswith("/")
+        ):
+            raise ValueError(f"Invalid agent definition {agent_id!r} in {MANIFEST_RELPATH}")
+        seen.add(agent_id)
+        result.append(entry)
+    return result
+
+
+def parse_agent_images(positional_agents, agent_args, manifest_agents):
+    expected_ids = [agent["id"] for agent in manifest_agents]
+    expected_set = set(expected_ids)
+    if positional_agents and agent_args:
+        raise ValueError("Cannot mix positional agent image arguments with --agent")
+    images = {}
+    if agent_args:
+        for item in agent_args:
+            if "=" not in item:
+                raise ValueError(f"Invalid --agent value {item!r}: expected <id>=<image>")
+            agent_id, image = item.split("=", 1)
+            agent_id = agent_id.strip()
+            image = image.strip()
+            if not agent_id or not image:
+                raise ValueError(f"Invalid --agent value {item!r}: expected <id>=<image>")
+            if agent_id in images:
+                raise ValueError(f"Duplicate --agent argument for {agent_id!r}")
+            if agent_id not in expected_set:
+                raise ValueError(f"Unexpected --agent argument {agent_id!r}; manifest agents are {expected_ids}")
+            images[agent_id] = image
+        missing = [aid for aid in expected_ids if aid not in images]
+        if missing:
+            raise ValueError(f"Missing required --agent argument(s): {', '.join(missing)}")
+    else:
+        if len(positional_agents) < len(expected_ids):
+            missing = expected_ids[len(positional_agents):]
+            raise ValueError(f"Missing required agent image argument(s): {', '.join(missing)}")
+        if len(positional_agents) > len(expected_ids):
+            raise ValueError(
+                f"Unexpected extra agent image argument(s): got {len(positional_agents)}, expected {len(expected_ids)}"
+            )
+        for aid, image in zip(expected_ids, positional_agents):
+            image = image.strip()
+            if not image:
+                raise ValueError(f"Empty image argument for agent {aid!r}")
+            images[aid] = image
+    return {aid: images[aid] for aid in expected_ids}
 
 
 def run(*args, **kwargs):
@@ -79,8 +147,11 @@ def smoke(base, fixture, codex, omp, plugins_only, http_test, identity, pr_smoke
                 raise AssertionError("read-only asset delivery unexpectedly succeeded")
         asset_start = monotonic()
         export = ("docker", "run", "--rm", "--network", "none", "--read-only", "--mount", program_mount)
-        run(*export, codex, "/opt/agents/codex")
-        run(*export, omp, "/opt/agents/omp")
+        manifest_agents = load_resident_agents(root)
+        agent_image_map = {"codex": codex, "omp": omp}
+        for entry in manifest_agents:
+            aid = entry["id"]
+            run(*export, agent_image_map[aid], entry["delivery"]["mountPath"])
         print(f"Initial program volume: {monotonic() - asset_start:.1f}s", flush=True)
         if plugins_only:
             for command in plugin_phases(fixture, program_mount, name, volumes, containers, http_test):
@@ -127,11 +198,21 @@ def smoke(base, fixture, codex, omp, plugins_only, http_test, identity, pr_smoke
                 *(("--native",) if native else ()))
 
         def published_layout():
+            init_script_mount = (
+                "type=bind,src=" + str(root / "workers/resident/test/resident-init-smoke.py")
+                + ",dst=/tmp/resident-init-smoke.py,readonly"
+            )
             run("docker", "run", "--rm", "--network", "none",
                 "--mount", program_mount + ",readonly", "--mount", projection_mount,
-                "--mount", "type=bind,src=" + str(root / "workers/resident/test/resident-init-smoke.py")
-                + ",dst=/tmp/resident-init-smoke.py,readonly",
-                "--entrypoint", "python3", base, "/tmp/resident-init-smoke.py")
+                "--tmpfs", "/run/platform-mcp",
+                "--mount", init_script_mount,
+                "--entrypoint", "python3", base, "/tmp/resident-init-smoke.py", "--full")
+            run("docker", "run", "--rm", "--network", "none",
+                "--mount", "type=volume,src=" + programs + ",dst=/tmp/real-assets,readonly",
+                "--mount", projection_mount,
+                "--tmpfs", "/run/platform-mcp",
+                "--mount", init_script_mount,
+                "--entrypoint", "python3", base, "/tmp/resident-init-smoke.py", "--isolated-modes")
             github_smoke(base)
 
         def connectors():
@@ -242,15 +323,18 @@ def verify(base, codex, omp, plugins_only, http_test, identity, pr_smoke=False, 
             subprocess.run(['docker', 'image', 'rm', fixture], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=30)
 
 
-def published_smoke_inputs():
-    root = Path(__file__).resolve().parents[3]
+def published_smoke_inputs(root=None):
+    repo_root = Path(root) if root is not None else Path(__file__).resolve().parents[3]
     # Checkout assets consumed by the derived fixture, bind mounts and probes.
     # Everything exercised from the published images is bound by their digests.
     tree = run("git", "ls-tree", "-r", "-z", "HEAD", "--",
                "workers/resident/test", ".dockerignore", ".github/workflows/ci.yml",
                "agents/omp/resident/runner/capability-test.ts",
                "internal/controlplane/native/codex/defaults/model-catalog.json",
-               cwd=root, capture_output=True).stdout
+               MANIFEST_RELPATH,
+               cwd=repo_root, capture_output=True).stdout
+    if MANIFEST_RELPATH.encode("utf-8") not in tree:
+        raise ValueError(f"Tracked manifest missing from HEAD smoke inputs: {MANIFEST_RELPATH}")
     platform_override = os.environ.get("DOCKER_DEFAULT_PLATFORM", "").encode()
     return sha256(tree + b"\0" + platform_override).hexdigest()
 
@@ -306,8 +390,10 @@ def proof_decision(path, source_commit, record, release):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("base")
-    parser.add_argument("codex")
-    parser.add_argument("omp")
+    parser.add_argument("positional_agents", nargs="*", metavar="AGENT_IMAGE",
+                        help="Positional agent images in resident-agents.json order (e.g. CODEX OMP)")
+    parser.add_argument("--agent", dest="agent_args", action="append", default=[], metavar="ID=IMAGE",
+                        help="Agent asset image binding (repeatable; must exactly match resident-agents.json)")
     parser.add_argument("--candidate", type=Path, help="Write the complete candidate only after the combined smoke succeeds")
     parser.add_argument("--record-proof", type=Path)
     parser.add_argument("--reuse-proof", type=Path)
@@ -321,6 +407,11 @@ def main():
                         help="Check delivery without the published protocol suite; opt into connector probes on relevant PRs")
     parser.add_argument("--plugin-matrix", action="store_true", help="Include the exhaustive native marketplace and update regressions")
     args = parser.parse_args()
+    manifest_agents = load_resident_agents()
+    try:
+        agent_images = parse_agent_images(args.positional_agents, args.agent_args, manifest_agents)
+    except ValueError as exc:
+        parser.error(str(exc))
     if args.pr_smoke and (args.plugins_only or args.http_test or args.record_proof or args.reuse_proof or args.candidate):
         parser.error("--pr-smoke cannot issue published evidence or run the plugins-only suite")
     if args.plugins_only and args.candidate:
@@ -332,10 +423,19 @@ def main():
     published = args.record_proof or args.reuse_proof or args.candidate
     if (args.record_proof or args.reuse_proof) and (args.plugins_only or args.identity or args.http_test):
         parser.error("Published proofs apply only to the standard composition smoke")
-    images = (args.base, args.codex, args.omp)
-    if published:
-        images = tuple(resolve_published(image) for image in images)
-    candidate = {"base": image_spec(args.base), "agents": {"codex": image_spec(args.codex), "omp": image_spec(args.omp)}, "ghVersion": "2.97.0", "mcpVersion": "1", "larkVersion": "1.0.99"}
+    resolved_base = resolve_published(args.base) if published else args.base
+    resolved_agents = {
+        aid: (resolve_published(image) if published else image)
+        for aid, image in agent_images.items()
+    }
+    images = (resolved_base, *resolved_agents.values())
+    candidate = {
+        "base": image_spec(args.base),
+        "agents": {aid: image_spec(image) for aid, image in agent_images.items()},
+        "ghVersion": "2.97.0",
+        "mcpVersion": "1",
+        "larkVersion": "1.0.99",
+    }
     candidate["pluginInstallVersion"] = "2"
     candidate["workerTerminalVersion"] = "1"
     candidate["workerSkillsVersion"] = "1"
@@ -349,7 +449,7 @@ def main():
                 or (source and (not re.fullmatch(r"[0-9a-f]{40}", source) or (args.candidate and source != commit)))):
             raise ValueError("Invalid published resident proof commit")
         # Compare every capability and repository; release tag names differ by design.
-        spec = dict(candidate, base=images[0], agents={"codex": images[1], "omp": images[2]})
+        spec = dict(candidate, base=resolved_base, agents=dict(resolved_agents))
         record = {"commit": commit, "platform": run(
             "docker", "version", "--format", "{{.Server.Os}}/{{.Server.Arch}}",
             capture_output=True, text=True).stdout.strip(), "composition": spec,
@@ -369,7 +469,8 @@ def main():
         if published:
             for image in images:
                 run("docker", "pull", image)
-        verify(*images, args.plugins_only, args.http_test, args.identity, args.pr_smoke, scope == "matrix")
+        verify(resolved_base, resolved_agents["codex"], resolved_agents["omp"],
+               args.plugins_only, args.http_test, args.identity, args.pr_smoke, scope == "matrix")
     if args.record_proof:
         record["scope"] = scope
         args.record_proof.write_text(json.dumps(record), encoding="utf-8")

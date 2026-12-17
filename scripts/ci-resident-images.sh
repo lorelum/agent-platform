@@ -4,12 +4,66 @@ set -euo pipefail
 
 base_sha=$1
 image_repository=$2
-parts=(base codex omp)
-images=(resident-worker codex-assets omp-assets)
-changed=("$RESIDENT_CHANGED" "$CODEX_CHANGED" "$OMP_CHANGED")
-verified=false
+manifest_path="${RESIDENT_AGENTS_MANIFEST:-internal/workercontract/residentagents/resident-agents.json}"
 
-if [[ "${changed[*]}" != 'true true true' ]]; then
+require_bool() {
+  local name=$1 value=${2:-}
+  if [[ "$value" != true && "$value" != false ]]; then
+    echo "Missing or invalid boolean change flag: ${name}=${value}" >&2
+    exit 1
+  fi
+}
+
+require_bool RESIDENT_CHANGED "${RESIDENT_CHANGED:-}"
+parts=(base)
+images=(resident-worker)
+changed=("$RESIDENT_CHANGED")
+
+manifest_entries=$(python3 - "$manifest_path" <<'PY'
+import json
+import re
+import sys
+from pathlib import Path
+
+data = json.loads(Path(sys.argv[1]).read_text(encoding="utf-8"))
+agents = data.get("agents")
+if not isinstance(agents, list) or not agents:
+    raise SystemExit("resident-agents manifest has no agents")
+seen = set()
+for agent in agents:
+    aid = agent.get("id") if isinstance(agent, dict) else None
+    img = agent.get("imageName") if isinstance(agent, dict) else None
+    if (
+        not isinstance(aid, str) or not re.fullmatch(r"[a-z0-9-]+", aid) or aid in seen
+        or not isinstance(img, str) or not re.fullmatch(r"[a-z0-9-]+", img)
+    ):
+        raise SystemExit(f"invalid resident agent manifest entry: {agent!r}")
+    seen.add(aid)
+    print(f"{aid}\t{img}")
+PY
+)
+
+while IFS=$'\t' read -r agent_id image_name; do
+  [[ -n "$agent_id" ]] || continue
+  env_var="${agent_id^^}"
+  env_var="${env_var//-/_}_CHANGED"
+  flag=${!env_var:-}
+  require_bool "$env_var" "$flag"
+  parts+=("$agent_id")
+  images+=("$image_name")
+  changed+=("$flag")
+done <<< "$manifest_entries"
+
+verified=false
+any_unchanged=false
+for flag in "${changed[@]}"; do
+  if [[ "$flag" == false ]]; then
+    any_unchanged=true
+    break
+  fi
+done
+
+if [[ "$any_unchanged" == true ]]; then
   if [[ "$base_sha" =~ ^[0-9a-f]{40}$ ]] &&
     published_sha=$(timeout 30s gh api \
       "repos/${GITHUB_REPOSITORY}/actions/workflows/ci.yml/runs?branch=main&event=push&head_sha=${base_sha}&status=success&per_page=1" \
