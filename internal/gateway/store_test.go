@@ -16,7 +16,7 @@ import (
 
 func testFields() map[string]string {
 	return map[string]string{
-		SecretKeyUpstreamBaseURL: "http://upstream.infra-prod.svc:3000",
+		SecretKeyUpstreamBaseURL: "http://upstream.example.svc:3000",
 		SecretKeyUpstreamAPIKey:  "test-upstream-key-1",
 		SecretKeyAdminToken:      "test-admin-token-1",
 	}
@@ -176,7 +176,7 @@ func TestApplyUpstreamPortMatrix(t *testing.T) {
 	defer s.Close()
 	eventually(t, "watch 建立", func() bool { return fake.WatcherCount() > 0 })
 
-	if _, err := s.ApplyConfirmed(context.Background(), ProtocolResponses, ptr("http://relay.infra-prod.svc:8443"), nil); err == nil {
+	if _, err := s.ApplyConfirmed(context.Background(), ProtocolResponses, ptr("http://relay.example.svc:8443"), nil); err == nil {
 		t.Fatal("矩阵外端口应被拒绝")
 	}
 	data, rv, err := fake.Get(context.Background())
@@ -340,7 +340,7 @@ func TestWatchInvalidContentKeepsLastKnownGood(t *testing.T) {
 	if !strings.Contains(s.Persist().LastError, "内容非法") {
 		t.Fatalf("LastError: %+v", s.Persist())
 	}
-	if s.Load().Responses.Origin.String() != "http://upstream.infra-prod.svc:3000" || s.Load().Generation != 1 {
+	if s.Load().Responses.Origin.String() != "http://upstream.example.svc:3000" || s.Load().Generation != 1 {
 		t.Fatal("应保留 last-known-good")
 	}
 

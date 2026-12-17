@@ -1,8 +1,9 @@
 ARG RESIDENT_IMAGE
 # Match workers/resident/Dockerfile's Node/glibc base for native npm addons.
 FROM node:24-trixie-slim@sha256:8ec5d7557396cfe32d21c3f9c13072355ceab22b584578ca4bb28af31120cffe AS paseo-deps
+ARG NPM_REGISTRY=https://registry.npmjs.org
 COPY package*.json /opt/worker-deps/
-RUN npm ci --prefix /opt/worker-deps --omit=dev --registry=https://registry.npmmirror.com
+RUN npm ci --prefix /opt/worker-deps --omit=dev --registry=${NPM_REGISTRY}
 
 FROM ${RESIDENT_IMAGE}
 

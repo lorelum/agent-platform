@@ -21,7 +21,7 @@
 
 ## 集群部署前置与核验
 
-1. **私有镜像拉取凭据**：在 `agents`、`agent-admission`、`agent-executions` 命名空间提前配置有效的 `ghcr-pull`（或对应私有镜像仓库的 `imagePullSecret`）并由 ServiceAccount 引用。部署或恢复前确认凭据实际可拉取，不只检查占位对象。
+1. **镜像拉取凭据（如使用私有镜像仓库）**：在 `agents`、`agent-admission`、`agent-executions` 命名空间提前配置有效的 `imagePullSecret` 并由 ServiceAccount 引用。部署或恢复前确认凭据实际可拉取，不只检查占位对象。
 2. **业务与 mTLS Secret**：按 `../platform/*.example` 及 [Central Paseo 准入和 Worker 证书](../../docs/operations/resident-and-paseo.md#central-paseo-准入和-worker-证书) 在集群中准备 `control-plane-secrets`、网关密钥、以及 5 组 Central/Bridge mTLS Secret（`paseo-cp-admission`、`paseo-central-admission`、`paseo-worker-ca`、`paseo-worker-probe`、`paseo-central-bridge`）。真实密钥值不入 Git、日志或普通文件，轮换走受限集群 Secret 操作。网关密钥由 watch 热载，其余按对应服务的重启要求处理。
 3. **恢复/应用静态期望态**：在部署方的外部 GitOps 仓库（或静态 K8s 清单）中确认 Namespace、RBAC、PVC、Service、Ingress、证书与静态 Deployment 就位，再运行 `./scripts/verify.sh`。不要在本仓寻找生产静态 manifest 或手工 apply 替代 GitOps。
 4. **客户端接入地址**：实例地址形如 `ctr-<hex12>.<worker-base-domain>`（例如 `ctr-<hex12>.agent.example.internal`）。AP 环境详情提供该实例的独立连接密码。
@@ -42,7 +42,7 @@ CP 使用 `replicas=1`、`Recreate`、in-cluster ServiceAccount 和 `/data` PVC�
 
 灾难恢复时先停止 CP 并排除其他写者，使用 SQLite backup API，或停写并完成 WAL checkpoint 后备份。不得只复制活跃主文件。静态对象由外部 GitOps / 清单恢复；目标零副本时恢复数据库及配套资源，核对 PVC/Secret 归属后再启动。原卷丢失失败关闭，不补空卷或重新生成身份冒充恢复。
 
-回退在外部 GitOps 仓库 revert/bump 到已验证旧 tag，保持 `Recreate` 和单写者。数据库迁移、Secret 与已经写入 worker 的内容须单独评估，不能认为镜像回退会撤销它们（详见[控制面存储升级与恢复](../../docs/operations/storage-upgrades.md)）。保留原 PVC 与身份，恢复匹配版本的备份；跨集群恢复流程参考[迁移记录](../../docs/acceptance/rke2-migration.md)。
+回退在外部 GitOps 仓库 revert/bump 到已验证旧 tag，保持 `Recreate` 和单写者。数据库迁移、Secret 与已经写入 worker 的内容须单独评估，不能认为镜像回退会撤销它们（详见[控制面存储升级与恢复](../../docs/operations/storage-upgrades.md)）。保留原 PVC 与身份，恢复匹配版本的备份。
 
 ## 配置与运行边界
 

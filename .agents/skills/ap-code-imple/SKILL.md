@@ -9,7 +9,7 @@ description: 按 AgentPlatform 已明确的验收高质量实现功能、修复 
 
 ## 一、开工与设计对齐
 
-1. **读真源再动手**：有关联 issue 时先 `gh issue view <N> --repo lorelum/agent-platform --json title,body,comments,state` 读正文与已接受评论；结合 `docs/architecture/README.md`、既有代码与对应契约核对设计边界。
+1. **读真源再动手**：有关联 issue 时先 `gh issue view <N> --json title,body,comments,state` 读正文与已接受评论；结合 `docs/architecture/README.md`、既有代码与对应契约核对设计边界。
 2. **查工作区与分支**：先看 `git status --short --untracked-files=all`，不动用户无关改动。遵从用户指定的当前分支；确需新建分支时默认从最新 `origin/main` 切出并遵循仓库分支命名。
 3. **开工短述**：开工前简述验收要点、复用哪些既有能力、必要新增与不做项。验收含糊、缺契约对齐或发现设计结论与现状冲突时，先停下说明差异并对齐，不靠猜测扩大范围；已定范围内的简化自主收敛，不为自查冗余增设审批。
 
@@ -18,7 +18,7 @@ description: 按 AgentPlatform 已明确的验收高质量实现功能、修复 
 - **复用优先，拒绝无依据机制**：新增持久化状态、配置项、后台循环、队列、锁、抽象接口或外部协调，必须对应当前验收或已观察风险，并能说明更简单替代为何不足——未来灵活性不是理由。
 - **先减机制再考虑抽象**：复杂度优先靠减少机制、缩减非必要范围和复用收敛，不默认引入 wrapper、Manager/Factory、单实现 interface、特殊兜底分支或为缩行数拆文件。
 - **不以简代稳**：必要的安全/权限隔离、单库原子事务与锁、超时与重试上限、SQL 参数化、fail-closed 和恢复保护绝不删除；删除共用保护前先核对全部调用方与入口边界。
-- **实现纪律与红线**：错误用 typed error + `%w`，不静默吞错；密钥值仅存集群 Secret，不入代码/测试/文档/日志；生成物不手改，`workers/ops-runtime/dist` 不入库；公开注释只写代码读不出的原因，不写变更流水账，不引用私有内网域名、生产节点名、私有仓库直链或内部文档/工单编号。
+- **实现纪律与红线**：错误用 typed error + `%w`，不静默吞错；密钥值仅存集群 Secret，不入代码/测试/文档/日志；生成物不手改，`workers/ops-runtime/dist` 不入库；注释只写代码读不出的原因，不写变更流水账。
 
 ## 三、必要测试，严防测试膨胀
 

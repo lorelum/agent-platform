@@ -33,11 +33,11 @@ func TestProjectionDerivesPaseoHostnames(t *testing.T) {
 	store := openLifecycleStore(t)
 	creator, _ := newLifecycleServices(store, &fakeOperator{}, fakeWaiter{}, &fakeRegistrar{}, lifecycleConfig(), nil, func(d *usecase.CreatorDeps) {
 		d.PaseoExposureEnabled = true
-		d.PaseoDomainSuffix = "agent.internal.lorelum.com"
+		d.PaseoDomainSuffix = "agent.example.internal"
 	})
 
 	spec, _, _, err := creator.PrepareProjection(context.Background(), environment.Container{
-		ID: "ctr-8ac18cbbc01a", Name: "m", Framework: "codex", Status: "running", CatalogSnapshotJSON: fixtureAcceptedCatalogJSON(t),
+		ID: "ctr-000000000001", Name: "m", Framework: "codex", Status: "running", CatalogSnapshotJSON: fixtureAcceptedCatalogJSON(t),
 		K8sRefsJSON: fixtureTargetJSON(t),
 	}, codexProjectionAgents())
 	if err != nil {
@@ -46,7 +46,7 @@ func TestProjectionDerivesPaseoHostnames(t *testing.T) {
 	hostnames, _ := parseHostnames(t, spec.PaseoConfigJSON)
 	found := false
 	for _, h := range hostnames {
-		if h == "ctr-8ac18cbbc01a.agent.internal.lorelum.com" {
+		if h == "ctr-000000000001.agent.example.internal" {
 			found = true
 		}
 	}
@@ -57,10 +57,10 @@ func TestProjectionDerivesPaseoHostnames(t *testing.T) {
 	// Disabled exposure must not advertise a remotely reachable hostname.
 	disabledCreator, _ := newLifecycleServices(store, &fakeOperator{}, fakeWaiter{}, &fakeRegistrar{}, lifecycleConfig(), nil, func(d *usecase.CreatorDeps) {
 		d.PaseoExposureEnabled = false
-		d.PaseoDomainSuffix = "agent.internal.lorelum.com"
+		d.PaseoDomainSuffix = "agent.example.internal"
 	})
 	spec2, _, _, err := disabledCreator.PrepareProjection(context.Background(), environment.Container{
-		ID: "ctr-8ac18cbbc01a", Name: "m", Framework: "codex", Status: "running", CatalogSnapshotJSON: fixtureAcceptedCatalogJSON(t),
+		ID: "ctr-000000000001", Name: "m", Framework: "codex", Status: "running", CatalogSnapshotJSON: fixtureAcceptedCatalogJSON(t),
 		K8sRefsJSON: fixtureTargetJSON(t),
 	}, codexProjectionAgents())
 	if err != nil {
@@ -76,7 +76,7 @@ func TestProjectionAdoptedNameKeepsPaseoConfig(t *testing.T) {
 	store := openLifecycleStore(t)
 	creator, _ := newLifecycleServices(store, &fakeOperator{}, fakeWaiter{}, &fakeRegistrar{}, lifecycleConfig(), nil, func(d *usecase.CreatorDeps) {
 		d.PaseoExposureEnabled = true
-		d.PaseoDomainSuffix = "agent.internal.lorelum.com"
+		d.PaseoDomainSuffix = "agent.example.internal"
 	})
 	spec, _, _, err := creator.PrepareProjection(context.Background(), environment.Container{
 		ID: "codex-worker-1", Name: "legacy", Framework: "codex", Status: "running", CatalogSnapshotJSON: fixtureAcceptedCatalogJSON(t),

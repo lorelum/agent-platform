@@ -20,7 +20,7 @@ Central 直连身份 `server-id` 由 CP 持久化在同一个 Secret 的独立�
 
 释放算力保留身份，唤醒/协调/显式重启只校验复用；缺失、非法或陌生归属返回错误，不重新生成。真删除沿用两阶段归属核查并清理专属 Secret，与释放时可撤销的 IPC token 分开。身份不进入原有 K8sRefs 的 IPC Secret 槽位，命名稳定派生。直连密码另存 `<worker-id>-paseo-password` 的 `password`，32 随机字节 base64url，只在首次新建生成；release 保留，缺失/错误引用拒绝恢复，purge 同样先核查归属再删除。详情只提供按需、鉴权、`no-store` 的连接信息，不将密码放入列表、普通状态、DB、审计或日志。
 
-既有实例的存量身份迁入须在停写维护窗口显式核验并切换，见[常驻环境与 Paseo 运维](../operations/resident-and-paseo.md#central-paseo-准入和-worker-证书)（历史 `#285` 记录见[迁移归档](../acceptance/paseo-identity.md)）。没有对应身份 Secret 或归属冲突时，普通 reconcile/wake/restart 拒绝恢复，不自动生成新身份兜底。
+既有实例的存量身份迁入须在停写维护窗口显式核验并切换，见[常驻环境与 Paseo 运维](../operations/resident-and-paseo.md#central-paseo-准入和-worker-证书)。没有对应身份 Secret 或归属冲突时，普通 reconcile/wake/restart 拒绝恢复，不自动生成新身份兜底。
 
 Central 会话按稳定实例 ID 隔离。PVC 和身份交接须保持只有一个原生数据写者。普通发布继续使用现有镜像与 GitOps bump 链路。
 

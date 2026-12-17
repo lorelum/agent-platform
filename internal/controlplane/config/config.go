@@ -1,7 +1,6 @@
 // Package config 加载控制面配置（手写小 config：env/flags/file，不引重型库）。
 //
-// 配置面（ADR 0001）：监听地址、存储路径、日志级别等。密钥不在此（走集群
-// Secret，AP-11 红线——仓库零明文）。
+// 配置面（ADR 0001）：监听地址、存储路径、日志级别等。密钥仅走集群 Secret，不入仓库。
 package config
 
 import (
@@ -58,7 +57,7 @@ type Config struct {
 	// Paseo is exposed by Central. CP validates access on the private listener
 	// and derives the same hostname used in the console.
 	PaseoExposureEnabled bool
-	PaseoDomainSuffix    string // hostname = ctr-<hex12>.<suffix>，多标签域，如 agent.internal.lorelum.com
+	PaseoDomainSuffix    string // hostname = ctr-<hex12>.<suffix>，多标签域，如 agent.example.internal
 }
 
 // Load 从 env + flags 加载配置（env 优先，未设用默认值）。
@@ -132,7 +131,7 @@ func applyInClusterDefaults(c *Config) {
 	c.K8sTokenFile = tokenFile
 }
 
-// domainSuffixRe 多标签域名（如 lorelum.com）：小写字母数字/连字符标签，
+// domainSuffixRe 多标签域名（如 example.internal）：小写字母数字/连字符标签，
 // 至少两级——paseo 暴露面的 hostname 后缀形态。
 var domainSuffixRe = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$`)
 
@@ -216,7 +215,7 @@ func (c *Config) validate() error {
 			return fmt.Errorf("paseo admission requires Kubernetes configuration (CONTROL_PLANE_K8S_*)")
 		}
 		if !domainSuffixRe.MatchString(c.PaseoDomainSuffix) {
-			return fmt.Errorf("非法 paseo 域后缀 %q（如 lorelum.com；小写字母数字与连字符的多标签域名）", c.PaseoDomainSuffix)
+			return fmt.Errorf("非法 paseo 域后缀 %q（如 example.internal；小写字母数字与连字符的多标签域名）", c.PaseoDomainSuffix)
 		}
 	}
 

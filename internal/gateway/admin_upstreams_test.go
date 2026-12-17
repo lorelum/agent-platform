@@ -137,7 +137,7 @@ func TestAdminActivateUpstreamAliasInvalidPresetOrigin(t *testing.T) {
 	fake.mu.Lock()
 	activeBase := string(fake.fields[SecretKeyUpstreamBaseURL])
 	fake.mu.Unlock()
-	if activeBase != "http://upstream.infra-prod.svc:3000" {
+	if activeBase != "http://upstream.example.svc:3000" {
 		t.Fatalf("生效槽被改动: %q（非法预置组不得生效）", activeBase)
 	}
 }
