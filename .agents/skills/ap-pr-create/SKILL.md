@@ -42,7 +42,7 @@ description: 评估 AgentPlatform 分支的交付就绪度，或在用户要求�
    - 非交互创建：`gh pr create --base <base> --draft --title "<标题>" --body-file <临时文件>`；
    - 回应他人 review 意见一律用**新提交**，不 force-push 改写已被审历史。
 4. **回读与清理**：用 `gh pr view <N> --json title,url,state,isDraft,body` 核对渲染、issue 关联与无占位残留，删除临时文件。
-5. **Ready 与 CI 核对**：默认保持 Draft 并提示下一步；仅当用户明确要求 Ready 或 PR 已为 Ready 时，执行 `gh pr ready <N>`（如需要）。注意本仓 Draft→Ready 走 `ci-ready.yml` → `workflow_call ci.yml` 两段式触发，先确认针对当前 head SHA 的适用检查（`changes` 以及非 docs-only 时复用的 `verify` / 适用 `image-build`）已注册展开，再用 `gh pr checks <N> --watch` 观察至终态。回报时明确区分：**通过 / docs-only 按条件跳过 / 缺少应跑检查 / 失败（读日志区分代码失败与 PR 常驻基线镜像拉取失败）**。
+5. **Ready 与 CI 核对**：默认保持 Draft 并提示下一步；仅当用户明确要求 Ready 或 PR 已为 Ready 时，执行 `gh pr ready <N>`（如需要）。本仓非草稿 PR（含 `ready_for_review` 与纯文档 PR）统一由 `ci.yml` 执行，先确认针对当前 head SHA 的 `PR acceptance` 及适用上游检查（`verify`、按需 `image-build` / `paseo-central-build`）已注册展开，再用 `gh pr checks <N> --watch` 观察至终态。回报时明确区分：**通过 / 按路径条件跳过（`PR acceptance` 仍绿） / 缺少应跑检查 / 失败（读日志区分代码失败与 PR 常驻基线镜像拉取失败）**。
 
 ## 五、交付返回
 

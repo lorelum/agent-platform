@@ -1,12 +1,14 @@
 name: CI
 
-# 触发模型（#148 / #195）：
-#   push main        → immutable sha images (push-ghcr)
-#   push baseline tag → release-retag
-#   pull_request       → 草稿 PR 不跑（见各 job 的 draft 门控）；
-#                        纯文档变更跳过，编入 CP 的 Skill 正文除外
-#   workflow_call      → 被 ci-ready.yml 复用：ready 事件的全量 CI 走这条
-#   workflow_dispatch  → 只跑 verify，不能替代 Ready PR 的镜像验收
+# 触发模型：
+#   push main         → verify + immutable sha images (push-ghcr / push-paseo-central)
+#   push baseline tag → verify + release-retag
+#   pull_request      → 草稿 PR 零 CI（converted_to_draft 取消在飞 run，所有 PR job 跳过）；
+#                       非草稿 PR（opened / synchronize / reopened / ready_for_review）统一走
+#                       verify → 按需 image-build / paseo-central-build → PR acceptance 门禁；
+#                       纯文档 PR 在 verify 内快速判定并跳过构建，仍输出绿色 PR acceptance。
+#                       fork PR 强制隔离在 GitHub 托管 ubuntu-24.04（只读、零 secret，不落自托管机）。
+#   workflow_dispatch → 只跑 verify，不能替代 Ready PR 的镜像验收
 on:
   push:
     branches: [main]
@@ -14,24 +16,13 @@ on:
     # 只配 branches 时 tag 推送不进 workflow（定版打 tag 实测暴露，PR #11）
     tags: ["baseline-*"]
   pull_request:
-    # converted_to_draft：转草稿时配合 concurrency 的 cancel-in-progress 取消在飞 run
-    # （只计已跑部分），配合各 job 的 draft 门控即"草稿期零 CI"
-    # ready_for_review 不在本触发器（#195）：ready 事件没有 push diff，下面的
-    # 路径过滤会按空 diff 判定吞掉整个 workflow（skipped 且 rerun 无效，
-    # 创建时还会经同组 concurrency 反杀在飞的正常 run——PR #194 实测）。
-    # ready 的"取消遗留 + 全量 CI"职责由 ci-ready.yml 承担（同 concurrency 组）
-    types: [opened, synchronize, reopened, converted_to_draft]
+    # converted_to_draft：转草稿时配合 concurrency 的 cancel-in-progress 取消在飞 run，
+    # 配合各 PR job 的 draft 门控实现"草稿期零 CI"。
+    # 不在触发器层设 paths 过滤：docs-only PR 与 ready_for_review 统一进入本 workflow，
+    # 由 verify 内的 paths-filter（PR files API）快速判定变更面，保证 Ruleset 所需的
+    # 单一门禁检查 `PR acceptance` 在所有非草稿 PR 事件下名称一致且永不 Pending。
+    types: [opened, synchronize, reopened, ready_for_review, converted_to_draft]
     branches: [main]
-    # 仅文档变更的 PR 不跑 CI（#148）。代价：docs-only PR 完全跳过门禁，而本仓库
-    # 是 Free 私有库、无 branch protection（合并前全绿纯靠约定）——该缺口写进了
-    # AGENTS.md。只加在 PR 侧：tag 触发与 paths 过滤器的交互无文档保证，发布链路不赌。
-    # 该过滤对"有 diff 的事件"（synchronize 等）判定正确；无 diff 事件的缺口由
-    # ci-ready.yml 在 job 级按 PR 全量 diff 补（#195）
-    paths:
-      - "**"
-      - "!docs/**"
-      - "!**/*.md"
-  workflow_call: {}
   workflow_dispatch: {}
 
 # PR runs cancel superseded work. Branch and release publishes run in order
@@ -45,22 +36,23 @@ concurrency:
 permissions:
   contents: read
 
-# 执行面：所有 job 的 runs-on 由 repo variable CI_RUNNER 决定——
+# 执行面：受信事件（push / workflow_dispatch / 同仓 PR）的 runs-on 由 repo variable CI_RUNNER 决定——
 #   未设置 → GitHub 托管机（默认 ubuntu-24.04）；
 #   设置自定义 JSON 标签数组时切换至对应 runner。
+# 外部 fork PR 始终强制运行在 GitHub 托管 ubuntu-24.04，绝不触碰自托管 runner。
 # 切换与回滚只需修改或删除该变量，无需改动 workflow 代码。
 jobs:
   verify:
     name: verify · Go/TS, web and contracts
-    runs-on: ${{ fromJSON(vars.CI_RUNNER || '["ubuntu-24.04"]') }}
+    runs-on: >-
+      ${{ (github.event_name == 'pull_request' &&
+      github.event.pull_request.head.repo.full_name != github.repository) &&
+      fromJSON('["ubuntu-24.04"]') ||
+      fromJSON(vars.CI_RUNNER || '["ubuntu-24.04"]') }}
     timeout-minutes: 15
-    # 草稿 PR 零 CI（#148）：唯一能砍 run 数的杠杆；push / tag 事件不受影响
-    # fork 守卫（#150）：fork 来源的 PR 不落自托管机（PR 代码 = 该机等价 root）；
-    # 非 PR 事件下 pull_request 对象为空，故整段以 event_name 短路
-    if: >-
-      (github.event_name != 'pull_request' || !github.event.pull_request.draft) &&
-      (github.event_name != 'pull_request' ||
-      github.event.pull_request.head.repo.full_name == github.repository)
+    # 草稿 PR 零 CI（#148）：唯一能砍 run 数的杠杆；push / tag 事件不受影响。
+    # 外部 fork PR 通过上方 runs-on 强制落 GitHub 托管 ubuntu-24.04（只读、零 secret）。
+    if: github.event_name != 'pull_request' || !github.event.pull_request.draft
     permissions:
       contents: read
       pull-requests: read
@@ -336,18 +328,21 @@ jobs:
 
   image-build:
     name: docker build (no push)
-    runs-on: ${{ fromJSON(vars.CI_RUNNER || '["ubuntu-24.04"]') }}
+    runs-on: >-
+      ${{ (github.event_name == 'pull_request' &&
+      github.event.pull_request.head.repo.full_name != github.repository) &&
+      fromJSON('["ubuntu-24.04"]') ||
+      fromJSON(vars.CI_RUNNER || '["ubuntu-24.04"]') }}
     # 预留足够构建超时预算，覆盖冷缓存与多镜像构建场景。
     timeout-minutes: 40
     needs: [verify]
     if: >-
-      (github.event_name == 'pull_request' &&
+      github.event_name == 'pull_request' &&
       !github.event.pull_request.draft &&
-      github.event.pull_request.head.repo.full_name == github.repository &&
       (needs.verify.outputs.control-plane == 'true' ||
       needs.verify.outputs.resident-smoke == 'true' ||
       needs.verify.outputs.llm-gateway-v2 == 'true' ||
-      needs.verify.outputs.pi-runtime == 'true'))
+      needs.verify.outputs.pi-runtime == 'true')
     permissions:
       contents: read
       actions: read
@@ -397,8 +392,13 @@ jobs:
           CONTROL_PLANE_TEST_IMAGE: agent-platform/control-plane:ci
         run: go test -v ./deploy/platform -run TestControlPlaneImage -count=1
 
+      # Fork PRs stay unauthenticated against GHCR: public packages resolve anonymously
+      # by digest, and private/unavailable packages fall back to building from checkout
+      # in scripts/ci-resident-images.sh (still fail-closed if a resolved digest pull fails).
       - name: Login to GHCR for baseline reads
-        if: needs.verify.outputs.resident-smoke == 'true'
+        if: >-
+          needs.verify.outputs.resident-smoke == 'true' &&
+          github.event.pull_request.head.repo.full_name == github.repository
         uses: docker/login-action@v4
         with:
           registry: ghcr.io
@@ -531,14 +531,17 @@ jobs:
 
   paseo-central-build:
     name: docker build · paseo-central (no push)
-    runs-on: ${{ fromJSON(vars.CI_RUNNER || '["ubuntu-24.04"]') }}
+    runs-on: >-
+      ${{ (github.event_name == 'pull_request' &&
+      github.event.pull_request.head.repo.full_name != github.repository) &&
+      fromJSON('["ubuntu-24.04"]') ||
+      fromJSON(vars.CI_RUNNER || '["ubuntu-24.04"]') }}
     timeout-minutes: 45
     needs: [verify]
     if: >-
-      (github.event_name == 'pull_request' &&
+      github.event_name == 'pull_request' &&
       !github.event.pull_request.draft &&
-      github.event.pull_request.head.repo.full_name == github.repository &&
-      needs.verify.outputs.paseo-central == 'true')
+      needs.verify.outputs.paseo-central == 'true'
     permissions:
       contents: read
     env:
@@ -590,6 +593,90 @@ jobs:
         env:
           APSMOKE_RUN: paseo-central-${{ github.run_id }}-${{ github.run_attempt }}
         run: docker ps -aq --filter "label=apsmoke=${APSMOKE_RUN}" | xargs -r docker rm -f
+
+  # Single stable required check for GitHub Rulesets on main.
+  # Runs on every non-draft PR (including docs-only, ready_for_review, and fork PRs)
+  # and fails closed on any failed, cancelled, or unexpectedly skipped upstream job.
+  pr-acceptance:
+    name: PR acceptance
+    runs-on: >-
+      ${{ (github.event_name == 'pull_request' &&
+      github.event.pull_request.head.repo.full_name != github.repository) &&
+      fromJSON('["ubuntu-24.04"]') ||
+      fromJSON(vars.CI_RUNNER || '["ubuntu-24.04"]') }}
+    timeout-minutes: 5
+    needs: [verify, image-build, paseo-central-build]
+    if: always() && github.event_name == 'pull_request' && !github.event.pull_request.draft
+    permissions: {}
+    steps:
+      - name: Enforce required PR gate
+        env:
+          VERIFY_RESULT: ${{ needs.verify.result }}
+          IMAGE_BUILD_RESULT: ${{ needs.image-build.result }}
+          PASEO_CENTRAL_BUILD_RESULT: ${{ needs.paseo-central-build.result }}
+          NEED_CONTROL_PLANE: ${{ needs.verify.outputs.control-plane }}
+          NEED_RESIDENT_SMOKE: ${{ needs.verify.outputs.resident-smoke }}
+          NEED_LLM_GATEWAY: ${{ needs.verify.outputs.llm-gateway-v2 }}
+          NEED_PI_RUNTIME: ${{ needs.verify.outputs.pi-runtime }}
+          NEED_PASEO_CENTRAL: ${{ needs.verify.outputs.paseo-central }}
+        run: |
+          set -euo pipefail
+
+          echo ">> PR acceptance summary:"
+          echo "   verify=${VERIFY_RESULT}"
+          echo "   image-build=${IMAGE_BUILD_RESULT}"
+          echo "   paseo-central-build=${PASEO_CENTRAL_BUILD_RESULT}"
+          echo "   flags: control-plane=${NEED_CONTROL_PLANE} resident-smoke=${NEED_RESIDENT_SMOKE} llm-gateway-v2=${NEED_LLM_GATEWAY} pi-runtime=${NEED_PI_RUNTIME} paseo-central=${NEED_PASEO_CENTRAL}"
+
+          if [[ "$VERIFY_RESULT" != "success" ]]; then
+            echo "::error::PR acceptance failed: verify result is '${VERIFY_RESULT}' (expected 'success')."
+            exit 1
+          fi
+
+          require_bool() {
+            local name=$1 value=${2:-}
+            if [[ "$value" != "true" && "$value" != "false" ]]; then
+              echo "::error::PR acceptance failed: missing or invalid verify output ${name}='${value}'."
+              exit 1
+            fi
+          }
+
+          require_bool control-plane "$NEED_CONTROL_PLANE"
+          require_bool resident-smoke "$NEED_RESIDENT_SMOKE"
+          require_bool llm-gateway-v2 "$NEED_LLM_GATEWAY"
+          require_bool pi-runtime "$NEED_PI_RUNTIME"
+          require_bool paseo-central "$NEED_PASEO_CENTRAL"
+
+          image_required=false
+          if [[ "$NEED_CONTROL_PLANE" == "true" || "$NEED_RESIDENT_SMOKE" == "true" || "$NEED_LLM_GATEWAY" == "true" || "$NEED_PI_RUNTIME" == "true" ]]; then
+            image_required=true
+          fi
+
+          if [[ "$image_required" == "true" ]]; then
+            if [[ "$IMAGE_BUILD_RESULT" != "success" ]]; then
+              echo "::error::PR acceptance failed: image-build was required but result is '${IMAGE_BUILD_RESULT}' (expected 'success')."
+              exit 1
+            fi
+          else
+            if [[ "$IMAGE_BUILD_RESULT" != "skipped" && "$IMAGE_BUILD_RESULT" != "success" ]]; then
+              echo "::error::PR acceptance failed: image-build result is '${IMAGE_BUILD_RESULT}' (expected 'skipped' or 'success')."
+              exit 1
+            fi
+          fi
+
+          if [[ "$NEED_PASEO_CENTRAL" == "true" ]]; then
+            if [[ "$PASEO_CENTRAL_BUILD_RESULT" != "success" ]]; then
+              echo "::error::PR acceptance failed: paseo-central-build was required but result is '${PASEO_CENTRAL_BUILD_RESULT}' (expected 'success')."
+              exit 1
+            fi
+          else
+            if [[ "$PASEO_CENTRAL_BUILD_RESULT" != "skipped" && "$PASEO_CENTRAL_BUILD_RESULT" != "success" ]]; then
+              echo "::error::PR acceptance failed: paseo-central-build result is '${PASEO_CENTRAL_BUILD_RESULT}' (expected 'skipped' or 'success')."
+              exit 1
+            fi
+          fi
+
+          echo ">> PR acceptance passed (image_required=${image_required}, paseo_central_required=${NEED_PASEO_CENTRAL})."
 
   push-ghcr:
     name: build & push images

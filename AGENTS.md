@@ -31,7 +31,7 @@
 ## CI 与交付
 
 - 从最新 `origin/main` 切 `feat/`、`fix/`、`docs/` 或 `chore/` 分支。一个 issue 一个 PR，使用 Conventional Commits。API、部署和架构行为变更先在 issue 对齐。
-- 先开 draft，Ready 后核对适用任务。纯文档变更由维护者检查链接和命令。保留 fork 隔离，PR 工作流仅在受信上下文执行必要检查。任务与路径过滤以 [CI](.github/workflows/ci.yml) 和 [Ready 入口](.github/workflows/ci-ready.yml) 为准。
+- 先开 draft，Ready 后核对适用任务（合并门禁以单一必填检查 `PR acceptance` 为准；纯文档变更快速通过门禁，仍由维护者检查链接和命令）。保留 fork 隔离，外部 fork PR 始终运行在 GitHub 托管只读 runner，绝不触碰自托管 runner。任务与路径过滤以 [CI](.github/workflows/ci.yml) 为准。
 - PR 分开判定镜像重建和组合冒烟。未变的常驻资产仅可复用已验证 PR base 的 digest，基线无法确认时从 checkout 构建，已解析镜像拉取失败即失败。身份和深度插件回归分别由相关路径触发。
 - main 为发布的三镜像组合取得核心验证证据，插件风险改动还要求深度回归证据。证明复用要求验证范围及输入匹配。新的 `baseline-vX.Y` 标签触发发布，发布 CI 只复用同一提交的成功 main 证明。缺少有效证明时完整复跑，损坏或不匹配的证明按运维手册停止交付。
 - CP 和网关通过外部 GitOps 仓库与 Flux（或独立集群静态清单）更新。管理员登记 `resident-candidate.json` 后，新环境可以选择该候选，已有实例由显式整组更新切换。详见[运维手册](docs/operations/ops-runbook.md)。
