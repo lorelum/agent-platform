@@ -12,11 +12,9 @@
 # 按需改 catalog 的 context_window 即调窗口（40k~1M；手机显示 = 值×95%）。
 # 注意：catalog 的 apply_patch 保持 null（兼容 chat 转换上游）；
 # web_search_tool_type 用 text，内置联网搜索与子 Agent 随 Codex 0.177.4 默认启用。
-model = "deepseek/deepseek-v4-flash"
+# 默认模型与默认思考档位由 model-catalog.json 的每模型声明决定，不在模板中硬编码覆盖。
 model_provider = "gateway"
 model_catalog_json = "/etc/codex-config/model-catalog.json"
-# 初始默认思考档位；用户可在 PVC 配置中调整。
-model_reasoning_effort = "high"
 
 [model_providers.gateway]
 name = "llm-gateway"

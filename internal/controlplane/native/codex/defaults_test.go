@@ -19,11 +19,15 @@ func TestDefaultConfigIsPopulated(t *testing.T) {
 	if err := json.Unmarshal([]byte(projection.ModelCatalogJSON), &catalog); err != nil {
 		t.Fatal(err)
 	}
-	if len(catalog.Models) != 1 || catalog.Models[0].Slug != "deepseek/deepseek-v4-flash" ||
-		!strings.Contains(projection.ConfigTOML, `model = "`+catalog.Models[0].Slug+`"`) {
-		t.Fatal("default catalog must contain only the TOML default model")
+	if len(catalog.Models) != 1 || catalog.Models[0].Slug != "deepseek/deepseek-v4-flash" {
+		t.Fatal("default catalog must contain the fallback default model")
 	}
-	for _, removed := range []string{"multi_agent", `web_search = "disabled"`} {
+	for _, required := range []string{`model_provider = "gateway"`, `model_catalog_json = "/etc/codex-config/model-catalog.json"`} {
+		if !strings.Contains(projection.ConfigTOML, required) {
+			t.Fatalf("default codex-config.toml missing required setting %q", required)
+		}
+	}
+	for _, removed := range []string{"multi_agent", `web_search = "disabled"`, "model = ", "model_reasoning_effort = "} {
 		if strings.Contains(projection.ConfigTOML, removed) {
 			t.Fatalf("default codex-config.toml must not contain removed setting %q", removed)
 		}
