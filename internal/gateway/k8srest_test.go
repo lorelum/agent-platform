@@ -749,7 +749,7 @@ func TestK8sRESTStoreIntegrationWithStore(t *testing.T) {
 // （下发初始 ADDED + 最新 BOOKMARK），且后续常规 EOF 轮换不再回填过期单对象 RV。
 func TestK8sRESTStoreRecoversFromCompactedObjectRV410(t *testing.T) {
 	api := newFakeAPIServer(t, map[string][]byte{
-		SecretKeyUpstreamBaseURL: []byte("http://upstream.infra-prod.svc:3000"),
+		SecretKeyUpstreamBaseURL: []byte("http://upstream.example.svc:3000"),
 		SecretKeyUpstreamAPIKey:  []byte("test-upstream-key-1"),
 		SecretKeyAdminToken:      []byte("test-admin-token-1"),
 	})
