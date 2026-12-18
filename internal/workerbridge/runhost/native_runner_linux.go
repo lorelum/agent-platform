@@ -17,6 +17,7 @@ import (
 	"time"
 
 	wire "github.com/lorelum/agent-platform/contracts/agent-run/v1"
+	"github.com/lorelum/agent-platform/internal/workerbridge/pgreap"
 )
 
 const (
@@ -219,7 +220,8 @@ type workerLine struct {
 }
 
 type nativeToolWorker struct {
-	cmd    *exec.Cmd
+	group  *pgreap.Handle
+	stdout io.ReadCloser
 	cancel context.CancelFunc
 	stdin  io.WriteCloser
 	lines  chan workerLine
@@ -248,13 +250,16 @@ func (p *nativeToolPool) startWorker(readOnly, withNode bool) (*nativeToolWorker
 		cancel()
 		return nil, errors.New("pipe")
 	}
-	if err := cmd.Start(); err != nil {
+	group, err := pgreap.Start(cmd)
+	if err != nil {
 		_ = stdin.Close()
+		_ = stdout.Close()
 		cancel()
 		return nil, errors.New("start")
 	}
 	w := &nativeToolWorker{
-		cmd:    cmd,
+		group:  group,
+		stdout: stdout,
 		cancel: cancel,
 		stdin:  stdin,
 		lines:  make(chan workerLine, 1),
@@ -287,9 +292,18 @@ func (w *nativeToolWorker) exited() bool {
 func (w *nativeToolWorker) close() {
 	w.cancel()
 	_ = w.stdin.Close()
+	_ = w.group.Kill(syscall.SIGKILL)
 	for range w.lines {
 	}
-	_ = w.cmd.Wait()
+	if err := w.group.WaitLeader(2 * time.Second); err != nil {
+		_ = w.stdout.Close()
+		log.Printf("runhost: native tool worker leader exit failed: %v", err)
+		return
+	}
+	_ = w.group.Kill(syscall.SIGKILL)
+	if _, reapErr := w.group.Reap(2 * time.Second); reapErr != nil {
+		log.Printf("runhost: native tool worker reap failed: %v", reapErr)
+	}
 }
 
 func readBoundedLine(r *bufio.Reader, limit int) ([]byte, error) {

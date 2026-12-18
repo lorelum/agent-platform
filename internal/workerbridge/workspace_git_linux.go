@@ -14,8 +14,10 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 
+	"github.com/lorelum/agent-platform/internal/workerbridge/pgreap"
 	"golang.org/x/sys/unix"
 )
 
@@ -211,12 +213,67 @@ func workspaceGitArgs(args []string) []string {
 }
 
 func readWorkspaceGitOutput(cmd *exec.Cmd) (string, error) {
-	var out workspaceGitOutput
-	cmd.Stdout = &out
-	if err := cmd.Run(); err != nil {
-		if out.exceeded || errors.Is(err, errWorkspaceLimit) {
-			return "", errWorkspaceLimit
+	if cmd.SysProcAttr == nil {
+		cmd.SysProcAttr = &syscall.SysProcAttr{Pdeathsig: syscall.SIGKILL}
+	} else {
+		attr := *cmd.SysProcAttr
+		if attr.Pdeathsig == 0 {
+			attr.Pdeathsig = syscall.SIGKILL
 		}
+		cmd.SysProcAttr = &attr
+	}
+	if cmd.Cancel != nil {
+		cmd.Cancel = func() error {
+			err := unix.Kill(-cmd.Process.Pid, syscall.SIGKILL)
+			if errors.Is(err, unix.ESRCH) {
+				return nil
+			}
+			return err
+		}
+	}
+	stdout, err := cmd.StdoutPipe()
+	if err != nil {
+		return "", fmt.Errorf("%w: %w", errWorkspaceGit, err)
+	}
+	group, err := pgreap.Start(cmd)
+	if err != nil {
+		return "", fmt.Errorf("%w: %w", errWorkspaceGit, err)
+	}
+	var out workspaceGitOutput
+	copyDone := make(chan error, 1)
+	go func() {
+		_, err := io.Copy(&out, stdout)
+		copyDone <- err
+	}()
+	var copyErr, waitErr error
+	select {
+	case copyErr = <-copyDone:
+		if out.exceeded || copyErr != nil {
+			_ = group.Kill(syscall.SIGKILL)
+			waitErr = group.WaitLeader(reapLimit)
+		} else {
+			waitErr = group.WaitLeader(0)
+		}
+	case <-group.Exited():
+		// Kill any adopted descendants still holding stdout open, then drain buffered output.
+		_ = group.Kill(syscall.SIGKILL)
+		copyErr = <-copyDone
+		waitErr = group.WaitLeader(0)
+	}
+	killErr := group.Kill(syscall.SIGKILL)
+	var cmdErr, reapErr error
+	if waitErr == nil {
+		cmdErr, reapErr = group.Reap(reapLimit)
+	} else {
+		_ = stdout.Close()
+	}
+	if out.exceeded || errors.Is(copyErr, errWorkspaceLimit) {
+		return "", errWorkspaceLimit
+	}
+	if cmdErr != nil {
+		return "", fmt.Errorf("%w: %w", errWorkspaceGit, cmdErr)
+	}
+	if err := errors.Join(waitErr, killErr, reapErr, copyErr); err != nil {
 		return "", fmt.Errorf("%w: %w", errWorkspaceGit, err)
 	}
 	return strings.TrimSuffix(out.buf.String(), "\n"), nil

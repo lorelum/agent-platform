@@ -25,6 +25,7 @@ import (
 	"time"
 
 	wire "github.com/lorelum/agent-platform/contracts/agent-run/v1"
+	"github.com/lorelum/agent-platform/internal/workerbridge/pgreap"
 	"github.com/lorelum/agent-platform/internal/workercontract/customruntime"
 )
 
@@ -587,7 +588,10 @@ func (h *Host) execute(ctx context.Context, dir string, m wire.Manifest, run *ac
 		return wire.Failed, "", "runner_pipe_failed"
 	}
 	// The runner returns bounded failure codes. SDK diagnostics can include provider credentials.
-	if err := cmd.Start(); err != nil {
+	group, err := pgreap.Start(cmd)
+	if err != nil {
+		_ = stdin.Close()
+		_ = stdout.Close()
 		return wire.Failed, "", "runner_start_failed"
 	}
 	const maxRunnerRequests = 128
@@ -660,10 +664,16 @@ func (h *Host) execute(ctx context.Context, dir string, m wire.Manifest, run *ac
 			status, resultText, failure = wire.Unknown, "", modelFailure
 		}
 		_ = stdin.Close()
-		if ctx.Err() == nil {
-			_ = cmd.Cancel()
+		_ = group.Kill(syscall.SIGKILL)
+		if err := group.WaitLeader(2 * time.Second); err != nil {
+			_ = stdout.Close()
+			log.Printf("agent-run runId=%s runner leader exit failed: %v", m.RunID, err)
+			return
 		}
-		_ = cmd.Wait()
+		_ = group.Kill(syscall.SIGKILL)
+		if _, reapErr := group.Reap(2 * time.Second); reapErr != nil {
+			log.Printf("agent-run runId=%s runner reap failed: %v", m.RunID, reapErr)
+		}
 	}()
 	scan := bufio.NewScanner(stdout)
 	scan.Buffer(make([]byte, 4096), wire.MaxEventBytes+4096)
