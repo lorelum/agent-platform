@@ -105,13 +105,12 @@ func (h *Handle) WaitLeader(timeout time.Duration) error {
 // or closed any caller-owned pipes so cmd.Wait cannot block on I/O goroutines.
 func (h *Handle) Reap(limit time.Duration) (cmdErr error, reapErr error) {
 	h.reapOnce.Do(func() {
-		deadline := time.NewTimer(limit)
-		defer deadline.Stop()
-
 		mu.Lock()
 		defer mu.Unlock()
 
 		h.cmdErr = h.cmd.Wait()
+		deadline := time.NewTimer(limit)
+		defer deadline.Stop()
 		tick := time.NewTicker(10 * time.Millisecond)
 		defer tick.Stop()
 		for {

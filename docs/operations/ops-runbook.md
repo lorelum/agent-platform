@@ -131,7 +131,7 @@ kubectl -n agents get secret agents-agent-internal-tls -o jsonpath='{.data.tls\.
 
 `deploy/baseline/config/codex-config.toml` 的更新只影响新建环境：已有环境在首次启动时已把旧模板复制到持久卷 `/root/.codex/config.toml`，平台不会自动覆写用户 PVC 配置或已持久化 `CatalogSnapshotJSON`。
 
-若存量 Codex 环境希望启用新版默认行为（消除 `[features].multi_agent` 废弃告警、开启内置 `web_search` 与子 Agent、让默认模型和思考档位跟随当前激活的 `model-catalog.json`），可在该环境内编辑 `/root/.codex/config.toml`，按需删除以下旧项并重启会话（或直接删除该文件后唤醒/重启以从最新模板重建）：
+若存量 Codex 环境希望采用新版默认行为（消除 `[features].multi_agent` 废弃告警、开启内置 `web_search` 与子 Agent、让默认模型和思考档位跟随当前激活的 `model-catalog.json`），请先备份并原地编辑 `/root/.codex/config.toml`，按需删除以下旧配置项，保留其他用户自定义配置，随后重新启动 Codex 会话。不要依赖删除文件并重启来获取最新默认模板：环境恢复使用已接受的配置快照（`CatalogSnapshotJSON`），重新生成的文件可能仍包含旧配置并导致用户其他自定义设置丢失。
 
 - `web_search = "disabled"`
 - `[features]` 下的 `multi_agent = false`
