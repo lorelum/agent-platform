@@ -42,13 +42,21 @@ export function ActivateDialog({
 }) {
   const [selected, setSelected] = useState('');
   const feedback = useAssemblyFeedback();
-  const processing = feedback.pending(selected);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<unknown>(null);
   const boundAlias = profile.upstreamAlias ?? null;
 
   const containersQuery = useQuery(injectionTargets);
   const containers = containersQuery.data ?? [];
+  const targets = containers.filter(
+    (container) =>
+      container.status === 'running' &&
+      container.agents?.includes('codex') === true &&
+      profile.framework === 'codex',
+  );
+  const target = targets.find((container) => container.id === selected);
+  const selectedId = target?.id ?? '';
+  const processing = feedback.pending(selectedId);
 
   const slugs = profileModelSlugs(profile);
   const modelsQuery = useQuery({
@@ -64,15 +72,15 @@ export function ActivateDialog({
   const checkPending = slugs !== null && modelsQuery.isPending;
 
   async function onActivate() {
-    if (busy || processing || selected === '') return;
+    if (busy || processing || !target) return;
     setBusy(true);
     setError(null);
     try {
-      const receipt = await withNetworkGuard(() => activateProfile(selected, profile.id));
+      const receipt = await withNetworkGuard(() => activateProfile(target.id, profile.id));
       feedback.track({
         kind: 'catalog',
         workerId: receipt.containerId,
-        workerName: target?.name ?? selected,
+        workerName: target.name,
         operationId: receipt.operationId,
       });
       onCancel();
@@ -83,11 +91,7 @@ export function ActivateDialog({
     }
   }
 
-  const target = containers.find((container) => container.id === selected);
-  const canActivate =
-    target?.status === 'running' &&
-    target.agents?.includes('codex') === true &&
-    !checkPending;
+  const canActivate = Boolean(target) && !checkPending;
 
   return (
     <Dialog title={`应用模型目录 · ${profile.name}`} onDismiss={onCancel} dismissDisabled={busy}>
@@ -125,46 +129,30 @@ export function ActivateDialog({
           {containersQuery.data ? (
             <SelectMenu
               ariaLabel="选择目标环境"
-              value={selected}
+              value={selectedId}
               onChange={setSelected}
               disabled={busy}
               placeholder="选择运行中的 Codex 环境"
               searchable
               searchPlaceholder="搜索名称或 ID"
-              emptyText="没有匹配的环境"
-              options={containers.map((container) => {
-                const running = container.status === 'running';
-                const frameworkMatch =
-                  container.agents?.includes('codex') === true && profile.framework === 'codex';
-                return {
-                  value: container.id,
-                  disabled: !running || !frameworkMatch,
-                  triggerLabel: `${container.name}（${container.id}）`,
-                  searchText: `${container.name} ${container.id} ${container.status}`,
-                  label: (
-                    <span className="row" style={{ gap: 6 }}>
-                      <span>{container.name}</span>
-                      <span className="mono muted small">{container.id}</span>
-                    </span>
-                  ),
-                  note: !running
-                    ? statusLabel(container.status)
-                    : !frameworkMatch
-                      ? '未安装 Codex'
-                      : statusLabel(container.status),
-                };
-              })}
+              emptyText="没有运行中的 Codex 环境"
+              options={targets.map((container) => ({
+                value: container.id,
+                triggerLabel: `${container.name}（${container.id}）`,
+                searchText: `${container.name} ${container.id} ${container.status}`,
+                label: (
+                  <span className="row" style={{ gap: 6 }}>
+                    <span>{container.name}</span>
+                    <span className="mono muted small">{container.id}</span>
+                  </span>
+                ),
+                note: statusLabel(container.status),
+              }))}
             />
           ) : null}
         </FormField>
 
-        {containersQuery.data !== undefined &&
-        !containers.some(
-          (container) =>
-            container.status === 'running' &&
-            container.agents?.includes('codex') === true &&
-            profile.framework === 'codex',
-        ) ? (
+        {containersQuery.data !== undefined && targets.length === 0 ? (
           <p className="muted small">没有运行中的 Codex 环境。</p>
         ) : null}
 

@@ -22,13 +22,18 @@ export default function OmpInjectDialog({
   const [selected, setSelected] = useState('');
   const [busy, setBusy] = useState(false);
   const containersQuery = useQuery(injectionTargets);
+  const containers = containersQuery.data ?? [];
+  const targets = containers.filter(
+    (container) => container.status === 'running' && container.agents?.includes('omp') === true,
+  );
+  const selectedTarget = targets.find((container) => container.id === selected);
+  const selectedId = selectedTarget?.id ?? '';
   const detailQuery = useQuery({
-    queryKey: ['environment', selected],
-    queryFn: () => withNetworkGuard(() => getContainer(selected)),
-    enabled: selected !== '',
+    queryKey: ['environment', selectedId],
+    queryFn: () => withNetworkGuard(() => getContainer(selectedId)),
+    enabled: selectedId !== '',
     retry: false,
   });
-  const containers = containersQuery.data ?? [];
 
   return (
     <Dialog title={`应用 OMP 配置 · ${profile.name}`} onDismiss={onCancel} dismissDisabled={busy}>
@@ -42,13 +47,14 @@ export default function OmpInjectDialog({
           {containersQuery.data ? (
             <SelectMenu
               ariaLabel="选择目标环境"
-              value={selected}
+              value={selectedId}
               onChange={setSelected}
               disabled={busy}
-              placeholder="选择环境"
+              placeholder="选择运行中的 OMP 环境"
               searchable
               searchPlaceholder="搜索名称或 ID"
-              options={containers.map((container) => ({
+              emptyText="没有运行中的 OMP 环境"
+              options={targets.map((container) => ({
                 value: container.id,
                 triggerLabel: `${container.name}（${container.id}）`,
                 searchText: `${container.name} ${container.id} ${container.status}`,
@@ -64,12 +70,16 @@ export default function OmpInjectDialog({
           ) : null}
         </FormField>
 
-        {selected !== '' ? (
+        {containersQuery.data !== undefined && targets.length === 0 ? (
+          <p className="muted small">没有运行中的 OMP 环境。</p>
+        ) : null}
+
+        {selectedId !== '' ? (
           detailQuery.isPending ? (
             <Loading label="读取环境详情…" />
           ) : detailQuery.data ? (
             <OmpApplyPanel
-              key={selected}
+              key={selectedId}
               detail={detailQuery.data}
               lockedConfigId={profile.id}
               onAccepted={onCancel}

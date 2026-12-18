@@ -1625,6 +1625,23 @@
     flex-direction: column;
     gap: 12px;
     padding: 12px 0;
+    opacity: 0;
+    animation: ap-loading-reveal 160ms ease 150ms forwards;
+  }
+
+  @keyframes ap-loading-reveal {
+    from {
+      opacity: 0;
+    }
+    to {
+      opacity: 1;
+    }
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .loading {
+      animation-duration: 1ms;
+    }
   }
 
   .skeleton {
