@@ -2,7 +2,7 @@
 
 AgentPlatform 让你把 **Codex** 和 **OMP** 放在自己的 Kubernetes 集群中作为常驻环境运行。即使关闭电脑或切换设备，代码工作区、环境状态与 Agent 会话仍随持久卷保留；你可以通过 Paseo 客户端接入同一个远程工作区，也可以通过 API、定时任务和事件规则驱动自定义 Agent 在隔离沙箱中完成任务并交付结果。
 
-[自托管部署指南](docs/getting-started/self-hosting.md) · [首次自定义 Agent 指南](docs/getting-started/first-agent-run.md) · [快速开始](#快速开始) · [架构地图](docs/architecture/README.md)
+[文档导航](docs/README.md) · [自托管部署指南](docs/getting-started/self-hosting.md) · [首次自定义 Agent 指南](docs/getting-started/first-agent-run.md) · [快速开始](#快速开始) · [架构地图](docs/architecture/README.md)
 
 ---
 
@@ -14,7 +14,7 @@ AgentPlatform 把这些工程边界收口到你自己的 Kubernetes 集群里：
 
 - **关机不断线的常驻开发环境**：每个 Worker 绑定固定版本的三镜像组合（基座 + Codex 资产 + OMP 资产）与角色持久卷；空闲时 **Release** 释放算力，随时 **Wake** 原地恢复工作区和原生状态。[数据保留边界](docs/operations/resident-and-paseo.md#常驻环境数据保留边界)
 - **统一装配与隔离凭据**：通过控制面和内置 `llm-gateway-v2` 集中管理模型上游、GitHub 授权、Skills、MCP、指令文件与插件，运行密钥留在集群 Secret 中不入库。
-- **自定义 Agent 与自动化交付**：在启用 AP Custom 的 OMP Worker 上创建个人配置，按 API、定时计划或事件规则在每会话独立的 `bwrap` 隔离沙箱（`ap-custom/v2`）中执行，并通过 `save_result` 产出持久化的 Markdown 结果文件。
+- **自定义 Agent 与自动化交付**：在启用 AP Custom 的 OMP Worker 上创建个人配置，按 API、定时计划或事件规则在每会话独立的工作目录（`/run/agent/work`，不挂载 `/workspace`；原生工作区工具在断网沙箱内执行）中运行，并通过 `save_result` 产出持久化的 Markdown 结果文件。
 - **从 API 启动，在 Paseo 续聊**：控制面持久记录每一轮 conversation、Run 与产物索引；启用配套 `paseo-central` 后，可以直接从 Paseo 客户端打开同一段对话继续工作。[会话契约](contracts/agent-run/v1/paseo.md)
 
 ---
@@ -113,6 +113,7 @@ Paseo Central 负责客户端连接路由与 Host 交互；控制面持有账号
 
 | 想了解什么 | 从这里开始 |
 | --- | --- |
+| 按角色快速找文档与查看资料权威层级 | [文档导航](docs/README.md) |
 | 从零在 Kubernetes 部署平台 | [自托管部署指南](docs/getting-started/self-hosting.md) · [部署目录入口](deploy/README.md) |
 | 跑通第一次自定义 Agent Run 与持久化验证 | [首次自定义 Agent Run 指南](docs/getting-started/first-agent-run.md) |
 | 日常运维、候选登记、镜像验证与恢复 | [运维手册](docs/operations/ops-runbook.md) · [常驻镜像与组合冒烟](workers/resident/README.md) |
