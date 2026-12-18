@@ -550,7 +550,10 @@ jobs:
 
       - name: Fetch pinned Paseo source
         id: paseo
-        run: bash deploy/paseo/fetch-source.sh deploy/paseo/source.env .paseo-src
+        run: |
+          paseo_dir="${RUNNER_TEMP}/paseo-src-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          bash deploy/paseo/fetch-source.sh deploy/paseo/source.env "$paseo_dir"
+          echo "dir=${paseo_dir}" >> "$GITHUB_OUTPUT"
 
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@v4
@@ -562,8 +565,8 @@ jobs:
       - name: Build paseo-central image (linux/amd64)
         uses: docker/build-push-action@v7
         with:
-          context: .paseo-src
-          file: .paseo-src/docker/base/Dockerfile
+          context: ${{ steps.paseo.outputs.dir }}
+          file: ${{ steps.paseo.outputs.dir }}/docker/base/Dockerfile
           platforms: linux/amd64
           build-args: NODE_IMAGE=${{ steps.paseo.outputs.node-image }}
           push: false
@@ -848,38 +851,24 @@ jobs:
 
       - name: Select paseo-central build or reuse
         id: select
-        env:
-          PASEO_CENTRAL_CHANGED: ${{ needs.verify.outputs.paseo-central }}
-          PARENT_SHA: ${{ github.event.before }}
-        run: |
-          set -euo pipefail
-          build=true
-          source=''
-          if [[ "$PASEO_CENTRAL_CHANGED" == false && "$PARENT_SHA" =~ ^[0-9a-f]{40}$ && "$PARENT_SHA" != 0000000000000000000000000000000000000000 ]]; then
-            parent_image="ghcr.io/${IMAGE_REPOSITORY}/paseo-central:sha-${PARENT_SHA:0:7}"
-            if digest=$(timeout 60s docker buildx imagetools inspect "$parent_image" --format '{{.Manifest.Digest}}') &&
-              [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]; then
-              source="ghcr.io/${IMAGE_REPOSITORY}/paseo-central@${digest}"
-              build=false
-              echo ">> reuse paseo-central from direct parent ${PARENT_SHA}: ${source}"
-            else
-              echo "::notice::Cannot resolve direct-parent paseo-central; build it from pinned source."
-            fi
-          fi
-          echo ">> build paseo-central=${build}"
-          printf 'build=%s\nsource=%s\n' "$build" "$source" >> "$GITHUB_OUTPUT"
+        run: >-
+          bash scripts/ci-main-images.sh "${{ github.event.before }}" "ghcr.io/${IMAGE_REPOSITORY}"
+          paseo-central "${{ needs.verify.outputs.paseo-central }}"
 
       - name: Fetch pinned Paseo source
         id: paseo
-        if: steps.select.outputs.build == 'true'
-        run: bash deploy/paseo/fetch-source.sh deploy/paseo/source.env .paseo-src
+        if: steps.select.outputs.build-paseo-central == 'true'
+        run: |
+          paseo_dir="${RUNNER_TEMP}/paseo-src-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          bash deploy/paseo/fetch-source.sh deploy/paseo/source.env "$paseo_dir"
+          echo "dir=${paseo_dir}" >> "$GITHUB_OUTPUT"
 
       - name: Build paseo-central image (linux/amd64)
-        if: steps.select.outputs.build == 'true'
+        if: steps.select.outputs.build-paseo-central == 'true'
         uses: docker/build-push-action@v7
         with:
-          context: .paseo-src
-          file: .paseo-src/docker/base/Dockerfile
+          context: ${{ steps.paseo.outputs.dir }}
+          file: ${{ steps.paseo.outputs.dir }}/docker/base/Dockerfile
           platforms: linux/amd64
           build-args: NODE_IMAGE=${{ steps.paseo.outputs.node-image }}
           labels: |
@@ -894,14 +883,14 @@ jobs:
           cache-to: ${{ runner.environment != 'self-hosted' && 'type=gha,scope=paseo-central,mode=max' || '' }}
 
       - name: Smoke paseo-central CP admission
-        if: steps.select.outputs.build == 'true'
+        if: steps.select.outputs.build-paseo-central == 'true'
         timeout-minutes: 5
         env:
           APSMOKE_RUN: paseo-central-${{ github.run_id }}-${{ github.run_attempt }}
         run: bash deploy/paseo/smoke-central.sh "ghcr.io/${IMAGE_REPOSITORY}/paseo-central:sha-${SHORT_SHA}"
 
       - name: Push verified paseo-central image
-        if: steps.select.outputs.build == 'true'
+        if: steps.select.outputs.build-paseo-central == 'true'
         run: |
           set -euo pipefail
           docker tag \
@@ -911,14 +900,14 @@ jobs:
           docker push "ghcr.io/${IMAGE_REPOSITORY}/paseo-central:main"
 
       - name: Alias paseo-central sha tag (no rebuild)
-        if: steps.select.outputs.build == 'false'
+        if: steps.select.outputs.build-paseo-central == 'false'
         run: |
           docker buildx imagetools create \
             -t "ghcr.io/${IMAGE_REPOSITORY}/paseo-central:sha-${SHORT_SHA}" \
-            "${{ steps.select.outputs.source }}"
+            "${{ steps.select.outputs.source-paseo-central }}"
 
       - name: Cleanup paseo-central smoke leftovers
-        if: always() && steps.select.outputs.build == 'true'
+        if: always() && steps.select.outputs.build-paseo-central == 'true'
         env:
           APSMOKE_RUN: paseo-central-${{ github.run_id }}-${{ github.run_attempt }}
         run: docker ps -aq --filter "label=apsmoke=${APSMOKE_RUN}" | xargs -r docker rm -f

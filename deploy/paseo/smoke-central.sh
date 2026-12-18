@@ -15,7 +15,11 @@ cleanup() {
     fi
     docker rm -fv "$container" >/dev/null 2>&1 || true
   fi
-  rm -rf "$tls" 2>/dev/null || sudo rm -rf "$tls" 2>/dev/null || true
+  if ! rm -rf "$tls" 2>/dev/null; then
+    docker run --rm --user 0:0 --mount "type=bind,src=$tls,dst=/tls" --entrypoint sh "$IMAGE" \
+      -c 'rm -rf /tls/* /tls/.[!.]* /tls/..?*' >/dev/null 2>&1 || true
+    rmdir "$tls" 2>/dev/null || true
+  fi
 }
 trap cleanup EXIT
 
@@ -41,10 +45,13 @@ rm "$tls/ca.key" "$tls/"*.csr
 chmod 755 "$tls" "$tls/listener"
 chmod 644 "$tls/"*.crt "$tls/listener/tls.crt"
 chmod 600 "$tls/"*.key "$tls/listener/tls.key"
-if [[ $(id -u) -eq 0 ]]; then
+if [[ $(id -u) -eq 1000 ]]; then
+  : # Already UID 1000 (container paseo user); no ownership change needed.
+elif [[ $(id -u) -eq 0 ]]; then
   chown 1000:1000 "$tls/"*.key "$tls/listener/tls.key"
 else
-  sudo chown 1000:1000 "$tls/"*.key "$tls/listener/tls.key"
+  docker run --rm --user 0:0 --mount "type=bind,src=$tls,dst=/tls" --entrypoint chown "$IMAGE" \
+    1000:1000 /tls/cp.key /tls/tls.key /tls/listener/tls.key
 fi
 
 container=$(docker run -d --network none \

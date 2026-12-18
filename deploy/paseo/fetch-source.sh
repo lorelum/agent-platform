@@ -50,7 +50,10 @@ if [[ -n "${GITHUB_OUTPUT:-}" ]]; then
 fi
 
 if [[ -n "$checkout_dir" ]]; then
-  rm -rf "$checkout_dir"
+  if [[ -e "$checkout_dir" ]]; then
+    echo "Refusing to overwrite existing path: ${checkout_dir} (remove it first or choose a new target directory)" >&2
+    exit 1
+  fi
   git init -q "$checkout_dir"
   git -C "$checkout_dir" remote add origin "https://github.com/${PASEO_REPO}.git"
   git -C "$checkout_dir" fetch --no-tags --depth=1 origin "$PASEO_COMMIT"

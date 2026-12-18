@@ -17,10 +17,17 @@ AgentPlatform 是运行在 Kubernetes 上的自托管编码 Agent 平台。你�
 | --- | --- | --- |
 | 本地启动控制台与账号管理 | Go、Node.js 24、SQLite | 仅验证控制面 API、账号和配置管理界面，不运行集群 Worker |
 | 创建与管理常驻 Worker | Kubernetes 集群、PVC、发布镜像组合与集群 Secret | 仓库提供镜像构建文件、Secret 模板与基线验证脚本，静态部署清单需自行准备或由 GitOps 管理 |
-| 运行自定义 Agent 与自动化 | 已启用 Custom 的常驻 OMP Worker + 模型接入 | 公开版本默认不包含业务预设；可创建个人配置并按需启用 `save_result`（Markdown 结果文件）、Skill 与 MCP |
+| 运行自定义 Agent 与自动化 | 已启用 Custom 的常驻 OMP Worker + 模型接入 | 公开版本支持创建个人配置，默认提供原生工具与 `save_result`（Markdown 结果文件）；支持通过自定义运行时目录扩展 Skill 与 MCP，不预置业务能力 |
 | Paseo 原生交互与 API 续聊 | 配套适配版 `paseo-central` 镜像、私网连通性与 mTLS 证书 | **不支持直接对接未适配的 upstream Paseo**；无 Central 时，控制台、临时任务与 API 发起的自定义 Agent Run 仍可独立运行 |
 
-- **`paseo-central` 获取方式**：本仓库通过 [deploy/paseo/source.env](deploy/paseo/source.env) 锁定适配版 Paseo 源码提交，CI 构建并与其余平台镜像使用同一发布版本标签推送至 `ghcr.io/lorelum/agent-platform/paseo-central:<tag>`；也可运行 `bash deploy/paseo/fetch-source.sh deploy/paseo/source.env .paseo-src` 后直接构建 `.paseo-src/docker/base/Dockerfile`。
+- **`paseo-central` 获取方式**：本仓库通过 [deploy/paseo/source.env](deploy/paseo/source.env) 锁定适配版 Paseo 源码提交与 Node 基础镜像 digest，CI 构建并与其余平台镜像使用同一发布版本标签推送至 `ghcr.io/lorelum/agent-platform/paseo-central:<tag>`；如需在本地复现与 CI 一致的构建，可执行：
+
+```bash
+bash deploy/paseo/fetch-source.sh deploy/paseo/source.env .paseo-src
+set -a && . deploy/paseo/source.env && set +a
+docker build --platform linux/amd64 --build-arg "NODE_IMAGE=${PASEO_NODE_IMAGE}" -f .paseo-src/docker/base/Dockerfile -t paseo-central:local .paseo-src
+```
+
 - **目标架构**：当前发布镜像仅提供 `linux/amd64`。
 
 ## 本地快速开始
