@@ -81,6 +81,7 @@ func (p *process) reap() (syscall.WaitStatus, error) {
 	}
 	// Waitid must finish before Cmd.Wait reaps the leader.
 	if err := p.group.WaitLeader(reapLimit); err != nil {
+		p.group.ReapAsync(reapLimit, nil)
 		return 0, fmt.Errorf("leader did not exit after SIGKILL: %w", err)
 	}
 	err, reapErr := p.group.Reap(reapLimit)

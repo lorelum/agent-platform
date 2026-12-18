@@ -575,7 +575,7 @@ func (h *Host) execute(ctx context.Context, dir string, m wire.Manifest, run *ac
 	}
 	runCtx := WithSkillMounts(ctx, skillMounts)
 	cmd := h.command(runCtx, state, result)
-	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true, Pdeathsig: syscall.SIGKILL}
+	cmd.SysProcAttr = &syscall.SysProcAttr{Pdeathsig: syscall.SIGKILL}
 	cmd.Cancel = func() error { return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL) }
 	cmd.WaitDelay = 2 * time.Second
 	stdin, err := cmd.StdinPipe()
@@ -666,8 +666,12 @@ func (h *Host) execute(ctx context.Context, dir string, m wire.Manifest, run *ac
 		_ = stdin.Close()
 		_ = group.Kill(syscall.SIGKILL)
 		if err := group.WaitLeader(2 * time.Second); err != nil {
-			_ = stdout.Close()
 			log.Printf("agent-run runId=%s runner leader exit failed: %v", m.RunID, err)
+			group.ReapAsync(2*time.Second, func(reapErr error) {
+				if reapErr != nil {
+					log.Printf("agent-run runId=%s deferred runner reap failed: %v", m.RunID, reapErr)
+				}
+			})
 			return
 		}
 		_ = group.Kill(syscall.SIGKILL)

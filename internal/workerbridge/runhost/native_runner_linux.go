@@ -221,7 +221,6 @@ type workerLine struct {
 
 type nativeToolWorker struct {
 	group  *pgreap.Handle
-	stdout io.ReadCloser
 	cancel context.CancelFunc
 	stdin  io.WriteCloser
 	lines  chan workerLine
@@ -231,7 +230,7 @@ type nativeToolWorker struct {
 func (p *nativeToolPool) startWorker(readOnly, withNode bool) (*nativeToolWorker, error) {
 	wCtx, cancel := context.WithCancel(p.ctx)
 	cmd := p.spawn(wCtx, p.work, readOnly, readOnly && withNode)
-	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true, Pdeathsig: syscall.SIGKILL}
+	cmd.SysProcAttr = &syscall.SysProcAttr{Pdeathsig: syscall.SIGKILL}
 	cmd.Cancel = func() error {
 		if cmd.Process == nil {
 			return nil
@@ -259,7 +258,6 @@ func (p *nativeToolPool) startWorker(readOnly, withNode bool) (*nativeToolWorker
 	}
 	w := &nativeToolWorker{
 		group:  group,
-		stdout: stdout,
 		cancel: cancel,
 		stdin:  stdin,
 		lines:  make(chan workerLine, 1),
@@ -296,8 +294,12 @@ func (w *nativeToolWorker) close() {
 	for range w.lines {
 	}
 	if err := w.group.WaitLeader(2 * time.Second); err != nil {
-		_ = w.stdout.Close()
 		log.Printf("runhost: native tool worker leader exit failed: %v", err)
+		w.group.ReapAsync(2*time.Second, func(reapErr error) {
+			if reapErr != nil {
+				log.Printf("runhost: native tool worker deferred reap failed: %v", reapErr)
+			}
+		})
 		return
 	}
 	_ = w.group.Kill(syscall.SIGKILL)

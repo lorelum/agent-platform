@@ -118,6 +118,8 @@ func TestBridgeServerErrorLogFiltersOnlyEmptyHandshakeEOF(t *testing.T) {
 	}
 
 	// 1. Empty TCP connect + immediate close (kubelet tcpSocket readiness probe): silenced.
+	// Follow with a non-TLS plaintext sentinel so we synchronize on the server accept/handshake
+	// loop instead of relying solely on a fixed sleep, and assert only the sentinel was logged.
 	for range 3 {
 		conn, err := net.Dial("tcp", listener.Addr().String())
 		if err != nil {
@@ -125,13 +127,6 @@ func TestBridgeServerErrorLogFiltersOnlyEmptyHandshakeEOF(t *testing.T) {
 		}
 		_ = conn.Close()
 	}
-	time.Sleep(150 * time.Millisecond)
-	if got := captured.String(); got != "" {
-		t.Fatalf("expected empty TCP probe EOF to be silenced, got log: %q", got)
-	}
-
-	// 2. Non-TLS plaintext bytes: rejected and logged.
-	captured.Reset()
 	conn, err := net.Dial("tcp", listener.Addr().String())
 	if err != nil {
 		t.Fatal(err)
@@ -140,6 +135,12 @@ func TestBridgeServerErrorLogFiltersOnlyEmptyHandshakeEOF(t *testing.T) {
 	_ = conn.Close()
 	if got := waitForLog(t); !strings.Contains(got, tlsHandshakeErrorPrefix) {
 		t.Fatalf("expected non-TLS handshake error to be logged, got %q", got)
+	} else {
+		for _, line := range strings.Split(strings.TrimSpace(got), "\n") {
+			if isEmptyTLSHandshakeEOF(line) {
+				t.Fatalf("empty TCP probe EOF leaked into log: %q", line)
+			}
+		}
 	}
 
 	// 3. Truncated partial TLS record (unexpected EOF): rejected and logged.

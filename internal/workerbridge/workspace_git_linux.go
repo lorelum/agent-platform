@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"net/http"
 	"os"
 	"os/exec"
@@ -30,6 +31,7 @@ var (
 	workspaceGitSegment           = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$`)
 	workspaceGitRef               = regexp.MustCompile(`^[a-zA-Z0-9_][a-zA-Z0-9_/.-]{0,254}$`)
 	workspaceGitOID               = regexp.MustCompile(`^(?:[a-f0-9]{40}|[a-f0-9]{64})$`)
+	logWorkspaceGitCleanup        = log.Printf
 )
 
 type workspaceGitRequest struct {
@@ -265,18 +267,29 @@ func readWorkspaceGitOutput(cmd *exec.Cmd) (string, error) {
 	if waitErr == nil {
 		cmdErr, reapErr = group.Reap(reapLimit)
 	} else {
-		_ = stdout.Close()
+		group.ReapAsync(reapLimit, func(err error) {
+			if err != nil {
+				logWorkspaceGitCleanup("worker-bridge workspace git deferred cleanup failed: %v", err)
+			}
+		})
 	}
-	if out.exceeded || errors.Is(copyErr, errWorkspaceLimit) {
+	return finishWorkspaceGitOutput(out.buf.String(), out.exceeded, cmdErr, copyErr, errors.Join(waitErr, killErr, reapErr))
+}
+
+func finishWorkspaceGitOutput(raw string, exceeded bool, cmdErr, copyErr, cleanupErr error) (string, error) {
+	if cleanupErr != nil {
+		logWorkspaceGitCleanup("worker-bridge workspace git cleanup failed: %v", cleanupErr)
+	}
+	if exceeded || errors.Is(copyErr, errWorkspaceLimit) {
 		return "", errWorkspaceLimit
 	}
 	if cmdErr != nil {
 		return "", fmt.Errorf("%w: %w", errWorkspaceGit, cmdErr)
 	}
-	if err := errors.Join(waitErr, killErr, reapErr, copyErr); err != nil {
+	if err := errors.Join(cleanupErr, copyErr); err != nil {
 		return "", fmt.Errorf("%w: %w", errWorkspaceGit, err)
 	}
-	return strings.TrimSuffix(out.buf.String(), "\n"), nil
+	return strings.TrimSuffix(raw, "\n"), nil
 }
 
 func workerGitDirectory(root, target string) error {
