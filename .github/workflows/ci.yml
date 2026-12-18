@@ -80,7 +80,7 @@ jobs:
         steps.production-ci.outputs.rebuild == 'true') && 'true' || 'false' }}
       llm-gateway-v2: ${{ (steps.filter.outputs.llm-gateway-v2 == 'true' || steps.production-ci.outputs.rebuild == 'true') && 'true' || 'false' }}
       pi-runtime: ${{ (steps.filter.outputs.pi-runtime == 'true' || steps.production-ci.outputs.rebuild == 'true') && 'true' || 'false' }}
-      paseo-central: ${{ (steps.filter.outputs.paseo-central == 'true' || steps.production-ci.outputs.rebuild == 'true') && 'true' || 'false' }}
+      paseo-central: ${{ steps.filter.outputs.paseo-central == 'true' && 'true' || 'false' }}
 
     steps:
       - name: Checkout
@@ -568,7 +568,11 @@ jobs:
           context: ${{ steps.paseo.outputs.dir }}
           file: ${{ steps.paseo.outputs.dir }}/docker/base/Dockerfile
           platforms: linux/amd64
-          build-args: NODE_IMAGE=${{ steps.paseo.outputs.node-image }}
+          build-args: |
+            NODE_IMAGE=${{ steps.paseo.outputs.node-image }}
+            NPM_REGISTRY=${{ vars.CI_NPM_REGISTRY || 'https://registry.npmjs.org' }}
+            SKIP_WEB_UI=true
+            PASEO_WEB_UI_ENABLED=false
           push: false
           load: true
           tags: agent-platform/paseo-central:ci
@@ -870,7 +874,11 @@ jobs:
           context: ${{ steps.paseo.outputs.dir }}
           file: ${{ steps.paseo.outputs.dir }}/docker/base/Dockerfile
           platforms: linux/amd64
-          build-args: NODE_IMAGE=${{ steps.paseo.outputs.node-image }}
+          build-args: |
+            NODE_IMAGE=${{ steps.paseo.outputs.node-image }}
+            NPM_REGISTRY=${{ vars.CI_NPM_REGISTRY || 'https://registry.npmjs.org' }}
+            SKIP_WEB_UI=true
+            PASEO_WEB_UI_ENABLED=false
           labels: |
             org.opencontainers.image.source=https://github.com/${{ github.repository }}
             org.opencontainers.image.revision=${{ github.sha }}

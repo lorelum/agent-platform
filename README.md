@@ -25,7 +25,7 @@ AgentPlatform 是运行在 Kubernetes 上的自托管编码 Agent 平台。你�
 ```bash
 bash deploy/paseo/fetch-source.sh deploy/paseo/source.env .paseo-src
 set -a && . deploy/paseo/source.env && set +a
-docker build --platform linux/amd64 --build-arg "NODE_IMAGE=${PASEO_NODE_IMAGE}" -f .paseo-src/docker/base/Dockerfile -t paseo-central:local .paseo-src
+docker build --platform linux/amd64 --build-arg "NODE_IMAGE=${PASEO_NODE_IMAGE}" --build-arg SKIP_WEB_UI=true --build-arg PASEO_WEB_UI_ENABLED=false -f .paseo-src/docker/base/Dockerfile -t paseo-central:local .paseo-src
 ```
 
 - **目标架构**：当前发布镜像仅提供 `linux/amd64`。
