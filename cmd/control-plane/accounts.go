@@ -37,11 +37,12 @@ func runAccountCommand(ctx context.Context, args []string, input io.Reader, outp
 		}
 	}
 	// Password is read only from stdin, never flags, output or environment logging.
-	raw, err := io.ReadAll(io.LimitReader(input, 75))
+	// Allow up to 3-byte UTF-8 BOM + 72-byte max password + CRLF + 1 overflow byte.
+	raw, err := io.ReadAll(io.LimitReader(input, 78))
 	if err != nil {
 		return true, fmt.Errorf("read password stdin: %w", err)
 	}
-	password := strings.TrimSuffix(strings.TrimSuffix(string(raw), "\n"), "\r")
+	password := strings.TrimPrefix(strings.TrimSuffix(strings.TrimSuffix(string(raw), "\n"), "\r"), "\ufeff")
 	opCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
 	store, err := sqlite.Open(opCtx, *db)
