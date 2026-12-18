@@ -11,6 +11,18 @@ AgentPlatform 是运行在 Kubernetes 上的自托管编码 Agent 平台。你�
 - **从 API 开始，在 Paseo 续聊。** API 返回会话和 Run 标识，控制面记录每一轮，Worker 执行 OMP 并保存上下文。连接已启用该能力的 Paseo Central 后，可以在对应 Host 查看记录、继续对话。[会话契约](contracts/agent-run/v1/paseo.md)
 - **运行临时任务。** 选择已准入的任务环境和运行时，通过执行 API 创建独立 Pod，交付输入并收集输出。[执行 API](contracts/http/control-plane.yaml)
 
+## 能力与前置依赖
+
+| 能力 | 所需环境与依赖 | 说明 |
+| --- | --- | --- |
+| 本地启动控制台与账号管理 | Go、Node.js 24、SQLite | 仅验证控制面 API、账号和配置管理界面，不运行集群 Worker |
+| 创建与管理常驻 Worker | Kubernetes 集群、PVC、发布镜像组合与集群 Secret | 仓库提供镜像构建文件、Secret 模板与基线验证脚本，静态部署清单需自行准备或由 GitOps 管理 |
+| 运行自定义 Agent 与自动化 | 已启用 Custom 的常驻 OMP Worker + 模型接入 | 公开版本默认不包含业务预设；可创建个人配置并按需启用 `save_result`（Markdown 结果文件）、Skill 与 MCP |
+| Paseo 原生交互与 API 续聊 | 配套适配版 `paseo-central` 镜像、私网连通性与 mTLS 证书 | **不支持直接对接未适配的 upstream Paseo**；无 Central 时，控制台、临时任务与 API 发起的自定义 Agent Run 仍可独立运行 |
+
+- **`paseo-central` 获取方式**：本仓库通过 [deploy/paseo/source.env](deploy/paseo/source.env) 锁定适配版 Paseo 源码提交，CI 构建并与其余平台镜像使用同一发布版本标签推送至 `ghcr.io/lorelum/agent-platform/paseo-central:<tag>`；也可运行 `bash deploy/paseo/fetch-source.sh deploy/paseo/source.env .paseo-src` 后直接构建 `.paseo-src/docker/base/Dockerfile`。
+- **目标架构**：当前发布镜像仅提供 `linux/amd64`。
+
 ## 本地快速开始
 
 以下步骤在本机启动控制面和 Web 控制台。准备 Bash、Go（版本见 [go.mod](go.mod)）和 Node.js 24，在仓库根目录运行。使用全新的 SQLite 数据库初始化第一个管理员，密码为 12–72 个 UTF-8 字节。
@@ -65,4 +77,4 @@ Paseo Central 持有 Host、工作区和客户端展示记录。对于 AP 自定
 
 ## 许可证
 
-[Apache License 2.0](LICENSE)
+[Apache License 2.0](LICENSE) · [第三方软件与再分发声明](THIRD_PARTY_NOTICES.md)
