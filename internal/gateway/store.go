@@ -306,9 +306,12 @@ func (s *Store) auditLog(source string, prev, next *ConfigSnapshot) {
 }
 
 // runWatch：watch 循环——断开退避重连（上限+jitter；watch 周期健康存活
-// ≥ 当前退避则回基，快速失败单调增长），410 立即 relist；
+// ≥ 当前退避则回基，快速失败单调增长），首次过期游标 410 清空游标并立即 relist；
 // relist 用单对象 GET，结果作为 MODIFIED 事件进 controller 统一裁决；
 // GET 404 转译为 DELETED。
+// 单对象 GET 返回的是对象最后一次写入的 metadata.resourceVersion，而非集合当前
+// etcd RV（ADR 0003 最小权限不使用 list）：对象长期未改时该 RV 早已落出压缩窗，
+// 因此 relist 后不再回填该 RV，改为省略 resourceVersion 让 apiserver 从最新修订建流。
 func (s *Store) runWatch(ctx context.Context, sinceRV string, events chan<- Event) {
 	rv := sinceRV
 	backoff := s.opts.BackoffBase
@@ -321,14 +324,18 @@ func (s *Store) runWatch(ctx context.Context, sinceRV string, events chan<- Even
 		if ctx.Err() != nil {
 			return
 		}
-		if errors.Is(err, ErrWatchGone) {
-			backoff = s.opts.BackoffBase // 410：不退避，立即 relist
+		slept := false
+		if errors.Is(err, ErrWatchGone) && rv != "" {
+			backoff = s.opts.BackoffBase // 首次过期游标 410：清空游标，立即 relist
+			rv = ""
+			s.log.Printf("gateway: secret watch 游标已过期（410），relist 并以最新修订重建 watch")
 		} else {
 			// 健康存活 ≥ 当前退避 = 非快速失败循环：本次断开视为新故障，
 			// 退避回基。常规 watch 轮换（apiserver 40-60min EOF，live 实测）
 			// 不该按进程年龄累积恢复延迟——那会把配置热载的不可观测窗口
 			// 放大到 BackoffMax（#205 审阅）。存活 < backoff 的快速失败
 			// 维持增长语义：无条件回基会把错误循环退化成 base 热轮询。
+			// 空游标下仍收 410 同样走此退避路径，防止服务端异常触发零等待空转。
 			if healthy := s.now().Sub(watchStart); healthy >= backoff {
 				backoff = s.opts.BackoffBase
 			}
@@ -339,6 +346,7 @@ func (s *Store) runWatch(ctx context.Context, sinceRV string, events chan<- Even
 			if !sleepCtx(ctx, backoff) {
 				return
 			}
+			slept = true
 			backoff = nextBackoff(backoff, s.opts.BackoffMax)
 		}
 
@@ -348,6 +356,13 @@ func (s *Store) runWatch(ctx context.Context, sinceRV string, events chan<- Even
 		if err != nil {
 			if ctx.Err() != nil {
 				return
+			}
+			rv = ""
+			if !slept && !errors.Is(err, ErrSecretNotFound) {
+				if !sleepCtx(ctx, backoff) {
+					return
+				}
+				backoff = nextBackoff(backoff, s.opts.BackoffMax)
 			}
 			if errors.Is(err, ErrSecretNotFound) {
 				select {
@@ -367,7 +382,7 @@ func (s *Store) runWatch(ctx context.Context, sinceRV string, events chan<- Even
 		if ctx.Err() != nil {
 			return
 		}
-		rv = newRV
+		rv = ""
 		select {
 		case events <- Event{Type: EventModified, RV: newRV, Data: data}:
 		case <-ctx.Done():
