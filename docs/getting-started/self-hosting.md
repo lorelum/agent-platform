@@ -129,7 +129,7 @@ chmod 600 /tmp/ap-business-secrets.yaml
 
 - `control-plane-secrets.stringData.api-token`：至少 32 字节随机字符串（独立管理自动化 Bearer，绑定初始化管理员，不用于浏览器登录）。
 - `control-plane-secrets.stringData.gateway-admin-token` 与 `llm-gateway-secrets.stringData.admin-token`：填入**相同**的随机字符串（网关启动必填，缺省即 fail-closed 退出）。
-- `llm-gateway-secrets.stringData.upstream-base-url` 与 `upstream-api-key`：可同时留空，启动后再在控制台配置；如提前填写，两键须成对有效且符合 [ADR 0028](../adr/0028-gateway-upstream-target-matrix.md)（仅 origin、无 path/query；公网仅 `https://` 443，集群内服务可为 `http://<svc>.<ns>.svc.cluster.local:80|3000`）。
+- `llm-gateway-secrets.stringData.upstream-base-url` 与 `upstream-api-key`：可同时留空，启动后再在控制台配置；如提前填写，两键须成对有效且符合 [ADR 0028](../adr/0028-cluster-http-upstreams.md)（仅 origin、无 path/query；公网仅 `https://` 443，集群内服务可为 `http://<svc>.<ns>.svc.cluster.local:80|3000`）。
 
 应用业务 Secret：
 
