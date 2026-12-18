@@ -45,7 +45,7 @@ spec:
         - name: paseo-central
           # Built with SKIP_WEB_UI=true / PASEO_WEB_UI_ENABLED=false:
           # serves client /ws + Worker bridge routing only, NOT the built-in Paseo Web UI.
-          image: ghcr.io/lorelum/agent-platform/paseo-central:baseline-v2.67
+          image: ghcr.io/lorelum/agent-platform/paseo-central:baseline-v2.68
           imagePullPolicy: IfNotPresent
           securityContext:
             allowPrivilegeEscalation: false
