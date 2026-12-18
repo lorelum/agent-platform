@@ -121,19 +121,20 @@ func TestAccountCommandsStripUTF8BOMFromStdin(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer store.Close()
 	service, err = accounts.New(store)
 	if err != nil {
+		_ = store.Close()
 		t.Fatal(err)
 	}
 	if _, _, err := service.Authenticate(ctx, "operator", maxPassword); err != nil {
+		_ = store.Close()
 		t.Fatalf("authenticate 72-byte password after BOM recover: %v", err)
 	}
-
-	// Verify 73-byte password with UTF-8 BOM and CRLF is still rejected (never truncated to 72).
 	if err := store.Close(); err != nil {
 		t.Fatal(err)
 	}
+
+	// Verify 73-byte password with UTF-8 BOM and CRLF is still rejected (never truncated to 72).
 	overMax := strings.Repeat("a", 73)
 	if _, err := runAccountCommand(ctx, []string{"accounts-recover", "--db", path}, strings.NewReader("\ufeff"+overMax+"\r\n"), &output); !errors.Is(err, apperr.ErrInvalid) {
 		t.Fatalf("expected 73-byte password with BOM to fail with ErrInvalid, got %v", err)

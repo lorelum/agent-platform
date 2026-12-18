@@ -113,7 +113,7 @@ Paseo Central 负责客户端连接路由与 Host 交互；控制面持有账号
 
 | 想了解什么 | 从这里开始 |
 | --- | --- |
-| 按角色快速找文档与查看资料权威层级 | [文档导航](docs/README.md) |
+| 按目标查找项目文档与契约入口 | [文档导航](docs/README.md) |
 | 从零在 Kubernetes 部署平台 | [自托管部署指南](docs/getting-started/self-hosting.md) · [部署目录入口](deploy/README.md) |
 | 跑通第一次自定义 Agent Run 与持久化验证 | [首次自定义 Agent Run 指南](docs/getting-started/first-agent-run.md) |
 | 日常运维、候选登记、镜像验证与恢复 | [运维手册](docs/operations/ops-runbook.md) · [常驻镜像与组合冒烟](workers/resident/README.md) |

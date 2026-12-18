@@ -109,7 +109,7 @@ curl -fsS \
 | `accepted` / `dispatching` / `running` | 仍在执行，稍后继续轮询 |
 | `failed` / `unknown` / `cancelled` | 停止轮询，检查响应中的 `failure` 详情、模型网关上游及目标 Worker 状态 |
 | `succeeded` 且 `artifacts` 非空 | 使用其中的 `artifactId` 下载结果文件，并记录 `sha256` |
-| `succeeded` 但 `artifacts` 为空 | 模型本次未调用 `save_result`；核对配置已启用 `save_result`、策略为 `allow`，且系统指令/输入明确要求调用该工具 |
+| `succeeded` 但 `artifacts` 为空 | 本次 Run 未登记有效结果附件。检查模型是否调用 `save_result`、工具策略是否为 `allow`、调用参数与执行结果是否正常；必要时通过 `GET /v1/agent-runs/{runId}?refreshArtifacts=true` 重新读取附件索引 |
 
 当 `status` 为 `succeeded` 且 `artifacts` 非空时，通过 API（或在控制台 Run 详情页直接点击下载）取回原始 Markdown 文件：
 

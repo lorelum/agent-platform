@@ -266,7 +266,7 @@ curl -fsS \
 ### 10. 创建首个 Worker 并完成 `release → wake` 持久化核验
 
 1. 在控制台创建一个常驻 Worker（例如选择 Codex，或同时选择 OMP / AP Custom；**注意 AP Custom 必须在创建时勾选，创建后不可补开**），等待状态进入 `running` 且 Pod Ready。
-2. 通过 `kubectl -n "${NAMESPACE}" get pods,pvc,svc` 确认该 Worker 对应的 Deployment、Service、角色 PVC（如 `<id>-workspace`、`<id>-codex`、`<id>-omp-state`、`<id>-paseo`、`<id>-worker-content`）以及按 Pod UID 动态签发的 `<id>-bridge-tls` Secret 已就位。
+2. 通过 `kubectl -n "${NAMESPACE}" get deploy,pods,pvc,svc,secrets` 确认该 Worker 对应的 Deployment、Service、角色 PVC（如 `<id>-workspace`、`<id>-codex`、`<id>-omp-state`、`<id>-paseo`、`<id>-worker-content`）以及按 Pod UID 动态签发的 `<id>-bridge-tls` Secret 已就位。
 3. 在 Worker 工作区写入一个标记文件以验证持久化（仅用于部署验收）：
    ```bash
    WORKER_ID="<ctr-xxxxxxxxxxxx>"
@@ -298,9 +298,9 @@ curl -fsS \
 | 创建 Worker 报 `422 CONFIG_INVALID` | 缺少 GitHub 连接授权、OMP 模型配置或 Codex Catalog Profile | 先完成第 9 步对应的 GitHub OAuth Device Flow 授权、OMP 配置或绑定具名上游分组的 Codex Catalog Profile 后再创建 |
 | 创建 Worker 报 `409 Conflict: resident combination requires Central Paseo` | 关闭了 `CONTROL_PLANE_PASEO_EXPOSURE_ENABLED` 但登记了包含 `workerTerminalVersion` 等能力字段的新版 `resident-candidate.json` | 保持 `control-plane-config` 中 `CONTROL_PLANE_PASEO_EXPOSURE_ENABLED="true"` 并配置有效域名后缀与 mTLS Secret |
 | `accounts-init` 报错或登录仍失败 | 执行 `accounts-init` 时 `control-plane` 未缩容至 `0`、PVC 权限不是 `1000:1000`，或密码不在 12–72 UTF-8 字节范围内 | 先将 `control-plane` 缩容为 `0` 并确认 Pod 已删除；核对 PVC `fsGroup: 1000`；用 12–72 字节密码重新执行（若已初始化过则改用 `accounts-recover`） |
-| `llm-gateway-v2` 启动退出（CrashLoopBackOff） | `llm-gateway-secrets` 不存在、`admin-token` 为空、只配了 `upstream-base-url`/`upstream-api-key` 其中一半，或上游 URL 违反 ADR 0028（带 path、非 443 https 或非集群 DNS http） | 查看 `kubectl -n agent-platform logs deploy/llm-gateway-v2` 原始报错，补齐 `admin-token` 并修正上游配置；如使用集群 ClusterIP 形式的 HTTP 上游，按需配置 `GATEWAY_CLUSTER_SERVICE_CIDRS` |
+| `llm-gateway-v2` 启动退出（CrashLoopBackOff） | `llm-gateway-secrets` 不存在、`admin-token` 为空、只配了 `upstream-base-url`/`upstream-api-key` 其中一半，或上游 URL 违反 ADR 0028（带 path、非 443 https 或非集群 DNS http） | 查看 `kubectl -n "${NAMESPACE}" logs deploy/llm-gateway-v2` 原始报错，补齐 `admin-token` 并修正上游配置；如使用集群 ClusterIP 形式的 HTTP 上游，按需配置 `GATEWAY_CLUSTER_SERVICE_CIDRS` |
 | 控制面访问网关返回 `401` 或 `503` | `control-plane-secrets` 的 `gateway-admin-token` 与 `llm-gateway-secrets` 的 `admin-token` 不一致 | 核对两处 Secret 的值完全一致且无首尾空白；更新 `control-plane-secrets` 后重启 `control-plane` Pod |
-| PVC 长期停留在 `Pending` | 集群缺少可用的默认 `StorageClass`、卷供给器不可用，或 `WaitForFirstConsumer` 模式下尚无消费 Pod | 检查 `kubectl get storageclass`（确认存在且仅有一个可工作的默认 `StorageClass`，动态创建的 Worker PVC 强依赖它）与 `kubectl -n agent-platform describe pvc`；`WaitForFirstConsumer` 模式下 `control-plane-data` 会在第 4 步 `ap-accounts-init` 调度时自动绑定 |
+| PVC 长期停留在 `Pending` | 集群缺少可用的默认 `StorageClass`、卷供给器不可用，或 `WaitForFirstConsumer` 模式下尚无消费 Pod | 检查 `kubectl get storageclass`（确认存在且仅有一个可工作的默认 `StorageClass`，动态创建的 Worker PVC 强依赖它）与 `kubectl -n "${NAMESPACE}" describe pvc`；`WaitForFirstConsumer` 模式下 `control-plane-data` 会在第 4 步 `ap-accounts-init` 调度时自动绑定 |
 
 ---
 

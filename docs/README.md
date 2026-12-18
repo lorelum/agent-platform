@@ -1,14 +1,14 @@
 # AgentPlatform 文档导航
 
-本仓库文档按 **「新人上手 → 当前权威契约与架构 → 运维与恢复手册 → 架构决策历史 → 研发与安全规范」** 分层组织。日常使用、排障与二次开发请以**当前契约、代码与运行测试**为准，不要从过时或已被取代的 ADR 推断当前行为。
+本仓库文档按 **「了解与部署 → 当前契约与架构 → 运维与恢复 → 架构决策历史 → 开发与安全」** 分层组织。日常使用、排障与二次开发请以**当前契约、代码与运行测试**为准，不要从过时或已被取代的 ADR 推断当前行为。
 
 ---
 
-## 按角色快速开始（新人指引）
+## 如何了解和使用这个项目
 
-| 你现在的目标 | 推荐阅读顺序 |
+| 你的目标 | 推荐阅读顺序 |
 | --- | --- |
-| **第一次了解项目定位与能力边界** | [项目首页 README](../README.md) → [架构地图](architecture/README.md) |
+| **了解项目定位与能力边界** | [项目首页 README](../README.md) → [架构地图](architecture/README.md) |
 | **本地快速启动 Web 控制台体验界面（无需 Kubernetes）** | [本地试用控制台](../README.md#路径-b本地试用控制台无需-kubernetes) |
 | **在自己的 Kubernetes 集群从零部署并跑通首次任务** | [自托管部署指南](getting-started/self-hosting.md) → [首次自定义 Agent Run 指南](getting-started/first-agent-run.md) |
 | **已有集群升级、候选登记、账号/证书运维或故障恢复** | [运维总入口](operations/ops-runbook.md) → 对应专题手册（见下方） |
@@ -16,9 +16,9 @@
 
 ---
 
-## 1. 新人上手指南（Getting Started）
+## 1. 部署与上手（Getting Started）
 
-面向首次接触和部署 AgentPlatform 的用户，按顺序执行即可走通完整闭环：
+按顺序阅读即可完成部署并跑通第一条端到端链路：
 
 - [自托管部署指南（Kubernetes）](getting-started/self-hosting.md)：官方唯一支持的自托管路径（Linux `amd64`、`ImageVolume` + 双 `subPath` 前置探测、[`deploy/self-hosted/`](../deploy/self-hosted/) Kustomize 清单、独立 mTLS 证书引导、离线 `accounts-init`、`resident-candidate.json` 登记与 Worker 创建）。
 - [首次自定义 Agent Run 指南](getting-started/first-agent-run.md)：厘清 Paseo 原生交互会话（`/workspace`）与 `ap-custom/v2` 自定义 Agent 沙箱（`/run/agent/work`）的边界，完成个人配置创建、分配、`POST /v1/agent-runs` 调用、Markdown 结果下载与 `Release → Wake` 持久化核验。
