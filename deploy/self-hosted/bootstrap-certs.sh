@@ -333,4 +333,7 @@ Next steps:
   1. Ensure namespace "${NAMESPACE}" exists (e.g. kubectl apply -f deploy/self-hosted/base/namespace.yaml).
   2. Apply mTLS Secrets: kubectl apply -f "${OUT_DIR}/secrets.yaml"
   3. Keep "${OUT_DIR}" OUTSIDE Git and remove it once stored in your secret vault.
+
+WARNING: This bootstrap creates NEW trust roots (3 independent CAs).
+Do NOT use it to rotate or overwrite Secrets on an existing cluster with running Workers.
 EOF

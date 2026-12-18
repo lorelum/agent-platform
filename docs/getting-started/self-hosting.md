@@ -10,8 +10,8 @@
 - **Kubernetes 能力要求**：集群与节点容器运行时必须支持只读 `ImageVolume` 及 `subPath`（含 AP Custom 所需的双非嵌套 `subPath`），且支持 User Namespaces（`hostUsers: false`）与 `procMount: Unmasked`（Codex/OMP 常驻 Worker 内层沙箱所需，非特权容器）。**本指南不提供也不承诺 `initContainer + emptyDir` 回退路径。**
 - **控制面拓扑**：固定 **单副本**（`replicas: 1`、`strategy.type: Recreate`），SQLite 数据库持久化在 `/data` RWO PVC 上，运行身份固定 `runAsUser/runAsGroup/fsGroup: 1000`。**不支持高可用（HA）或多副本并发写入。**
 - **模型网关**：`llm-gateway-v2` 单副本无状态运行，不挂载 PVC；全部路由与凭据保存在 `llm-gateway-secrets` Secret 中，由网关通过最小权限（`get/watch/patch` 单对象）热载。
-- **可选 `paseo-central` 组件**：通过 Kustomize Component `components/paseo-central` 按需启用。官方镜像以 `SKIP_WEB_UI=true` / `PASEO_WEB_UI_ENABLED=false` 构建，**仅提供 Paseo 客户端 `/ws` 接入与 Worker 路由，不提供内置 Paseo Web UI**；AgentPlatform Web 控制台由 `control-plane` 的 `:8080` 独立提供。
-- **存储供给**：集群需有可用的默认 `StorageClass`（或按需在 overlay 中为 PVC 指定 `storageClassName`），支持 `ReadWriteOnce` 动态供给。
+- **Worker Bridge 信任与可选 `paseo-central` 组件**：Worker Bridge 信任材料（`CONTROL_PLANE_PASEO_EXPOSURE_ENABLED="true"` 与 mTLS 证书）是现代常驻组合的**必需**前置；`paseo-central` 客户端交互服务为**可选**组件，通过 Kustomize Component `components/paseo-central` 按需启用。官方 `paseo-central` 镜像以 `SKIP_WEB_UI=true` / `PASEO_WEB_UI_ENABLED=false` 构建，**仅提供 Paseo 客户端 `/ws` 接入与 Worker 路由，不提供内置 Paseo Web UI**；AgentPlatform Web 控制台由 `control-plane` 的 `:8080` 独立提供。
+- **存储供给**：集群**必须有可工作的默认 `StorageClass`**（支持 `ReadWriteOnce` 动态供给），供控制面在运行时动态创建 Worker PVC（动态模板不写死 `storageClassName`）。静态 PVC（`control-plane-data` / `paseo-central-data`）可在 overlay 中另行指定其他 `storageClassName`，但**不能借此替代集群默认 `StorageClass`**。
 
 ---
 
@@ -129,20 +129,19 @@ chmod 600 /tmp/ap-business-secrets.yaml
 kubectl -n agent-platform apply -f /tmp/ap-business-secrets.yaml
 ```
 
-### 3. 下发清单并先停止控制面以便离线初始化
+### 3. 先创建 `control-plane-data` PVC（此时不启动控制面）
 
-应用 Kustomize 清单后，先将 `control-plane` 缩容至 `0` 副本，确保 PVC 已 Bound 且无进程持有 SQLite 文件锁：
+首次部署不要先启动 `control-plane` 再缩容，也不要在没有消费者 Pod 时强制等待 PVC `Bound`（否则在 `volumeBindingMode: WaitForFirstConsumer` 存储类下会一直 `Pending` 超时）。先只创建 PVC，由下一步的 `accounts-init` Pod 作为首个消费者触发卷绑定并离线初始化：
 
 ```bash
-kubectl apply -k deploy/self-hosted
-kubectl -n agent-platform scale deployment/control-plane --replicas=0
-kubectl -n agent-platform wait --for=delete pod -l app.kubernetes.io/name=control-plane --timeout=60s
-kubectl -n agent-platform wait --for=jsonpath='{.status.phase}'=Bound pvc/control-plane-data --timeout=60s
+kubectl -n agent-platform apply -f deploy/self-hosted/base/control-plane-pvc.yaml
 ```
+
+> 若在自定义 overlay 中改写了 `control-plane-data` 的 `storageClassName` 或容量，请在此步应用对应的 PVC 清单后再执行第 4 步。
 
 ### 4. 离线初始化管理员账号
 
-在确认 `control-plane` 副本为 `0` 后，用同一版本的 `control-plane` 镜像启动一次性离线初始化 Pod，通过 **stdin** 传入初始管理员密码（12–72 个 UTF-8 字节；切勿把密码写进命令行参数、镜像配置或 shell 历史）：
+在确认尚无运行中的 `control-plane` Pod 后，用同一版本的 `control-plane` 镜像启动一次性离线初始化 Pod，通过 **stdin** 传入初始管理员密码（12–72 个 UTF-8 字节；切勿把密码写进命令行参数、镜像配置或 shell 历史）。该 Pod 会自动触发 `WaitForFirstConsumer` PVC 绑定并写入 `/data/control-plane.db`：
 
 ```bash
 RELEASE_TAG="baseline-v2.67"
@@ -190,10 +189,10 @@ unset ADMIN_PASSWORD
 
 看到 `account operation completed; restart CP before accepting requests` 即表示初始化完成。重复执行 `accounts-init` 会返回冲突且不会覆盖既有管理员；日后若忘记密码，停 CP 后按[账号与资源归属运维](../operations/accounts-and-access.md#忘记管理员密码离线恢复)执行离线 `accounts-recover`。
 
-### 5. 启动 Control Plane、LLM Gateway（及可选 `paseo-central`）
+### 5. 下发完整清单并启动 Control Plane、LLM Gateway（及可选 `paseo-central`）
 
 ```bash
-kubectl -n agent-platform scale deployment/control-plane --replicas=1
+kubectl apply -k deploy/self-hosted
 kubectl -n agent-platform rollout status deployment/control-plane --timeout=120s
 kubectl -n agent-platform rollout status deployment/llm-gateway-v2 --timeout=120s
 # 若启用了 components/paseo-central：
@@ -277,12 +276,12 @@ curl -fsS \
 | --- | --- | --- |
 | 探测 Pod 或 OMP Worker 报 `ImageVolume` / `subPath` 挂载失败 | 集群未开启 `ImageVolume`，或节点容器运行时版本不支持只读镜像卷或双 `subPath` | 重新运行前置探测 Pod 并 `kubectl describe pod`，按节点运行时文档升级或启用 `ImageVolume`；本路径不支持降级回退 |
 | Worker Pod 无法调度或启动报 `hostUsers` / `procMount: Unmasked` 被拒绝 | 集群未启用 User Namespaces 或 PodSecurity / 准入策略拦截了非特权沙箱配置 | 确认节点内核与 kubelet 支持 `hostUsers: false`，并在该命名空间放行 Worker 模板的非特权 `procMount: Unmasked` 与 `Unconfined` seccomp/AppArmor |
-| `control-plane` 启动退出并报 `configure resident Worker trust` 或 `load CP admission TLS` | 缺少 6 组 mTLS Secret、证书命名空间不匹配，或 `paseo-worker-ca` 与 `paseo-worker-probe` 的 `ca.crt` 共用了同一根 CA | 核对 6 个 Secret 均在当前命名空间；直接用 `bootstrap-certs.sh` 重新生成（三个 CA 彼此独立）并检查 `CONTROL_PLANE_PASEO_DOMAIN_SUFFIX` 格式 |
+| `control-plane` 启动退出并报 `configure resident Worker trust` 或 `load CP admission TLS` | 缺少 6 组 mTLS Secret、证书命名空间不匹配，或 `paseo-worker-ca` 与 `paseo-worker-probe` 的 `ca.crt` 共用了同一根 CA | 核对 6 个 Secret 均在当前命名空间并检查 `CONTROL_PLANE_PASEO_DOMAIN_SUFFIX` 格式。**仅在首次部署且尚未创建 Worker 时**，可用 `bootstrap-certs.sh` 重新生成并完整应用；**已有 Worker 的集群切勿直接重新生成并覆盖现有 Secret**（会替换全部 3 个信任根导致存量 Worker / Central 失联），应优先恢复原有 CA 与证书材料，或按[常驻环境与 Paseo 运维](../operations/resident-and-paseo.md)执行证书轮换 |
 | 创建 Worker 报 `409 Conflict: resident combination requires Central Paseo` | 关闭了 `CONTROL_PLANE_PASEO_EXPOSURE_ENABLED` 但登记了包含 `workerTerminalVersion` 等能力字段的新版 `resident-candidate.json` | 保持 `control-plane-config` 中 `CONTROL_PLANE_PASEO_EXPOSURE_ENABLED="true"` 并配置有效域名后缀与 mTLS Secret |
 | `accounts-init` 报错或登录仍失败 | 执行 `accounts-init` 时 `control-plane` 未缩容至 `0`、PVC 权限不是 `1000:1000`，或密码不在 12–72 UTF-8 字节范围内 | 先将 `control-plane` 缩容为 `0` 并确认 Pod 已删除；核对 PVC `fsGroup: 1000`；用 12–72 字节密码重新执行（若已初始化过则改用 `accounts-recover`） |
 | `llm-gateway-v2` 启动退出（CrashLoopBackOff） | `llm-gateway-secrets` 不存在、`admin-token` 为空、只配了 `upstream-base-url`/`upstream-api-key` 其中一半，或上游 URL 违反 ADR 0028（带 path、非 443 https 或非集群 DNS http） | 查看 `kubectl -n agent-platform logs deploy/llm-gateway-v2` 原始报错，补齐 `admin-token` 并修正上游配置；如使用集群 ClusterIP 形式的 HTTP 上游，按需配置 `GATEWAY_CLUSTER_SERVICE_CIDRS` |
 | 控制面访问网关返回 `401` 或 `503` | `control-plane-secrets` 的 `gateway-admin-token` 与 `llm-gateway-secrets` 的 `admin-token` 不一致 | 核对两处 Secret 的值完全一致且无首尾空白；更新 `control-plane-secrets` 后重启 `control-plane` Pod |
-| PVC 长期停留在 `Pending` | 集群缺少默认 `StorageClass` 或卷供给器不可用 | 检查 `kubectl get storageclass` 与 `kubectl -n agent-platform describe pvc`，在自定义 overlay 中指定可用的 `storageClassName` |
+| PVC 长期停留在 `Pending` | 集群缺少可用的默认 `StorageClass`、卷供给器不可用，或 `WaitForFirstConsumer` 模式下尚无消费 Pod | 检查 `kubectl get storageclass`（确认存在且仅有一个可工作的默认 `StorageClass`，动态创建的 Worker PVC 强依赖它）与 `kubectl -n agent-platform describe pvc`；`WaitForFirstConsumer` 模式下 `control-plane-data` 会在第 4 步 `ap-accounts-init` 调度时自动绑定 |
 
 ---
 

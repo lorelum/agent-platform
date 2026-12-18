@@ -6,5 +6,6 @@ namespace: agent-platform
 resources:
   - namespace.yaml
   - rbac.yaml
+  - control-plane-pvc.yaml
   - control-plane.yaml
   - llm-gateway.yaml

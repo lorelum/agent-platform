@@ -7,7 +7,7 @@ name: CI
 #                       非草稿 PR（opened / synchronize / reopened / ready_for_review）统一走
 #                       verify → 按需 image-build / paseo-central-build → PR acceptance 门禁；
 #                       纯文档 PR 在 verify 内快速判定并跳过构建，仍输出绿色 PR acceptance。
-#                       fork PR 强制隔离在 GitHub 托管 ubuntu-24.04（只读、零 secret，不落自托管机）。
+#                       fork PR 强制隔离在 GitHub 托管 ubuntu-24.04（不提供仓库私有 Secret 与发布凭据，仅使用验证所需的只读 GITHUB_TOKEN）。
 #   workflow_dispatch → 只跑 verify，不能替代 Ready PR 的镜像验收
 on:
   push:
@@ -51,7 +51,8 @@ jobs:
       fromJSON(vars.CI_RUNNER || '["ubuntu-24.04"]') }}
     timeout-minutes: 15
     # 草稿 PR 零 CI（#148）：唯一能砍 run 数的杠杆；push / tag 事件不受影响。
-    # 外部 fork PR 通过上方 runs-on 强制落 GitHub 托管 ubuntu-24.04（只读、零 secret）。
+    # 外部 fork PR 通过上方 runs-on 强制落 GitHub 托管 ubuntu-24.04
+    # （不提供仓库私有 Secret 与发布凭据，仅使用验证所需的只读 GITHUB_TOKEN）。
     if: github.event_name != 'pull_request' || !github.event.pull_request.draft
     permissions:
       contents: read

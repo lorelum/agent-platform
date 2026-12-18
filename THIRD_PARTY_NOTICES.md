@@ -35,14 +35,14 @@ In addition to Go, npm, and Debian base-image dependencies (each governed by its
 - **License**: Apache License 2.0
 - **Upstream**: <https://github.com/openai/codex> · <https://www.npmjs.com/package/@openai/codex>
 - **Usage**: Packaged in `codex-assets` (`agents/codex/resident/Dockerfile`).
-- **In-Image Package & Notices**: Installed under `/opt/agent-assets/codex/node_modules/@openai/codex` in `codex-assets` (exported to `/opt/agents/codex/node_modules/@openai/codex` in the resident Worker), preserving upstream `package.json` (`Apache-2.0` metadata) and bundled voice runtime notices under `node_modules/@openai/codex-linux-x64/vendor/x86_64-unknown-linux-musl/codex-resources/voice/NOTICE.md` and `voice/licenses/`. (The upstream `@openai/codex` npm tarball does not ship a standalone top-level `LICENSE` file.)
+- **In-Image License & Notices**: `/opt/agent-assets/codex/licenses/codex/LICENSE` and `/opt/agent-assets/codex/licenses/codex/NOTICE` in `codex-assets` (exported to `/opt/agents/codex/licenses/codex/{LICENSE,NOTICE}` in the resident Worker; verbatim from upstream `openai/codex` tag `rust-v0.177.4`), alongside installed package metadata under `node_modules/@openai/codex` and bundled voice runtime notices under `node_modules/@openai/codex-linux-x64/vendor/x86_64-unknown-linux-musl/codex-resources/voice/NOTICE.md` and `voice/licenses/`.
 
 ## Pi (`@earendil-works/pi-coding-agent`)
 
 - **License**: MIT License
 - **Upstream**: <https://www.npmjs.com/package/@earendil-works/pi-coding-agent>
 - **Usage**: Packaged in `pi-runtime` (`agents/pi/execution/Dockerfile`).
-- **In-Image Package**: Installed under `/rt/pi/node_modules/@earendil-works/pi-coding-agent` in `pi-runtime`, preserving upstream `package.json` (`MIT` metadata). (The upstream `@earendil-works/pi-coding-agent` npm tarball does not ship a standalone top-level `LICENSE` file.)
+- **In-Image License**: `/rt/pi/licenses/pi/LICENSE` in `pi-runtime` (copied into the execution pod runtime volume alongside `/rt/pi/node_modules/@earendil-works/pi-coding-agent`; verbatim from upstream `earendil-works/pi` tag `v1.5.0`).
 
 ## GitHub CLI (`gh`)
 

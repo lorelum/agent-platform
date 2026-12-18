@@ -19,6 +19,10 @@ spec:
       serviceAccountName: llm-gateway-v2
       securityContext:
         runAsNonRoot: true
+        # distroless/static-debian13:nonroot declares named USER nonroot:nonroot (65532:65532);
+        # explicit numeric UID/GID is required for kubelet verifyRunAsNonRoot.
+        runAsUser: 65532
+        runAsGroup: 65532
         seccompProfile:
           type: RuntimeDefault
       containers:

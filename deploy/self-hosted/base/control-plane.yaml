@@ -14,20 +14,6 @@ data:
   # Override in deploy/self-hosted/kustomization.yaml to match your domain suffix and bootstrap-certs.sh --domain.
   CONTROL_PLANE_PASEO_DOMAIN_SUFFIX: "agent-platform.example.com"
 ---
-apiVersion: v1
-kind: PersistentVolumeClaim
-metadata:
-  name: control-plane-data
-  labels:
-    app.kubernetes.io/name: control-plane
-    app.kubernetes.io/part-of: agent-platform
-spec:
-  accessModes:
-    - ReadWriteOnce
-  resources:
-    requests:
-      storage: 5Gi
----
 apiVersion: apps/v1
 kind: Deployment
 metadata:
