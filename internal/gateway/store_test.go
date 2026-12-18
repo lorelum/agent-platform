@@ -593,6 +593,46 @@ func TestRunWatchBackoffGrowsOnFastFail(t *testing.T) {
 	}
 }
 
+// 守卫（410 死循环回归）：若服务端在空游标下仍持续返回 ErrWatchGone，
+// 首次带旧 RV 的 410 清空游标并记录日志；后续空游标 410 必须按快速失败走退避与日志，
+// 绝不允许退化为零等待、零日志的 CPU 空转。
+func TestRunWatchBackoffOnRepeated410WithEmptyCursor(t *testing.T) {
+	fake := NewFakeSecretStore(testFields())
+	fake.SetStickyWatchErr(ErrWatchGone)
+	lb := &lockedBuffer{}
+	s, err := StartStore(context.Background(), fake, StoreOptions{
+		Log:          log.New(lb, "", 0),
+		BackoffBase:  time.Millisecond,
+		BackoffMax:   32 * time.Millisecond,
+		PatchTimeout: 2 * time.Second,
+		Matrix:       UpstreamMatrixPolicy{Permissive: true},
+	})
+	if err != nil {
+		t.Fatalf("StartStore: %v", err)
+	}
+	defer s.Close()
+	eventually(t, "6 次连续 410 重连", func() bool { return fake.WatchCallCount() >= 6 })
+	s.Close()
+
+	var buf bytes.Buffer
+	buf.WriteString(lb.String())
+	ds := parseReconnectBackoffs(t, &buf)
+	if len(ds) < 4 {
+		t.Fatalf("空游标连续 410 必须走退避并记录日志（至少 4 条），got %d:\n%s", len(ds), lb.String())
+	}
+	if ds[0] != time.Millisecond {
+		t.Fatalf("首次空游标 410 退避应为基值 1ms, got %v", ds[0])
+	}
+	for i := 1; i < len(ds); i++ {
+		if ds[i] < ds[i-1] {
+			t.Fatalf("连续 410 退避须单调增长: %v", ds)
+		}
+	}
+	if ds[3] < 4*time.Millisecond {
+		t.Fatalf("第 4 次空游标 410 退避应 ≥4ms: %v", ds)
+	}
+}
+
 func ptr[T any](v T) *T { return &v }
 
 func TestTruncateStringUTF8Safe(t *testing.T) {

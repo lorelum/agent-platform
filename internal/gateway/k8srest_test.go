@@ -31,17 +31,24 @@ type fakeAPIServer struct {
 	rv       int
 	history  []secretObject
 	data     map[string][]byte
-	watchers []http.ResponseWriter
+	watchers []*fakeAPIServerWatcher
 	tokens   []string            // 每次请求的 Bearer（token 重读断言）
 	patches  []map[string][]byte // 每次 PATCH 的 data 字段（merge-patch 语义断言）
 	patchCT  string              // 最近一次 PATCH 的 Content-Type
 	failWith int                 // 集合 watch 请求返回该状态码（410 测试）
 
+	compactedBelowRV       int      // >0 时：非空 resourceVersion < 该值返回 410 ERROR 帧（模拟 etcd 压缩窗）
+	clusterRV              int      // >0 时：空 resourceVersion watch 建流后发送该 RV 的 BOOKMARK
 	namedWatchCalls        int      // 单对象路径上 watch=true 的命中（契约断言：必须为 0）
 	watchQueries           []string // 集合 watch 的原始 query（fieldSelector/RV 契约断言）
 	plainOnCollectionWatch bool     // 集合 watch 返回明文对象（live 事故回归）
 	patchPreconditions     []string // 每次 PATCH 携带的 metadata.resourceVersion（""=未带）
 	watchCalls             int
+}
+
+type fakeAPIServerWatcher struct {
+	w      http.ResponseWriter
+	closed chan struct{}
 }
 
 func newFakeAPIServer(t *testing.T, initial map[string][]byte) *fakeAPIServer {
@@ -149,26 +156,53 @@ func (f *fakeAPIServer) handleCollection(w http.ResponseWriter, r *http.Request)
 		_ = json.NewEncoder(w).Encode(secret)
 		return
 	}
+	rvParam := r.URL.Query().Get("resourceVersion")
+	if f.compactedBelowRV > 0 && rvParam != "" {
+		since, err := strconv.Atoi(rvParam)
+		if err == nil && since < f.compactedBelowRV {
+			f.mu.Unlock()
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusOK)
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"type":   "ERROR",
+				"object": map[string]any{"kind": "Status", "code": http.StatusGone, "reason": "Expired"},
+			})
+			return
+		}
+	}
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(http.StatusOK)
 	if fl, ok := w.(http.Flusher); ok {
 		fl.Flush()
 	}
-	since, _ := strconv.Atoi(r.URL.Query().Get("resourceVersion"))
-	for _, obj := range f.history {
-		version, _ := strconv.Atoi(obj.Metadata.ResourceVersion)
-		if version > since {
-			_ = json.NewEncoder(w).Encode(map[string]any{"type": "MODIFIED", "object": obj})
+	if rvParam == "" {
+		_ = json.NewEncoder(w).Encode(map[string]any{"type": "ADDED", "object": f.secretLocked()})
+		if f.clusterRV > 0 {
+			var bm secretObject
+			bm.Metadata.ResourceVersion = strconv.Itoa(f.clusterRV)
+			_ = json.NewEncoder(w).Encode(map[string]any{"type": "BOOKMARK", "object": bm})
+		}
+	} else {
+		since, _ := strconv.Atoi(rvParam)
+		for _, obj := range f.history {
+			version, _ := strconv.Atoi(obj.Metadata.ResourceVersion)
+			if version > since {
+				_ = json.NewEncoder(w).Encode(map[string]any{"type": "MODIFIED", "object": obj})
+			}
 		}
 	}
 	if fl, ok := w.(http.Flusher); ok {
 		fl.Flush()
 	}
-	f.watchers = append(f.watchers, w)
+	watcher := &fakeAPIServerWatcher{w: w, closed: make(chan struct{})}
+	f.watchers = append(f.watchers, watcher)
 	f.mu.Unlock()
-	<-r.Context().Done() // 持有连接直到客户端断开
+	select {
+	case <-r.Context().Done():
+	case <-watcher.closed:
+	}
 	f.mu.Lock()
-	f.removeWatcherLocked(w)
+	f.removeWatcherLocked(watcher)
 	f.mu.Unlock()
 }
 
@@ -182,7 +216,7 @@ func (f *fakeAPIServer) secretLocked() secretObject {
 	return obj
 }
 
-func (f *fakeAPIServer) removeWatcherLocked(w http.ResponseWriter) {
+func (f *fakeAPIServer) removeWatcherLocked(w *fakeAPIServerWatcher) {
 	for i, cur := range f.watchers {
 		if cur == w {
 			f.watchers = append(f.watchers[:i], f.watchers[i+1:]...)
@@ -191,14 +225,24 @@ func (f *fakeAPIServer) removeWatcherLocked(w http.ResponseWriter) {
 	}
 }
 
+func (f *fakeAPIServer) closeWatchers() {
+	f.mu.Lock()
+	ws := append([]*fakeAPIServerWatcher(nil), f.watchers...)
+	f.watchers = nil
+	f.mu.Unlock()
+	for _, watcher := range ws {
+		close(watcher.closed)
+	}
+}
+
 func (f *fakeAPIServer) broadcastFrame(typ string, obj any) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	b, _ := json.Marshal(map[string]any{"type": typ, "object": obj})
 	b = append(b, '\n')
-	for _, w := range f.watchers {
-		_, _ = w.Write(b)
-		if fl, ok := w.(http.Flusher); ok {
+	for _, watcher := range f.watchers {
+		_, _ = watcher.w.Write(b)
+		if fl, ok := watcher.w.(http.Flusher); ok {
 			fl.Flush()
 		}
 	}
@@ -695,6 +739,97 @@ func TestK8sRESTStoreIntegrationWithStore(t *testing.T) {
 	api.ExternalPatch(map[string][]byte{SecretKeyAdminToken: []byte("test-admin-token-2")})
 	eventually(t, "外部变更热载", func() bool {
 		return s.AdminToken() == "test-admin-token-2" && s.Load().Generation == 3
+	})
+}
+
+// 回归（live 410 空转事故）：Secret 长期未修改时，单对象 GET 返回的
+// metadata.resourceVersion 早已落出 etcd 压缩窗。旧实现收到 410 后无日志无退避
+// relist，再把 GET 返回的同一过期 RV 传回 Watch，陷入 CPU 满载死循环且热载失效。
+// 修复后：410 清空游标，以省略 resourceVersion 的集合 watch 从最新修订建流
+// （下发初始 ADDED + 最新 BOOKMARK），且后续常规 EOF 轮换不再回填过期单对象 RV。
+func TestK8sRESTStoreRecoversFromCompactedObjectRV410(t *testing.T) {
+	api := newFakeAPIServer(t, map[string][]byte{
+		SecretKeyUpstreamBaseURL: []byte("http://upstream.example.svc:3000"),
+		SecretKeyUpstreamAPIKey:  []byte("test-upstream-key-1"),
+		SecretKeyAdminToken:      []byte("test-admin-token-1"),
+	})
+	api.mu.Lock()
+	api.compactedBelowRV = 100
+	api.clusterRV = 200
+	api.mu.Unlock()
+
+	tokenFile := writeToken(t, "t0")
+	src, err := NewK8sRESTStore(api.srv.URL, "agents", "llm-gateway-secrets", tokenFile, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	lb := &lockedBuffer{}
+	s, err := StartStore(context.Background(), src, StoreOptions{
+		Log:          log.New(lb, "", 0),
+		BackoffBase:  time.Millisecond,
+		BackoffMax:   5 * time.Millisecond,
+		PatchTimeout: time.Second,
+	})
+	if err != nil {
+		t.Fatalf("StartStore: %v", err)
+	}
+	defer s.Close()
+
+	// 首次 watch(rv=1) 收到 410 后，第二次 watch 省略 resourceVersion 并收到 BOOKMARK(200)
+	eventually(t, "410 后以空游标重建 watch 并推进 bookmark", func() bool {
+		return s.Persist().Status == PersistSynced && s.Persist().ResourceVersion == "200"
+	})
+	// 停留片刻确认 watch 稳定持有、不再陷入 410 死循环
+	time.Sleep(40 * time.Millisecond)
+
+	api.mu.Lock()
+	queries := append([]string(nil), api.watchQueries...)
+	calls := api.watchCalls
+	api.mu.Unlock()
+	if calls != 2 {
+		t.Fatalf("期望 2 次 watch（1 次过期 410 + 1 次空游标建流），实际 %d 次: %v", calls, queries)
+	}
+	q2, err := url.ParseQuery(queries[1])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if q2.Has("resourceVersion") {
+		t.Fatalf("410 重建 watch 必须省略过期 resourceVersion，实际 query=%q", queries[1])
+	}
+	if s.Load().Generation != 1 {
+		t.Fatalf("初始 ADDED 内容一致不得推进 generation: %d", s.Load().Generation)
+	}
+	if !strings.Contains(lb.String(), "410") {
+		t.Fatalf("410 游标重置应记录可观测日志:\n%s", lb.String())
+	}
+
+	// 模拟常规 apiserver 40-60min watch EOF 断开：重连 relist 不得回填过期对象 RV=1
+	api.closeWatchers()
+	eventually(t, "EOF 后重建 watch", func() bool {
+		api.mu.Lock()
+		defer api.mu.Unlock()
+		return api.watchCalls >= 3 && len(api.watchers) == 1
+	})
+	time.Sleep(30 * time.Millisecond)
+	api.mu.Lock()
+	callsAfterEOF := api.watchCalls
+	q3Raw := api.watchQueries[2]
+	api.mu.Unlock()
+	if callsAfterEOF != 3 {
+		t.Fatalf("常规 EOF 重连后不应再触发 410 循环，期望 3 次 watch，实际 %d", callsAfterEOF)
+	}
+	q3, err := url.ParseQuery(q3Raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if q3.Has("resourceVersion") {
+		t.Fatalf("常规 relist 后 watch 不应回填过期单对象 RV，实际 query=%q", q3Raw)
+	}
+
+	// 恢复后的 watch 正常热载外部变更
+	api.ExternalPatch(map[string][]byte{SecretKeyUpstreamAPIKey: []byte("test-upstream-key-2")})
+	eventually(t, "恢复后热载外部变更", func() bool {
+		return s.Load().Responses.APIKey == "test-upstream-key-2" && s.Load().Generation == 2
 	})
 }
 

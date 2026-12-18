@@ -178,15 +178,27 @@ func (f *FakeSecretStore) Watch(ctx context.Context, sinceRV string, events chan
 	f.watchers[w] = struct{}{}
 	lifetime := f.watchLifetime
 	history := append([]Event(nil), f.history...)
+	deleted := f.deleted
+	curRV := strconv.Itoa(f.rv)
+	curFields := copyBytes(f.fields)
 	f.deliverMu.Lock()
 	f.mu.Unlock()
-	since, _ := strconv.Atoi(sinceRV)
-	for _, ev := range history {
-		version, _ := strconv.Atoi(ev.RV)
-		if version > since {
+	if sinceRV == "" {
+		if !deleted {
 			select {
-			case events <- ev:
+			case events <- Event{Type: EventAdded, RV: curRV, Data: SecretData{Fields: curFields}}:
 			case <-ctx.Done():
+			}
+		}
+	} else {
+		since, _ := strconv.Atoi(sinceRV)
+		for _, ev := range history {
+			version, _ := strconv.Atoi(ev.RV)
+			if version > since {
+				select {
+				case events <- ev:
+				case <-ctx.Done():
+				}
 			}
 		}
 	}
