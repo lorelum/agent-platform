@@ -18,7 +18,8 @@ RUN mkdir -p /rt/bin /rt/lib /rt/wrapper \
     && /rt/bin/node --version
 COPY launcher/pi launcher/ap-run /rt/bin/
 COPY wrapper/wrapper.mjs /rt/wrapper/wrapper.mjs
-RUN chmod 0555 /rt/bin/pi /rt/bin/ap-run
+COPY --chmod=0444 licenses/pi/LICENSE /rt/pi/licenses/pi/LICENSE
+RUN chmod 0555 /rt/bin/pi /rt/bin/ap-run /rt/pi/licenses /rt/pi/licenses/pi
 
 # busybox 只提供 init 容器用的 cp；glibc 变体与 /rt 无关，/rt 不依赖它。
 FROM busybox:1.37-glibc@sha256:42a9ff19af33811ee466b24c66384461d37c32dcc28d1d27d49b8aca816bd5ee

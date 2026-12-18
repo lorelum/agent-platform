@@ -1,0 +1,118 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: llm-gateway-v2
+  labels:
+    app.kubernetes.io/name: llm-gateway-v2
+    app.kubernetes.io/part-of: agent-platform
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: llm-gateway-v2
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: llm-gateway-v2
+        app.kubernetes.io/part-of: agent-platform
+    spec:
+      serviceAccountName: llm-gateway-v2
+      securityContext:
+        runAsNonRoot: true
+        # distroless/static-debian13:nonroot declares named USER nonroot:nonroot (65532:65532);
+        # explicit numeric UID/GID is required for kubelet verifyRunAsNonRoot.
+        runAsUser: 65532
+        runAsGroup: 65532
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: llm-gateway
+          image: ghcr.io/lorelum/agent-platform/llm-gateway-v2:baseline-v2.67
+          imagePullPolicy: IfNotPresent
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop:
+                - ALL
+          env:
+            - name: GATEWAY_DATA_ADDR
+              value: ":8080"
+            - name: GATEWAY_ADMIN_ADDR
+              value: ":8081"
+            - name: GATEWAY_EXEC_ADDR
+              value: ":8082"
+            - name: GATEWAY_NAMESPACE
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.namespace
+            - name: GATEWAY_SECRET_NAME
+              value: "llm-gateway-secrets"
+            # Optional: uncomment and set comma-separated IPv4 ClusterIP CIDRs only if you route
+            # HTTP upstreams to in-cluster ClusterIP literals instead of *.svc DNS names.
+            # - name: GATEWAY_CLUSTER_SERVICE_CIDRS
+            #   value: "10.96.0.0/12"
+          ports:
+            - name: data
+              containerPort: 8080
+              protocol: TCP
+            - name: admin
+              containerPort: 8081
+              protocol: TCP
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: admin
+            initialDelaySeconds: 5
+            periodSeconds: 15
+            timeoutSeconds: 3
+          readinessProbe:
+            httpGet:
+              path: /healthz
+              port: admin
+            initialDelaySeconds: 3
+            periodSeconds: 10
+            timeoutSeconds: 3
+          resources:
+            requests:
+              cpu: 50m
+              memory: 64Mi
+            limits:
+              cpu: 500m
+              memory: 256Mi
+---
+# Stable data-plane Service name referenced by resident Workers (e.g. http://gateway:8080/v1).
+apiVersion: v1
+kind: Service
+metadata:
+  name: gateway
+  labels:
+    app.kubernetes.io/name: llm-gateway-v2
+    app.kubernetes.io/part-of: agent-platform
+spec:
+  type: ClusterIP
+  selector:
+    app.kubernetes.io/name: llm-gateway-v2
+  ports:
+    - name: data
+      port: 8080
+      targetPort: data
+      protocol: TCP
+---
+# Admin Service name matching CONTROL_PLANE_GATEWAY_ADMIN_URL default (http://gateway-admin-v2:8081).
+apiVersion: v1
+kind: Service
+metadata:
+  name: gateway-admin-v2
+  labels:
+    app.kubernetes.io/name: llm-gateway-v2
+    app.kubernetes.io/part-of: agent-platform
+spec:
+  type: ClusterIP
+  selector:
+    app.kubernetes.io/name: llm-gateway-v2
+  ports:
+    - name: admin
+      port: 8081
+      targetPort: admin
+      protocol: TCP

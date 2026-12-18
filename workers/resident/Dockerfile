@@ -30,15 +30,20 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 # Fixed public CLI, fetched only at image build; no credential or native login state.
 RUN curl -fsSL https://github.com/cli/cli/releases/download/v2.97.0/gh_2.97.0_linux_amd64.tar.gz -o /tmp/gh.tar.gz \
     && echo 'a2c9b8497e1f85b1ad0dfcb78b5a622e098801b8e461e459e88e1ee12f018112  /tmp/gh.tar.gz' | sha256sum -c - \
-    && mkdir -p /opt/managed-github/config \
+    && mkdir -p /opt/managed-github/config /usr/share/doc/agent-platform/licenses/gh \
     && tar -xzf /tmp/gh.tar.gz -C /tmp \
     && mv /tmp/gh_2.97.0_linux_amd64/bin/gh /opt/managed-github/gh \
+    && install -m 0444 /tmp/gh_2.97.0_linux_amd64/LICENSE /usr/share/doc/agent-platform/licenses/gh/LICENSE \
+    && chmod 0555 /usr/share/doc/agent-platform/licenses/gh \
     && rm -rf /tmp/gh.tar.gz /tmp/gh_2.97.0_linux_amd64 \
     && /opt/managed-github/gh --version
 RUN curl -fsSL https://github.com/larksuite/cli/releases/download/v1.0.99/lark-cli-1.0.99-linux-amd64.tar.gz -o /tmp/lark.tar.gz \
     && echo 'fd29f51030dde6919b6ca9173bc87852d3846f253d198022ea2d9ee63527b945  /tmp/lark.tar.gz' | sha256sum -c - \
-    && mkdir -p /opt/managed-lark \
+    && mkdir -p /opt/managed-lark /usr/share/doc/agent-platform/licenses/lark-cli \
     && tar -xzf /tmp/lark.tar.gz -C /opt/managed-lark lark-cli \
+    && tar -xzf /tmp/lark.tar.gz -C /usr/share/doc/agent-platform/licenses/lark-cli LICENSE \
+    && chmod 0444 /usr/share/doc/agent-platform/licenses/lark-cli/LICENSE \
+    && chmod 0555 /usr/share/doc/agent-platform/licenses/lark-cli \
     && rm /tmp/lark.tar.gz \
     && /opt/managed-lark/lark-cli --version
 COPY --chmod=755 workers/resident/gh /usr/local/bin/gh
@@ -107,6 +112,10 @@ RUN mkdir /terminal/stock-hooks \
         package/dist/server/server/private-files.js \
     && printf '%s\n' '{"type":"module"}' > /terminal/stock-hooks/package.json \
     && chmod -R a-w /terminal/stock-hooks
+RUN mkdir -p /terminal/licenses/paseo \
+    && tar -xzf getpaseo-server-0.18.2.tgz --strip-components=1 -C /terminal/licenses/paseo package/LICENSE \
+    && chmod 0444 /terminal/licenses/paseo/LICENSE \
+    && chmod 0555 /terminal/licenses/paseo
 
 FROM resident-base
 # Keep Debian bwrap for lifecycle isolation, off PATH. Codex
@@ -121,6 +130,8 @@ COPY --chmod=0555 workers/resident/terminal/codex-activity.ts /opt/paseo-termina
 COPY --chmod=0444 workers/resident/terminal/codex-activity-pty.ts /opt/paseo-terminal/codex-activity-pty.ts
 COPY --from=omp-extension-builder --chmod=0444 /extension/paseo-background-work.mjs /opt/paseo-worker-assets/paseo-background-work.mjs
 COPY --from=terminal-builder /terminal/skills/ /opt/paseo-worker-assets/skills/
+COPY --from=terminal-builder /terminal/licenses/paseo/ /usr/share/doc/agent-platform/licenses/paseo/
+RUN chmod 0555 /usr/share/doc/agent-platform/licenses /usr/share/doc/agent-platform/licenses/paseo
 COPY workers/resident/supervisord-bridge.conf /etc/supervisor/resident/program.conf
 COPY workers/resident/worker_bridge_supervision.py /usr/lib/python3/dist-packages/worker_bridge_supervision.py
 CMD ["/usr/local/bin/resident-start"]
