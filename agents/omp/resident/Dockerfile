@@ -10,9 +10,11 @@ COPY agents/omp/resident/adapt-mcp.mjs agents/omp/resident/adapt-prompt.mjs /tmp
 RUN node /tmp/adapt-mcp.mjs /opt/agent-assets/omp && node /tmp/adapt-prompt.mjs /opt/agent-assets/omp \
     && rm /tmp/adapt-mcp.mjs /tmp/adapt-prompt.mjs
 COPY --from=bun /usr/local/bin/bun /opt/agent-assets/omp/bin/bun
+COPY --chmod=0444 agents/omp/resident/licenses/bun/LICENSE /opt/agent-assets/omp/licenses/bun/LICENSE
 # Use the shipped Bun source entry so CLI and Paseo SDK share the literal adapter.
 RUN chmod +x /opt/agent-assets/omp/node_modules/@oh-my-pi/pi-coding-agent/src/cli.ts \
-    && ln -s ../node_modules/@oh-my-pi/pi-coding-agent/src/cli.ts /opt/agent-assets/omp/bin/omp
+    && ln -s ../node_modules/@oh-my-pi/pi-coding-agent/src/cli.ts /opt/agent-assets/omp/bin/omp \
+    && chmod 0555 /opt/agent-assets/omp/licenses /opt/agent-assets/omp/licenses/bun
 # The ordinary Worker mounts only /opt/agent-assets/omp as its program volume.
 COPY agents/omp/resident/runner/lsp-server/package*.json /opt/agent-assets/omp-custom/runner/lsp-server/
 RUN npm ci --prefix /opt/agent-assets/omp-custom/runner/lsp-server --omit=dev --ignore-scripts --registry=${NPM_REGISTRY}

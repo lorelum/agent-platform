@@ -15,8 +15,11 @@ FROM go-base AS gh-builder
 RUN wget -q https://github.com/cli/cli/releases/download/v2.97.0/gh_2.97.0_linux_amd64.tar.gz -O /tmp/gh.tar.gz \
     && echo 'a2c9b8497e1f85b1ad0dfcb78b5a622e098801b8e461e459e88e1ee12f018112  /tmp/gh.tar.gz' | sha256sum -c - \
     && tar -xzf /tmp/gh.tar.gz -C /tmp \
-    && mkdir -p /out \
-    && cp /tmp/gh_2.97.0_linux_amd64/bin/gh /out/gh
+    && mkdir -p /out/licenses/gh \
+    && cp /tmp/gh_2.97.0_linux_amd64/bin/gh /out/gh \
+    && cp /tmp/gh_2.97.0_linux_amd64/LICENSE /out/licenses/gh/LICENSE \
+    && chmod 0444 /out/licenses/gh/LICENSE \
+    && chmod 0555 /out/licenses /out/licenses/gh
 
 FROM go-base AS go-builder
 ARG GOPROXY=https://proxy.golang.org,direct
@@ -39,6 +42,7 @@ FROM gcr.io/distroless/static-debian13:nonroot@sha256:d62067879de890a1def9da0e77
 WORKDIR /app
 COPY --from=go-builder /out/control-plane /usr/local/bin/control-plane
 COPY --from=gh-builder /out/gh /usr/local/bin/gh
+COPY --from=gh-builder /out/licenses /usr/share/doc/agent-platform/licenses
 COPY --from=web-builder /web/dist /app/console
 COPY --from=go-builder --chown=1000:1000 /out/data /data
 
