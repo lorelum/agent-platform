@@ -80,6 +80,7 @@ jobs:
         steps.production-ci.outputs.rebuild == 'true') && 'true' || 'false' }}
       llm-gateway-v2: ${{ (steps.filter.outputs.llm-gateway-v2 == 'true' || steps.production-ci.outputs.rebuild == 'true') && 'true' || 'false' }}
       pi-runtime: ${{ (steps.filter.outputs.pi-runtime == 'true' || steps.production-ci.outputs.rebuild == 'true') && 'true' || 'false' }}
+      paseo-central: ${{ (steps.filter.outputs.paseo-central == 'true' || steps.production-ci.outputs.rebuild == 'true') && 'true' || 'false' }}
 
     steps:
       - name: Checkout
@@ -203,6 +204,9 @@ jobs:
               - '!**/*.md'
             pi-runtime:
               - agents/pi/execution/**
+              - '!**/*.md'
+            paseo-central:
+              - deploy/paseo/**
               - '!**/*.md'
             # 排除已确认不参与 Go 构建/测试的独立目录；未知输入仍跑全量。
             go:
@@ -525,6 +529,64 @@ jobs:
           docker network ls -q --filter "label=apsmoke=${APSMOKE_RUN}" | xargs -r docker network rm
           docker volume ls -q --filter "label=apsmoke=${APSMOKE_RUN}" | xargs -r docker volume rm -f
 
+  paseo-central-build:
+    name: docker build · paseo-central (no push)
+    runs-on: ${{ fromJSON(vars.CI_RUNNER || '["ubuntu-24.04"]') }}
+    timeout-minutes: 45
+    needs: [verify]
+    if: >-
+      (github.event_name == 'pull_request' &&
+      !github.event.pull_request.draft &&
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      needs.verify.outputs.paseo-central == 'true')
+    permissions:
+      contents: read
+    env:
+      DOCKER_BUILD_RECORD_UPLOAD: 'false'
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Fetch pinned Paseo source
+        id: paseo
+        run: |
+          paseo_dir="${RUNNER_TEMP}/paseo-src-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          bash deploy/paseo/fetch-source.sh deploy/paseo/source.env "$paseo_dir"
+          echo "dir=${paseo_dir}" >> "$GITHUB_OUTPUT"
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v4
+        with:
+          name: ${{ runner.environment == 'self-hosted' && 'agent-platform-ci' || '' }}
+          keep-state: ${{ runner.environment == 'self-hosted' }}
+          buildkitd-config: ${{ runner.environment == 'self-hosted' && '.github/buildkitd.toml' || '' }}
+
+      - name: Build paseo-central image (linux/amd64)
+        uses: docker/build-push-action@v7
+        with:
+          context: ${{ steps.paseo.outputs.dir }}
+          file: ${{ steps.paseo.outputs.dir }}/docker/base/Dockerfile
+          platforms: linux/amd64
+          build-args: NODE_IMAGE=${{ steps.paseo.outputs.node-image }}
+          push: false
+          load: true
+          tags: agent-platform/paseo-central:ci
+          cache-from: ${{ runner.environment != 'self-hosted' && 'type=gha,scope=paseo-central' || '' }}
+          cache-to: ${{ runner.environment != 'self-hosted' && 'type=gha,scope=paseo-central,mode=min' || '' }}
+
+      - name: Smoke paseo-central CP admission
+        timeout-minutes: 5
+        env:
+          APSMOKE_RUN: paseo-central-${{ github.run_id }}-${{ github.run_attempt }}
+        run: bash deploy/paseo/smoke-central.sh agent-platform/paseo-central:ci
+
+      - name: Cleanup paseo-central smoke leftovers
+        if: always()
+        env:
+          APSMOKE_RUN: paseo-central-${{ github.run_id }}-${{ github.run_attempt }}
+        run: docker ps -aq --filter "label=apsmoke=${APSMOKE_RUN}" | xargs -r docker rm -f
+
   push-ghcr:
     name: build & push images
     runs-on: ${{ fromJSON(vars.CI_RUNNER || '["ubuntu-24.04"]') }}
@@ -754,6 +816,102 @@ jobs:
           path: resident-proof.json
           if-no-files-found: error
 
+  push-paseo-central:
+    name: build & push paseo-central
+    runs-on: ${{ fromJSON(vars.CI_RUNNER || '["ubuntu-24.04"]') }}
+    timeout-minutes: 45
+    needs: [verify]
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    permissions:
+      contents: read
+      packages: write
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v4
+        with:
+          name: ${{ runner.environment == 'self-hosted' && 'agent-platform-ci' || '' }}
+          keep-state: ${{ runner.environment == 'self-hosted' }}
+          buildkitd-config: ${{ runner.environment == 'self-hosted' && '.github/buildkitd.toml' || '' }}
+
+      - name: Resolve image names
+        run: |
+          echo "IMAGE_REPOSITORY=${GITHUB_REPOSITORY,,}" >> "$GITHUB_ENV"
+          echo "SHORT_SHA=${GITHUB_SHA::7}" >> "$GITHUB_ENV"
+
+      - name: Login to GHCR
+        uses: docker/login-action@v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Select paseo-central build or reuse
+        id: select
+        run: >-
+          bash scripts/ci-main-images.sh "${{ github.event.before }}" "ghcr.io/${IMAGE_REPOSITORY}"
+          paseo-central "${{ needs.verify.outputs.paseo-central }}"
+
+      - name: Fetch pinned Paseo source
+        id: paseo
+        if: steps.select.outputs.build-paseo-central == 'true'
+        run: |
+          paseo_dir="${RUNNER_TEMP}/paseo-src-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          bash deploy/paseo/fetch-source.sh deploy/paseo/source.env "$paseo_dir"
+          echo "dir=${paseo_dir}" >> "$GITHUB_OUTPUT"
+
+      - name: Build paseo-central image (linux/amd64)
+        if: steps.select.outputs.build-paseo-central == 'true'
+        uses: docker/build-push-action@v7
+        with:
+          context: ${{ steps.paseo.outputs.dir }}
+          file: ${{ steps.paseo.outputs.dir }}/docker/base/Dockerfile
+          platforms: linux/amd64
+          build-args: NODE_IMAGE=${{ steps.paseo.outputs.node-image }}
+          labels: |
+            org.opencontainers.image.source=https://github.com/${{ github.repository }}
+            org.opencontainers.image.revision=${{ github.sha }}
+            io.agentplatform.paseo.source=https://github.com/${{ steps.paseo.outputs.repo }}
+            io.agentplatform.paseo.revision=${{ steps.paseo.outputs.commit }}
+          push: false
+          load: true
+          tags: ghcr.io/${{ env.IMAGE_REPOSITORY }}/paseo-central:sha-${{ env.SHORT_SHA }}
+          cache-from: ${{ runner.environment != 'self-hosted' && 'type=gha,scope=paseo-central' || '' }}
+          cache-to: ${{ runner.environment != 'self-hosted' && 'type=gha,scope=paseo-central,mode=max' || '' }}
+
+      - name: Smoke paseo-central CP admission
+        if: steps.select.outputs.build-paseo-central == 'true'
+        timeout-minutes: 5
+        env:
+          APSMOKE_RUN: paseo-central-${{ github.run_id }}-${{ github.run_attempt }}
+        run: bash deploy/paseo/smoke-central.sh "ghcr.io/${IMAGE_REPOSITORY}/paseo-central:sha-${SHORT_SHA}"
+
+      - name: Push verified paseo-central image
+        if: steps.select.outputs.build-paseo-central == 'true'
+        run: |
+          set -euo pipefail
+          docker tag \
+            "ghcr.io/${IMAGE_REPOSITORY}/paseo-central:sha-${SHORT_SHA}" \
+            "ghcr.io/${IMAGE_REPOSITORY}/paseo-central:main"
+          docker push "ghcr.io/${IMAGE_REPOSITORY}/paseo-central:sha-${SHORT_SHA}"
+          docker push "ghcr.io/${IMAGE_REPOSITORY}/paseo-central:main"
+
+      - name: Alias paseo-central sha tag (no rebuild)
+        if: steps.select.outputs.build-paseo-central == 'false'
+        run: |
+          docker buildx imagetools create \
+            -t "ghcr.io/${IMAGE_REPOSITORY}/paseo-central:sha-${SHORT_SHA}" \
+            "${{ steps.select.outputs.source-paseo-central }}"
+
+      - name: Cleanup paseo-central smoke leftovers
+        if: always() && steps.select.outputs.build-paseo-central == 'true'
+        env:
+          APSMOKE_RUN: paseo-central-${{ github.run_id }}-${{ github.run_attempt }}
+        run: docker ps -aq --filter "label=apsmoke=${APSMOKE_RUN}" | xargs -r docker rm -f
+
   # tag（baseline-*）：不重建发布镜像，把该 commit 的 sha-<short> 复制为
   # release tag。源 tag 缺失时失败，不静默重建。
   # 前置条件见 deploy/baseline/README。
@@ -801,7 +959,7 @@ jobs:
             [[ -n "$image_name" ]] || continue
             retag_images+=("$image_name")
           done <<< "$manifest_image_names"
-          retag_images+=(llm-gateway-v2 pi-runtime)
+          retag_images+=(llm-gateway-v2 pi-runtime paseo-central)
           for img in "${retag_images[@]}"; do
             echo ">> ${img}:${RELEASE_TAG} <- sha-${SHORT_SHA}"
             docker buildx imagetools create \

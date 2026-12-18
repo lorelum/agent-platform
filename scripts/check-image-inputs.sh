@@ -71,6 +71,8 @@ fi
 # resident asset images: agents/<id>/resident/** driven by resident-agents.json (plus OMP's shared recipe).
 # COPY inputs must stay inside these roots; the shared base must not install Codex.
 # Parse COPY sources so a cross-owner move cannot silently reuse a stale sha image.
+bash deploy/paseo/fetch-source.sh deploy/paseo/source.env
+
 python3 - <<'PY'
 import json
 import posixpath
@@ -153,6 +155,21 @@ if any(name in ("node_modules/@getpaseo/server", "node_modules/@getpaseo/cli") f
     raise SystemExit("resident-worker must not install a local Paseo daemon")
 if any(name.startswith("node_modules/@getpaseo/") for name in assets["packages"]):
     raise SystemExit("codex-assets must not duplicate Paseo")
+
+paseo_env = dict(
+    line.split("=", 1)
+    for line in Path("deploy/paseo/source.env").read_text(encoding="utf-8").splitlines()
+    if line and not line.startswith("#")
+)
+expected_ext_url = (
+    f"https://raw.githubusercontent.com/{paseo_env['PASEO_REPO']}/{paseo_env['PASEO_COMMIT']}/"
+    "packages/server/src/server/agent/providers/omp/background-work-extension.ts"
+)
+resident_dockerfile = Path("workers/resident/Dockerfile").read_text(encoding="utf-8")
+if expected_ext_url not in resident_dockerfile:
+    raise SystemExit(
+        "workers/resident/Dockerfile background-work-extension.ts pin does not match deploy/paseo/source.env"
+    )
 PY
 
 if [ "$fail" -ne 0 ]; then

@@ -918,9 +918,9 @@ try {
     const m = { ...managedRun(input), runtimeVersion: 'ap-custom/v2', definitionId, ...profileSelections[definitionId] };
     profileRuns.set(marker, m);
     await startMCP(m);
-    // Navigation starts a cold language server. Isolation starts eight tool sandboxes.
+    // Navigation starts a cold language server (paired with fixture-a); isolation starts eight tool sandboxes.
     const done = await terminal(m, {
-      timeout: ['fixture-navigation', 'fixture-native-isolation'].includes(definitionId) ? 60_000 : undefined,
+      timeout: ['fixture-a', 'fixture-navigation', 'fixture-native-isolation'].includes(definitionId) ? 60_000 : undefined,
       awaiting: `${definitionId} Agent Run observation`,
     });
     assert.equal(done.status, 'succeeded', JSON.stringify(done));
