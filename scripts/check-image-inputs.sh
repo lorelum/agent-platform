@@ -153,6 +153,36 @@ if any(name in ("node_modules/@getpaseo/server", "node_modules/@getpaseo/cli") f
     raise SystemExit("resident-worker must not install a local Paseo daemon")
 if any(name.startswith("node_modules/@getpaseo/") for name in assets["packages"]):
     raise SystemExit("codex-assets must not duplicate Paseo")
+
+import re
+
+paseo_env = {}
+for raw_line in Path("deploy/paseo/source.env").read_text(encoding="utf-8").splitlines():
+    line = raw_line.strip()
+    if not line or line.startswith("#"):
+        continue
+    if "=" not in line:
+        raise SystemExit(f"deploy/paseo/source.env: invalid line {raw_line!r}")
+    key, value = line.split("=", 1)
+    paseo_env[key] = value
+if set(paseo_env) != {"PASEO_REPO", "PASEO_COMMIT", "PASEO_NODE_IMAGE"}:
+    raise SystemExit(f"deploy/paseo/source.env: unexpected keys {sorted(paseo_env)}")
+if not re.fullmatch(r"[A-Za-z0-9._-]+/[A-Za-z0-9._-]+", paseo_env["PASEO_REPO"]):
+    raise SystemExit(f"deploy/paseo/source.env: invalid PASEO_REPO {paseo_env['PASEO_REPO']!r}")
+if not re.fullmatch(r"[0-9a-f]{40}", paseo_env["PASEO_COMMIT"]):
+    raise SystemExit(f"deploy/paseo/source.env: PASEO_COMMIT must be 40 lowercase hex chars")
+if not re.fullmatch(r"\S+@sha256:[0-9a-f]{64}", paseo_env["PASEO_NODE_IMAGE"]):
+    raise SystemExit(f"deploy/paseo/source.env: PASEO_NODE_IMAGE must be pinned by @sha256 digest")
+
+expected_ext_url = (
+    f"https://raw.githubusercontent.com/{paseo_env['PASEO_REPO']}/{paseo_env['PASEO_COMMIT']}/"
+    "packages/server/src/server/agent/providers/omp/background-work-extension.ts"
+)
+resident_dockerfile = Path("workers/resident/Dockerfile").read_text(encoding="utf-8")
+if expected_ext_url not in resident_dockerfile:
+    raise SystemExit(
+        "workers/resident/Dockerfile background-work-extension.ts pin does not match deploy/paseo/source.env"
+    )
 PY
 
 if [ "$fail" -ne 0 ]; then

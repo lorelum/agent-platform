@@ -75,7 +75,7 @@ RUN CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o /worker-bridge ./cmd/wo
 
 FROM ops-dependencies AS omp-extension-builder
 WORKDIR /src/agent-runtime
-ADD https://raw.githubusercontent.com/OutsrYingq/paseo/7762ce06398a365a31befd507da9319d0175b6b6/packages/server/src/server/agent/providers/omp/background-work-extension.ts ./background-work-extension.ts
+ADD https://raw.githubusercontent.com/OutsrYingq/paseo/138aa05b57911c2c3121656cbe48a31cfa5e46b4/packages/server/src/server/agent/providers/omp/background-work-extension.ts ./background-work-extension.ts
 RUN mkdir /extension \
     && node --input-type=module -e ' \
       import { copyFile } from "node:fs/promises"; \
