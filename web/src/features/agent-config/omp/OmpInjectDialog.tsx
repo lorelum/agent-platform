@@ -22,7 +22,8 @@ export default function OmpInjectDialog({
   const [selected, setSelected] = useState('');
   const [busy, setBusy] = useState(false);
   const containersQuery = useQuery(injectionTargets);
-  const containers = containersQuery.data ?? [];
+  const listError = containersQuery.error;
+  const containers = listError ? [] : (containersQuery.data ?? []);
   const targets = containers.filter(
     (container) => container.status === 'running' && container.agents?.includes('omp') === true,
   );
@@ -43,13 +44,27 @@ export default function OmpInjectDialog({
         </p>
         <FormField label="目标环境">
           {containersQuery.isPending ? <Loading label="读取环境…" /> : null}
-          <ErrorBanner error={containersQuery.error} />
-          {containersQuery.data ? (
+          {listError ? (
+            <div className="stack-sm">
+              <ErrorBanner error={listError} />
+              <div>
+                <button
+                  type="button"
+                  className="btn btn-small"
+                  onClick={() => void containersQuery.refetch()}
+                  disabled={busy}
+                >
+                  重试
+                </button>
+              </div>
+            </div>
+          ) : null}
+          {!listError && containersQuery.data ? (
             <SelectMenu
               ariaLabel="选择目标环境"
               value={selectedId}
               onChange={setSelected}
-              disabled={busy}
+              disabled={busy || targets.length === 0}
               placeholder="选择运行中的 OMP 环境"
               searchable
               searchPlaceholder="搜索名称或 ID"
@@ -70,7 +85,7 @@ export default function OmpInjectDialog({
           ) : null}
         </FormField>
 
-        {containersQuery.data !== undefined && targets.length === 0 ? (
+        {!listError && containersQuery.data !== undefined && targets.length === 0 ? (
           <p className="muted small">没有运行中的 OMP 环境。</p>
         ) : null}
 

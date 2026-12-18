@@ -47,7 +47,8 @@ export function ActivateDialog({
   const boundAlias = profile.upstreamAlias ?? null;
 
   const containersQuery = useQuery(injectionTargets);
-  const containers = containersQuery.data ?? [];
+  const listError = containersQuery.error;
+  const containers = listError ? [] : (containersQuery.data ?? []);
   const targets = containers.filter(
     (container) =>
       container.status === 'running' &&
@@ -91,7 +92,7 @@ export function ActivateDialog({
     }
   }
 
-  const canActivate = Boolean(target) && !checkPending;
+  const canActivate = !listError && Boolean(target) && !checkPending;
 
   return (
     <Dialog title={`应用模型目录 · ${profile.name}`} onDismiss={onCancel} dismissDisabled={busy}>
@@ -126,12 +127,12 @@ export function ActivateDialog({
               </button>
             </div>
           ) : null}
-          {containersQuery.data ? (
+          {!listError && containersQuery.data ? (
             <SelectMenu
               ariaLabel="选择目标环境"
               value={selectedId}
               onChange={setSelected}
-              disabled={busy}
+              disabled={busy || targets.length === 0}
               placeholder="选择运行中的 Codex 环境"
               searchable
               searchPlaceholder="搜索名称或 ID"
@@ -152,7 +153,7 @@ export function ActivateDialog({
           ) : null}
         </FormField>
 
-        {containersQuery.data !== undefined && targets.length === 0 ? (
+        {!listError && containersQuery.data !== undefined && targets.length === 0 ? (
           <p className="muted small">没有运行中的 Codex 环境。</p>
         ) : null}
 

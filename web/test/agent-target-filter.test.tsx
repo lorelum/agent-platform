@@ -127,6 +127,8 @@ it('OmpInjectDialog distinguishes empty compatible list from container list erro
   cleanup = emptyApp.unmount;
   await flush();
   expect(document.body.textContent).toContain('没有运行中的 OMP 环境。');
+  const emptyTrigger = document.body.querySelector<HTMLButtonElement>('button[aria-label="选择目标环境"]')!;
+  expect(emptyTrigger.disabled).toBe(true);
   await emptyApp.unmount();
   cleanup = null;
 
@@ -198,6 +200,91 @@ it('ActivateDialog lists only running Codex environments and disables submit whe
 
   expect(findButton('应用模型目录', document.body).disabled).toBe(true);
   expect(document.body.textContent).toContain('没有运行中的 Codex 环境。');
+  const emptyCodexTrigger = document.body.querySelector<HTMLButtonElement>('button[aria-label="选择目标环境"]')!;
+  expect(emptyCodexTrigger.disabled).toBe(true);
+  expect(activateCalls).toEqual([]);
+});
+
+it('OmpInjectDialog and ActivateDialog block stale target submission when background refetch fails after cached data', async () => {
+  let failList = false;
+  const activateCalls: string[] = [];
+  vi.stubGlobal(
+    'fetch',
+    vi.fn(async (path: string, init?: RequestInit) => {
+      if (path === '/v1/containers' || path.startsWith('/v1/containers?')) {
+        if (failList) return Response.json({ error: 'temporary outage' }, { status: 503 });
+        return Response.json({
+          items: [
+            { id: 'ctr-omp-1', name: 'OMP One', status: 'running', agents: ['omp'] },
+            { id: 'ctr-codex-1', name: 'Codex One', status: 'running', agents: ['codex'] },
+          ],
+        });
+      }
+      if (path === '/v1/containers/ctr-omp-1') {
+        return Response.json({ id: 'ctr-omp-1', name: 'OMP One', status: 'running', agents: ['omp'] });
+      }
+      if (path === '/v1/containers/ctr-omp-1/omp-config') {
+        return Response.json({ status: 'idle' });
+      }
+      if (path.endsWith('/catalog/activate') && init?.method === 'POST') {
+        activateCalls.push(path);
+        return Response.json({ containerId: 'ctr-codex-1', operationId: 'op-1' }, { status: 202 });
+      }
+      throw new Error(`Unexpected request: ${path}`);
+    }),
+  );
+
+  // 1. OmpInjectDialog: select valid cached target, then refetch fails -> error shown, no empty text, stale panel hidden.
+  const ompClient = createTestQueryClient();
+  const ompApp = await mountRoute(<OmpInjectDialog profile={ompProfile} onCancel={() => {}} />, {
+    client: ompClient,
+    withActivity: true,
+    withToast: true,
+  });
+  cleanup = ompApp.unmount;
+  await flush();
+  await openSelectMenu();
+  await clickElement(
+    [...document.body.querySelectorAll<HTMLButtonElement>('[role="option"]')].find((el) =>
+      el.textContent?.includes('OMP One'),
+    )!,
+  );
+  await flush();
+  expect(document.body.textContent).toContain('应用 OMP 配置');
+
+  failList = true;
+  await ompClient.refetchQueries({ queryKey: injectionTargets.queryKey });
+  await flush();
+  expect(document.body.textContent).toContain('HTTP 503');
+  expect(document.body.textContent).not.toContain('没有运行中的 OMP 环境。');
+  expect(document.body.textContent).not.toContain('立即应用');
+  await ompApp.unmount();
+  cleanup = null;
+
+  // 2. ActivateDialog: select valid cached target, then refetch fails -> error shown, no empty text, submit disabled.
+  failList = false;
+  const codexClient = createTestQueryClient();
+  const codexApp = await mountRoute(
+    <ActivateDialog profile={codexProfile} activeAlias={null} onCancel={() => {}} />,
+    { client: codexClient, withActivity: true, withToast: true },
+  );
+  cleanup = codexApp.unmount;
+  await flush();
+  await openSelectMenu();
+  await clickElement(
+    [...document.body.querySelectorAll<HTMLButtonElement>('[role="option"]')].find((el) =>
+      el.textContent?.includes('Codex One'),
+    )!,
+  );
+  await flush();
+  expect(findButton('应用模型目录', document.body).disabled).toBe(false);
+
+  failList = true;
+  await codexClient.refetchQueries({ queryKey: injectionTargets.queryKey });
+  await flush();
+  expect(document.body.textContent).toContain('读取环境失败。');
+  expect(document.body.textContent).not.toContain('没有运行中的 Codex 环境。');
+  expect(findButton('应用模型目录', document.body).disabled).toBe(true);
   expect(activateCalls).toEqual([]);
 });
 
