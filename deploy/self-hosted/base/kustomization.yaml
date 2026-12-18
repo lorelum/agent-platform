@@ -3,8 +3,10 @@ kind: Kustomization
 
 namespace: agent-platform
 
+# Note: base/namespace.yaml is intentionally omitted here so customizing `namespace:`
+# in deploy/self-hosted/kustomization.yaml never creates a stray `agent-platform` Namespace.
+# Create the target namespace in Step 2 before applying secrets and manifests.
 resources:
-  - namespace.yaml
   - rbac.yaml
   - control-plane-pvc.yaml
   - control-plane.yaml
