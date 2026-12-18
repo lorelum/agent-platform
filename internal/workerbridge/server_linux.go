@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log"
 	"net"
 	"net/http"
@@ -135,6 +136,7 @@ func Run(ctx context.Context) error {
 	var active sync.WaitGroup
 	srv := &http.Server{
 		TLSConfig:         bridgeTLS,
+		ErrorLog:          newBridgeServerErrorLog(log.Default().Writer()),
 		ReadHeaderTimeout: startLimit,
 		WriteTimeout:      startLimit,
 		IdleTimeout:       15 * time.Second,
@@ -414,4 +416,32 @@ func keepAlive(ctx context.Context, ws *websocket.Conn, lost context.CancelFunc)
 			}
 		}
 	}
+}
+
+const tlsHandshakeErrorPrefix = "http: TLS handshake error from "
+
+func newBridgeServerErrorLog(out io.Writer) *log.Logger {
+	return log.New(&emptyTLSHandshakeEOFFilter{out: out}, "", log.LstdFlags)
+}
+
+type emptyTLSHandshakeEOFFilter struct {
+	out io.Writer
+}
+
+func (f *emptyTLSHandshakeEOFFilter) Write(p []byte) (int, error) {
+	if isEmptyTLSHandshakeEOF(string(p)) {
+		return len(p), nil
+	}
+	return f.out.Write(p)
+}
+
+func isEmptyTLSHandshakeEOF(line string) bool {
+	trimmed := strings.TrimRight(line, "\r\n")
+	idx := strings.Index(trimmed, tlsHandshakeErrorPrefix)
+	if idx < 0 {
+		return false
+	}
+	rest := trimmed[idx+len(tlsHandshakeErrorPrefix):]
+	addr, ok := strings.CutSuffix(rest, ": EOF")
+	return ok && addr != "" && !strings.Contains(addr, ": ")
 }

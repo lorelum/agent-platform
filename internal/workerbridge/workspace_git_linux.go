@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"net/http"
 	"os"
 	"os/exec"
@@ -14,8 +15,10 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 
+	"github.com/lorelum/agent-platform/internal/workerbridge/pgreap"
 	"golang.org/x/sys/unix"
 )
 
@@ -28,6 +31,7 @@ var (
 	workspaceGitSegment           = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$`)
 	workspaceGitRef               = regexp.MustCompile(`^[a-zA-Z0-9_][a-zA-Z0-9_/.-]{0,254}$`)
 	workspaceGitOID               = regexp.MustCompile(`^(?:[a-f0-9]{40}|[a-f0-9]{64})$`)
+	logWorkspaceGitCleanup        = log.Printf
 )
 
 type workspaceGitRequest struct {
@@ -211,15 +215,81 @@ func workspaceGitArgs(args []string) []string {
 }
 
 func readWorkspaceGitOutput(cmd *exec.Cmd) (string, error) {
-	var out workspaceGitOutput
-	cmd.Stdout = &out
-	if err := cmd.Run(); err != nil {
-		if out.exceeded || errors.Is(err, errWorkspaceLimit) {
-			return "", errWorkspaceLimit
+	if cmd.SysProcAttr == nil {
+		cmd.SysProcAttr = &syscall.SysProcAttr{Pdeathsig: syscall.SIGKILL}
+	} else {
+		attr := *cmd.SysProcAttr
+		if attr.Pdeathsig == 0 {
+			attr.Pdeathsig = syscall.SIGKILL
 		}
+		cmd.SysProcAttr = &attr
+	}
+	if cmd.Cancel != nil {
+		cmd.Cancel = func() error {
+			err := unix.Kill(-cmd.Process.Pid, syscall.SIGKILL)
+			if errors.Is(err, unix.ESRCH) {
+				return nil
+			}
+			return err
+		}
+	}
+	stdout, err := cmd.StdoutPipe()
+	if err != nil {
 		return "", fmt.Errorf("%w: %w", errWorkspaceGit, err)
 	}
-	return strings.TrimSuffix(out.buf.String(), "\n"), nil
+	group, err := pgreap.Start(cmd)
+	if err != nil {
+		return "", fmt.Errorf("%w: %w", errWorkspaceGit, err)
+	}
+	var out workspaceGitOutput
+	copyDone := make(chan error, 1)
+	go func() {
+		_, err := io.Copy(&out, stdout)
+		copyDone <- err
+	}()
+	var copyErr, waitErr error
+	select {
+	case copyErr = <-copyDone:
+		if out.exceeded || copyErr != nil {
+			_ = group.Kill(syscall.SIGKILL)
+			waitErr = group.WaitLeader(reapLimit)
+		} else {
+			waitErr = group.WaitLeader(0)
+		}
+	case <-group.Exited():
+		// Kill any adopted descendants still holding stdout open, then drain buffered output.
+		_ = group.Kill(syscall.SIGKILL)
+		copyErr = <-copyDone
+		waitErr = group.WaitLeader(0)
+	}
+	killErr := group.Kill(syscall.SIGKILL)
+	var cmdErr, reapErr error
+	if waitErr == nil {
+		cmdErr, reapErr = group.Reap(reapLimit)
+	} else {
+		group.ReapAsync(reapLimit, func(err error) {
+			if err != nil {
+				logWorkspaceGitCleanup("worker-bridge workspace git deferred cleanup failed: %v", err)
+			}
+		})
+	}
+	return finishWorkspaceGitOutput(out.buf.String(), out.exceeded, cmdErr, copyErr, errors.Join(waitErr, killErr, reapErr))
+}
+
+func finishWorkspaceGitOutput(raw string, exceeded bool, cmdErr, copyErr, cleanupErr error) (string, error) {
+	if cleanupErr != nil {
+		logWorkspaceGitCleanup("worker-bridge workspace git cleanup failed: %v", cleanupErr)
+	}
+	if exceeded || errors.Is(copyErr, errWorkspaceLimit) {
+		return "", errWorkspaceLimit
+	}
+	if cmdErr != nil {
+		return "", fmt.Errorf("%w: %w", errWorkspaceGit, cmdErr)
+	}
+	if err := errors.Join(cleanupErr, copyErr); err != nil {
+		return "", fmt.Errorf("%w: %w", errWorkspaceGit, err)
+	}
+	return strings.TrimSuffix(raw, "\n"), nil
 }
 
 func workerGitDirectory(root, target string) error {

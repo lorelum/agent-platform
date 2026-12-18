@@ -10,7 +10,12 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
+	"time"
+
+	"github.com/lorelum/agent-platform/internal/workerbridge/internal/proctest"
+	"golang.org/x/sys/unix"
 )
 
 func TestWorkspaceGitWorktree(t *testing.T) {
@@ -21,14 +26,7 @@ func TestWorkspaceGitNamespace(t *testing.T) {
 	if os.Getenv("WORKER_BRIDGE_TEST_PID_NAMESPACE") != "1" {
 		t.Skip("namespace test not enabled")
 	}
-	bwrap, err := exec.LookPath("bwrap")
-	if err != nil {
-		t.Skipf("bubblewrap unavailable: %v", err)
-	}
-	probe := exec.CommandContext(t.Context(), bwrap, "--unshare-user", "--unshare-pid", "--unshare-net", "--ro-bind", "/", "/", "--", "/bin/true")
-	if output, err := probe.CombinedOutput(); err != nil {
-		t.Skipf("namespace unavailable: %v: %s", err, output)
-	}
+	bwrap := proctest.FindBwrap(t, "--unshare-net")
 	testWorkspaceGitWorktree(t, bwrap)
 }
 
@@ -729,4 +727,208 @@ func TestWorkspaceGitSnapshotSemantics(t *testing.T) {
 			t.Fatalf("snapshot with dangling origin/HEAD err = %v, want errWorkspaceGitBranchNotFound", err)
 		}
 	})
+}
+
+func TestWorkspaceGitOutputReapSubreaper(t *testing.T) {
+	cmd := exec.Command(os.Args[0], "-test.run=^TestWorkspaceGitOutputReapSubreaperHelper$", "-test.v")
+	cmd.Env = append(os.Environ(), "WORKSPACE_GIT_SUBREAPER_HELPER=1")
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("subreaper helper failed: %v\n%s", err, out)
+	}
+}
+
+func TestWorkspaceGitOutputReapSubreaperHelper(t *testing.T) {
+	if os.Getenv("WORKSPACE_GIT_SUBREAPER_HELPER") != "1" {
+		return
+	}
+	bwrap := proctest.FindBwrap(t, "--unshare-net")
+	var bwrapRoot string
+	if bwrap != "" {
+		bwrapRoot = t.TempDir()
+		repo := filepath.Join(bwrapRoot, "repo")
+		if err := os.MkdirAll(repo, 0700); err != nil {
+			t.Fatal(err)
+		}
+		initGit := func(args ...string) {
+			t.Helper()
+			c := exec.CommandContext(t.Context(), "git", append([]string{"-C", repo}, args...)...)
+			c.Env = append(os.Environ(), "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null")
+			if out, err := c.CombinedOutput(); err != nil {
+				t.Fatalf("git %v: %v\n%s", args, err, out)
+			}
+		}
+		initGit("init", "-b", "main")
+		if err := os.WriteFile(filepath.Join(repo, "a.txt"), []byte("1"), 0600); err != nil {
+			t.Fatal(err)
+		}
+		oversized := make([]byte, maxWorkspaceFileBytes+4096)
+		for i := range oversized {
+			oversized[i] = 'x'
+		}
+		if err := os.WriteFile(filepath.Join(repo, "big.bin"), oversized, 0600); err != nil {
+			t.Fatal(err)
+		}
+		initGit("add", "a.txt", "big.bin")
+		initGit("-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "commit", "-m", "init")
+	}
+	if err := unix.Prctl(unix.PR_SET_CHILD_SUBREAPER, 1, 0, 0, 0); err != nil {
+		t.Fatalf("PR_SET_CHILD_SUBREAPER: %v", err)
+	}
+
+	// 1. Leader exits while grandchild still holds stdout open: output preserved, no hang, no zombie/live leak.
+	start := time.Now()
+	got, err := readWorkspaceGitOutput(exec.CommandContext(t.Context(), "/bin/sh", "-c", "echo hello; sleep 30 & exit 0"))
+	if err != nil || got != "hello" {
+		t.Fatalf("grandchild-holds-stdout got=(%q, %v), want (\"hello\", nil)", got, err)
+	}
+	if elapsed := time.Since(start); elapsed > 2*time.Second {
+		t.Fatalf("grandchild-holds-stdout stalled for %s", elapsed)
+	}
+	proctest.AssertNoRemainingChildren(t, "grandchild-holds-stdout")
+
+	// 2. Non-zero exit preserves ExitError classification.
+	_, err = readWorkspaceGitOutput(exec.CommandContext(t.Context(), "/bin/sh", "-c", "sleep 30 >/dev/null 2>&1 & exit 7"))
+	if !errors.Is(err, errWorkspaceGit) || !workerGitExit(err, 7) {
+		t.Fatalf("non-zero exit err = %v, want errWorkspaceGit with exit 7", err)
+	}
+	proctest.AssertNoRemainingChildren(t, "non-zero-exit")
+
+	// 3. Output limit exceeded kills process group promptly and returns errWorkspaceLimit.
+	_, err = readWorkspaceGitOutput(exec.CommandContext(t.Context(), "/bin/sh", "-c",
+		fmt.Sprintf("head -c %d /dev/zero | tr '\\0' 'a'", maxWorkspaceFileBytes+4096)))
+	if !errors.Is(err, errWorkspaceLimit) {
+		t.Fatalf("oversized output err = %v, want errWorkspaceLimit", err)
+	}
+	proctest.AssertNoRemainingChildren(t, "output-limit")
+
+	// 4. Context timeout cancels entire process group cleanly.
+	cancelCtx, cancel := context.WithTimeout(t.Context(), 150*time.Millisecond)
+	defer cancel()
+	_, err = readWorkspaceGitOutput(exec.CommandContext(cancelCtx, "/bin/sh", "-c", "sleep 30 & wait"))
+	if err == nil {
+		t.Fatal("expected error on context timeout")
+	}
+	proctest.AssertNoRemainingChildren(t, "context-timeout")
+
+	// 5. Concurrent long command holding stdout does not block short readWorkspaceGitOutput.
+	longDone := make(chan error, 1)
+	go func() {
+		_, err := readWorkspaceGitOutput(exec.CommandContext(t.Context(), "/bin/sh", "-c", "sleep 2; echo long"))
+		longDone <- err
+	}()
+	time.Sleep(100 * time.Millisecond)
+	shortStart := time.Now()
+	shortOut, shortErr := readWorkspaceGitOutput(exec.CommandContext(t.Context(), "/bin/sh", "-c", "echo short"))
+	if shortErr != nil || shortOut != "short" {
+		t.Fatalf("concurrent short got=(%q, %v), want (\"short\", nil)", shortOut, shortErr)
+	}
+	if elapsed := time.Since(shortStart); elapsed > 1*time.Second {
+		t.Fatalf("short workspace git blocked behind long command: %s", elapsed)
+	}
+	if err := <-longDone; err != nil {
+		t.Fatalf("concurrent long failed: %v", err)
+	}
+	proctest.AssertNoRemainingChildren(t, "concurrent-long-short")
+
+	// 6. Real bwrap --unshare-user --unshare-pid workspace git: normal, non-zero, oversized, and mid-flight cancel.
+	if bwrap != "" {
+		for range 5 {
+			out, err := namespaceWorkspaceGit(t.Context(), bwrap, bwrapRoot, "/workspace/repo", nil, "rev-parse", "--show-toplevel")
+			if err != nil || out != "/workspace/repo" {
+				t.Fatalf("namespaceWorkspaceGit got=(%q, %v), want (\"/workspace/repo\", nil)", out, err)
+			}
+		}
+		proctest.AssertNoRemainingChildren(t, "real-bwrap-workspace-git-normal")
+
+		// Real bwrap + git non-zero exit (exit 128).
+		_, err := namespaceWorkspaceGit(t.Context(), bwrap, bwrapRoot, "/workspace/repo", nil, "rev-parse", "--verify", "refs/heads/does-not-exist")
+		if !errors.Is(err, errWorkspaceGit) || !workerGitExit(err, 128) {
+			t.Fatalf("real bwrap git non-zero err = %v, want errWorkspaceGit exit 128", err)
+		}
+		proctest.AssertNoRemainingChildren(t, "real-bwrap-workspace-git-nonzero")
+
+		// Real bwrap + git oversized output returns errWorkspaceLimit.
+		_, err = namespaceWorkspaceGit(t.Context(), bwrap, bwrapRoot, "/workspace/repo", nil, "show", "HEAD:big.bin")
+		if !errors.Is(err, errWorkspaceLimit) {
+			t.Fatalf("real bwrap git oversized err = %v, want errWorkspaceLimit", err)
+		}
+		proctest.AssertNoRemainingChildren(t, "real-bwrap-workspace-git-oversized")
+
+		// Real bwrap mid-flight cancellation after confirmed startup.
+		markerDir := t.TempDir()
+		startedMarker := filepath.Join(markerDir, "started")
+		nsCancelCtx, nsCancel := context.WithCancel(t.Context())
+		nsDone := make(chan error, 1)
+		go func() {
+			cmd := exec.CommandContext(nsCancelCtx, bwrap,
+				"--unshare-user", "--unshare-pid", "--unshare-net", "--die-with-parent",
+				"--ro-bind", "/", "/", "--dev", "/dev", "--proc", "/proc",
+				"--bind", markerDir, markerDir,
+				"--", "/bin/sh", "-c", fmt.Sprintf("printf ok > %q; sleep 30 & wait", startedMarker),
+			)
+			_, err := readWorkspaceGitOutput(cmd)
+			nsDone <- err
+		}()
+		waitDeadline := time.Now().Add(3 * time.Second)
+		started := false
+		for time.Now().Before(waitDeadline) {
+			if _, statErr := os.Stat(startedMarker); statErr == nil {
+				started = true
+				break
+			}
+			time.Sleep(15 * time.Millisecond)
+		}
+		if !started {
+			nsCancel()
+			t.Fatal("real bwrap cancel probe did not start within 3s")
+		}
+		nsCancel()
+		select {
+		case err := <-nsDone:
+			if err == nil {
+				t.Fatal("expected error from cancelled real bwrap command")
+			}
+		case <-time.After(3 * time.Second):
+			t.Fatal("cancelled real bwrap command did not return within 3s")
+		}
+		proctest.AssertNoRemainingChildren(t, "real-bwrap-workspace-git-cancel")
+	}
+
+	// 7. Cleanup diagnostic is emitted even when business error returns errWorkspaceLimit or non-zero exit.
+	{
+		var mu sync.Mutex
+		var logs []string
+		origLog := logWorkspaceGitCleanup
+		logWorkspaceGitCleanup = func(format string, args ...any) {
+			mu.Lock()
+			defer mu.Unlock()
+			logs = append(logs, fmt.Sprintf(format, args...))
+		}
+		defer func() { logWorkspaceGitCleanup = origLog }()
+
+		reapBoom := errors.New("reap timed out")
+
+		// Oversized output + cleanup failure: preserves errWorkspaceLimit AND emits diagnostic.
+		if _, err := finishWorkspaceGitOutput("", true, nil, errWorkspaceLimit, reapBoom); !errors.Is(err, errWorkspaceLimit) {
+			t.Fatalf("oversized + cleanup failure err = %v, want errWorkspaceLimit", err)
+		}
+
+		// Non-zero git exit (e.g. exit 1 used as git probe) + cleanup failure: preserves ExitError AND emits diagnostic.
+		exitOneErr := exec.Command("/bin/sh", "-c", "exit 1").Run()
+		if _, err := finishWorkspaceGitOutput("", false, exitOneErr, nil, reapBoom); !errors.Is(err, errWorkspaceGit) || !workerGitExit(err, 1) {
+			t.Fatalf("exit-1 + cleanup failure err = %v, want errWorkspaceGit exit 1", err)
+		}
+
+		// No business error + cleanup failure: returns errWorkspaceGit wrapping cleanupErr AND emits diagnostic.
+		if _, err := finishWorkspaceGitOutput("ok\n", false, nil, nil, reapBoom); !errors.Is(err, errWorkspaceGit) || !errors.Is(err, reapBoom) {
+			t.Fatalf("clean + cleanup failure err = %v, want errWorkspaceGit wrapping reapBoom", err)
+		}
+
+		mu.Lock()
+		if len(logs) != 3 {
+			t.Fatalf("expected 3 cleanup failure diagnostics, got %d: %v", len(logs), logs)
+		}
+		mu.Unlock()
+	}
 }

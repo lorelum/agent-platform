@@ -3,6 +3,8 @@ package codex
 import (
 	"encoding/json"
 	"errors"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -17,9 +19,25 @@ func TestDefaultConfigIsPopulated(t *testing.T) {
 	if err := json.Unmarshal([]byte(projection.ModelCatalogJSON), &catalog); err != nil {
 		t.Fatal(err)
 	}
-	if len(catalog.Models) != 1 || catalog.Models[0].Slug != "deepseek/deepseek-v4-flash" ||
-		!strings.Contains(projection.ConfigTOML, `model = "`+catalog.Models[0].Slug+`"`) {
-		t.Fatal("default catalog must contain only the TOML default model")
+	if len(catalog.Models) != 1 || catalog.Models[0].Slug != "deepseek/deepseek-v4-flash" {
+		t.Fatal("default catalog must contain the fallback default model")
+	}
+	for _, required := range []string{`model_provider = "gateway"`, `model_catalog_json = "/etc/codex-config/model-catalog.json"`} {
+		if !strings.Contains(projection.ConfigTOML, required) {
+			t.Fatalf("default codex-config.toml missing required setting %q", required)
+		}
+	}
+	for _, removed := range []string{"multi_agent", `web_search = "disabled"`, "model = ", "model_reasoning_effort = "} {
+		if strings.Contains(projection.ConfigTOML, removed) {
+			t.Fatalf("default codex-config.toml must not contain removed setting %q", removed)
+		}
+	}
+	baseline, err := os.ReadFile(filepath.Join("..", "..", "..", "..", "deploy", "baseline", "config", "codex-config.toml"))
+	if err != nil {
+		t.Fatalf("read baseline codex-config.toml: %v", err)
+	}
+	if string(baseline) != projection.ConfigTOML {
+		t.Fatal("deploy/baseline/config/codex-config.toml and embedded defaults copy diverged")
 	}
 }
 

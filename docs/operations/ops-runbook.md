@@ -126,3 +126,13 @@ kubectl -n agents get secret agents-agent-internal-tls -o jsonpath='{.data.tls\.
 ```
 
 `Certificate` 非 Ready 时，按 cert-manager 事件与对应 `ClusterIssuer` 的 DNS-01 凭据排查（静态 Certificate/Issuer 对象归部署方的外部 GitOps/静态清单管理）。
+
+## 存量 Codex 环境的用户配置清理说明
+
+`deploy/baseline/config/codex-config.toml` 的更新只影响新建环境：已有环境在首次启动时已把旧模板复制到持久卷 `/root/.codex/config.toml`，平台不会自动覆写用户 PVC 配置或已持久化 `CatalogSnapshotJSON`。
+
+若存量 Codex 环境希望采用新版默认行为（消除 `[features].multi_agent` 废弃告警、开启内置 `web_search` 与子 Agent、让默认模型和思考档位跟随当前激活的 `model-catalog.json`），请先备份并原地编辑 `/root/.codex/config.toml`，按需删除以下旧配置项，保留其他用户自定义配置，随后重新启动 Codex 会话。不要依赖删除文件并重启来获取最新默认模板：环境恢复使用已接受的配置快照（`CatalogSnapshotJSON`），重新生成的文件可能仍包含旧配置并导致用户其他自定义设置丢失。
+
+- `web_search = "disabled"`
+- `[features]` 下的 `multi_agent = false`
+- 顶层硬编码的 `model = ...` 与 `model_reasoning_effort = ...`（保留 `model_provider = "gateway"`、`model_catalog_json`、`[model_providers.gateway]` 及 `[projects.*]`）
