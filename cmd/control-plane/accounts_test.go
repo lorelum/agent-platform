@@ -129,6 +129,15 @@ func TestAccountCommandsStripUTF8BOMFromStdin(t *testing.T) {
 	if _, _, err := service.Authenticate(ctx, "operator", maxPassword); err != nil {
 		t.Fatalf("authenticate 72-byte password after BOM recover: %v", err)
 	}
+
+	// Verify 73-byte password with UTF-8 BOM and CRLF is still rejected (never truncated to 72).
+	if err := store.Close(); err != nil {
+		t.Fatal(err)
+	}
+	overMax := strings.Repeat("a", 73)
+	if _, err := runAccountCommand(ctx, []string{"accounts-recover", "--db", path}, strings.NewReader("\ufeff"+overMax+"\r\n"), &output); !errors.Is(err, apperr.ErrInvalid) {
+		t.Fatalf("expected 73-byte password with BOM to fail with ErrInvalid, got %v", err)
+	}
 }
 func mustAdmin(t *testing.T, s *accounts.Service) string {
 	t.Helper()

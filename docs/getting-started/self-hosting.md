@@ -72,7 +72,7 @@ kubectl -n "${NAMESPACE}" delete pod/ap-imagevolume-preflight
 
 看到 `preflight-ok` 后再继续部署。若 Pod 停留在 `CreateContainerConfigError` / `Failed` 或被准入拒绝，请先确认 kube-apiserver 与 kubelet 已启用 `ImageVolume` 与 `UserNamespacesSupport` 特性、节点容器运行时支持 OCI image volume + `subPath` 且内核支持非特权用户命名空间。
 
-> **私有镜像仓库 / 镜像代理提示**：公开 GHCR 镜像可匿名拉取。若你将镜像同步到私有仓库，须在目标命名空间内为 **`default`**（覆盖探测 Pod、`ap-accounts-init`、`paseo-central` 以及动态创建的常驻 Worker Pod）、**`control-plane`** 与 **`llm-gateway-v2`** 三个 ServiceAccount 均绑定只读 `imagePullSecrets`。
+> **镜像加速与私有认证提示**：官方 `resident-candidate.json` 固定校验 `ghcr.io/lorelum/agent-platform/` 镜像引用，**当前不支持直接改写正式候选中的 Worker 镜像仓库地址**。如需加速或内网缓存，请使用保留原始镜像引用的节点级透明 Registry Mirror；若镜像拉取需要认证，须在目标命名空间内为 **`default`**（覆盖探测 Pod、`ap-accounts-init`、`paseo-central` 以及动态创建的常驻 Worker Pod）、**`control-plane`** 与 **`llm-gateway-v2`** 三个 ServiceAccount 均绑定只读 `imagePullSecrets`。
 
 ---
 
@@ -93,13 +93,11 @@ kubectl -n "${NAMESPACE}" delete pod/ap-imagevolume-preflight
 
 所有 Secret 必须在仓库外部目录生成与保存，**切勿提交到 Git**。
 
-确认目标命名空间已存在（默认使用 `agent-platform` 时可直接应用模板，自定义命名空间直接用 `kubectl create namespace`）：
+确认目标命名空间已存在（若已完成上方前置校验，该命名空间已经存在；以下命令均为幂等操作，可直接使用同一 `${NAMESPACE}` 变量）：
 
 ```bash
-# 默认命名空间：
-kubectl apply -f deploy/self-hosted/base/namespace.yaml
-# 若在 kustomization.yaml 中修改了 namespace，请改为：
-# kubectl create namespace "<your-namespace>"
+NAMESPACE="${NAMESPACE:-agent-platform}"
+kubectl create namespace "${NAMESPACE}" --dry-run=client -o yaml | kubectl apply -f -
 ```
 
 生成全部 6 组 mTLS Secret（三个独立根 CA：Admission CA、Worker Signing CA、Bridge Client CA，严格满足控制面和 Worker Bridge 的 SPIFFE URI SAN、DNS SAN、EKU 与独立 CA 校验）：
@@ -109,7 +107,7 @@ CERT_DIR="/tmp/ap-self-hosted-certs"
 DOMAIN="agent.example.com"
 
 bash deploy/self-hosted/bootstrap-certs.sh \
-  --namespace agent-platform \
+  --namespace "${NAMESPACE}" \
   --domain "${DOMAIN}" \
   "${CERT_DIR}"
 
@@ -134,7 +132,7 @@ chmod 600 /tmp/ap-business-secrets.yaml
 应用业务 Secret：
 
 ```bash
-kubectl -n agent-platform apply -f /tmp/ap-business-secrets.yaml
+kubectl -n "${NAMESPACE}" apply -f /tmp/ap-business-secrets.yaml
 ```
 
 ### 3. 先创建 `control-plane-data` PVC（此时不启动控制面）
@@ -142,7 +140,7 @@ kubectl -n agent-platform apply -f /tmp/ap-business-secrets.yaml
 首次部署不要先启动 `control-plane` 再缩容，也不要在没有消费者 Pod 时强制等待 PVC `Bound`（否则在 `volumeBindingMode: WaitForFirstConsumer` 存储类下会一直 `Pending` 超时）。先只创建 PVC，由下一步的 `accounts-init` Pod 作为首个消费者触发卷绑定并离线初始化：
 
 ```bash
-kubectl -n agent-platform apply -f deploy/self-hosted/base/control-plane-pvc.yaml
+kubectl -n "${NAMESPACE}" apply -f deploy/self-hosted/base/control-plane-pvc.yaml
 ```
 
 > 若在自定义 overlay 中改写了 `control-plane-data` 的 `storageClassName` 或容量，请在此步应用对应的 PVC 清单后再执行第 4 步。
@@ -156,7 +154,7 @@ RELEASE_TAG="baseline-v2.68"
 read -r -s -p "Initial admin password (12-72 bytes): " ADMIN_PASSWORD
 echo
 
-printf '%s\n' "${ADMIN_PASSWORD}" | kubectl -n agent-platform run ap-accounts-init \
+printf '%s\n' "${ADMIN_PASSWORD}" | kubectl -n "${NAMESPACE}" run ap-accounts-init \
   --rm -i --restart=Never \
   --image="ghcr.io/lorelum/agent-platform/control-plane:${RELEASE_TAG}" \
   --overrides='{
@@ -197,22 +195,22 @@ unset ADMIN_PASSWORD
 
 看到 `account operation completed; restart CP before accepting requests` 即表示初始化完成。重复执行 `accounts-init` 会返回冲突且不会覆盖既有管理员；日后若忘记密码，停 CP 后按[账号与资源归属运维](../operations/accounts-and-access.md#忘记管理员密码离线恢复)执行离线 `accounts-recover`。
 
-> 若在 Windows 终端通过管道传入 stdin，建议使用无 BOM 的纯 UTF-8 字节流且避免多余空白（新版 `control-plane` 已自动剥离输入开头的 UTF-8 BOM）。
+> **Windows stdin 编码注意**：当前示例版本 `baseline-v2.68` **尚未包含**前导 UTF-8 BOM 自动剥离修复，通过 Windows PowerShell 管道传入密码时必须使用**无 BOM 的纯 UTF-8 字节流**（否则会静默写入带 BOM 的密码哈希导致登录返回 `401`）；包含本次修复的后续发布版本会自动剥离输入开头的 UTF-8 BOM。
 
 ### 5. 下发完整清单并启动 Control Plane、LLM Gateway（及可选 `paseo-central`）
 
 ```bash
 kubectl apply -k deploy/self-hosted
-kubectl -n agent-platform rollout status deployment/control-plane --timeout=120s
-kubectl -n agent-platform rollout status deployment/llm-gateway-v2 --timeout=120s
+kubectl -n "${NAMESPACE}" rollout status deployment/control-plane --timeout=120s
+kubectl -n "${NAMESPACE}" rollout status deployment/llm-gateway-v2 --timeout=120s
 # 若启用了 components/paseo-central：
-# kubectl -n agent-platform rollout status deployment/paseo-central --timeout=120s
+# kubectl -n "${NAMESPACE}" rollout status deployment/paseo-central --timeout=120s
 ```
 
 核验基础健康探针：
 
 ```bash
-kubectl -n agent-platform get pods,svc,pvc
+kubectl -n "${NAMESPACE}" get pods,svc,pvc
 ```
 
 ### 6. 访问 Web 控制台并验证管理员登录
@@ -220,7 +218,7 @@ kubectl -n agent-platform get pods,svc,pvc
 通过端口转发本地访问（生产环境由部署方自行配置 Ingress 与 TLS 指向 `control-plane:8080`）：
 
 ```bash
-kubectl -n agent-platform port-forward svc/control-plane 8080:8080
+kubectl -n "${NAMESPACE}" port-forward svc/control-plane 8080:8080
 ```
 
 在浏览器打开 `http://127.0.0.1:8080`，使用第 4 步初始化的 `admin` 与密码登录，确认可进入控制台主界面且 `/readyz` 返回 `{"status":"ready"}`。
@@ -268,16 +266,16 @@ curl -fsS \
 ### 10. 创建首个 Worker 并完成 `release → wake` 持久化核验
 
 1. 在控制台创建一个常驻 Worker（例如选择 Codex，或同时选择 OMP / AP Custom；**注意 AP Custom 必须在创建时勾选，创建后不可补开**），等待状态进入 `running` 且 Pod Ready。
-2. 通过 `kubectl -n agent-platform get pods,pvc,svc` 确认该 Worker 对应的 Deployment、Service、角色 PVC（如 `<id>-workspace`、`<id>-codex`、`<id>-omp-state`、`<id>-paseo`、`<id>-worker-content`）以及按 Pod UID 动态签发的 `<id>-bridge-tls` Secret 已就位。
+2. 通过 `kubectl -n "${NAMESPACE}" get pods,pvc,svc` 确认该 Worker 对应的 Deployment、Service、角色 PVC（如 `<id>-workspace`、`<id>-codex`、`<id>-omp-state`、`<id>-paseo`、`<id>-worker-content`）以及按 Pod UID 动态签发的 `<id>-bridge-tls` Secret 已就位。
 3. 在 Worker 工作区写入一个标记文件以验证持久化（仅用于部署验收）：
    ```bash
    WORKER_ID="<ctr-xxxxxxxxxxxx>"
-   kubectl -n agent-platform exec "deploy/${WORKER_ID}" -- sh -c 'echo persist-check > /workspace/.ap-self-host-check'
+   kubectl -n "${NAMESPACE}" exec "deploy/${WORKER_ID}" -- sh -c 'echo persist-check > /workspace/.ap-self-host-check'
    ```
 4. 在控制台对该 Worker 执行 **Release**（释放），确认其 Deployment 缩容为 `0` 副本而 PVC 与 Secret 保留。
 5. 执行 **Wake**（唤醒），待新 Pod Ready 后再次核对标记文件仍在：
    ```bash
-   kubectl -n agent-platform exec "deploy/${WORKER_ID}" -- cat /workspace/.ap-self-host-check
+   kubectl -n "${NAMESPACE}" exec "deploy/${WORKER_ID}" -- cat /workspace/.ap-self-host-check
    ```
    核验通过后清理该测试文件。
 
@@ -308,6 +306,7 @@ curl -fsS \
 
 ## 延伸阅读
 
+- [文档导航](../README.md)
 - [首次自定义 Agent Run 指南](first-agent-run.md)
 - [运维总入口](../operations/ops-runbook.md)
 - [账号与资源归属运维](../operations/accounts-and-access.md)
