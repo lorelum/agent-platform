@@ -1,0 +1,41 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+
+# Official single-path self-hosted starter overlay:
+#   - Linux + amd64 + Kubernetes with ImageVolume + subPath
+#   - Single-replica control-plane (SQLite on PVC /data, Recreate, no HA)
+#   - Single-replica llm-gateway-v2
+#
+# Usage:
+#   1. Pin the baseline-vX.Y release tag in `images:` below.
+#   2. Set CONTROL_PLANE_PASEO_DOMAIN_SUFFIX to match your domain and bootstrap-certs.sh --domain.
+#   3. Optionally enable `components/paseo-central` for Paseo client /ws routing.
+#   4. Apply secrets first, then `kubectl apply -k deploy/self-hosted` (see docs/getting-started/self-hosting.md).
+
+namespace: agent-platform
+
+resources:
+  - base
+
+# Optional: uncomment to deploy Paseo Central (client /ws + Worker routing only; NO built-in Paseo Web UI).
+# components:
+#   - components/paseo-central
+
+# Override the pinned GitHub Release tag (e.g. baseline-v2.67) in one place.
+images:
+  - name: ghcr.io/lorelum/agent-platform/control-plane
+    newTag: baseline-v2.67
+  - name: ghcr.io/lorelum/agent-platform/llm-gateway-v2
+    newTag: baseline-v2.67
+  - name: ghcr.io/lorelum/agent-platform/paseo-central
+    newTag: baseline-v2.67
+
+# Uncomment and replace with your own multi-label domain suffix (must match bootstrap-certs.sh --domain).
+# patches:
+#   - target:
+#       kind: ConfigMap
+#       name: control-plane-config
+#     patch: |-
+#       - op: replace
+#         path: /data/CONTROL_PLANE_PASEO_DOMAIN_SUFFIX
+#         value: "agent.example.com"

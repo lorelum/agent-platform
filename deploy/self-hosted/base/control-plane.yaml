@@ -1,0 +1,162 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: control-plane-config
+  labels:
+    app.kubernetes.io/name: control-plane
+    app.kubernetes.io/part-of: agent-platform
+data:
+  CONTROL_PLANE_LOG_LEVEL: "info"
+  CONTROL_PLANE_MAX_CONTAINERS: "10"
+  # Required for modern resident-candidate.json combinations (workerTerminal/Skills/OMPCustomImageVolume).
+  # CP loads paseo-cp-admission, paseo-worker-ca, and paseo-worker-probe at startup.
+  CONTROL_PLANE_PASEO_EXPOSURE_ENABLED: "true"
+  # Override in deploy/self-hosted/kustomization.yaml to match your domain suffix and bootstrap-certs.sh --domain.
+  CONTROL_PLANE_PASEO_DOMAIN_SUFFIX: "agent-platform.example.com"
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: control-plane-data
+  labels:
+    app.kubernetes.io/name: control-plane
+    app.kubernetes.io/part-of: agent-platform
+spec:
+  accessModes:
+    - ReadWriteOnce
+  resources:
+    requests:
+      storage: 5Gi
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: control-plane
+  labels:
+    app.kubernetes.io/name: control-plane
+    app.kubernetes.io/part-of: agent-platform
+spec:
+  # SQLite single-writer contract: NEVER scale above 1 replica or use RollingUpdate.
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: control-plane
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: control-plane
+        app.kubernetes.io/part-of: agent-platform
+    spec:
+      serviceAccountName: control-plane
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+        runAsGroup: 1000
+        fsGroup: 1000
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: control-plane
+          image: ghcr.io/lorelum/agent-platform/control-plane:baseline-v2.67
+          imagePullPolicy: IfNotPresent
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop:
+                - ALL
+          envFrom:
+            - configMapRef:
+                name: control-plane-config
+          env:
+            - name: CONTROL_PLANE_LISTEN
+              value: ":8080"
+            - name: CONTROL_PLANE_DB
+              value: "/data/control-plane.db"
+            - name: CONTROL_PLANE_K8S_NAMESPACE
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.namespace
+            - name: CONTROL_PLANE_GATEWAY_ADMIN_URL
+              value: "http://gateway-admin-v2:8081"
+            - name: CONTROL_PLANE_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: control-plane-secrets
+                  key: api-token
+            - name: CONTROL_PLANE_GATEWAY_ADMIN_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: control-plane-secrets
+                  key: gateway-admin-token
+          ports:
+            - name: http
+              containerPort: 8080
+              protocol: TCP
+            - name: paseo-admission
+              containerPort: 8091
+              protocol: TCP
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: http
+            initialDelaySeconds: 10
+            periodSeconds: 15
+            timeoutSeconds: 3
+          readinessProbe:
+            httpGet:
+              path: /readyz
+              port: http
+            initialDelaySeconds: 5
+            periodSeconds: 10
+            timeoutSeconds: 3
+          resources:
+            requests:
+              cpu: 100m
+              memory: 256Mi
+            limits:
+              cpu: "1"
+              memory: 1Gi
+          volumeMounts:
+            - name: data
+              mountPath: /data
+            - name: shm
+              mountPath: /dev/shm
+            - name: paseo-admission
+              mountPath: /etc/paseo-admission
+              readOnly: true
+      volumes:
+        - name: data
+          persistentVolumeClaim:
+            claimName: control-plane-data
+        - name: shm
+          emptyDir:
+            medium: Memory
+            sizeLimit: 64Mi
+        - name: paseo-admission
+          secret:
+            secretName: paseo-cp-admission
+            defaultMode: 0400
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: control-plane
+  labels:
+    app.kubernetes.io/name: control-plane
+    app.kubernetes.io/part-of: agent-platform
+spec:
+  type: ClusterIP
+  selector:
+    app.kubernetes.io/name: control-plane
+  ports:
+    - name: http
+      port: 8080
+      targetPort: http
+      protocol: TCP
+    - name: paseo-admission
+      port: 8091
+      targetPort: paseo-admission
+      protocol: TCP
