@@ -1,14 +1,7 @@
 name: CI
 
-# 触发模型：
-#   push main         → verify + immutable sha images (push-ghcr / push-paseo-central)
-#   push baseline tag → verify + release-retag
-#   pull_request      → 草稿 PR 零 CI（converted_to_draft 取消在飞 run，所有 PR job 跳过）；
-#                       非草稿 PR（opened / synchronize / reopened / ready_for_review）统一走
-#                       verify → 按需 image-build / paseo-central-build → PR acceptance 门禁；
-#                       纯文档 PR 在 verify 内快速判定并跳过构建，仍输出绿色 PR acceptance。
-#                       fork PR 强制隔离在 GitHub 托管 ubuntu-24.04（不提供仓库私有 Secret 与发布凭据，仅使用验证所需的只读 GITHUB_TOKEN）。
-#   workflow_dispatch → 只跑 verify，不能替代 Ready PR 的镜像验收
+# PR: classify once, overlap validation and read-only image groups, enforce one gate.
+# main: verify before publication. Tags retain independent verification.
 on:
   push:
     branches: [main]
@@ -19,7 +12,7 @@ on:
     # converted_to_draft：转草稿时配合 concurrency 的 cancel-in-progress 取消在飞 run，
     # 配合各 PR job 的 draft 门控实现"草稿期零 CI"。
     # 不在触发器层设 paths 过滤：docs-only PR 与 ready_for_review 统一进入本 workflow，
-    # 由 verify 内的 paths-filter（PR files API）快速判定变更面，保证 Ruleset 所需的
+    # 由 changes 内的 paths-filter（PR files API）快速判定变更面，保证 Ruleset 所需的
     # 单一门禁检查 `PR acceptance` 在所有非草稿 PR 事件下名称一致且永不 Pending。
     types: [opened, synchronize, reopened, ready_for_review, converted_to_draft]
     branches: [main]
@@ -42,22 +35,21 @@ permissions:
 # 外部 fork PR 始终强制运行在 GitHub 托管 ubuntu-24.04，绝不触碰自托管 runner。
 # 切换与回滚只需修改或删除该变量，无需改动 workflow 代码。
 jobs:
-  verify:
-    name: verify · Go/TS, web and contracts
-    runs-on: >-
-      ${{ (github.event_name == 'pull_request' &&
-      github.event.pull_request.head.repo.full_name != github.repository) &&
-      fromJSON('["ubuntu-24.04"]') ||
-      fromJSON(vars.CI_RUNNER || '["ubuntu-24.04"]') }}
-    timeout-minutes: 15
-    # 草稿 PR 零 CI（#148）：唯一能砍 run 数的杠杆；push / tag 事件不受影响。
-    # 外部 fork PR 通过上方 runs-on 强制落 GitHub 托管 ubuntu-24.04
-    # （不提供仓库私有 Secret 与发布凭据，仅使用验证所需的只读 GITHUB_TOKEN）。
-    if: github.event_name != 'pull_request' || !github.event.pull_request.draft
+
+  changes:
+    name: Classify changes
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    if: >-
+      (github.event_name == 'pull_request' && !github.event.pull_request.draft) ||
+      (github.event_name == 'push' && github.ref == 'refs/heads/main')
     permissions:
       contents: read
       pull-requests: read
     outputs:
+      go: ${{ steps.filter.outputs.go == 'true' || steps.production-ci.outputs.rebuild == 'true' }}
+      web: ${{ steps.filter.outputs.web == 'true' || steps.production-ci.outputs.rebuild == 'true' }}
+      resident-matrix: ${{ steps.matrix.outputs.images }}
       control-plane: ${{ (steps.filter.outputs.control-plane == 'true' || steps.production-ci.outputs.rebuild == 'true') && 'true' || 'false' }}
       resident-worker: ${{ (steps.filter.outputs.resident-worker == 'true' || steps.production-ci.outputs.rebuild == 'true') && 'true' || 'false' }}
       codex-assets: ${{ (steps.filter.outputs.codex-assets == 'true' || steps.production-ci.outputs.rebuild == 'true') && 'true' || 'false' }}
@@ -76,11 +68,24 @@ jobs:
       paseo-central: ${{ steps.filter.outputs.paseo-central == 'true' && 'true' || 'false' }}
 
     steps:
-      - name: Checkout
+      # PR rules are inline; paths-filter reads the PR files API without a checkout.
+      - name: Checkout main
+        if: github.event_name == 'push'
         uses: actions/checkout@v7
+      - name: Resident image matrix
+        if: github.event_name == 'push'
+        id: matrix
+        run: |
+          python3 -B - <<'PY' >> "$GITHUB_OUTPUT"
+          import json
+          from scripts.resident_agents import load
 
+          images = [{"image": "resident-worker", "file": "workers/resident/Dockerfile"}]
+          for agent in load():
+              images.append({"image": agent["imageName"], "file": f"agents/{agent['id']}/resident/Dockerfile"})
+          print("images=" + json.dumps({"include": images}))
+          PY
       - name: Path filter
-        if: github.event_name == 'pull_request' || github.ref == 'refs/heads/main'
         uses: dorny/paths-filter@v4
         id: filter
         with:
@@ -98,6 +103,7 @@ jobs:
             production-ci:
               - .github/workflows/ci.yml
               - scripts/ci-measure.py
+              - scripts/ci-main-images.sh
             # Match the production COPY inputs and retain checkout-only acceptance triggers.
             # 当前各镜像与 go:embed 均不消费 .md；若未来将 .md 编入运行时，须同步放行对应路径。
             control-plane:
@@ -142,6 +148,8 @@ jobs:
               - agents/omp/resident/runner/capability-test.ts
               - scripts/ci-resident-images.sh
               - scripts/ci-fetch-resident-proof.sh
+              - scripts/ci-published-resident.sh
+              - scripts/ci-prepare-hosted-runner.sh
               - scripts/resident_agents.py
               - internal/controlplane/native/paseo/**
               - internal/controlplane/native/codex/defaults/model-catalog.json
@@ -223,38 +231,65 @@ jobs:
           (github.base_ref == 'main' || github.ref == 'refs/heads/main') &&
           steps.filter.outputs.production-ci == 'true'
         run: echo 'rebuild=true' >> "$GITHUB_OUTPUT"
+      - name: Reject incomplete routing decisions
+        env:
+          FLAGS: ${{ toJSON(steps.filter.outputs) }}
+        run: |
+          jq -e '. as $flags | all(("go", "web", "production-ci", "control-plane", "resident-worker",
+            "codex-assets", "omp-assets", "resident-smoke", "resident-identity", "plugin-matrix",
+            "connector-smoke", "llm-gateway-v2", "pi-runtime", "paseo-central");
+            . as $key | $flags[$key] == "true" or $flags[$key] == "false")' <<< "$FLAGS" > /dev/null
 
+  verify:
+    name: verify · Go/TS, web and contracts
+    runs-on: >-
+      ${{ (github.event_name == 'pull_request' &&
+      github.event.pull_request.head.repo.full_name != github.repository) &&
+      fromJSON('["ubuntu-24.04"]') ||
+      fromJSON(vars.CI_RUNNER || '["ubuntu-24.04"]') }}
+    timeout-minutes: 20
+    needs: changes
+    if: >-
+      !cancelled() && (github.event_name == 'workflow_dispatch' ||
+      (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/')) ||
+      (needs.changes.result == 'success' && (github.event_name == 'push' ||
+      needs.changes.outputs.go == 'true' || needs.changes.outputs.web == 'true' ||
+      needs.changes.outputs.pi-runtime == 'true')))
+    env:
+      CHECK_GO: ${{ needs.changes.outputs.go != 'false' }}
+      CHECK_WEB: ${{ needs.changes.outputs.web == 'true' }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
       - name: Setup Go
-        if: steps.filter.outputs.go != 'false' || steps.production-ci.outputs.rebuild == 'true'
-        uses: actions/setup-go@v5
+        if: env.CHECK_GO == 'true'
+        uses: actions/setup-go@v6
         with:
           go-version-file: go.mod
           cache: ${{ runner.environment != 'self-hosted' }}
-
-      # agent-runtime TS 会话面（独立 npm 包）
       - name: Setup Node
-        if: >-
-          steps.filter.outputs.go != 'false' || steps.filter.outputs.web == 'true' ||
-          steps.filter.outputs.pi-runtime == 'true' || steps.production-ci.outputs.rebuild == 'true'
-        uses: actions/setup-node@v4
+        if: env.CHECK_GO == 'true' || env.CHECK_WEB == 'true' || needs.changes.outputs.pi-runtime == 'true'
+        uses: actions/setup-node@v6
         with:
           node-version: 24
-
+          cache: ${{ runner.environment != 'self-hosted' && 'npm' || '' }}
+          package-manager-cache: false
+          cache-dependency-path: |
+            workers/ops-runtime/package-lock.json
+            agents/pi/execution/package-lock.json
+            web/package-lock.json
       # Pi 包更新只验证 Pi，不连带执行无关 Go/前端测试。
       - name: Pi runtime wrapper tests
-        if: steps.filter.outputs.pi-runtime == 'true' || steps.production-ci.outputs.rebuild == 'true'
+        if: needs.changes.outputs.pi-runtime == 'true'
         working-directory: agents/pi/execution
         run: |
           npm ci --ignore-scripts --no-audit --no-fund --registry=${{ vars.CI_NPM_REGISTRY || 'https://registry.npmjs.org' }}
           npm test
 
       - name: Verify Web and Go/TS in parallel
-        if: >-
-          steps.filter.outputs.go != 'false' || steps.filter.outputs.web == 'true' ||
-          steps.production-ci.outputs.rebuild == 'true'
+        if: env.CHECK_GO == 'true' || env.CHECK_WEB == 'true'
         env:
-          CHECK_GO: ${{ steps.filter.outputs.go != 'false' || steps.production-ci.outputs.rebuild == 'true' }}
-          CHECK_WEB: ${{ steps.filter.outputs.web == 'true' || steps.production-ci.outputs.rebuild == 'true' }}
+          SELF_HOSTED: ${{ runner.environment == 'self-hosted' }}
         run: |
           verify_web() (
             set -euo pipefail
@@ -270,41 +305,24 @@ jobs:
             npm run build
           )
 
-          verify_go() (
+          prepare_go() (
             set -euo pipefail
-            echo '>> Go/TS: prepare Go and runtime concurrently, then run race tests'
-            (
-              set -euo pipefail
-              started=$SECONDS
-              go build ./...
-              go vet ./...
-              bash scripts/check-k8s-imports.sh
-              bash scripts/check-image-inputs.sh
-              echo ">> Go preparation completed in $((SECONDS - started))s"
-            ) &
-            prep_pids=("$!")
-            # npm test builds the dist consumed by Go's real subprocess tests.
-            (
-              set -euo pipefail
-              started=$SECONDS
-              cd workers/ops-runtime
-              npm ci
-              npm test
-              echo ">> TS preparation completed in $((SECONDS - started))s"
-            ) &
-            prep_pids+=("$!")
-            prep_status=0
-            for pid in "${prep_pids[@]}"; do
-              wait "$pid" || prep_status=1
-            done
-            if [[ "$prep_status" != 0 ]]; then
-              exit "$prep_status"
-            fi
-            echo '>> Go race: all preparation checks passed'
-            # runner 可见 22 核，但自托管 slot 只有 4 核 / 6 GiB。
-            # 限制包并发及每个测试进程的并行度，避免 race 测试相互挤占调度预算。
-            GOMAXPROCS=2 python3 scripts/ci-measure.py 'Go race' \
-              go test -race -p 2 -v ./... > "$RUNNER_TEMP/race.log" || {
+            python3 scripts/ci-measure.py 'Go build' go build ./...
+            python3 scripts/ci-measure.py 'Go vet' go vet ./...
+            bash scripts/check-k8s-imports.sh
+            bash scripts/check-image-inputs.sh
+          )
+
+          verify_runtime() (
+            set -euo pipefail
+            cd workers/ops-runtime
+            npm ci
+            npm test
+          )
+
+          race() (
+            set -euo pipefail
+            python3 scripts/ci-measure.py 'Go race' go test -race -v ./... > "$RUNNER_TEMP/race.log" || {
               cat "$RUNNER_TEMP/race.log"
               exit 1
             }
@@ -318,7 +336,17 @@ jobs:
             pids+=("$!")
           fi
           if [[ "$CHECK_GO" == true ]]; then
-            verify_go &
+            verify_runtime &
+            pids+=("$!")
+            if [[ "$SELF_HOSTED" == true ]]; then
+              # The shared host exposes more CPUs than the slot can use.
+              (export GOMAXPROCS=2; prepare_go; race) &
+            else
+              # Race uses independent instrumented objects. Limit only the competing build.
+              GOMAXPROCS=2 prepare_go &
+              pids+=("$!")
+              race &
+            fi
             pids+=("$!")
           fi
           status=0
@@ -334,50 +362,29 @@ jobs:
       github.event.pull_request.head.repo.full_name != github.repository) &&
       fromJSON('["ubuntu-24.04"]') ||
       fromJSON(vars.CI_RUNNER || '["ubuntu-24.04"]') }}
-    # 预留足够构建超时预算，覆盖冷缓存与多镜像构建场景。
     timeout-minutes: 40
-    needs: [verify]
+    needs: changes
     if: >-
-      github.event_name == 'pull_request' &&
-      !github.event.pull_request.draft &&
-      (needs.verify.outputs.control-plane == 'true' ||
-      needs.verify.outputs.resident-smoke == 'true' ||
-      needs.verify.outputs.llm-gateway-v2 == 'true' ||
-      needs.verify.outputs.pi-runtime == 'true')
+      github.event_name == 'pull_request' && !github.event.pull_request.draft &&
+      (needs.changes.outputs.control-plane == 'true' ||
+      needs.changes.outputs.llm-gateway-v2 == 'true' ||
+      needs.changes.outputs.pi-runtime == 'true')
     permissions:
       contents: read
-      actions: read
-      packages: read
     env:
       DOCKER_BUILD_RECORD_UPLOAD: 'false'
 
     steps:
-      - name: Prepare hosted runner (disk and bwrap userns)
-        if: runner.environment != 'self-hosted'
-        run: |
-          df -h /
-          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/.ghcup /usr/share/swift /opt/hostedtoolcache/CodeQL
-          df -h /
-          # Ubuntu 24.04 hosted VMs restrict unprivileged userns via AppArmor, blocking bwrap uid_map
-          # inside non-privileged resident smoke containers even with --security-opt apparmor=unconfined.
-          if [[ -f /proc/sys/kernel/apparmor_restrict_unprivileged_userns ]]; then
-            sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
-          fi
-
       - name: Checkout
         uses: actions/checkout@v7
-
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@v4
         with:
           name: ${{ runner.environment == 'self-hosted' && 'agent-platform-ci' || '' }}
           keep-state: ${{ runner.environment == 'self-hosted' }}
           buildkitd-config: ${{ runner.environment == 'self-hosted' && '.github/buildkitd.toml' || '' }}
-
-      # 自托管机只用固定 builder 的本地缓存，避免从 GHA 慢速下载大层。
-      # 托管机按镜像 scope 复用 GHA 缓存；PR mode=min，main mode=max。
       - name: Build control-plane image
-        if: needs.verify.outputs.control-plane == 'true'
+        if: needs.changes.outputs.control-plane == 'true'
         uses: docker/build-push-action@v7
         with:
           context: .
@@ -389,33 +396,127 @@ jobs:
           load: true
           tags: agent-platform/control-plane:ci
           cache-from: ${{ runner.environment != 'self-hosted' && 'type=gha,scope=control-plane' || '' }}
-          cache-to: ${{ runner.environment != 'self-hosted' && 'type=gha,scope=control-plane,mode=min' || '' }}
 
       # 同一 no-push job 内验证最终 rootfs、1000:1000、CA 与挂载 SQLite/WAL。
       - name: Setup Go for image smoke
-        if: needs.verify.outputs.control-plane == 'true' || needs.verify.outputs.resident-identity == 'true'
-        uses: actions/setup-go@v5
+        if: needs.changes.outputs.control-plane == 'true'
+        uses: actions/setup-go@v6
         with:
           go-version-file: go.mod
           cache: ${{ runner.environment != 'self-hosted' }}
 
       - name: Smoke control-plane image
-        if: needs.verify.outputs.control-plane == 'true'
+        id: cp
+        if: needs.changes.outputs.control-plane == 'true'
         env:
           CONTROL_PLANE_TEST_IMAGE: agent-platform/control-plane:ci
         run: go test -v ./deploy/platform -run TestControlPlaneImage -count=1
 
       - name: Reclaim control-plane image on hosted runner
-        if: runner.environment != 'self-hosted' && needs.verify.outputs.control-plane == 'true'
+        if: runner.environment != 'self-hosted' && needs.changes.outputs.control-plane == 'true'
         run: docker rmi -f agent-platform/control-plane:ci || true
+
+      - name: Build llm-gateway-v2 image
+        id: gateway
+        if: needs.changes.outputs.llm-gateway-v2 == 'true'
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          file: deploy/platform/Dockerfile.llm-gateway-v2
+          push: false
+          load: true
+          tags: agent-platform/llm-gateway-v2:ci
+          cache-from: ${{ runner.environment != 'self-hosted' && 'type=gha,scope=llm-gateway-v2' || '' }}
+
+      - name: Build pi-runtime image
+        if: needs.changes.outputs.pi-runtime == 'true'
+        uses: docker/build-push-action@v7
+        with:
+          context: agents/pi/execution
+          file: agents/pi/execution/Dockerfile
+          build-args: NPM_REGISTRY=${{ vars.CI_NPM_REGISTRY || 'https://registry.npmjs.org' }}
+          push: false
+          load: true
+          tags: agent-platform/pi-runtime:ci
+          cache-from: ${{ runner.environment != 'self-hosted' && 'type=gha,scope=pi-runtime' || '' }}
+
+      # 把运行时注入 Node 22 / glibc 任务镜像，在 非 root + drop ALL + 只读根文件系统 下
+      # 对模拟模型端点跑 Pi 工具调用、--session 恢复、musl 失败可区分（不调用真实模型）
+      - name: Setup Node for pi-runtime smoke
+        if: needs.changes.outputs.pi-runtime == 'true'
+        uses: actions/setup-node@v6
+        with:
+          node-version: 24
+          package-manager-cache: false
+
+      - name: Smoke pi-runtime image
+        id: pi
+        if: needs.changes.outputs.pi-runtime == 'true'
+        timeout-minutes: 10
+        working-directory: agents/pi/execution
+        env:
+          RUNTIME_IMAGE: agent-platform/pi-runtime:ci
+          APSMOKE_RUN: ${{ github.run_id }}-${{ github.run_attempt }}
+        run: node test/image-smoke.mjs
+
+      # runner 被强杀时 finally 清理不会执行；自托管机与生产共用，按 label 兜底清理
+      - name: Cleanup pi-runtime smoke leftovers
+        if: always() && needs.changes.outputs.pi-runtime == 'true'
+        env:
+          APSMOKE_RUN: ${{ github.run_id }}-${{ github.run_attempt }}
+        run: |
+          docker ps -aq --filter "label=apsmoke=${APSMOKE_RUN}" | xargs -r docker rm -f
+          docker network ls -q --filter "label=apsmoke=${APSMOKE_RUN}" | xargs -r docker network rm
+          docker volume ls -q --filter "label=apsmoke=${APSMOKE_RUN}" | xargs -r docker volume rm -f
+      - name: Require every selected image check
+        run: |
+          [[ '${{ needs.changes.outputs.control-plane }}' == false || '${{ steps.cp.outcome }}' == success ]]
+          [[ '${{ needs.changes.outputs.llm-gateway-v2 }}' == false || '${{ steps.gateway.outcome }}' == success ]]
+          [[ '${{ needs.changes.outputs.pi-runtime }}' == false || '${{ steps.pi.outcome }}' == success ]]
+
+  resident-build:
+    name: Resident composition (no push)
+    runs-on: >-
+      ${{ (github.event_name == 'pull_request' &&
+      github.event.pull_request.head.repo.full_name != github.repository) &&
+      fromJSON('["ubuntu-24.04"]') ||
+      fromJSON(vars.CI_RUNNER || '["ubuntu-24.04"]') }}
+    timeout-minutes: 45
+    needs: changes
+    if: >-
+      github.event_name == 'pull_request' && !github.event.pull_request.draft &&
+      needs.changes.outputs.resident-smoke == 'true'
+    permissions:
+      contents: read
+      actions: read
+      packages: read
+    env:
+      DOCKER_BUILD_RECORD_UPLOAD: 'false'
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+      - name: Prepare hosted resident smoke
+        if: runner.environment != 'self-hosted'
+        run: bash scripts/ci-prepare-hosted-runner.sh resident
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v4
+        with:
+          name: ${{ runner.environment == 'self-hosted' && 'agent-platform-ci' || '' }}
+          keep-state: ${{ runner.environment == 'self-hosted' }}
+          buildkitd-config: ${{ runner.environment == 'self-hosted' && '.github/buildkitd.toml' || '' }}
+      - name: Setup Go for identity smoke
+        if: needs.changes.outputs.resident-identity == 'true'
+        uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
+          cache: ${{ runner.environment != 'self-hosted' }}
 
       # Fork PRs stay unauthenticated against GHCR: public packages resolve anonymously
       # by digest, and private/unavailable packages fall back to building from checkout
       # in scripts/ci-resident-images.sh (still fail-closed if a resolved digest pull fails).
       - name: Login to GHCR for baseline reads
-        if: >-
-          needs.verify.outputs.resident-smoke == 'true' &&
-          github.event.pull_request.head.repo.full_name == github.repository
+        if: github.event.pull_request.head.repo.full_name == github.repository
         uses: docker/login-action@v4
         with:
           registry: ghcr.io
@@ -424,13 +525,12 @@ jobs:
 
       - name: Select verified resident composition
         id: resident
-        if: needs.verify.outputs.resident-smoke == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
-          RESIDENT_CHANGED: ${{ needs.verify.outputs.resident-worker }}
-          CODEX_CHANGED: ${{ needs.verify.outputs.codex-assets }}
-          OMP_CHANGED: ${{ needs.verify.outputs.omp-assets }}
+          RESIDENT_CHANGED: ${{ needs.changes.outputs.resident-worker }}
+          CODEX_CHANGED: ${{ needs.changes.outputs.codex-assets }}
+          OMP_CHANGED: ${{ needs.changes.outputs.omp-assets }}
         run: bash scripts/ci-resident-images.sh "$BASE_SHA" "ghcr.io/${GITHUB_REPOSITORY,,}"
 
       # Any resident input changing exercises the complete fixed composition.
@@ -445,7 +545,6 @@ jobs:
           load: true
           tags: agent-platform/resident-worker:ci
           cache-from: ${{ runner.environment != 'self-hosted' && 'type=gha,scope=resident-worker' || '' }}
-          cache-to: ${{ runner.environment != 'self-hosted' && 'type=gha,scope=resident-worker,mode=min' || '' }}
 
       - name: Build codex-assets image
         if: steps.resident.outputs.build-codex == 'true'
@@ -458,7 +557,6 @@ jobs:
           load: true
           tags: agent-platform/codex-assets:ci
           cache-from: ${{ runner.environment != 'self-hosted' && 'type=gha,scope=codex-assets' || '' }}
-          cache-to: ${{ runner.environment != 'self-hosted' && 'type=gha,scope=codex-assets,mode=min' || '' }}
 
       - name: Build omp-assets image
         if: steps.resident.outputs.build-omp == 'true'
@@ -471,24 +569,35 @@ jobs:
           load: true
           tags: agent-platform/omp-assets:ci
           cache-from: ${{ runner.environment != 'self-hosted' && 'type=gha,scope=omp-assets' || '' }}
-          cache-to: ${{ runner.environment != 'self-hosted' && 'type=gha,scope=omp-assets,mode=min' || '' }}
 
+      - name: Load cached offline fixture dependencies
+        if: runner.environment != 'self-hosted'
+        uses: docker/build-push-action@v7
+        with:
+          context: workers/resident/test/paseo-fixture
+          target: paseo-deps
+          build-args: |
+            RESIDENT_IMAGE=scratch
+            NPM_REGISTRY=${{ vars.CI_NPM_REGISTRY || 'https://registry.npmjs.org' }}
+          load: true
+          tags: ap-paseo-deps:${{ github.run_id }}-${{ github.run_attempt }}
+          cache-from: type=gha,scope=paseo-deps
       - name: Reclaim BuildKit cache before resident smoke
-        if: runner.environment != 'self-hosted' && needs.verify.outputs.resident-smoke == 'true'
+        if: runner.environment != 'self-hosted'
         run: |
           docker buildx prune -af
           df -h /
 
       - name: Smoke resident delivery
-        if: needs.verify.outputs.resident-smoke == 'true'
         timeout-minutes: 30
         env:
+          AP_FIXTURE_DEPS: ${{ runner.environment != 'self-hosted' && format('ap-paseo-deps:{0}-{1}', github.run_id, github.run_attempt) || '' }}
           BASE_IMAGE: ${{ steps.resident.outputs.base }}
           CODEX_IMAGE: ${{ steps.resident.outputs.codex }}
           OMP_IMAGE: ${{ steps.resident.outputs.omp }}
-          PLUGIN_MATRIX: ${{ needs.verify.outputs.plugin-matrix }}
-          CHECK_IDENTITY: ${{ needs.verify.outputs.resident-identity }}
-          CHECK_CONNECTORS: ${{ needs.verify.outputs.connector-smoke }}
+          PLUGIN_MATRIX: ${{ needs.changes.outputs.plugin-matrix }}
+          CHECK_IDENTITY: ${{ needs.changes.outputs.resident-identity }}
+          CHECK_CONNECTORS: ${{ needs.changes.outputs.connector-smoke }}
         run: |
           python3 workers/resident/test/release-proof-test.py
           args=(--pr-smoke)
@@ -500,67 +609,6 @@ jobs:
             python3 workers/resident/test/image-smoke.py "$BASE_IMAGE" \
             --agent "codex=$CODEX_IMAGE" --agent "omp=$OMP_IMAGE" "${args[@]}"
 
-      - name: Reclaim resident images before remaining builds
-        if: >-
-          runner.environment != 'self-hosted' &&
-          needs.verify.outputs.resident-smoke == 'true' &&
-          (needs.verify.outputs.llm-gateway-v2 == 'true' || needs.verify.outputs.pi-runtime == 'true')
-        run: |
-          docker image prune -af
-          df -h /
-
-      - name: Build llm-gateway-v2 image
-        if: needs.verify.outputs.llm-gateway-v2 == 'true'
-        uses: docker/build-push-action@v7
-        with:
-          context: .
-          file: deploy/platform/Dockerfile.llm-gateway-v2
-          push: false
-          load: true
-          tags: agent-platform/llm-gateway-v2:ci
-          cache-from: ${{ runner.environment != 'self-hosted' && 'type=gha,scope=llm-gateway-v2' || '' }}
-          cache-to: ${{ runner.environment != 'self-hosted' && 'type=gha,scope=llm-gateway-v2,mode=min' || '' }}
-
-      - name: Build pi-runtime image
-        if: needs.verify.outputs.pi-runtime == 'true'
-        uses: docker/build-push-action@v7
-        with:
-          context: agents/pi/execution
-          file: agents/pi/execution/Dockerfile
-          build-args: NPM_REGISTRY=${{ vars.CI_NPM_REGISTRY || 'https://registry.npmjs.org' }}
-          push: false
-          load: true
-          tags: agent-platform/pi-runtime:ci
-          cache-from: ${{ runner.environment != 'self-hosted' && 'type=gha,scope=pi-runtime' || '' }}
-          cache-to: ${{ runner.environment != 'self-hosted' && 'type=gha,scope=pi-runtime,mode=min' || '' }}
-
-      # 把运行时注入 Node 22 / glibc 任务镜像，在 非 root + drop ALL + 只读根文件系统 下
-      # 对模拟模型端点跑 Pi 工具调用、--session 恢复、musl 失败可区分（不调用真实模型）
-      - name: Setup Node for pi-runtime smoke
-        if: needs.verify.outputs.pi-runtime == 'true'
-        uses: actions/setup-node@v4
-        with:
-          node-version: 24
-
-      - name: Smoke pi-runtime image
-        if: needs.verify.outputs.pi-runtime == 'true'
-        timeout-minutes: 10
-        working-directory: agents/pi/execution
-        env:
-          RUNTIME_IMAGE: agent-platform/pi-runtime:ci
-          APSMOKE_RUN: ${{ github.run_id }}-${{ github.run_attempt }}
-        run: node test/image-smoke.mjs
-
-      # runner 被强杀时 finally 清理不会执行；自托管机与生产共用，按 label 兜底清理
-      - name: Cleanup pi-runtime smoke leftovers
-        if: always() && needs.verify.outputs.pi-runtime == 'true'
-        env:
-          APSMOKE_RUN: ${{ github.run_id }}-${{ github.run_attempt }}
-        run: |
-          docker ps -aq --filter "label=apsmoke=${APSMOKE_RUN}" | xargs -r docker rm -f
-          docker network ls -q --filter "label=apsmoke=${APSMOKE_RUN}" | xargs -r docker network rm
-          docker volume ls -q --filter "label=apsmoke=${APSMOKE_RUN}" | xargs -r docker volume rm -f
-
   paseo-central-build:
     name: docker build · paseo-central (no push)
     runs-on: >-
@@ -569,27 +617,21 @@ jobs:
       fromJSON('["ubuntu-24.04"]') ||
       fromJSON(vars.CI_RUNNER || '["ubuntu-24.04"]') }}
     timeout-minutes: 45
-    needs: [verify]
+    needs: changes
     if: >-
-      github.event_name == 'pull_request' &&
-      !github.event.pull_request.draft &&
-      needs.verify.outputs.paseo-central == 'true'
+      github.event_name == 'pull_request' && !github.event.pull_request.draft &&
+      needs.changes.outputs.paseo-central == 'true'
     permissions:
       contents: read
     env:
       DOCKER_BUILD_RECORD_UPLOAD: 'false'
 
     steps:
-      - name: Reclaim hosted runner disk space
-        if: runner.environment != 'self-hosted'
-        run: |
-          df -h /
-          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/.ghcup /usr/share/swift /opt/hostedtoolcache/CodeQL
-          df -h /
-
       - name: Checkout
         uses: actions/checkout@v7
-
+      - name: Prepare hosted Paseo build
+        if: runner.environment != 'self-hosted'
+        run: bash scripts/ci-prepare-hosted-runner.sh disk
       - name: Fetch pinned Paseo source
         id: paseo
         run: |
@@ -619,7 +661,6 @@ jobs:
           load: true
           tags: agent-platform/paseo-central:ci
           cache-from: ${{ runner.environment != 'self-hosted' && 'type=gha,scope=paseo-central' || '' }}
-          cache-to: ${{ runner.environment != 'self-hosted' && 'type=gha,scope=paseo-central,mode=min' || '' }}
 
       - name: Smoke paseo-central CP admission
         timeout-minutes: 5
@@ -638,158 +679,87 @@ jobs:
   # and fails closed on any failed, cancelled, or unexpectedly skipped upstream job.
   pr-acceptance:
     name: PR acceptance
-    runs-on: >-
-      ${{ (github.event_name == 'pull_request' &&
-      github.event.pull_request.head.repo.full_name != github.repository) &&
-      fromJSON('["ubuntu-24.04"]') ||
-      fromJSON(vars.CI_RUNNER || '["ubuntu-24.04"]') }}
+    runs-on: ubuntu-24.04
     timeout-minutes: 5
-    needs: [verify, image-build, paseo-central-build]
+    needs: [changes, verify, image-build, resident-build, paseo-central-build]
     if: always() && github.event_name == 'pull_request' && !github.event.pull_request.draft
     permissions: {}
     steps:
       - name: Enforce required PR gate
         env:
+          PLAN: ${{ needs.changes.result }}
+          GO: ${{ needs.changes.outputs.go }}
+          WEB: ${{ needs.changes.outputs.web }}
+          CP: ${{ needs.changes.outputs.control-plane }}
+          GATEWAY: ${{ needs.changes.outputs.llm-gateway-v2 }}
+          PI: ${{ needs.changes.outputs.pi-runtime }}
+          RESIDENT: ${{ needs.changes.outputs.resident-smoke }}
+          PASEO: ${{ needs.changes.outputs.paseo-central }}
           VERIFY_RESULT: ${{ needs.verify.result }}
-          IMAGE_BUILD_RESULT: ${{ needs.image-build.result }}
-          PASEO_CENTRAL_BUILD_RESULT: ${{ needs.paseo-central-build.result }}
-          NEED_CONTROL_PLANE: ${{ needs.verify.outputs.control-plane }}
-          NEED_RESIDENT_SMOKE: ${{ needs.verify.outputs.resident-smoke }}
-          NEED_LLM_GATEWAY: ${{ needs.verify.outputs.llm-gateway-v2 }}
-          NEED_PI_RUNTIME: ${{ needs.verify.outputs.pi-runtime }}
-          NEED_PASEO_CENTRAL: ${{ needs.verify.outputs.paseo-central }}
+          IMAGES_RESULT: ${{ needs.image-build.result }}
+          RESIDENT_RESULT: ${{ needs.resident-build.result }}
+          PASEO_RESULT: ${{ needs.paseo-central-build.result }}
         run: |
           set -euo pipefail
-
-          echo ">> PR acceptance summary:"
-          echo "   verify=${VERIFY_RESULT}"
-          echo "   image-build=${IMAGE_BUILD_RESULT}"
-          echo "   paseo-central-build=${PASEO_CENTRAL_BUILD_RESULT}"
-          echo "   flags: control-plane=${NEED_CONTROL_PLANE} resident-smoke=${NEED_RESIDENT_SMOKE} llm-gateway-v2=${NEED_LLM_GATEWAY} pi-runtime=${NEED_PI_RUNTIME} paseo-central=${NEED_PASEO_CENTRAL}"
-
-          if [[ "$VERIFY_RESULT" != "success" ]]; then
-            echo "::error::PR acceptance failed: verify result is '${VERIFY_RESULT}' (expected 'success')."
-            exit 1
-          fi
-
-          require_bool() {
-            local name=$1 value=${2:-}
-            if [[ "$value" != "true" && "$value" != "false" ]]; then
-              echo "::error::PR acceptance failed: missing or invalid verify output ${name}='${value}'."
-              exit 1
-            fi
+          [[ "$PLAN" == success ]] || { echo "::error::changes=$PLAN"; exit 1; }
+          require_group() {
+            local name=$1 result=$2 required=false flag
+            shift 2
+            for flag in "$@"; do
+              case "$flag" in
+                true) required=true ;;
+                false) ;;
+                *) echo "::error::Invalid route for $name: '$flag'"; exit 1 ;;
+              esac
+            done
+            echo "$name: required=$required result=$result"
+            [[ "$result" == success || ( "$required" == false && "$result" == skipped ) ]]
           }
-
-          require_bool control-plane "$NEED_CONTROL_PLANE"
-          require_bool resident-smoke "$NEED_RESIDENT_SMOKE"
-          require_bool llm-gateway-v2 "$NEED_LLM_GATEWAY"
-          require_bool pi-runtime "$NEED_PI_RUNTIME"
-          require_bool paseo-central "$NEED_PASEO_CENTRAL"
-
-          image_required=false
-          if [[ "$NEED_CONTROL_PLANE" == "true" || "$NEED_RESIDENT_SMOKE" == "true" || "$NEED_LLM_GATEWAY" == "true" || "$NEED_PI_RUNTIME" == "true" ]]; then
-            image_required=true
-          fi
-
-          if [[ "$image_required" == "true" ]]; then
-            if [[ "$IMAGE_BUILD_RESULT" != "success" ]]; then
-              echo "::error::PR acceptance failed: image-build was required but result is '${IMAGE_BUILD_RESULT}' (expected 'success')."
-              exit 1
-            fi
-          else
-            if [[ "$IMAGE_BUILD_RESULT" != "skipped" && "$IMAGE_BUILD_RESULT" != "success" ]]; then
-              echo "::error::PR acceptance failed: image-build result is '${IMAGE_BUILD_RESULT}' (expected 'skipped' or 'success')."
-              exit 1
-            fi
-          fi
-
-          if [[ "$NEED_PASEO_CENTRAL" == "true" ]]; then
-            if [[ "$PASEO_CENTRAL_BUILD_RESULT" != "success" ]]; then
-              echo "::error::PR acceptance failed: paseo-central-build was required but result is '${PASEO_CENTRAL_BUILD_RESULT}' (expected 'success')."
-              exit 1
-            fi
-          else
-            if [[ "$PASEO_CENTRAL_BUILD_RESULT" != "skipped" && "$PASEO_CENTRAL_BUILD_RESULT" != "success" ]]; then
-              echo "::error::PR acceptance failed: paseo-central-build result is '${PASEO_CENTRAL_BUILD_RESULT}' (expected 'skipped' or 'success')."
-              exit 1
-            fi
-          fi
-
-          echo ">> PR acceptance passed (image_required=${image_required}, paseo_central_required=${NEED_PASEO_CENTRAL})."
+          require_group verify "$VERIFY_RESULT" "$GO" "$WEB" "$PI"
+          require_group images "$IMAGES_RESULT" "$CP" "$GATEWAY" "$PI"
+          require_group resident "$RESIDENT_RESULT" "$RESIDENT"
+          require_group paseo "$PASEO_RESULT" "$PASEO"
 
   push-ghcr:
     name: build & push images
     runs-on: ${{ fromJSON(vars.CI_RUNNER || '["ubuntu-24.04"]') }}
-    # 同 image-build：自托管实测三镜像构建+国际上行推 ghcr 单次 ~18min，
-    # 留余量防争抢期顶穿；托管机不受影响
     timeout-minutes: 45
-    needs: [verify]
+    needs: [changes, verify]
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
-
     permissions:
       contents: read
-      actions: read
       packages: write
 
     steps:
-      - name: Prepare hosted runner (disk and bwrap userns)
-        if: runner.environment != 'self-hosted'
-        run: |
-          df -h /
-          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/.ghcup /usr/share/swift /opt/hostedtoolcache/CodeQL
-          df -h /
-          if [[ -f /proc/sys/kernel/apparmor_restrict_unprivileged_userns ]]; then
-            sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
-          fi
-
       - name: Checkout
         uses: actions/checkout@v7
-
-      - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@v4
-        with:
-          name: ${{ runner.environment == 'self-hosted' && 'agent-platform-ci' || '' }}
-          keep-state: ${{ runner.environment == 'self-hosted' }}
-          buildkitd-config: ${{ runner.environment == 'self-hosted' && '.github/buildkitd.toml' || '' }}
-
       # GHCR requires lowercase repository names.
       - name: Resolve image names
         run: |
           echo "IMAGE_REPOSITORY=${GITHUB_REPOSITORY,,}" >> "$GITHUB_ENV"
           echo "SHORT_SHA=${GITHUB_SHA::7}" >> "$GITHUB_ENV"
-
-      - name: Log image change decisions
-        # filter 判定留痕（#148）：决定"重建还是复用前驱 sha tag"的是 verify 的
-        # 过滤器输出，判错会静默复用旧镜像（CI 全绿、却被 release-retag 发布出去）。
-        run: |
-          echo ">> changes: control-plane=${{ needs.verify.outputs.control-plane }}" \
-               "resident-worker=${{ needs.verify.outputs.resident-worker }}" \
-               "codex-assets=${{ needs.verify.outputs.codex-assets }}" \
-               "omp-assets=${{ needs.verify.outputs.omp-assets }}" \
-               "llm-gateway-v2=${{ needs.verify.outputs.llm-gateway-v2 }}" \
-               "pi-runtime=${{ needs.verify.outputs.pi-runtime }}"
-
       - name: Login to GHCR
         uses: docker/login-action@v4
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
-
-      - name: Select image builds and sources
+      - name: Select ordinary image builds and sources
         id: images
         env:
-          CONTROL_PLANE_CHANGED: ${{ needs.verify.outputs.control-plane }}
-          RESIDENT_CHANGED: ${{ needs.verify.outputs.resident-worker }}
-          CODEX_CHANGED: ${{ needs.verify.outputs.codex-assets }}
-          OMP_CHANGED: ${{ needs.verify.outputs.omp-assets }}
-          GATEWAY_CHANGED: ${{ needs.verify.outputs.llm-gateway-v2 }}
-          PI_CHANGED: ${{ needs.verify.outputs.pi-runtime }}
-        run: bash scripts/ci-main-images.sh "${{ github.event.before }}" "ghcr.io/${IMAGE_REPOSITORY}"
-
-      # main 侧 cache-to（#148）：原先只有 cache-from、从不写缓存 → main 构建几乎
-      # 每次冷编（镜像内 go build 单步实测 108s），且 PR 读默认分支缓存也读不到东西。
-      # 重档用 mode=max：main 是唯一的暖基线来源，导出中间层值得。
+          CP: ${{ needs.changes.outputs.control-plane }}
+          GATEWAY: ${{ needs.changes.outputs.llm-gateway-v2 }}
+          PI: ${{ needs.changes.outputs.pi-runtime }}
+        run: |
+          bash scripts/ci-main-images.sh "${{ github.event.before }}" "ghcr.io/$IMAGE_REPOSITORY" \
+            control-plane "$CP" llm-gateway-v2 "$GATEWAY" pi-runtime "$PI"
+      - name: Set up Docker Buildx
+        if: steps.images.outputs.build-control-plane == 'true' || steps.images.outputs.build-llm-gateway-v2 == 'true' || steps.images.outputs.build-pi-runtime == 'true'
+        uses: docker/setup-buildx-action@v4
+        with:
+          name: ${{ runner.environment == 'self-hosted' && 'agent-platform-ci' || '' }}
+          keep-state: ${{ runner.environment == 'self-hosted' }}
+          buildkitd-config: ${{ runner.environment == 'self-hosted' && '.github/buildkitd.toml' || '' }}
       - name: Build and push control-plane
         if: steps.images.outputs.build-control-plane == 'true'
         uses: docker/build-push-action@v7
@@ -812,69 +782,6 @@ jobs:
           docker buildx imagetools create \
             -t "ghcr.io/${IMAGE_REPOSITORY}/control-plane:sha-${SHORT_SHA}" \
             "${{ steps.images.outputs.source-control-plane }}"
-
-      - name: Build and push resident-worker image
-        if: steps.images.outputs.build-resident-worker == 'true'
-        uses: docker/build-push-action@v7
-        with:
-          context: .
-          file: workers/resident/Dockerfile
-          build-args: NPM_REGISTRY=${{ vars.CI_NPM_REGISTRY || 'https://registry.npmjs.org' }}
-          push: true
-          tags: |
-            ghcr.io/${{ env.IMAGE_REPOSITORY }}/resident-worker:main
-            ghcr.io/${{ env.IMAGE_REPOSITORY }}/resident-worker:sha-${{ env.SHORT_SHA }}
-          cache-from: ${{ runner.environment != 'self-hosted' && 'type=gha,scope=resident-worker' || '' }}
-          cache-to: ${{ runner.environment != 'self-hosted' && 'type=gha,scope=resident-worker,mode=max' || '' }}
-
-      - name: Alias resident-worker sha tag (no rebuild)
-        if: steps.images.outputs.build-resident-worker == 'false'
-        run: |
-          docker buildx imagetools create \
-            -t "ghcr.io/${IMAGE_REPOSITORY}/resident-worker:sha-${SHORT_SHA}" \
-            "${{ steps.images.outputs.source-resident-worker }}"
-
-      - name: Build and push codex-assets image
-        if: steps.images.outputs.build-codex-assets == 'true'
-        uses: docker/build-push-action@v7
-        with:
-          context: .
-          file: agents/codex/resident/Dockerfile
-          build-args: NPM_REGISTRY=${{ vars.CI_NPM_REGISTRY || 'https://registry.npmjs.org' }}
-          push: true
-          tags: |
-            ghcr.io/${{ env.IMAGE_REPOSITORY }}/codex-assets:main
-            ghcr.io/${{ env.IMAGE_REPOSITORY }}/codex-assets:sha-${{ env.SHORT_SHA }}
-          cache-from: ${{ runner.environment != 'self-hosted' && 'type=gha,scope=codex-assets' || '' }}
-          cache-to: ${{ runner.environment != 'self-hosted' && 'type=gha,scope=codex-assets,mode=max' || '' }}
-
-      - name: Alias codex-assets sha tag (no rebuild)
-        if: steps.images.outputs.build-codex-assets == 'false'
-        run: |
-          docker buildx imagetools create \
-            -t "ghcr.io/${IMAGE_REPOSITORY}/codex-assets:sha-${SHORT_SHA}" \
-            "${{ steps.images.outputs.source-codex-assets }}"
-
-      - name: Build and push omp-assets image
-        if: steps.images.outputs.build-omp-assets == 'true'
-        uses: docker/build-push-action@v7
-        with:
-          context: .
-          file: agents/omp/resident/Dockerfile
-          build-args: NPM_REGISTRY=${{ vars.CI_NPM_REGISTRY || 'https://registry.npmjs.org' }}
-          push: true
-          tags: |
-            ghcr.io/${{ env.IMAGE_REPOSITORY }}/omp-assets:main
-            ghcr.io/${{ env.IMAGE_REPOSITORY }}/omp-assets:sha-${{ env.SHORT_SHA }}
-          cache-from: ${{ runner.environment != 'self-hosted' && 'type=gha,scope=omp-assets' || '' }}
-          cache-to: ${{ runner.environment != 'self-hosted' && 'type=gha,scope=omp-assets,mode=max' || '' }}
-
-      - name: Alias omp-assets sha tag (no rebuild)
-        if: steps.images.outputs.build-omp-assets == 'false'
-        run: |
-          docker buildx imagetools create \
-            -t "ghcr.io/${IMAGE_REPOSITORY}/omp-assets:sha-${SHORT_SHA}" \
-            "${{ steps.images.outputs.source-omp-assets }}"
 
       - name: Build and push llm-gateway-v2 image
         if: steps.images.outputs.build-llm-gateway-v2 == 'true'
@@ -917,46 +824,128 @@ jobs:
             -t "ghcr.io/${IMAGE_REPOSITORY}/pi-runtime:sha-${SHORT_SHA}" \
             "${{ steps.images.outputs.source-pi-runtime }}"
 
-      - name: Reclaim BuildKit cache before resident verification
-        if: runner.environment != 'self-hosted'
+  push-resident:
+    name: Publish ${{ matrix.image }}
+    runs-on: ${{ fromJSON(vars.CI_RUNNER || '["ubuntu-24.04"]') }}
+    timeout-minutes: 35
+    needs: [changes, verify]
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.changes.outputs.resident-matrix) }}
+    permissions:
+      contents: read
+      packages: write
+    env:
+      IMAGE: ${{ matrix.image }}
+      CHANGED: ${{ needs.changes.outputs[matrix.image] }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+      # GHCR requires lowercase repository names.
+      - name: Resolve image names
         run: |
-          docker buildx prune -af
-          df -h /
+          echo "IMAGE_REPOSITORY=${GITHUB_REPOSITORY,,}" >> "$GITHUB_ENV"
+          echo "SHORT_SHA=${GITHUB_SHA::7}" >> "$GITHUB_ENV"
+      - name: Login to GHCR
+        uses: docker/login-action@v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Select build or immutable alias
+        id: images
+        run: bash scripts/ci-main-images.sh "${{ github.event.before }}" "ghcr.io/$IMAGE_REPOSITORY" "$IMAGE" "$CHANGED"
+      - name: Set up Docker Buildx
+        if: steps.images.outputs.build == 'true'
+        uses: docker/setup-buildx-action@v4
+        with:
+          name: ${{ runner.environment == 'self-hosted' && 'agent-platform-ci' || '' }}
+          keep-state: ${{ runner.environment == 'self-hosted' }}
+          buildkitd-config: ${{ runner.environment == 'self-hosted' && '.github/buildkitd.toml' || '' }}
+      - name: Build and push component
+        if: steps.images.outputs.build == 'true'
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          file: ${{ matrix.file }}
+          build-args: NPM_REGISTRY=${{ vars.CI_NPM_REGISTRY || 'https://registry.npmjs.org' }}
+          push: true
+          tags: |
+            ghcr.io/${{ env.IMAGE_REPOSITORY }}/${{ matrix.image }}:main
+            ghcr.io/${{ env.IMAGE_REPOSITORY }}/${{ matrix.image }}:sha-${{ env.SHORT_SHA }}
+          cache-from: ${{ runner.environment != 'self-hosted' && format('type=gha,scope={0}', matrix.image) || '' }}
+          cache-to: ${{ runner.environment != 'self-hosted' && format('type=gha,scope={0},mode=max', matrix.image) || '' }}
+      - name: Alias component by digest
+        if: steps.images.outputs.build == 'false'
+        env:
+          SOURCE: ${{ steps.images.outputs.source }}
+        run: docker buildx imagetools create -t "ghcr.io/$IMAGE_REPOSITORY/$IMAGE:sha-$SHORT_SHA" "$SOURCE"
 
+  verify-resident-composition:
+    name: Verify published resident composition
+    runs-on: ${{ fromJSON(vars.CI_RUNNER || '["ubuntu-24.04"]') }}
+    needs: [changes, push-resident]
+    timeout-minutes: 40
+    permissions:
+      contents: read
+      packages: read
+      actions: read
+    env:
+      COMMIT_SHA: ${{ github.sha }}
+      PROOF_SOURCE_COMMIT: ${{ github.event.before }}
+      PLUGIN_MATRIX: ${{ needs.changes.outputs.plugin-matrix }}
+      DOCKER_BUILD_RECORD_UPLOAD: 'false'
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+      # GHCR requires lowercase repository names.
+      - name: Resolve image names
+        run: |
+          echo "IMAGE_REPOSITORY=${GITHUB_REPOSITORY,,}" >> "$GITHUB_ENV"
+          echo "SHORT_SHA=${GITHUB_SHA::7}" >> "$GITHUB_ENV"
+      - name: Login to GHCR
+        uses: docker/login-action@v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Check published evidence without pulling images
+        id: proof
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash scripts/ci-published-resident.sh probe
+      - name: Prepare hosted resident verification
+        if: steps.proof.outputs.smoke == 'true' && runner.environment != 'self-hosted'
+        run: bash scripts/ci-prepare-hosted-runner.sh resident
+      - name: Set up Docker Buildx
+        if: steps.proof.outputs.smoke == 'true' && runner.environment != 'self-hosted'
+        uses: docker/setup-buildx-action@v4
+        with:
+          name: ${{ runner.environment == 'self-hosted' && 'agent-platform-ci' || '' }}
+          keep-state: ${{ runner.environment == 'self-hosted' }}
+          buildkitd-config: ${{ runner.environment == 'self-hosted' && '.github/buildkitd.toml' || '' }}
+      - name: Load cached offline fixture dependencies
+        if: steps.proof.outputs.smoke == 'true' && runner.environment != 'self-hosted'
+        uses: docker/build-push-action@v7
+        with:
+          context: workers/resident/test/paseo-fixture
+          target: paseo-deps
+          build-args: |
+            RESIDENT_IMAGE=scratch
+            NPM_REGISTRY=${{ vars.CI_NPM_REGISTRY || 'https://registry.npmjs.org' }}
+          load: true
+          tags: ap-paseo-deps:${{ github.run_id }}-${{ github.run_attempt }}
+          cache-from: type=gha,scope=paseo-deps
+          cache-to: type=gha,scope=paseo-deps,mode=min
       - name: Verify published resident composition
-        # Missing predecessor evidence also requires the matrix, even on a docs-only push.
+        if: steps.proof.outputs.smoke == 'true'
         timeout-minutes: 30
         env:
-          COMMIT_SHA: ${{ github.sha }}
-          GH_TOKEN: ${{ github.token }}
-          PROOF_SOURCE_COMMIT: ${{ github.event.before }}
-          PLUGIN_MATRIX: ${{ needs.verify.outputs.plugin-matrix }}
-        run: |
-          set -euo pipefail
-          dir=$(mktemp -d)
-          trap 'rm -rf "$dir"' EXIT
-          bash scripts/ci-fetch-resident-proof.sh "$PROOF_SOURCE_COMMIT" "$dir"
-          proof=()
-          if [[ -f "$dir/resident-proof.json" ]]; then
-            proof=(--reuse-proof "$dir/resident-proof.json" --proof-source-commit "$PROOF_SOURCE_COMMIT")
-          fi
-          if [[ "$PLUGIN_MATRIX" == true ]]; then
-            proof+=(--plugin-matrix)
-          fi
-          manifest_agents=$(python3 scripts/resident_agents.py id-image)
-          agent_args=()
-          while IFS=$'\t' read -r agent_id image_name; do
-            [[ -n "$agent_id" ]] || continue
-            agent_args+=(--agent "${agent_id}=ghcr.io/${IMAGE_REPOSITORY}/${image_name}:sha-${SHORT_SHA}")
-          done <<< "$manifest_agents"
-          python3 scripts/ci-measure.py 'Published resident verification harness' \
-            python3 workers/resident/test/image-smoke.py \
-            "ghcr.io/${IMAGE_REPOSITORY}/resident-worker:sha-${SHORT_SHA}" \
-            "${agent_args[@]}" \
-            --record-proof resident-proof.json "${proof[@]}"
-
+          AP_FIXTURE_DEPS: ${{ runner.environment != 'self-hosted' && format('ap-paseo-deps:{0}-{1}', github.run_id, github.run_attempt) || '' }}
+        run: bash scripts/ci-published-resident.sh smoke
       - name: Save verified resident composition
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v6
         with:
           name: resident-proof-${{ github.run_attempt }}
           path: resident-proof.json
@@ -966,58 +955,54 @@ jobs:
     name: build & push paseo-central
     runs-on: ${{ fromJSON(vars.CI_RUNNER || '["ubuntu-24.04"]') }}
     timeout-minutes: 45
-    needs: [verify]
+    needs: [changes, verify]
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     permissions:
       contents: read
+      actions: read
       packages: write
 
     steps:
-      - name: Reclaim hosted runner disk space
-        if: runner.environment != 'self-hosted'
-        run: |
-          df -h /
-          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/.ghcup /usr/share/swift /opt/hostedtoolcache/CodeQL
-          df -h /
-
       - name: Checkout
         uses: actions/checkout@v7
-
-      - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@v4
-        with:
-          name: ${{ runner.environment == 'self-hosted' && 'agent-platform-ci' || '' }}
-          keep-state: ${{ runner.environment == 'self-hosted' }}
-          buildkitd-config: ${{ runner.environment == 'self-hosted' && '.github/buildkitd.toml' || '' }}
-
+      # GHCR requires lowercase repository names.
       - name: Resolve image names
         run: |
           echo "IMAGE_REPOSITORY=${GITHUB_REPOSITORY,,}" >> "$GITHUB_ENV"
           echo "SHORT_SHA=${GITHUB_SHA::7}" >> "$GITHUB_ENV"
-
       - name: Login to GHCR
         uses: docker/login-action@v4
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
-
       - name: Select paseo-central build or reuse
         id: select
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: >-
           bash scripts/ci-main-images.sh "${{ github.event.before }}" "ghcr.io/${IMAGE_REPOSITORY}"
-          paseo-central "${{ needs.verify.outputs.paseo-central }}"
-
+          paseo-central "${{ needs.changes.outputs.paseo-central }}"
+      - name: Prepare hosted Paseo build
+        if: runner.environment != 'self-hosted' && steps.select.outputs.build == 'true'
+        run: bash scripts/ci-prepare-hosted-runner.sh disk
+      - name: Set up Docker Buildx
+        if: steps.select.outputs.build == 'true'
+        uses: docker/setup-buildx-action@v4
+        with:
+          name: ${{ runner.environment == 'self-hosted' && 'agent-platform-ci' || '' }}
+          keep-state: ${{ runner.environment == 'self-hosted' }}
+          buildkitd-config: ${{ runner.environment == 'self-hosted' && '.github/buildkitd.toml' || '' }}
       - name: Fetch pinned Paseo source
         id: paseo
-        if: steps.select.outputs.build-paseo-central == 'true'
+        if: steps.select.outputs.build == 'true'
         run: |
           paseo_dir="${RUNNER_TEMP}/paseo-src-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
           bash deploy/paseo/fetch-source.sh deploy/paseo/source.env "$paseo_dir"
           echo "dir=${paseo_dir}" >> "$GITHUB_OUTPUT"
 
       - name: Build paseo-central image (linux/amd64)
-        if: steps.select.outputs.build-paseo-central == 'true'
+        if: steps.select.outputs.build == 'true'
         uses: docker/build-push-action@v7
         with:
           context: ${{ steps.paseo.outputs.dir }}
@@ -1037,17 +1022,18 @@ jobs:
           load: true
           tags: ghcr.io/${{ env.IMAGE_REPOSITORY }}/paseo-central:sha-${{ env.SHORT_SHA }}
           cache-from: ${{ runner.environment != 'self-hosted' && 'type=gha,scope=paseo-central' || '' }}
+          # npm ci and workspace packaging run in the intermediate source-pack stage.
           cache-to: ${{ runner.environment != 'self-hosted' && 'type=gha,scope=paseo-central,mode=max' || '' }}
 
       - name: Smoke paseo-central CP admission
-        if: steps.select.outputs.build-paseo-central == 'true'
+        if: steps.select.outputs.build == 'true'
         timeout-minutes: 5
         env:
           APSMOKE_RUN: paseo-central-${{ github.run_id }}-${{ github.run_attempt }}
         run: bash deploy/paseo/smoke-central.sh "ghcr.io/${IMAGE_REPOSITORY}/paseo-central:sha-${SHORT_SHA}"
 
       - name: Push verified paseo-central image
-        if: steps.select.outputs.build-paseo-central == 'true'
+        if: steps.select.outputs.build == 'true'
         run: |
           set -euo pipefail
           docker tag \
@@ -1057,14 +1043,14 @@ jobs:
           docker push "ghcr.io/${IMAGE_REPOSITORY}/paseo-central:main"
 
       - name: Alias paseo-central sha tag (no rebuild)
-        if: steps.select.outputs.build-paseo-central == 'false'
+        if: steps.select.outputs.build == 'false'
         run: |
           docker buildx imagetools create \
             -t "ghcr.io/${IMAGE_REPOSITORY}/paseo-central:sha-${SHORT_SHA}" \
-            "${{ steps.select.outputs.source-paseo-central }}"
+            "${{ steps.select.outputs.source }}"
 
       - name: Cleanup paseo-central smoke leftovers
-        if: always() && steps.select.outputs.build-paseo-central == 'true'
+        if: always() && steps.select.outputs.build == 'true'
         env:
           APSMOKE_RUN: paseo-central-${{ github.run_id }}-${{ github.run_attempt }}
         run: docker ps -aq --filter "label=apsmoke=${APSMOKE_RUN}" | xargs -r docker rm -f
@@ -1077,7 +1063,9 @@ jobs:
     runs-on: ${{ fromJSON(vars.CI_RUNNER || '["ubuntu-24.04"]') }}
     timeout-minutes: 40
     needs: [verify]
-    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/')
+    if: >-
+      !cancelled() && needs.verify.result == 'success' &&
+      github.event_name == 'push' && startsWith(github.ref, 'refs/tags/')
 
     permissions:
       contents: read
@@ -1085,21 +1073,8 @@ jobs:
       packages: write
 
     steps:
-      - name: Prepare hosted runner (disk and bwrap userns)
-        if: runner.environment != 'self-hosted'
-        run: |
-          df -h /
-          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/.ghcup /usr/share/swift /opt/hostedtoolcache/CodeQL
-          df -h /
-          if [[ -f /proc/sys/kernel/apparmor_restrict_unprivileged_userns ]]; then
-            sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
-          fi
-
       - name: Checkout
         uses: actions/checkout@v7
-
-      - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@v4
 
       - name: Resolve image names
         run: |
@@ -1135,33 +1110,20 @@ jobs:
           done
 
       # A partial retag failure stops before smoke/artifact; old registered candidate remains.
-      - name: Verify published release and prepare complete candidate
-        timeout-minutes: 30
+      - name: Check published evidence without pulling images
+        id: proof
         env:
           GH_TOKEN: ${{ github.token }}
-        run: |
-          set -euo pipefail
-          dir=$(mktemp -d)
-          trap 'rm -rf "$dir"' EXIT
-          bash scripts/ci-fetch-resident-proof.sh "$COMMIT_SHA" "$dir"
-          proof=()
-          if [[ -f "$dir/resident-proof.json" ]]; then
-            proof=(--reuse-proof "$dir/resident-proof.json" --proof-source-commit "$COMMIT_SHA")
-          fi
-          manifest_agents=$(python3 scripts/resident_agents.py id-image)
-          agent_args=()
-          while IFS=$'\t' read -r agent_id image_name; do
-            [[ -n "$agent_id" ]] || continue
-            agent_args+=(--agent "${agent_id}=ghcr.io/${IMAGE_REPOSITORY}/${image_name}:${RELEASE_TAG}")
-          done <<< "$manifest_agents"
-          python3 scripts/ci-measure.py 'Release resident verification harness' \
-            python3 workers/resident/test/image-smoke.py \
-            "ghcr.io/${IMAGE_REPOSITORY}/resident-worker:${RELEASE_TAG}" \
-            "${agent_args[@]}" \
-            --candidate resident-candidate.json --matrix-on-proof-miss "${proof[@]}"
-
+        run: bash scripts/ci-published-resident.sh probe
+      - name: Prepare hosted resident verification
+        if: steps.proof.outputs.smoke == 'true' && runner.environment != 'self-hosted'
+        run: bash scripts/ci-prepare-hosted-runner.sh resident
+      - name: Verify published release and prepare complete candidate
+        if: steps.proof.outputs.smoke == 'true'
+        timeout-minutes: 30
+        run: bash scripts/ci-published-resident.sh smoke
       - name: Deliver verified complete candidate
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v6
         with:
           name: resident-candidate-${{ github.ref_name }}
           path: resident-candidate.json

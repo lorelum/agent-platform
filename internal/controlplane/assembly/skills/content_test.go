@@ -10,21 +10,16 @@ import (
 	"errors"
 	"io"
 	"math/rand/v2"
-	"path/filepath"
 	"testing"
 
-	"github.com/lorelum/agent-platform/internal/controlplane/adapters/sqlite"
+	"github.com/lorelum/agent-platform/internal/controlplane/adapters/sqlite/sqlitetest"
 	. "github.com/lorelum/agent-platform/internal/controlplane/assembly/skills"
 	"github.com/lorelum/agent-platform/internal/controlplane/support/apperr"
 )
 
 func TestCurrentContentIdentityAndConfirmation(t *testing.T) {
 	ctx := context.Background()
-	store, err := sqlite.Open(ctx, filepath.Join(t.TempDir(), "skills.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer store.Close()
+	store, _ := sqlitetest.New(t)
 	hub := New(store)
 	files := []File{{Path: "source/demo/SKILL.md", Mode: 0644, Data: []byte("skill")}, {Path: "source/demo/references/help.txt", Mode: 0644, Data: []byte("original")}}
 	candidates, err := Candidates(files)

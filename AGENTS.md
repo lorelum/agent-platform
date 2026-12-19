@@ -34,6 +34,7 @@
 - 先开 draft，Ready 后核对适用任务（合并门禁以单一必填检查 `PR acceptance` 为准；纯文档变更快速通过门禁，仍由维护者检查链接和命令）。保留 fork 隔离，外部 fork PR 始终运行在 GitHub 托管只读 runner，绝不触碰自托管 runner。任务与路径过滤以 [CI](.github/workflows/ci.yml) 为准。
 - PR 分开判定镜像重建和组合冒烟。未变的常驻资产仅可复用已验证 PR base 的 digest，基线无法确认时从 checkout 构建，已解析镜像拉取失败即失败。身份和深度插件回归分别由相关路径触发。
 - main 为发布的三镜像组合取得核心验证证据，插件风险改动还要求深度回归证据。证明复用要求验证范围及输入匹配。新的 `baseline-vX.Y` 标签触发发布，发布 CI 只复用同一提交的成功 main 证明。缺少有效证明时完整复跑，损坏或不匹配的证明按运维手册停止交付。
+- 仅 Paseo Central 在输入未变且前序镜像缺失时可回看第一父链上构建目录树相同的成功 main 提交。此例外不适用于常驻镜像或证明；托管机 Actions 缓存由 main 写、PR 只读。见[镜像复用与发布证明](docs/operations/resident-and-paseo.md#常驻镜像-ci-与发布证明)。
 - CP 和网关通过外部 GitOps 仓库与 Flux（或独立集群静态清单）更新。管理员登记 `resident-candidate.json` 后，新环境可以选择该候选，已有实例由显式整组更新切换。详见[运维手册](docs/operations/ops-runbook.md)。
 
 ## 执行约束：最小充分
