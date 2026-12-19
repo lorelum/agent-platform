@@ -18,7 +18,7 @@ RUN cd agent-runtime && npx tsc && npm ci --omit=dev --registry=${NPM_REGISTRY}
 # --- runtime ---
 FROM node:24-trixie-slim@sha256:8ec5d7557396cfe32d21c3f9c13072355ceab22b584578ca4bb28af31120cffe AS resident-base
 
-# 构建时验证发行版；由 CI image-build 执行，不依赖宿主机系统版本。
+# 在镜像内验证发行版与 Node 主版本，不依赖构建宿主机的系统版本。
 RUN . /etc/os-release && test "$VERSION_ID" = 13 && test "$VERSION_CODENAME" = trixie \
     && node -e 'if (process.versions.node.split(".")[0] !== "24") process.exit(1)'
 

@@ -40,8 +40,8 @@ python3 workers/resident/test/image-smoke.py \
 ## CI 与完整候选交付
 
 - **PR**：按镜像输入分别构建变化镜像，未变化者仅可复用 PR base SHA 已验证 main CI 的 digest；按风险运行组合、身份与深度插件回归。Pi execution 保持独立。
-- **main**：为实际发布的常驻三镜像取得核心组合证据（插件风险改动含深度插件回归）；输入与范围匹配直接前驱时可复用证明。`main` / `sha-*` tag 本身不是可用候选。
-- **baseline tag**：完整 retag 清单为 `control-plane resident-worker codex-assets omp-assets llm-gateway-v2 pi-runtime`。核对同一提交的 main 证明或完成复跑后，交付 `resident-candidate-<baseline-tag>` artifact（内含 `resident-candidate.json`）。详细规则见[常驻镜像 CI 与发布证明](../../docs/operations/resident-and-paseo.md#常驻镜像-ci-与发布证明)。
+- **main**：常驻三镜像并行发布后统一验证实际组合，插件风险改动另跑深度插件回归。只复用本次 push 前 main 指向的提交的成功证明，且冒烟输入、组合 digest、平台和所需范围必须满足。`main` / `sha-*` tag 本身不是可用候选。
+- **baseline tag**：完整 retag 清单为 `control-plane resident-worker codex-assets omp-assets llm-gateway-v2 pi-runtime paseo-central`。核对同一提交的 main 证明或完成复跑后，交付 `resident-candidate-<baseline-tag>` artifact（内含 `resident-candidate.json`）。详细规则见[常驻镜像 CI 与发布证明](../../docs/operations/resident-and-paseo.md#常驻镜像-ci-与发布证明)。
 
 候选文件结构示例（占位镜像地址）：
 

@@ -20,7 +20,9 @@
 
 `--reuse-only` 复用成功直接写本次证明或候选；可重新验证的未命中返回 42，不拉镜像、不写结果。CI 仅在缺证或可恢复的未命中时准备托管机并执行冒烟；其他错误直接阻止交付。重跑时只认对应成功 attempt 的归档。
 
-**Paseo Central 单独处理**：输入未变且前序 SHA 镜像缺失时，只在最近的第一父链成功 main 提交中查找构建目录树完全相同的来源，按 digest 重标；不能确认则从当前 checkout 构建并验证。不改变常驻镜像和发布证明的来源。`buildcache-paseo` 是独立构建缓存包，只由 main 更新；PR 无需写权限，匿名访问不可用时仍从源码构建。清理缓存时不要删除产品镜像或仍被引用的清单。
+**Paseo Central 单独处理**：输入未变且前序 SHA 镜像缺失时，只在最近的第一父链成功 main 提交中查找构建目录树完全相同的来源，按 digest 重标；不能确认则从当前 checkout 构建并验证。不改变常驻镜像和发布证明的来源。
+
+GitHub 托管机复用 Actions 构建缓存 `paseo-central`，不依赖 GHCR 缓存包。PR 只读，main 重建时以 `mode=max` 导出 `source-pack` 等中间阶段。没有缓存时从固定源码构建；命中缓存也必须通过准入冒烟才能推送镜像。
 
 本地复跑核心冒烟：`python3 workers/resident/test/image-smoke.py BASE CODEX OMP`（可附加 `--plugin-matrix` 或 `--identity`）。
 

@@ -272,7 +272,8 @@ jobs:
         uses: actions/setup-node@v6
         with:
           node-version: 24
-          cache: npm
+          cache: ${{ runner.environment != 'self-hosted' && 'npm' || '' }}
+          package-manager-cache: false
           cache-dependency-path: |
             workers/ops-runtime/package-lock.json
             agents/pi/execution/package-lock.json
@@ -575,7 +576,9 @@ jobs:
         with:
           context: workers/resident/test/paseo-fixture
           target: paseo-deps
-          build-args: RESIDENT_IMAGE=scratch
+          build-args: |
+            RESIDENT_IMAGE=scratch
+            NPM_REGISTRY=${{ vars.CI_NPM_REGISTRY || 'https://registry.npmjs.org' }}
           load: true
           tags: ap-paseo-deps:${{ github.run_id }}-${{ github.run_attempt }}
           cache-from: type=gha,scope=paseo-deps
@@ -629,9 +632,6 @@ jobs:
       - name: Prepare hosted Paseo build
         if: runner.environment != 'self-hosted'
         run: bash scripts/ci-prepare-hosted-runner.sh disk
-      - name: Resolve cache repository
-        id: cache
-        run: echo "repo=${GITHUB_REPOSITORY,,}" >> "$GITHUB_OUTPUT"
       - name: Fetch pinned Paseo source
         id: paseo
         run: |
@@ -660,7 +660,7 @@ jobs:
           push: false
           load: true
           tags: agent-platform/paseo-central:ci
-          cache-from: ${{ runner.environment != 'self-hosted' && format('type=registry,ref=ghcr.io/{0}/buildcache-paseo:main', steps.cache.outputs.repo) || '' }}
+          cache-from: ${{ runner.environment != 'self-hosted' && 'type=gha,scope=paseo-central' || '' }}
 
       - name: Smoke paseo-central CP admission
         timeout-minutes: 5
@@ -931,7 +931,9 @@ jobs:
         with:
           context: workers/resident/test/paseo-fixture
           target: paseo-deps
-          build-args: RESIDENT_IMAGE=scratch
+          build-args: |
+            RESIDENT_IMAGE=scratch
+            NPM_REGISTRY=${{ vars.CI_NPM_REGISTRY || 'https://registry.npmjs.org' }}
           load: true
           tags: ap-paseo-deps:${{ github.run_id }}-${{ github.run_attempt }}
           cache-from: type=gha,scope=paseo-deps
@@ -1019,8 +1021,9 @@ jobs:
           push: false
           load: true
           tags: ghcr.io/${{ env.IMAGE_REPOSITORY }}/paseo-central:sha-${{ env.SHORT_SHA }}
-          cache-from: ${{ runner.environment != 'self-hosted' && format('type=registry,ref=ghcr.io/{0}/buildcache-paseo:main', env.IMAGE_REPOSITORY) || '' }}
-          cache-to: ${{ runner.environment != 'self-hosted' && format('type=registry,ref=ghcr.io/{0}/buildcache-paseo:main,mode=min', env.IMAGE_REPOSITORY) || '' }}
+          cache-from: ${{ runner.environment != 'self-hosted' && 'type=gha,scope=paseo-central' || '' }}
+          # npm ci and workspace packaging run in the intermediate source-pack stage.
+          cache-to: ${{ runner.environment != 'self-hosted' && 'type=gha,scope=paseo-central,mode=max' || '' }}
 
       - name: Smoke paseo-central CP admission
         if: steps.select.outputs.build == 'true'
@@ -1072,9 +1075,6 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v7
-
-      - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@v4
 
       - name: Resolve image names
         run: |
