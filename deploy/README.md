@@ -3,6 +3,7 @@
 | 目录 | 责任 |
 | --- | --- |
 | `self-hosted/` | 官方单路径自托管 Kustomize 套件与 mTLS 证书引导脚本（见[自托管部署指南](../docs/getting-started/self-hosting.md)） |
+| `paseo/` | 适配版 `paseo-central` 源码固定、拉取与离线 mTLS 冒烟脚本（见 [`paseo/source.env`](paseo/source.env)） |
 | `baseline/` | 业务 Secret 引导参照、原生默认配置参照与基础设施验证脚本 |
 | `platform/` | CP/网关 Dockerfile、Secret 示例与镜像验收 |
 
