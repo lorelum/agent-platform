@@ -352,6 +352,18 @@ jobs:
       DOCKER_BUILD_RECORD_UPLOAD: 'false'
 
     steps:
+      - name: Prepare hosted runner (disk and bwrap userns)
+        if: runner.environment != 'self-hosted'
+        run: |
+          df -h /
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/.ghcup /usr/share/swift /opt/hostedtoolcache/CodeQL
+          df -h /
+          # Ubuntu 24.04 hosted VMs restrict unprivileged userns via AppArmor, blocking bwrap uid_map
+          # inside non-privileged resident smoke containers even with --security-opt apparmor=unconfined.
+          if [[ -f /proc/sys/kernel/apparmor_restrict_unprivileged_userns ]]; then
+            sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          fi
+
       - name: Checkout
         uses: actions/checkout@v7
 
@@ -392,6 +404,10 @@ jobs:
         env:
           CONTROL_PLANE_TEST_IMAGE: agent-platform/control-plane:ci
         run: go test -v ./deploy/platform -run TestControlPlaneImage -count=1
+
+      - name: Reclaim control-plane image on hosted runner
+        if: runner.environment != 'self-hosted' && needs.verify.outputs.control-plane == 'true'
+        run: docker rmi -f agent-platform/control-plane:ci || true
 
       # Fork PRs stay unauthenticated against GHCR: public packages resolve anonymously
       # by digest, and private/unavailable packages fall back to building from checkout
@@ -457,6 +473,12 @@ jobs:
           cache-from: ${{ runner.environment != 'self-hosted' && 'type=gha,scope=omp-assets' || '' }}
           cache-to: ${{ runner.environment != 'self-hosted' && 'type=gha,scope=omp-assets,mode=min' || '' }}
 
+      - name: Reclaim BuildKit cache before resident smoke
+        if: runner.environment != 'self-hosted' && needs.verify.outputs.resident-smoke == 'true'
+        run: |
+          docker buildx prune -af
+          df -h /
+
       - name: Smoke resident delivery
         if: needs.verify.outputs.resident-smoke == 'true'
         timeout-minutes: 30
@@ -477,6 +499,15 @@ jobs:
           python3 scripts/ci-measure.py 'Resident smoke harness' \
             python3 workers/resident/test/image-smoke.py "$BASE_IMAGE" \
             --agent "codex=$CODEX_IMAGE" --agent "omp=$OMP_IMAGE" "${args[@]}"
+
+      - name: Reclaim resident images before remaining builds
+        if: >-
+          runner.environment != 'self-hosted' &&
+          needs.verify.outputs.resident-smoke == 'true' &&
+          (needs.verify.outputs.llm-gateway-v2 == 'true' || needs.verify.outputs.pi-runtime == 'true')
+        run: |
+          docker image prune -af
+          df -h /
 
       - name: Build llm-gateway-v2 image
         if: needs.verify.outputs.llm-gateway-v2 == 'true'
@@ -549,6 +580,13 @@ jobs:
       DOCKER_BUILD_RECORD_UPLOAD: 'false'
 
     steps:
+      - name: Reclaim hosted runner disk space
+        if: runner.environment != 'self-hosted'
+        run: |
+          df -h /
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/.ghcup /usr/share/swift /opt/hostedtoolcache/CodeQL
+          df -h /
+
       - name: Checkout
         uses: actions/checkout@v7
 
@@ -694,6 +732,16 @@ jobs:
       packages: write
 
     steps:
+      - name: Prepare hosted runner (disk and bwrap userns)
+        if: runner.environment != 'self-hosted'
+        run: |
+          df -h /
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/.ghcup /usr/share/swift /opt/hostedtoolcache/CodeQL
+          df -h /
+          if [[ -f /proc/sys/kernel/apparmor_restrict_unprivileged_userns ]]; then
+            sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          fi
+
       - name: Checkout
         uses: actions/checkout@v7
 
@@ -869,6 +917,12 @@ jobs:
             -t "ghcr.io/${IMAGE_REPOSITORY}/pi-runtime:sha-${SHORT_SHA}" \
             "${{ steps.images.outputs.source-pi-runtime }}"
 
+      - name: Reclaim BuildKit cache before resident verification
+        if: runner.environment != 'self-hosted'
+        run: |
+          docker buildx prune -af
+          df -h /
+
       - name: Verify published resident composition
         # Missing predecessor evidence also requires the matrix, even on a docs-only push.
         timeout-minutes: 30
@@ -919,6 +973,13 @@ jobs:
       packages: write
 
     steps:
+      - name: Reclaim hosted runner disk space
+        if: runner.environment != 'self-hosted'
+        run: |
+          df -h /
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/.ghcup /usr/share/swift /opt/hostedtoolcache/CodeQL
+          df -h /
+
       - name: Checkout
         uses: actions/checkout@v7
 
@@ -1024,6 +1085,16 @@ jobs:
       packages: write
 
     steps:
+      - name: Prepare hosted runner (disk and bwrap userns)
+        if: runner.environment != 'self-hosted'
+        run: |
+          df -h /
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/.ghcup /usr/share/swift /opt/hostedtoolcache/CodeQL
+          df -h /
+          if [[ -f /proc/sys/kernel/apparmor_restrict_unprivileged_userns ]]; then
+            sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          fi
+
       - name: Checkout
         uses: actions/checkout@v7
 

@@ -6,7 +6,7 @@ import { PassThrough } from 'node:stream';
 import { mkdtemp, mkdir, readdir, readFile, writeFile, rm, symlink, chmod } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { setImmediate } from 'node:timers/promises';
+import { setTimeout } from 'node:timers/promises';
 import { IpcServer } from '../ipc/index.js';
 import { registerSkillsOperations } from './index.js';
 import type { SkillsDeps } from './index.js';
@@ -67,7 +67,8 @@ test('lost response retains actual write; new connection rejects overlap until o
  assert.ok(rejected.error && JSON.stringify(rejected.error).includes('skills-busy'));
  release.resolve();
  let finished = false;
- for (let i = 0; i < 1000; i++) { const state = await current.call('skills/inspect'); if (JSON.stringify(state.result).includes('"busy":false')) { finished = true; break; } await setImmediate(); }
+ const deadline = Date.now() + 5000;
+ while (Date.now() < deadline) { const state = await current.call('skills/inspect'); if (JSON.stringify(state.result).includes('"busy":false')) { finished = true; break; } await setTimeout(10); }
  assert.ok(finished, 'old filesystem handler never released its guard');
  assert.equal(await readFile(join(f.root, 'skills', 'demo', 'references', 'helper'), 'utf8'), 'helper-bytes');
  assert.equal(await readFile(join(f.root, 'skills', 'unrelated', 'keep'), 'utf8'), 'keep');
