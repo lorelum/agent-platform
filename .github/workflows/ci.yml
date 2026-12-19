@@ -352,12 +352,17 @@ jobs:
       DOCKER_BUILD_RECORD_UPLOAD: 'false'
 
     steps:
-      - name: Reclaim hosted runner disk space
+      - name: Prepare hosted runner (disk and bwrap userns)
         if: runner.environment != 'self-hosted'
         run: |
           df -h /
           sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/.ghcup /usr/share/swift /opt/hostedtoolcache/CodeQL
           df -h /
+          # Ubuntu 24.04 hosted VMs restrict unprivileged userns via AppArmor, blocking bwrap uid_map
+          # inside non-privileged resident smoke containers even with --security-opt apparmor=unconfined.
+          if [[ -f /proc/sys/kernel/apparmor_restrict_unprivileged_userns ]]; then
+            sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          fi
 
       - name: Checkout
         uses: actions/checkout@v7
@@ -727,12 +732,15 @@ jobs:
       packages: write
 
     steps:
-      - name: Reclaim hosted runner disk space
+      - name: Prepare hosted runner (disk and bwrap userns)
         if: runner.environment != 'self-hosted'
         run: |
           df -h /
           sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/.ghcup /usr/share/swift /opt/hostedtoolcache/CodeQL
           df -h /
+          if [[ -f /proc/sys/kernel/apparmor_restrict_unprivileged_userns ]]; then
+            sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          fi
 
       - name: Checkout
         uses: actions/checkout@v7
@@ -1077,12 +1085,15 @@ jobs:
       packages: write
 
     steps:
-      - name: Reclaim hosted runner disk space
+      - name: Prepare hosted runner (disk and bwrap userns)
         if: runner.environment != 'self-hosted'
         run: |
           df -h /
           sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/.ghcup /usr/share/swift /opt/hostedtoolcache/CodeQL
           df -h /
+          if [[ -f /proc/sys/kernel/apparmor_restrict_unprivileged_userns ]]; then
+            sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          fi
 
       - name: Checkout
         uses: actions/checkout@v7
