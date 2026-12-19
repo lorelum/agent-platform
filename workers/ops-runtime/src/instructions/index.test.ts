@@ -5,7 +5,7 @@ import { PassThrough } from 'node:stream';
 import { mkdtemp, mkdir, readFile, writeFile, rm, symlink } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { setImmediate } from 'node:timers/promises';
+import { setTimeout } from 'node:timers/promises';
 import { IpcServer } from '../ipc/index.js';
 import { registerInstructionsOperations } from './index.js';
 import type { InstructionsDeps } from './index.js';
@@ -59,7 +59,8 @@ test('lost IPC connection cannot release the old writer; initialization receipt 
  const current = connection(f.server); t.after(() => current.close());
  const conflict = await current.call('instructions/apply', { ...req, initializationId: undefined }); assert.ok(conflict.error);
  release.resolve(); let complete = false;
- for (let i = 0; i < 1000; i++) { const response = await current.call('instructions/inspect', { agent: 'omp' }); if (record(response.result) && !response.result.busy) { complete = true; break; } await setImmediate(); }
+ const deadline = Date.now() + 5000;
+ while (Date.now() < deadline) { const response = await current.call('instructions/inspect', { agent: 'omp' }); if (record(response.result) && !response.result.busy) { complete = true; break; } await setTimeout(10); }
  assert.ok(complete); assert.equal(await readFile(join(f.omp, 'AGENTS.md'), 'utf8'), 'first');
  await writeFile(join(f.omp, 'AGENTS.md'), 'Pod modification');
  const repeated = await current.call('instructions/apply', req); assert.ok(record(repeated.result)); assert.equal(repeated.result.file, 'succeeded');
