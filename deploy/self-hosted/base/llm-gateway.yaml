@@ -27,7 +27,7 @@ spec:
           type: RuntimeDefault
       containers:
         - name: llm-gateway
-          image: ghcr.io/lorelum/agent-platform/llm-gateway-v2:baseline-v2.68
+          image: ghcr.io/lorelum/agent-platform/llm-gateway-v2:baseline-v2.69
           imagePullPolicy: IfNotPresent
           securityContext:
             allowPrivilegeEscalation: false

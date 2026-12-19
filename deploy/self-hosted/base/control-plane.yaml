@@ -45,7 +45,7 @@ spec:
           type: RuntimeDefault
       containers:
         - name: control-plane
-          image: ghcr.io/lorelum/agent-platform/control-plane:baseline-v2.68
+          image: ghcr.io/lorelum/agent-platform/control-plane:baseline-v2.69
           imagePullPolicy: IfNotPresent
           securityContext:
             allowPrivilegeEscalation: false

@@ -21,14 +21,14 @@ resources:
 # components:
 #   - components/paseo-central
 
-# Override the pinned GitHub Release tag (e.g. baseline-v2.68) in one place.
+# Override the pinned GitHub Release tag (e.g. baseline-v2.69) in one place.
 images:
   - name: ghcr.io/lorelum/agent-platform/control-plane
-    newTag: baseline-v2.68
+    newTag: baseline-v2.69
   - name: ghcr.io/lorelum/agent-platform/llm-gateway-v2
-    newTag: baseline-v2.68
+    newTag: baseline-v2.69
   - name: ghcr.io/lorelum/agent-platform/paseo-central
-    newTag: baseline-v2.68
+    newTag: baseline-v2.69
 
 # Uncomment and replace with your own multi-label domain suffix (must match bootstrap-certs.sh --domain).
 # patches:

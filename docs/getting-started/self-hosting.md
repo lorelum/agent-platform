@@ -21,7 +21,7 @@
 
 ```bash
 NAMESPACE="agent-platform"   # 如需部署到其他命名空间，同步修改此处与后续命令
-RELEASE_TAG="baseline-v2.68" # 替换为目标 GitHub Release tag
+RELEASE_TAG="baseline-v2.69" # 替换为目标 GitHub Release tag
 
 kubectl create namespace "${NAMESPACE}" --dry-run=client -o yaml | kubectl apply -f -
 
@@ -84,7 +84,7 @@ kubectl -n "${NAMESPACE}" delete pod/ap-imagevolume-preflight
 
 编辑 [`deploy/self-hosted/kustomization.yaml`](../../deploy/self-hosted/kustomization.yaml)：
 
-1. 将 `images:` 中的 `newTag` 统一改为目标 GitHub Release 的 `baseline-vX.Y` 标签（例如 `baseline-v2.68`）。
+1. 将 `images:` 中的 `newTag` 统一改为目标 GitHub Release 的 `baseline-vX.Y` 标签（例如 `baseline-v2.69`）。
 2. 如需部署到非默认命名空间，同步修改顶层 `namespace:`（`base/kustomization.yaml` 刻意不包含 `namespace.yaml`，不会额外创建多余的 `agent-platform` 命名空间）。
 3. 取消 `patches:` 注释，将 `CONTROL_PLANE_PASEO_DOMAIN_SUFFIX` 改为你的多标签小写域名后缀（例如 `agent.example.com`；与下一步 `bootstrap-certs.sh --domain` 一致）。
 4. 如需接入 Paseo 原生客户端（桌面端/移动端），取消 `components: [components/paseo-central]` 注释；若仅使用 AP Web 控制台、Codex/OMP 装配或 AP Custom Agent Run，可先保持注释，日后再启用。
@@ -150,7 +150,7 @@ kubectl -n "${NAMESPACE}" apply -f deploy/self-hosted/base/control-plane-pvc.yam
 在确认尚无运行中的 `control-plane` Pod 后，用同一版本的 `control-plane` 镜像启动一次性离线初始化 Pod，通过 **stdin** 传入初始管理员密码（12–72 个 UTF-8 字节；切勿把密码写进命令行参数、镜像配置或 shell 历史）。该 Pod 会自动触发 `WaitForFirstConsumer` PVC 绑定并写入 `/data/control-plane.db`：
 
 ```bash
-RELEASE_TAG="baseline-v2.68"
+RELEASE_TAG="baseline-v2.69"
 read -r -s -p "Initial admin password (12-72 bytes): " ADMIN_PASSWORD
 echo
 
@@ -195,7 +195,7 @@ unset ADMIN_PASSWORD
 
 看到 `account operation completed; restart CP before accepting requests` 即表示初始化完成。重复执行 `accounts-init` 会返回冲突且不会覆盖既有管理员；日后若忘记密码，停 CP 后按[账号与资源归属运维](../operations/accounts-and-access.md#忘记管理员密码离线恢复)执行离线 `accounts-recover`。
 
-> **Windows stdin 编码注意**：当前示例版本 `baseline-v2.68` **尚未包含**前导 UTF-8 BOM 自动剥离修复，通过 Windows PowerShell 管道传入密码时必须使用**无 BOM 的纯 UTF-8 字节流**（否则会静默写入带 BOM 的密码哈希导致登录返回 `401`）；包含本次修复的后续发布版本会自动剥离输入开头的 UTF-8 BOM。
+> **Windows stdin 编码注意**：`control-plane` 会自动剥离 stdin 开头的前导 UTF-8 BOM，但仍建议传入无多余空白的纯 UTF-8 字节流。
 
 ### 5. 下发完整清单并启动 Control Plane、LLM Gateway（及可选 `paseo-central`）
 
