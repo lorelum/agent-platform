@@ -4,11 +4,10 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"path/filepath"
 	"testing"
 
 	k8s "github.com/lorelum/agent-platform/internal/controlplane/adapters/kubernetes"
-	"github.com/lorelum/agent-platform/internal/controlplane/adapters/sqlite"
+	"github.com/lorelum/agent-platform/internal/controlplane/adapters/sqlite/sqlitetest"
 	"github.com/lorelum/agent-platform/internal/controlplane/environment"
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
@@ -20,11 +19,7 @@ import (
 
 func TestResidentObservationBindsTargetPodAndIPCAndReportsReleasedDrift(t *testing.T) {
 	ctx := context.Background()
-	store, err := sqlite.Open(ctx, filepath.Join(t.TempDir(), "observe.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer store.Close()
+	store, _ := sqlitetest.New(t)
 	clientset := fake.NewClientset()
 	operator, err := k8s.NewClientWithClientset(clientset, "agents")
 	if err != nil {

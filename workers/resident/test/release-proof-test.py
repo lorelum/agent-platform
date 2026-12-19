@@ -82,7 +82,8 @@ class PublishedCandidate(unittest.TestCase):
                                             '--proof-source-commit', 'b' * 40]):
                 docker.reset_mock()
                 verify.reset_mock()
-                smoke.main()
+                with patch.object(sys, 'argv', [*sys.argv, '--reuse-only']):
+                    smoke.main()
                 verify.assert_not_called()
                 self.assertFalse(any(c.args[:2] == ('docker', 'pull') for c in docker.call_args_list))
                 output = json.loads(candidate.read_text())
@@ -91,6 +92,12 @@ class PublishedCandidate(unittest.TestCase):
                 self.assertEqual(output['ompCustomImageVolumeVersion'], '1')
                 candidate.unlink()
                 inputs.return_value = '2' * 64
+                with patch.object(sys, 'argv', [*sys.argv, '--reuse-only']), self.assertRaises(SystemExit) as miss:
+                    smoke.main()
+                self.assertEqual(miss.exception.code, 42)
+                self.assertFalse(candidate.exists())
+                verify.assert_not_called()
+                self.assertFalse(any(c.args[:2] == ('docker', 'pull') for c in docker.call_args_list))
                 smoke.main()
                 verify.assert_called_once_with(digests['registry/base'], expected_agents(), manifest, False, None, False, False, True)
                 self.assertTrue(candidate.exists())
@@ -98,7 +105,7 @@ class PublishedCandidate(unittest.TestCase):
                 verify.reset_mock()
                 docker.reset_mock()
                 digests[repositories[2]] = repositories[2] + '@sha256:' + 'f' * 64
-                with self.assertRaises(ValueError):
+                with patch.object(sys, 'argv', [*sys.argv, '--reuse-only']), self.assertRaises(ValueError):
                     smoke.main()
                 self.assertFalse(candidate.exists())
                 verify.assert_not_called()
@@ -130,7 +137,8 @@ class PublishedCandidate(unittest.TestCase):
                     '--proof-source-commit', 'a' * 40]
             with patch.dict(os.environ, COMMIT_SHA='b' * 40), patch.object(sys, 'argv', args):
                 verify.reset_mock()
-                smoke.main()
+                with patch.object(sys, 'argv', [*args, '--reuse-only']):
+                    smoke.main()
                 verify.assert_not_called()
                 self.assertEqual(json.loads(current.read_text())['commit'], 'b' * 40)
                 inputs.return_value = '2' * 64
@@ -139,6 +147,12 @@ class PublishedCandidate(unittest.TestCase):
                 inputs.return_value = '1' * 64
                 verify.reset_mock()
                 args.append('--plugin-matrix')
+                current.unlink()
+                with patch.object(sys, 'argv', [*args, '--reuse-only']), self.assertRaises(SystemExit) as miss:
+                    smoke.main()
+                self.assertEqual(miss.exception.code, 42)
+                self.assertFalse(current.exists())
+                verify.assert_not_called()
                 smoke.main()
                 verify.assert_called_once_with(digests[0], expected_agents, manifest, False, None, False, False, True)
                 self.assertEqual(json.loads(current.read_text())['scope'], 'matrix')

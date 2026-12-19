@@ -1,12 +1,9 @@
 #!/usr/bin/env bash
 # Entrypoint smoke for the final resident image and its fixed program assets.
 set -euo pipefail
-image=${1:?usage: bash workers/resident/test/bridge-image-smoke.sh IMAGE CODEX_ASSETS_IMAGE OMP_ASSETS_IMAGE [PROGRAM_VOLUME]}
+image=${1:?usage: bash workers/resident/test/bridge-image-smoke.sh IMAGE CODEX_ASSETS_IMAGE OMP_ASSETS_IMAGE}
 codex_assets=${2:?pass the pinned Codex asset image}
 omp_assets=${3:?pass the pinned OMP asset image}
-# A borrowed volume is private to the calling smoke. All ordinary readers must
-# finish before the bridge installs its custom runner and instrumented Codex launcher.
-shared_volume=${4:-}
 asset_start=$SECONDS
 fixture=$(mktemp -d "$PWD/.ap454-smoke.XXXXXX")
 container=
@@ -88,16 +85,13 @@ docker run --rm --pull=never --network none --read-only --entrypoint sh "$omp_as
   test ! -L /opt/agent-assets/omp/runner
 '
 echo "Ordinary OMP image subpath launched the CLI without custom runner assets"
-if [ -z "$shared_volume" ]; then
-  volume=$(docker volume create)
-  programs="type=volume,src=$volume,dst=/opt/agents"
-  docker run --rm --pull=never --network none --read-only \
-    --mount "$programs" "$codex_assets" /opt/agents/codex
-  docker run --rm --pull=never --network none --read-only \
-    --mount "$programs" "$omp_assets" /opt/agents/omp
-else
-  programs="type=volume,src=$shared_volume,dst=/opt/agents"
-fi
+# The instrumented Codex launcher must never be visible to concurrent readers.
+volume=$(docker volume create)
+programs="type=volume,src=$volume,dst=/opt/agents"
+docker run --rm --pull=never --network none --read-only \
+  --mount "$programs" "$codex_assets" /opt/agents/codex
+docker run --rm --pull=never --network none --read-only \
+  --mount "$programs" "$omp_assets" /opt/agents/omp
 # Prepare the #520 split read-only layout (/opt/agents/omp without runner/ +
 # /opt/agents/omp-custom/runner) so bridge smoke proves real bwrap projection
 # with actual Bun, SDK, node_modules, native-tools.ts, and LSP assets.

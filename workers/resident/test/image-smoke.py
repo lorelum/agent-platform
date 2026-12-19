@@ -100,10 +100,17 @@ def plugin_phases(base, program_mount, name, volumes, containers, http_test):
                *mounts, "--entrypoint", "node", base, "/tmp/plugins-native-smoke.mjs", *phase)
 
 
+def timed(label, operation):
+    started = monotonic()
+    try:
+        operation()
+    finally:
+        print(f"Resident smoke {label}: {monotonic() - started:.1f}s", flush=True)
+
+
 def smoke(base, fixture, agent_images, manifest_agents, plugins_only, http_test, identity, pr_smoke, plugin_matrix):
     root = Path(__file__).resolve().parents[3]
     codex = agent_images["codex"]
-    omp = agent_images["omp"]
     name = "resident-smoke-" + uuid.uuid4().hex[:12]
     programs, state, projection = (name + suffix for suffix in ("-programs", "-state", "-projection"))
     volumes = []
@@ -226,13 +233,6 @@ def smoke(base, fixture, agent_images, manifest_agents, plugins_only, http_test,
                 "> /tmp/init-bin/supervisord; chmod +x /tmp/init-bin/supervisord; "
                 "PATH=/tmp/init-bin:$PATH /usr/local/bin/resident-start")
 
-        def timed(label, operation):
-            started = monotonic()
-            try:
-                operation()
-            finally:
-                print(f"Resident smoke {label}: {monotonic() - started:.1f}s", flush=True)
-
         def protocol():
             worker()
             restore_worker()
@@ -243,20 +243,17 @@ def smoke(base, fixture, agent_images, manifest_agents, plugins_only, http_test,
                 timed("offline provider protocol/recovery", protocol)
             if pr_smoke != "core":
                 timed("connectors", connectors)
+            if identity:
+                timed("identity", verify_identity)
 
         plugin_args = () if plugin_matrix else ("--core",)
         install, restore = plugin_phases(fixture, program_mount, name, volumes, containers, http_test)
-        # Ordinary checks share their own projections. Plugin install and recovery
-        # use separate state, and must finish in order before the bridge takes the volume.
+        # Ordinary checks share writable projections; plugin recovery uses its own state.
         with ThreadPoolExecutor(max_workers=1) as background:
             ordinary = background.submit(ordinary_worker)
             timed("plugin install", lambda: run(*install, *plugin_args))
             timed("plugin restore", lambda: run(*restore, *plugin_args))
             ordinary.result()
-        timed("worker bridge and Agent Runs", lambda: run(
-            "bash", "workers/resident/test/bridge-image-smoke.sh", base, codex, omp, programs, cwd=root))
-        if identity:
-            timed("identity", verify_identity)
     finally:
         for container in containers:
             subprocess.run(["docker", "rm", "-f", container], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=30)
@@ -266,6 +263,9 @@ def smoke(base, fixture, agent_images, manifest_agents, plugins_only, http_test,
 
 def prepare_fixture(base, context, cached):
     build = ("docker", "build", "--builder", "default", "--build-arg", f"RESIDENT_IMAGE={base}")
+    # Buildx preloads the dependency stage; only the daemon sees PR-local base images.
+    if deps := os.environ.get("AP_FIXTURE_DEPS"):
+        build += ("--build-context", f"paseo-deps=docker-image://{deps}")
     if not cached:
         fixture = "ap-resident-protocol-fixture:" + uuid.uuid4().hex[:12]
         run(*build, "-t", fixture, str(context))
@@ -294,15 +294,25 @@ def verify(base, agent_images, manifest_agents, plugins_only, http_test, identit
         run("docker", "run", "--rm", "--network", "none",
             "-v", f"{literal_probe}:/tmp/omp-literal-input.mjs:ro", "--entrypoint", "node",
             agent_images["omp"], "/tmp/omp-literal-input.mjs")
-    start = monotonic()
-    fixture = prepare_fixture(base, Path(__file__).resolve().parent / "paseo-fixture", pr_smoke)
-    print(f"Resident smoke fixture preparation: {monotonic() - start:.1f}s", flush=True)
-    try:
-        smoke(base, fixture, agent_images, manifest_agents, plugins_only, http_test, identity, pr_smoke, plugin_matrix)
-    finally:
-        # Never consume a PR-local tag as release evidence.
-        if not pr_smoke:
-            subprocess.run(['docker', 'image', 'rm', fixture], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=30)
+
+    def bridge():
+        run("bash", "workers/resident/test/bridge-image-smoke.sh", base,
+            agent_images["codex"], agent_images["omp"], cwd=Path(__file__).resolve().parents[3])
+
+    # Bridge instruments launchers in a private volume. Join it even if fixture setup fails.
+    with ThreadPoolExecutor(max_workers=1) as background:
+        probe = None if plugins_only else background.submit(timed, "worker bridge and Agent Runs", bridge)
+        start = monotonic()
+        fixture = prepare_fixture(base, Path(__file__).resolve().parent / "paseo-fixture", pr_smoke)
+        print(f"Resident smoke fixture preparation: {monotonic() - start:.1f}s", flush=True)
+        try:
+            smoke(base, fixture, agent_images, manifest_agents, plugins_only, http_test, identity, pr_smoke, plugin_matrix)
+            if probe is not None:
+                probe.result()
+        finally:
+            # Never consume a PR-local tag as release evidence.
+            if not pr_smoke:
+                subprocess.run(['docker', 'image', 'rm', fixture], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=30)
 
 
 def published_smoke_inputs(root=None):
@@ -311,7 +321,7 @@ def published_smoke_inputs(root=None):
     # Everything exercised from the published images is bound by their digests.
     tree = run("git", "ls-tree", "-r", "-z", "HEAD", "--",
                "workers/resident/test", ".dockerignore", ".github/workflows/ci.yml",
-               "scripts/resident_agents.py",
+               "scripts/resident_agents.py", "scripts/ci-published-resident.sh",
                "agents/omp/resident/runner/capability-test.ts",
                "internal/controlplane/native/codex/defaults/model-catalog.json",
                MANIFEST_RELPATH,
@@ -380,6 +390,8 @@ def main():
     parser.add_argument("--candidate", type=Path, help="Write the complete candidate only after the combined smoke succeeds")
     parser.add_argument("--record-proof", type=Path)
     parser.add_argument("--reuse-proof", type=Path)
+    parser.add_argument("--reuse-only", action="store_true",
+                        help="Write verified output on a hit; exit 42 before pulls on a recoverable miss")
     parser.add_argument("--proof-source-commit")
     parser.add_argument("--matrix-on-proof-miss", action="store_true",
                         help="If release evidence cannot be reused, run the full plugin matrix")
@@ -399,6 +411,8 @@ def main():
         parser.error("--pr-smoke cannot issue published evidence or run the plugins-only suite")
     if args.plugins_only and args.candidate:
         parser.error("--candidate requires the complete composition smoke")
+    if args.reuse_only and not (args.record_proof or args.candidate):
+        parser.error("--reuse-only requires --record-proof or --candidate")
     if args.matrix_on_proof_miss and not args.candidate:
         parser.error("--matrix-on-proof-miss requires --candidate")
     if bool(args.reuse_proof) != bool(args.proof_source_commit):
@@ -447,6 +461,8 @@ def main():
     if reused:
         print(f"Reusing verified resident {scope} smoke from {source}", flush=True)
     else:
+        if args.reuse_only:
+            raise SystemExit(42)
         if args.matrix_on_proof_miss:
             scope = "matrix"
         if published:

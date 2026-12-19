@@ -180,7 +180,7 @@ func TestAdministratorRenamePersistenceRecoveryAndAudit(t *testing.T) {
 func TestPasswordVerificationRejectsOverlongCandidate(t *testing.T) {
 	ctx := context.Background()
 	store, _ := sqlitetest.New(t)
-	service, err := accounts.New(store)
+	service, err := accounts.NewWithMinCostForTest(store)
 	if err != nil {
 		t.Fatal(err)
 	}
