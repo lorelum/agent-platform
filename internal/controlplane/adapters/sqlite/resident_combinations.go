@@ -141,6 +141,9 @@ func (s *Store) AcceptResidentUpdate(ctx context.Context, id string, req usecase
 		accepted, replay, err = acceptResidentUpdate(ctx, tx, id, req, observedStatus)
 		return err
 	})
+	if errors.Is(err, errImmediateBusy) {
+		return environment.Container{}, false, fmt.Errorf("%w: %w", apperr.ErrOperationBusy, err)
+	}
 	if err != nil {
 		return environment.Container{}, false, err
 	}

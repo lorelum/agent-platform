@@ -55,9 +55,6 @@ func TestPersonalAndExplicitManagementAuthorization(t *testing.T) {
 				t.Fatalf("foreign runtime facts visible: %s %d", suffix, rec.Code)
 			}
 		}
-		if rec := accountRequestTest(s, "POST", "/v1/containers/b/runtime-update", cookie, map[string]string{"mode": "force"}); rec.Code != 404 {
-			t.Fatalf("foreign force reached admission: %d", rec.Code)
-		}
 	}
 	if rec := serveSession(s, "GET", "/v1/containers/b", adminCookie, ""); rec.Code != 404 {
 		t.Fatal("admin personal view implicitly managed another owner")

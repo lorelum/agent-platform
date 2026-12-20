@@ -132,7 +132,7 @@ func (c *Client) VerifyResidentResources(ctx context.Context, spec environment.W
 	if err := validateExistingRefsWith(manifest, spec, refs); err != nil {
 		return err
 	}
-	labels := platformLabels(spec)
+	labels := bridgeWorkerLabels(refs)
 	dep, err := c.getDeployment(ctx, refs)
 	var mounted map[string]string
 	if err == nil {

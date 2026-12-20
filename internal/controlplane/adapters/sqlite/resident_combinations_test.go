@@ -17,6 +17,7 @@ import (
 	"reflect"
 	"sync"
 	"testing"
+	"time"
 )
 
 func releaseCandidate(tag string) environment.ResidentCombination {
@@ -342,6 +343,11 @@ func TestResidentUpdateSerializesWithRunAndAuditsForce(t *testing.T) {
 	run, fresh, err := acceptConversationRunTx(ctx, tx, scope, "", input, "manual", true)
 	if err != nil || !fresh {
 		t.Fatalf("accept run: %v, %v", fresh, err)
+	}
+	wait, cancel := context.WithTimeout(ctx, 100*time.Millisecond)
+	defer cancel()
+	if _, _, err := s.AcceptResidentUpdate(wait, id, req, "running"); !errors.Is(err, apperr.ErrOperationBusy) || !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("writer timeout should report a known rejection: %v", err)
 	}
 	out := make(chan error, 1)
 	go func() {
