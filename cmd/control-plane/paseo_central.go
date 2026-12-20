@@ -57,12 +57,12 @@ func configureCentralPaseo(ctx context.Context, cfg *config.Config, k8sClient *k
 }
 
 type admissionCertLoader struct {
-	certPath string
-	keyPath  string
-	roots    *x509.CertPool
+	certPath   string
+	keyPath    string
+	roots      *x509.CertPool
 	serviceDNS string
-	logger   *slog.Logger
-	now      func() time.Time
+	logger     *slog.Logger
+	now        func() time.Time
 
 	mu           sync.Mutex
 	current      *tls.Certificate
