@@ -224,6 +224,9 @@ func (c *Client) ensureDeployment(ctx context.Context, want *appsv1.Deployment) 
 	if err := validatePaseoIdentityMount(dep, want.Labels[LabelContainerID]); err != nil {
 		return err
 	}
+	if _, err := validateLiveDeploymentStorageLayout(c.agentManifest(), dep, want.Annotations[AnnotationStorageLayoutVersion], false); err != nil {
+		return fmt.Errorf("%w: %v", environment.ErrSpecDrift, err)
+	}
 	if !reflect.DeepEqual(dep.Spec.Replicas, want.Spec.Replicas) {
 		replicas := want.Spec.Replicas
 		dep.Spec.Replicas = replicas
@@ -291,13 +294,15 @@ func (c *Client) Adopt(ctx context.Context, spec environment.WorkerSpec) (enviro
 		return environment.ObjectRefs{}, fmt.Errorf("%w: spec namespace %q 与 client 绑定的 %q 不符",
 			environment.ErrInvalidSpec, spec.Namespace, c.namespace)
 	}
-	bundle, err := renderWorkerWith(c.agentManifest(), spec)
+	manifest := c.agentManifest()
+	bundle, err := renderWorkerWith(manifest, spec)
 	if err != nil {
 		return environment.ObjectRefs{}, err
 	}
 	refs := bundle.refs(spec.Namespace)
 	want := platformLabels(spec)
 
+	var liveSvc *corev1.Service
 	targets := []struct {
 		what string
 		get  func() (metav1.Object, error)
@@ -306,7 +311,9 @@ func (c *Client) Adopt(ctx context.Context, spec environment.WorkerSpec) (enviro
 			return c.clientset.AppsV1().Deployments(c.namespace).Get(ctx, bundle.Deployment.Name, metav1.GetOptions{})
 		}},
 		{"service " + bundle.Service.Name, func() (metav1.Object, error) {
-			return c.clientset.CoreV1().Services(c.namespace).Get(ctx, bundle.Service.Name, metav1.GetOptions{})
+			svc, err := c.clientset.CoreV1().Services(c.namespace).Get(ctx, bundle.Service.Name, metav1.GetOptions{})
+			liveSvc = svc
+			return svc, err
 		}},
 		{"configmap " + bundle.ConfigMap.Name, func() (metav1.Object, error) {
 			return c.clientset.CoreV1().ConfigMaps(c.namespace).Get(ctx, bundle.ConfigMap.Name, metav1.GetOptions{})
@@ -336,6 +343,38 @@ func (c *Client) Adopt(ctx context.Context, spec environment.WorkerSpec) (enviro
 	dep, err := c.getDeployment(ctx, refs)
 	if err != nil {
 		return refs, err
+	}
+	if err := verifyOwnership("deployment", dep.Name, dep.Labels, want); err != nil {
+		return refs, err
+	}
+	layoutVersion := refs.StorageLayoutVersion
+	claims, err := validateLiveDeploymentStorageLayout(manifest, dep, layoutVersion, false)
+	if err != nil {
+		return refs, err
+	}
+	if !maps.Equal(claims, refs.VolumeClaims) {
+		return refs, fmt.Errorf("%w: adopted deployment volume claims drifted from inspected refs", environment.ErrSpecDrift)
+	}
+	known := claimNames(&refs)
+	configMapMatched := false
+	for _, v := range dep.Spec.Template.Spec.Volumes {
+		if v.PersistentVolumeClaim != nil && !slices.Contains(known, v.PersistentVolumeClaim.ClaimName) {
+			return refs, fmt.Errorf("%w: adopted deployment has an unknown PVC %s", environment.ErrSpecDrift, v.PersistentVolumeClaim.ClaimName)
+		}
+		if v.ConfigMap != nil {
+			if v.ConfigMap.Name != refs.ConfigMap {
+				return refs, fmt.Errorf("%w: adopted deployment ConfigMap identity drift", environment.ErrSpecDrift)
+			}
+			configMapMatched = true
+		}
+	}
+	if !configMapMatched {
+		return refs, fmt.Errorf("%w: adopted deployment missing ConfigMap reference", environment.ErrSpecDrift)
+	}
+	if layoutVersion == environment.StorageLayoutV2 {
+		if err := verifyBridgeDeploymentTopology(dep, liveSvc, spec.ContainerID, spec.Bridge, spec.CustomEnabled); err != nil {
+			return refs, err
+		}
 	}
 	if err := validatePaseoIdentityMount(dep, spec.ContainerID); err != nil {
 		return refs, err

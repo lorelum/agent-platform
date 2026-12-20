@@ -18,6 +18,9 @@ func PrepareResidentUpdate(c Container, revision int64) (K8sRefs, []string, erro
 	if !refs.Complete || len(refs.VolumeClaims) == 0 || refs.IdentitySecret == "" {
 		return refs, nil, fmt.Errorf("verified volume roles and identity required: %w", apperr.ErrConflict)
 	}
+	if err := ValidateStorageLayoutVersion(refs.StorageLayoutVersion); err != nil {
+		return refs, nil, fmt.Errorf("%w: %w", err, apperr.ErrConflict)
+	}
 	if refs.Combination == nil {
 		return refs, nil, fmt.Errorf("one-piece worker updates are no longer supported: %w", apperr.ErrConflict)
 	}
@@ -45,21 +48,37 @@ func ApplyResidentTarget(id string, refs K8sRefs, target ResidentCombination) K8
 	return refs
 }
 
-func CreationRefs(id string, target ResidentCombination, githubConfigID string) (K8sRefs, error) {
-	return CreationRefsWith(residentagents.Default(), id, target, githubConfigID)
+func CreationRefs(id string, target ResidentCombination, githubConfigID string, centralEnabled bool) (K8sRefs, error) {
+	return CreationRefsWith(residentagents.Default(), id, target, githubConfigID, centralEnabled)
 }
 
-func CreationRefsWith(manifest residentagents.Manifest, id string, target ResidentCombination, githubConfigID string) (K8sRefs, error) {
+func CreationRefsWith(manifest residentagents.Manifest, id string, target ResidentCombination, githubConfigID string, centralEnabled bool) (K8sRefs, error) {
 	if githubConfigID != "" && target.GHVersion != ManagedGHVersion {
 		return K8sRefs{}, fmt.Errorf("complete candidate lacks managed gh; explicit complete update required: %w", apperr.ErrConflict)
 	}
-	claims := map[string]string{"workspace": id + "-workspace", "paseo-home": id + "-paseo", "worker-content": id + "-worker-content"}
+	claims := map[string]string{"workspace": id + "-workspace", "worker-content": id + "-worker-content"}
+	layoutVersion := StorageLayoutLegacy
+	if centralEnabled {
+		layoutVersion = StorageLayoutV2
+	} else {
+		claims["paseo-home"] = id + "-paseo"
+	}
 	for _, agent := range manifest.Agents() {
 		if _, ok := target.Agents[agent.ID]; ok && agent.StateVolume != nil {
 			claims[agent.StateVolume.Role] = id + agent.StateVolume.ClaimSuffix
 		}
 	}
-	refs := K8sRefs{Deployment: id, Service: id, ConfigMap: id + "-config", VolumeClaims: claims, IdentitySecret: id + "-paseo-identity", Combination: &target, SecretRefs: []string{id + "-ipc"}, Source: "accepted"}
+	refs := K8sRefs{
+		Deployment:           id,
+		Service:              id,
+		ConfigMap:            id + "-config",
+		VolumeClaims:         claims,
+		IdentitySecret:       id + "-paseo-identity",
+		Combination:          &target,
+		SecretRefs:           []string{id + "-ipc"},
+		Source:               "accepted",
+		StorageLayoutVersion: layoutVersion,
+	}
 	if target.LarkVersion != "" {
 		refs.LarkDeliveryVersion = "1"
 	}

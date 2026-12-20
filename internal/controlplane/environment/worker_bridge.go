@@ -3,6 +3,8 @@ package environment
 import (
 	"context"
 	"fmt"
+
+	"github.com/lorelum/agent-platform/internal/controlplane/support/apperr"
 )
 
 // BridgeWorker binds the resident to its WorkerOps endpoint on Central.
@@ -42,8 +44,11 @@ func (c *Service) SetWorkerBridge(resolve BridgeResolver) error {
 	return nil
 }
 
-func (c *Service) resolveBridge(id string, accepted ResidentCombination) (*BridgeWorker, error) {
+func (c *Service) resolveBridge(id string, accepted ResidentCombination, storageLayoutVersion string) (*BridgeWorker, error) {
 	if c.bridgeResolver == nil {
+		if storageLayoutVersion == StorageLayoutV2 {
+			return nil, fmt.Errorf("storage layout v2 requires Central Paseo (CONTROL_PLANE_PASEO_EXPOSURE_ENABLED): %w", apperr.ErrConflict)
+		}
 		return nil, accepted.ValidateBridgeMode(false)
 	}
 	bridge, err := c.bridgeResolver(id, accepted)
@@ -100,7 +105,10 @@ func (c *Service) VerifiedBridgeWorker(ctx context.Context, before *Container, r
 	if c.bridge == nil {
 		return "", ErrOperatorUnavailable
 	}
-	bridge, err := c.resolveBridge(before.ID, *refs.Combination)
+	if err := ValidateStorageLayoutVersion(refs.StorageLayoutVersion); err != nil {
+		return "", err
+	}
+	bridge, err := c.resolveBridge(before.ID, *refs.Combination, refs.StorageLayoutVersion)
 	if err != nil {
 		return "", err
 	}

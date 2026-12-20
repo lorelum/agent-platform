@@ -613,12 +613,12 @@ func (releaseOnlyRegistrar) Attach(string, environment.ObjectRefs) (bool, error)
 // —— #88 注册恢复轻路径 ——
 
 // completeRefs 构造完整 refs（refsComplete 判据：Complete=true）。
-func completeRefs() environment.K8sRefs {
+func completeRefs(id string) environment.K8sRefs {
 	return environment.K8sRefs{
-		Deployment: "ctr-x", Service: "ctr-x", ConfigMap: "ctr-x-config",
-		VolumeClaims:   map[string]string{"workspace": "ctr-x-workspace", "codex-home": "ctr-x-codex", "paseo-home": "ctr-x-paseo"},
-		IdentitySecret: "ctr-x-paseo-identity",
-		SecretRefs:     []string{"ctr-x-ipc"}, Complete: true, Source: "provisioned",
+		Deployment: id, Service: id, ConfigMap: id + "-config",
+		VolumeClaims:   map[string]string{"workspace": id + "-workspace", "codex-home": id + "-codex", "paseo-home": id + "-paseo"},
+		IdentitySecret: id + "-paseo-identity",
+		SecretRefs:     []string{id + "-ipc"}, Complete: true, Source: "provisioned",
 	}
 }
 
@@ -643,7 +643,7 @@ func TestRetryRegisterLightPathRecovers(t *testing.T) {
 	if err := createFixtureContainer(store, ctx, &environment.Container{ID: "ctr-lp", Name: "lp", Framework: "codex", Status: "failed", FailureReason: environment.FailureReasonRuntimeUnavailable}); err != nil {
 		t.Fatal(err)
 	}
-	if err := store.SetK8sRefs(ctx, "ctr-lp", completeRefs()); err != nil {
+	if err := store.SetK8sRefs(ctx, "ctr-lp", completeRefs("ctr-lp")); err != nil {
 		t.Fatal(err)
 	}
 	op := &fakeOperator{}
@@ -675,7 +675,7 @@ func TestRetryRegisterAbandonsWhenSuperseded(t *testing.T) {
 	if err := createFixtureContainer(store, ctx, &environment.Container{ID: "ctr-ab", Name: "ab", Framework: "codex", Status: "failed", FailureReason: environment.FailureReasonRuntimeUnavailable}); err != nil {
 		t.Fatal(err)
 	}
-	if err := store.SetK8sRefs(ctx, "ctr-ab", completeRefs()); err != nil {
+	if err := store.SetK8sRefs(ctx, "ctr-ab", completeRefs("ctr-ab")); err != nil {
 		t.Fatal(err)
 	}
 	reg := &fakeRegistrar{}
@@ -729,7 +729,7 @@ func TestReconcileLightPathDispatch(t *testing.T) {
 	}
 
 	t.Run("complete refs 走轻路径", func(t *testing.T) {
-		refs := completeRefs()
+		refs := completeRefs("ctr-full")
 		store, _ := seed(t, "ctr-full", &refs)
 		op := &fakeOperator{}
 		reg := &fakeRegistrar{}
@@ -748,7 +748,7 @@ func TestReconcileLightPathDispatch(t *testing.T) {
 		}
 	})
 	t.Run("partial refs 回落重路径", func(t *testing.T) {
-		partial := completeRefs()
+		partial := completeRefs("ctr-partial")
 		partial.Complete = false
 		store, _ := seed(t, "ctr-partial", &partial)
 		op := &fakeOperator{}
@@ -1020,7 +1020,7 @@ func TestInvalidStoredResourcesStopEverySupplyPath(t *testing.T) {
 				t.Fatal(err)
 			}
 			if tc.refs {
-				if err := store.SetK8sRefs(ctx, id, completeRefs()); err != nil {
+				if err := store.SetK8sRefs(ctx, id, completeRefs(id)); err != nil {
 					t.Fatal(err)
 				}
 			}

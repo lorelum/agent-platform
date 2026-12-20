@@ -14,8 +14,11 @@ import (
 
 func TestBridgeCandidateRequiresCentral(t *testing.T) {
 	s := &Service{}
-	if _, err := s.resolveBridge("worker", ResidentCombination{WorkerTerminalVersion: "1"}); err == nil {
+	if _, err := s.resolveBridge("worker", ResidentCombination{WorkerTerminalVersion: "1"}, StorageLayoutLegacy); err == nil {
 		t.Fatal("accepted bridge-only candidate without Central")
+	}
+	if _, err := s.resolveBridge("worker", ResidentCombination{}, StorageLayoutV2); err == nil {
+		t.Fatal("accepted v2 storage layout without Central")
 	}
 }
 
@@ -210,7 +213,7 @@ func TestCreationRefsWithManifest(t *testing.T) {
 			"omp": {Repository: "ghcr.io/example/omp-assets", Tag: "baseline-v1.0"},
 			"agy": {Repository: "ghcr.io/example/agy-assets", Tag: "baseline-v1.0"},
 		},
-	}, "")
+	}, "", false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -219,5 +222,30 @@ func TestCreationRefsWithManifest(t *testing.T) {
 	}
 	if _, hasCodex := refs.VolumeClaims["codex-home"]; hasCodex {
 		t.Fatalf("unexpected codex-home claim: %+v", refs.VolumeClaims)
+	}
+	if refs.StorageLayoutVersion != StorageLayoutLegacy || refs.VolumeClaims["paseo-home"] != "ctr-123-paseo" {
+		t.Fatalf("non-central creation refs changed legacy layout: %+v", refs)
+	}
+	v2Refs, err := CreationRefsWith(m, "ctr-456", ResidentCombination{
+		Base: ResidentImage{Repository: "ghcr.io/example/resident-worker", Tag: "baseline-v1.0"},
+		Agents: map[string]ResidentImage{
+			"omp": {Repository: "ghcr.io/example/omp-assets", Tag: "baseline-v1.0"},
+			"agy": {Repository: "ghcr.io/example/agy-assets", Tag: "baseline-v1.0"},
+		},
+	}, "", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if v2Refs.StorageLayoutVersion != StorageLayoutV2 {
+		t.Fatalf("central creation layout = %q, want %q", v2Refs.StorageLayoutVersion, StorageLayoutV2)
+	}
+	if _, hasPaseo := v2Refs.VolumeClaims["paseo-home"]; hasPaseo {
+		t.Fatalf("v2 creation must omit paseo-home: %+v", v2Refs.VolumeClaims)
+	}
+	if err := ValidateStorageLayoutVersion("99"); !errors.Is(err, ErrSpecDrift) {
+		t.Fatalf("unknown storage layout version accepted: %v", err)
+	}
+	if err := v2Refs.ValidateStorageLayout(false); !errors.Is(err, apperr.ErrConflict) {
+		t.Fatalf("v2 storage layout without Central accepted: %v", err)
 	}
 }

@@ -232,6 +232,42 @@ func (r *postReadyCallRuntime) Call(_ context.Context, _ string, method string, 
 	}
 }
 
+type bridgeFakeOperator struct {
+	*fakeOperator
+	verifiedSpecs []environment.WorkerSpec
+}
+
+func (f *bridgeFakeOperator) Provision(ctx context.Context, spec environment.WorkerSpec) (environment.ObjectRefs, error) {
+	refs, err := f.fakeOperator.Provision(ctx, spec)
+	if err == nil && spec.StorageLayoutVersion == environment.StorageLayoutV2 {
+		delete(refs.VolumeClaims, "paseo-home")
+		refs.StorageLayoutVersion = environment.StorageLayoutV2
+	}
+	return refs, err
+}
+func (f *bridgeFakeOperator) VerifyResidentResources(_ context.Context, spec environment.WorkerSpec) error {
+	f.mu.Lock()
+	f.verifiedSpecs = append(f.verifiedSpecs, spec)
+	f.mu.Unlock()
+	return nil
+}
+func (f *bridgeFakeOperator) WaitBridgeReady(context.Context, environment.WorkerSpec, environment.ObjectRefs) error {
+	return nil
+}
+func (f *bridgeFakeOperator) SyncBridgeTarget(context.Context, environment.WorkerSpec, environment.ObjectRefs, func() string) error {
+	return nil
+}
+func (f *bridgeFakeOperator) VerifiedBridgePodUID(context.Context, environment.WorkerSpec, environment.ObjectRefs, string, func() string) (string, error) {
+	return "pod-uid-fixture", nil
+}
+func (f *bridgeFakeOperator) ClearBridgeTarget(context.Context, string) error { return nil }
+
+type bridgeFakeRegistrar struct {
+	*fakeRegistrar
+}
+
+func (*bridgeFakeRegistrar) HealthyPodUID(string) string { return "pod-uid-fixture" }
+
 func TestNewCreatorWiresProjectionAndPostReadyCallbacks(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
@@ -262,16 +298,25 @@ func TestNewCreatorWiresProjectionAndPostReadyCallbacks(t *testing.T) {
 
 	var observedSpecs []environment.WorkerSpec
 	var specMu sync.Mutex
-	op := &fakeOperator{
+	op := &bridgeFakeOperator{fakeOperator: &fakeOperator{
 		provisionObserver: func(spec environment.WorkerSpec) {
 			specMu.Lock()
 			observedSpecs = append(observedSpecs, spec)
 			specMu.Unlock()
 		},
-	}
+	}}
 	runtime := &postReadyCallRuntime{called: make(chan string, 16)}
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
-	env := environment.NewService(store, op, fakeWaiter{}, &fakeRegistrar{}, "agents", logger)
+	env := environment.NewService(store, op, fakeWaiter{}, &bridgeFakeRegistrar{fakeRegistrar: &fakeRegistrar{}}, "agents", logger)
+	if err := env.SetWorkerBridge(func(id string, _ environment.ResidentCombination) (environment.BridgeWorker, error) {
+		return environment.BridgeWorker{
+			WorkerURL:           "wss://paseo-central.agents.svc:6767/ws",
+			WorkerHost:          id + ".example.test",
+			WorkerTLSServerName: "paseo-workerops.example.test",
+		}, nil
+	}); err != nil {
+		t.Fatal(err)
+	}
 	facts := usecase.ContentFacts{Environment: env}
 	skillsApp := skills.NewApplication(store, runtime, facts, env, logger)
 	instructionsApp := instructions.NewApplication(store, runtime, facts, env, logger)
@@ -325,10 +370,14 @@ func TestNewCreatorWiresProjectionAndPostReadyCallbacks(t *testing.T) {
 	}
 	waitForStatus(t, store, created.ID, "running")
 
-	// Verify projection provider ran with Paseo hostname derived by Creator.
+	// Verify projection provider ran with Paseo hostname derived by Creator,
+	// and initial Bridge creation propagated storageLayoutVersion=2 before Complete.
 	spec := op.lastProvisionSpec()
 	if spec == nil || !strings.Contains(spec.Config.PaseoConfigJSON, created.ID+".example.test") {
 		t.Fatalf("projection provider did not derive Paseo hostname: %+v", spec)
+	}
+	if spec.StorageLayoutVersion != environment.StorageLayoutV2 || spec.Bridge == nil {
+		t.Fatalf("initial Bridge provision lost v2 storage layout or bridge: layout=%q bridge=%+v", spec.StorageLayoutVersion, spec.Bridge)
 	}
 
 	waitForMethod := func(want string) {
@@ -392,4 +441,46 @@ func TestNewCreatorWiresProjectionAndPostReadyCallbacks(t *testing.T) {
 		t.Fatalf("projection provider did not include accepted MCP digest")
 	}
 	waitForMethod("mcp/inspect")
+
+	// Verify #562 update preflight & UpdateCombination enforce v2 Central requirement
+	// and pass StorageLayoutVersion through VerifyResidentResources.
+	nextCandidate := candidate
+	nextCandidate.Base.Tag = "baseline-v2.99"
+	nextCandidate.Agents = map[string]environment.ResidentImage{
+		"codex": {Repository: candidate.Agents["codex"].Repository, Tag: "baseline-v2.99"},
+	}
+	if err := store.SetResidentCandidate(ctx, nextCandidate); err != nil {
+		t.Fatal(err)
+	}
+	check, err := creator.CheckResidentUpdate(ctx, created.ID)
+	if err != nil || check.Status != "available" {
+		t.Fatalf("CheckResidentUpdate v2 with Central: %+v err=%v", check, err)
+	}
+	if _, _, err := creator.UpdateCombination(ctx, created.ID, usecase.ResidentUpdate{
+		Key: "v2-upd", Revision: check.Revision, Target: check.Target, Mode: usecase.RejectIfBusy,
+	}); err != nil {
+		t.Fatalf("UpdateCombination v2 with Central: %v", err)
+	}
+	op.mu.Lock()
+	verified := append([]environment.WorkerSpec(nil), op.verifiedSpecs...)
+	op.mu.Unlock()
+	if len(verified) != 1 || verified[0].StorageLayoutVersion != environment.StorageLayoutV2 || verified[0].ExistingRefs == nil || verified[0].ExistingRefs.StorageLayoutVersion != environment.StorageLayoutV2 {
+		t.Fatalf("VerifyResidentResources lost v2 layout version: %+v", verified)
+	}
+	// Without Central enabled, both CheckResidentUpdate and UpdateCombination reject v2.
+	noCentralEnv := environment.NewService(store, op, fakeWaiter{}, &bridgeFakeRegistrar{fakeRegistrar: &fakeRegistrar{}}, "agents", logger)
+	noCentralCreator := usecase.NewCreator(usecase.CreatorDeps{
+		Store:                store,
+		Environment:          noCentralEnv,
+		AgentConfig:          agentconfig.NewApplication(store, nil, noCentralEnv, nil, nil),
+		PaseoExposureEnabled: false,
+	})
+	if _, err := noCentralCreator.CheckResidentUpdate(ctx, created.ID); !errors.Is(err, apperr.ErrConflict) {
+		t.Fatalf("CheckResidentUpdate accepted v2 without Central: %v", err)
+	}
+	if _, _, err := noCentralCreator.UpdateCombination(ctx, created.ID, usecase.ResidentUpdate{
+		Key: "v2-upd-nocentral", Revision: check.Revision + 1, Target: check.Target, Mode: usecase.RejectIfBusy,
+	}); !errors.Is(err, apperr.ErrConflict) {
+		t.Fatalf("UpdateCombination accepted v2 without Central: %v", err)
+	}
 }

@@ -59,6 +59,9 @@ func (c *Creator) CheckResidentUpdate(ctx context.Context, id string) (ResidentU
 	if err != nil {
 		return ResidentUpdateCheck{}, err
 	}
+	if err := refs.ValidateStorageLayout(c.paseoExposureEnabled); err != nil {
+		return ResidentUpdateCheck{}, fmt.Errorf("%w: %w", err, apperr.ErrConflict)
+	}
 	if err := target.ValidateBridgeMode(c.paseoExposureEnabled); err != nil {
 		return ResidentUpdateCheck{}, err
 	}

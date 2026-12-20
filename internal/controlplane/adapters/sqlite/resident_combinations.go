@@ -77,7 +77,7 @@ func pinResidentCandidate(ctx context.Context, tx *sql.Tx, input *usecase.Create
 	if input.LarkConfigID != "" && target.LarkVersion != connections.LarkVersion {
 		return fmt.Errorf("initial Lark binding requires a verified compatible complete combination: %w", apperr.ErrConflict)
 	}
-	refs, err := environment.CreationRefs(c.ID, target, input.GitHubConfigID)
+	refs, err := environment.CreationRefs(c.ID, target, input.GitHubConfigID, input.CentralEnabled)
 	if err != nil {
 		return err
 	}

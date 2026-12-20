@@ -103,7 +103,7 @@ func TestLarkInjectionHTTPDistinguishesMissingSelectionFromRemoval(t *testing.T)
 	if err != nil {
 		t.Fatal(err)
 	}
-	refs, err := environment.CreationRefs("ctr-lark-http", candidate, "")
+	refs, err := environment.CreationRefs("ctr-lark-http", candidate, "", false)
 	if err != nil {
 		t.Fatal(err)
 	}

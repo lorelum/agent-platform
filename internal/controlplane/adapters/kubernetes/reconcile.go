@@ -71,6 +71,11 @@ func (c *Client) reconcile(ctx context.Context, spec environment.WorkerSpec, mod
 	ownership := map[string]string{LabelManagedBy: ManagedByValue, LabelContainerID: spec.ContainerID, LabelWorker: bundle.Deployment.Name}
 
 	if configOnly && retained.deployment != nil {
+		if refs.StorageLayoutVersion == environment.StorageLayoutV2 {
+			if err := c.readPaseoIdentity(ctx, spec); err != nil {
+				return result, err
+			}
+		}
 		return c.finishReconcile(ctx, bundle, retained.configMap, ownership, result, configOnly, spec.OMPModelsChanged)
 	}
 
@@ -150,6 +155,10 @@ func (c *Client) reconcile(ctx context.Context, spec environment.WorkerSpec, mod
 				}
 			}
 		}
+	} else {
+		if _, err := validateLiveDeploymentStorageLayout(manifest, dep, refs.StorageLayoutVersion, true); err != nil {
+			return result, fmt.Errorf("%w: %v", environment.ErrSpecDrift, err)
+		}
 	}
 	if !configOnly {
 		if err := validatePaseoIdentityMount(dep, spec.ContainerID); err != nil {
@@ -197,11 +206,22 @@ func (c *Client) reconcile(ctx context.Context, spec environment.WorkerSpec, mod
 	}
 	depChanged := false
 	templateChanged := false
+	strategyChanged := false
+	replicasChanged := false
 	if bridgeTarget && dep.Spec.Strategy.Type != appsv1.RecreateDeploymentStrategyType {
 		dep.Spec.Strategy = bundle.Deployment.Spec.Strategy
 		depChanged = true
+		strategyChanged = true
 	}
 	if mergeLabelsInto(&dep.Labels, bundle.Deployment.Labels) {
+		depChanged = true
+	}
+	if bundle.Deployment.Annotations[AnnotationStorageLayoutVersion] == environment.StorageLayoutV2 &&
+		dep.Annotations[AnnotationStorageLayoutVersion] != environment.StorageLayoutV2 {
+		if dep.Annotations == nil {
+			dep.Annotations = map[string]string{}
+		}
+		dep.Annotations[AnnotationStorageLayoutVersion] = environment.StorageLayoutV2
 		depChanged = true
 	}
 	livePod, wantPod := &dep.Spec.Template.Spec, bundle.Deployment.Spec.Template.Spec
@@ -214,6 +234,7 @@ func (c *Client) reconcile(ctx context.Context, spec environment.WorkerSpec, mod
 	if !reflect.DeepEqual(dep.Spec.Replicas, bundle.Deployment.Spec.Replicas) {
 		dep.Spec.Replicas = bundle.Deployment.Spec.Replicas
 		depChanged = true
+		replicasChanged = true
 	}
 	if mergeLabelsInto(&dep.Spec.Template.Labels, bundle.Deployment.Spec.Template.Labels) {
 		depChanged = true
@@ -259,7 +280,8 @@ func (c *Client) reconcile(ctx context.Context, spec environment.WorkerSpec, mod
 		mergeVolumesIntoWith(manifest, &livePod.Volumes, wantPod.Volumes)
 	}
 	var revokeErr error
-	if !configOnly && (oldBridge || bridgeTarget) && (depChanged || released) {
+	podOrReplicaChanged := templateChanged || strategyChanged || replicasChanged
+	if !configOnly && (oldBridge || bridgeTarget) && (podOrReplicaChanged || released) {
 		revokeErr = c.setBridgeTarget(ctx, spec.ContainerID, nil, nil)
 		if revokeErr != nil && !released {
 			return result, revokeErr

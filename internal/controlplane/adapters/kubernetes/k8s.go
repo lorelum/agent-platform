@@ -21,4 +21,8 @@ const (
 	// AnnotationDisplayName：展示名（WorkerSpec.Name）只进 annotation，
 	// 不参与对象命名（命名由 ContainerID 唯一决定）。
 	AnnotationDisplayName = "agentplatform.io/name"
+
+	// AnnotationStorageLayoutVersion declares a non-legacy resident storage
+	// layout on Deployment metadata only (never PodTemplate metadata).
+	AnnotationStorageLayoutVersion = "agentplatform.io/storage-layout-version"
 )

@@ -86,6 +86,12 @@ func validateExistingRefsWith(manifest residentagents.Manifest, spec environment
 	if refs.Namespace != spec.Namespace || (refs.ContainerID != "" && refs.ContainerID != spec.ContainerID) {
 		return fmt.Errorf("%w: retained namespace/container identity mismatch", environment.ErrSpecDrift)
 	}
+	if err := environment.ValidateStorageLayoutVersion(refs.StorageLayoutVersion); err != nil {
+		return err
+	}
+	if spec.StorageLayoutVersion != "" && spec.StorageLayoutVersion != refs.StorageLayoutVersion {
+		return fmt.Errorf("%w: retained storage layout version mismatch (%q vs %q)", environment.ErrSpecDrift, spec.StorageLayoutVersion, refs.StorageLayoutVersion)
+	}
 	for kind, name := range map[string]string{"deployment": refs.Deployment, "service": refs.Service, "configmap": refs.ConfigMap} {
 		if name == "" || len(validation.IsDNS1123Subdomain(name)) != 0 {
 			return fmt.Errorf("%w: invalid retained %s name", environment.ErrSpecDrift, kind)
@@ -94,7 +100,14 @@ func validateExistingRefsWith(manifest residentagents.Manifest, spec environment
 	if len(refs.VolumeClaims) == 0 {
 		return fmt.Errorf("%w: verified data volume roles required", environment.ErrSpecDrift)
 	}
-	required := []string{"workspace", "paseo-home"}
+	required := []string{"workspace"}
+	if refs.StorageLayoutVersion == environment.StorageLayoutV2 {
+		if _, hasLegacy := refs.VolumeClaims["paseo-home"]; hasLegacy {
+			return fmt.Errorf("%w: storage layout v2 must not carry paseo-home PVC role", environment.ErrSpecDrift)
+		}
+	} else {
+		required = append(required, "paseo-home")
+	}
 	for _, agent := range manifest.Agents() {
 		if _, ok := spec.AgentImages[agent.ID]; ok && agent.StateVolume != nil {
 			required = append(required, agent.StateVolume.Role)
@@ -142,7 +155,7 @@ func (c *Client) VerifyResidentResources(ctx context.Context, spec environment.W
 		if err := validatePaseoIdentityMount(dep, spec.ContainerID); err != nil {
 			return err
 		}
-		mounted, err = residentVolumeClaimsWith(manifest, dep.Spec.Template.Spec)
+		mounted, err = validateLiveDeploymentStorageLayout(manifest, dep, refs.StorageLayoutVersion, true)
 		if err != nil {
 			return err
 		}
@@ -284,9 +297,18 @@ func validateRetainedDeploymentWith(manifest residentagents.Manifest, spec envir
 			return fmt.Errorf("%w: retained container identity drift", environment.ErrSpecDrift)
 		}
 	}
-	roles, err := residentVolumeClaimsWith(manifest, livePod)
+	layoutVersion, err := effectiveStorageLayout(spec)
+	if err != nil {
+		return err
+	}
+	roles, err := validateLiveDeploymentStorageLayout(manifest, dep, layoutVersion, true)
 	if err != nil {
 		return fmt.Errorf("%w: retained volume topology: %v", environment.ErrSpecDrift, err)
+	}
+	if layoutVersion == environment.StorageLayoutV2 {
+		if err := validatePaseoIdentityMount(dep, spec.ContainerID); err != nil {
+			return err
+		}
 	}
 	known := claimNames(spec.ExistingRefs)
 	for role, name := range spec.ExistingRefs.VolumeClaims {
@@ -294,6 +316,11 @@ func validateRetainedDeploymentWith(manifest residentagents.Manifest, spec envir
 		// target (for example OMP newly selected); Reconcile converges it.
 		if live, mounted := roles[role]; mounted && live != name {
 			return fmt.Errorf("%w: retained %s mount identity drift", environment.ErrSpecDrift, role)
+		}
+	}
+	for role := range roles {
+		if _, expected := spec.ExistingRefs.VolumeClaims[role]; !expected {
+			return fmt.Errorf("%w: retained deployment mounts unexpected PVC role %s", environment.ErrSpecDrift, role)
 		}
 	}
 	for _, v := range livePod.Volumes {

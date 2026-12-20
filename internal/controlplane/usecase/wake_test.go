@@ -65,11 +65,12 @@ func TestWakeUsesPersistedRefsAndOnlyQueuesReconcile(t *testing.T) {
 		Lark:          connections.NewLark(store, k8stest.NewGitHubFixture(t).LarkSecrets, nil),
 		MaxContainers: 10,
 	})
-	if err := createFixtureContainer(store, ctx, &environment.Container{ID: "c", Name: "different-name", Framework: "codex", Status: "released"}); err != nil {
+	refs := environment.K8sRefs{Deployment: "original", Service: "original-svc", ConfigMap: "original-cm", VolumeClaims: map[string]string{"workspace": "w", "codex-home": "c", "paseo-home": "p"}, IdentitySecret: "c-paseo-identity", Complete: true, Source: "adopted"}
+	rawRefs, err := json.Marshal(refs)
+	if err != nil {
 		t.Fatal(err)
 	}
-	refs := environment.K8sRefs{Deployment: "original", Service: "original-svc", ConfigMap: "original-cm", VolumeClaims: map[string]string{"workspace": "w", "codex-home": "c", "paseo-home": "p"}, IdentitySecret: "c-paseo-identity", Complete: true, Source: "adopted"}
-	if err := store.SetK8sRefs(ctx, "c", refs); err != nil {
+	if err := createFixtureContainer(store, ctx, &environment.Container{ID: "c", Name: "different-name", Framework: "codex", Status: "released", K8sRefsJSON: string(rawRefs)}); err != nil {
 		t.Fatal(err)
 	}
 	got, err := creator.RequestWake(ctx, "c")
@@ -252,7 +253,7 @@ func seedWakeRun(t *testing.T, extraIDs ...string) *storage.Store {
 		if err := createFixtureContainer(store, ctx, &environment.Container{ID: id, Name: id, Framework: "codex", Status: "released"}); err != nil {
 			t.Fatal(err)
 		}
-		refs := environment.K8sRefs{Deployment: id + "-retained", Service: id + "-svc", ConfigMap: id + "-cm", VolumeClaims: map[string]string{"workspace": id + "-data"}, IdentitySecret: id + "-identity", Complete: true, Source: "adopted"}
+		refs := environment.K8sRefs{Deployment: id + "-retained", Service: id + "-svc", ConfigMap: id + "-cm", VolumeClaims: map[string]string{"workspace": id + "-data", "paseo-home": id + "-paseo"}, IdentitySecret: id + "-identity", Complete: true, Source: "adopted"}
 		if err := store.SetK8sRefs(ctx, id, refs); err != nil {
 			t.Fatal(err)
 		}
@@ -371,11 +372,12 @@ func TestRetainedRecoverySurvivesRestartAndRetry(t *testing.T) {
 		t.Run(failure, func(t *testing.T) {
 			ctx := context.Background()
 			store, path := sqlitetest.New(t)
-			if err := createFixtureContainer(store, ctx, &environment.Container{ID: "ctr-original", Name: "display-not-id", Framework: "codex", Status: "released"}); err != nil {
+			refs := environment.K8sRefs{Deployment: "original-dep", Service: "original-svc", ConfigMap: "original-cm", VolumeClaims: map[string]string{"workspace": "original-w", "codex-home": "original-c", "paseo-home": "original-p"}, IdentitySecret: "ctr-original-paseo-identity", Complete: true, Source: "adopted"}
+			rawRefs, err := json.Marshal(refs)
+			if err != nil {
 				t.Fatal(err)
 			}
-			refs := environment.K8sRefs{Deployment: "original-dep", Service: "original-svc", ConfigMap: "original-cm", VolumeClaims: map[string]string{"workspace": "original-w", "codex-home": "original-c", "paseo-home": "original-p"}, IdentitySecret: "ctr-original-paseo-identity", Complete: true, Source: "adopted"}
-			if err := store.SetK8sRefs(ctx, "ctr-original", refs); err != nil {
+			if err := createFixtureContainer(store, ctx, &environment.Container{ID: "ctr-original", Name: "display-not-id", Framework: "codex", Status: "released", K8sRefsJSON: string(rawRefs)}); err != nil {
 				t.Fatal(err)
 			}
 			before, _ := store.GetContainer(ctx, "ctr-original")
