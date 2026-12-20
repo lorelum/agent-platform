@@ -124,6 +124,55 @@ func validateExistingRefsWith(manifest residentagents.Manifest, spec environment
 	return nil
 }
 
+// VerifyResidentResources checks original claims and identity without performing
+// Resume's credential recovery, scaling or first supply of pending content.
+func (c *Client) VerifyResidentResources(ctx context.Context, spec environment.WorkerSpec) error {
+	refs := *spec.ExistingRefs
+	manifest := c.agentManifest()
+	if err := validateExistingRefsWith(manifest, spec, refs); err != nil {
+		return err
+	}
+	labels := platformLabels(spec)
+	dep, err := c.getDeployment(ctx, refs)
+	var mounted map[string]string
+	if err == nil {
+		if err := verifyOwnership("deployment", dep.Name, dep.Labels, labels); err != nil {
+			return err
+		}
+		if err := validatePaseoIdentityMount(dep, spec.ContainerID); err != nil {
+			return err
+		}
+		mounted, err = residentVolumeClaimsWith(manifest, dep.Spec.Template.Spec)
+		if err != nil {
+			return err
+		}
+		for role, claim := range mounted {
+			if refs.VolumeClaims[role] != claim {
+				return fmt.Errorf("%w: retained %s mount changed", environment.ErrSpecDrift, role)
+			}
+		}
+	} else if !errors.Is(err, environment.ErrObjectNotFound) {
+		return err
+	}
+	for role, name := range refs.VolumeClaims {
+		pending := role == "worker-content" && spec.WorkerContentPending && dep != nil && mounted[role] == ""
+		if dep != nil && mounted[role] == "" && !pending {
+			return fmt.Errorf("%w: missing %s mount", environment.ErrSpecDrift, role)
+		}
+		pvc, err := c.clientset.CoreV1().PersistentVolumeClaims(c.namespace).Get(ctx, name, metav1.GetOptions{})
+		if pending && apierrors.IsNotFound(err) {
+			continue
+		}
+		if err := verifyRetainedObject("pvc", name, pvc, err, labels); err != nil {
+			return err
+		}
+		if pvc.DeletionTimestamp != nil {
+			return fmt.Errorf("%w: %s PVC is terminating", environment.ErrSpecDrift, role)
+		}
+	}
+	return c.readPaseoIdentity(ctx, spec)
+}
+
 func samePVCs(a, b []string) bool {
 	a, b = slices.Clone(a), slices.Clone(b)
 	slices.Sort(a)

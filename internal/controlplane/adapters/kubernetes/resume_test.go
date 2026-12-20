@@ -62,6 +62,29 @@ func assertNoRetainedWrites(t *testing.T, cs *fake.Clientset) {
 	}
 }
 
+func TestResidentUpdateRequiresOriginalVolumesAndIdentity(t *testing.T) {
+	for _, resource := range []string{"persistentvolumeclaims", "secrets"} {
+		t.Run(resource, func(t *testing.T) {
+			c, cs, spec, refs := retainedWorker(t, true)
+			spec.ExistingRefs = &refs
+			if err := c.VerifyResidentResources(t.Context(), spec); err != nil {
+				t.Fatal(err)
+			}
+			name := refs.IdentitySecret
+			if resource == "persistentvolumeclaims" {
+				name = refs.VolumeClaims["workspace"]
+			}
+			if err := cs.Tracker().Delete(schema.GroupVersionResource{Version: "v1", Resource: resource}, spec.Namespace, name); err != nil {
+				t.Fatal(err)
+			}
+			if err := c.VerifyResidentResources(t.Context(), spec); !errors.Is(err, environment.ErrObjectNotFound) {
+				t.Fatalf("missing %s admitted: %v", resource, err)
+			}
+			assertNoRetainedWrites(t, cs)
+		})
+	}
+}
+
 func TestResumeMissingRetainedObjectsNeverWrites(t *testing.T) {
 	for _, adopted := range []bool{false, true} {
 		for _, target := range []struct {

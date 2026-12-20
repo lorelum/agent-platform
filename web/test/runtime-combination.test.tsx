@@ -16,7 +16,7 @@ vi.mock('@/components/Overlay', async (importOriginal) => ({
     <section role="dialog" aria-label={title}>{children}<button onClick={onDismiss}>关闭更新对话框</button></section>,
 }));
 
-it('retries an accepted runtime update with the original key and request after losing its response', async () => {
+it.each([0, 2])('retries the confirmed update after a lost response with %i active runs', async (activeCustomRuns) => {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
   const client = new QueryClient({ defaultOptions: { queries: { staleTime: Infinity, retry: false } } });
   const target = { base: { repository: 'base', tag: 'baseline-v2.10' }, agents: { codex: { repository: 'codex', tag: 'baseline-v2.10' } } };
@@ -29,7 +29,9 @@ it('retries an accepted runtime update with the original key and request after l
     if (path === '/v1/containers/example/runtime-update-status') return Response.json({ revision: version, state: 'released', pods: [], readyPods: 0, desiredReplicas: 0, templateMatches: true, runtimeMatches: false });
     if (path === '/v1/containers/example/runtime-update-check') {
       checks++;
-      return Response.json({ revision: version, status: 'available', maintenanceRequired: false, target });
+      return Response.json({ revision: version, status: 'available', maintenanceRequired: false, target,
+        preflight: { activeCustomRuns, imageChanges: [{component: 'base', from: 'base:baseline-v2.9', to: 'base:baseline-v2.10'}],
+          podReplacement: false, releaseDrain: 'drained', nativeWork: 'unobserved' } });
     }
     if (path === '/v1/containers/example/runtime-update' && init?.method === 'POST') {
       const request = { key: new Headers(init.headers).get('Idempotency-Key'), body: String(init.body) };
@@ -51,7 +53,7 @@ it('retries an accepted runtime update with the original key and request after l
   document.body.append(host);
   const root = createRoot(host);
   const click = async (label: string) => {
-    const button = [...host.querySelectorAll('button')].find((item) => item.textContent?.trim() === label);
+    const button = [...document.querySelectorAll('button')].find((item) => item.textContent?.trim() === label);
     if (!button) throw new Error(`Button not found: ${label}`);
     await act(async () => {
       button.click();
@@ -62,11 +64,18 @@ it('retries an accepted runtime update with the original key and request after l
     await act(async () => root.render(<QueryClientProvider client={client}><RuntimeUpdatePanel detail={{ id: 'example', status: 'released', version: 7, resident: { complete: true, combination: { ...target, base: { repository: 'base', tag: 'baseline-v2.9' } } } }} /></QueryClientProvider>));
     expect(checks).toBe(0);
     await click('检查更新');
-    await click('更新到登记候选');
+    expect(host.textContent).toContain('base:baseline-v2.9 → base:baseline-v2.10');
+    if (activeCustomRuns) {
+      await click('强制更新…');
+      expect(requests).toEqual([]);
+      await click('确认强制更新');
+    } else {
+      await click('更新到登记候选');
+    }
     expect(version).toBe(8);
     await click('重试原更新');
     expect(requests).toEqual([accepted, accepted]);
-    expect(JSON.parse(requests[1].body)).toEqual({ revision: 7, target });
+    expect(JSON.parse(requests[1].body)).toEqual({ revision: 7, target, ...(activeCustomRuns ? { mode: 'force' } : {}) });
     expect(checks).toBe(1);
     expect(updates).toBe(1);
   } finally {

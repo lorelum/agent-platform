@@ -7,6 +7,7 @@ import { ActionButton } from '@/components/Button';
 import { ErrorBanner, FeedbackBanner, useToast } from '@/components/Feedback';
 import { Icon } from '@/components/Icon';
 import { Loading } from '@/components/Layout';
+import { ConfirmDialog } from '@/components/Overlay';
 
 type Check = Schemas['ResidentUpdateCheck'];
 const STATE_LABELS: Record<Schemas['ResidentObservation']['state'], string> = {
@@ -39,11 +40,12 @@ export function RuntimeUpdatePanel({
   const toast = useToast();
   const [request, setRequest] = useState<{
     path: string;
-    body: { revision: number; target: Check['target'] };
+    body: { revision: number; target: Check['target']; mode?: 'force' };
     idempotencyKey: string;
     check: Check;
   } | null>(null);
   const [check, setCheck] = useState<Check | null>(null);
+  const [forceTarget, setForceTarget] = useState<Check | null>(null);
   const [checking, setChecking] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<unknown>(null);
@@ -77,6 +79,13 @@ export function RuntimeUpdatePanel({
   const target = request?.check ?? check;
   const stale = !request && target?.revision !== detail.version;
   const maintenance = !combination || check?.maintenanceRequired;
+  const impact = check?.preflight;
+  const drainBlocked = impact?.releaseDrain === 'pending' || impact?.releaseDrain === 'unknown';
+  const hasRuns = !!impact?.activeCustomRuns;
+  const recovery = detail.status === 'failed' && check?.status === 'no_update';
+  const canSubmit = !!impact && !stale && !maintenance && !drainBlocked &&
+    (detail.status === 'running' || detail.status === 'released' || detail.status === 'failed') &&
+    (check?.status === 'available' || recovery);
   const savedImages = combination ? Object.entries({ 基座: combination.base, ...combination.agents }) : [];
   const showSavedTarget = !actual || actual.pods.length === 0 || actual.pods.some((pod) => !pod.target);
   const compareLayout = showSavedTarget && !!actual?.pods.length;
@@ -96,14 +105,15 @@ export function RuntimeUpdatePanel({
     }
   }
 
-  async function update() {
-    if (!target) return;
+  async function update(force = false) {
+    if (!target || (!request && !canSubmit)) return;
+    setForceTarget(null);
     setBusy(true);
     setError(null);
     try {
       const pending = request ?? {
         path: `/v1/containers/${id}/runtime-update`,
-        body: { revision: target.revision, target: target.target },
+        body: { revision: target.revision, target: target.target, ...(force ? { mode: 'force' as const } : {}) },
         idempotencyKey: crypto.randomUUID(),
         check: target,
       };
@@ -199,22 +209,58 @@ export function RuntimeUpdatePanel({
           >
             {checking ? '检查中…' : '检查更新'}
           </button>
-          {request || (check?.status === 'available' && !maintenance) ? (
+          {request || canSubmit ? (
             <ActionButton
-              tone="primary"
-              variant="default"
+              variant={!request && hasRuns ? 'danger' : 'default'}
               size="small"
-              label={request ? '重试原更新' : '更新到登记候选'}
+              label={request ? '重试原更新' : hasRuns ? '强制更新…' : recovery ? '重试恢复' : '更新到登记候选'}
               busyLabel="更新中…"
               disabled={busy || checking || stale}
               busy={busy}
-              onClick={() => void update()}
+              onClick={() => !request && hasRuns ? setForceTarget(check) : void update()}
             />
           ) : null}
         </div>
       </div>
 
-      {request ? <p className="muted small">前次更新结果未确认，将以原目标和操作键重试。</p> : null}
+      {request ? (
+        <p className="muted small">前次{request.body.mode === 'force' ? '强制' : ''}更新结果未确认，将以原目标、模式和操作键重试。</p>
+      ) : impact && !stale ? (
+        <div className="stack-sm" aria-label="更新影响">
+          {impact.imageChanges.map(({ component, from, to }) => (
+            <div className="small" key={component} style={{ overflowWrap: 'anywhere' }}>
+              <strong>{component === 'base' ? '基座' : component}</strong>：<code>{from}</code> → <code>{to}</code>
+            </div>
+          ))}
+          {drainBlocked ? (
+            <FeedbackBanner tone="warning">
+              {impact.releaseDrain === 'pending' ? '实例尚未完全停止。' : '无法确认实例已完全停止。'}请稍后重新检查，暂不能更新。
+            </FeedbackBanner>
+          ) : (
+            <p className="small">
+              {impact.releaseDrain === 'drained' ? '实例已停止，保存目标不会唤醒实例。'
+                : impact.podReplacement === null ? '无法确认是否会替换当前 Pod。'
+                : impact.podReplacement ? '更新将替换当前 Pod。' : '预计不替换当前 Pod。'}
+            </p>
+          )}
+          <p className="small">未完成的 Custom Run：{impact.activeCustomRuns}。无法确认原生会话和终端是否空闲。</p>
+          {canSubmit ? (
+            <FeedbackBanner tone="warning">
+              {hasRuns ? '存在未完成任务，默认阻止更新。' : ''}
+              换 Pod 会中断进程和终端。工作区和持久卷会保留，未持久化的手装软件和个人配置会丢失。
+            </FeedbackBanner>
+          ) : null}
+          {forceTarget === check && canSubmit && hasRuns ? (
+            <ConfirmDialog
+              title="仍要强制更新？"
+              description={`当前有 ${impact.activeCustomRuns} 个未完成的 Custom Run。更新可能中断这些任务，受理时将记录操作者和实际任务数。`}
+              confirmLabel="确认强制更新"
+              onConfirm={() => update(true)}
+              onCancel={() => setForceTarget(null)}
+            />
+          ) : null}
+        </div>
+      ) : null}
       <ErrorBanner error={error} />
       <ErrorBanner error={observation.error} />
       {observation.isPending ? <Loading /> : null}

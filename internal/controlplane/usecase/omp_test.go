@@ -104,6 +104,19 @@ func (f *residentOMPSecrets) DeleteInstanceModels(_ context.Context, id string) 
 
 type completeOMPOperator struct{ *fakeOperator }
 
+func (o *completeOMPOperator) VerifyResidentResources(_ context.Context, spec environment.WorkerSpec) error {
+	expected := completeResidentRefs(spec, environment.ObjectRefs{})
+	if spec.ExistingRefs.IdentitySecret != expected.IdentitySecret {
+		return environment.ErrSpecDrift
+	}
+	for role, name := range expected.VolumeClaims {
+		if spec.ExistingRefs.VolumeClaims[role] != name {
+			return environment.ErrSpecDrift
+		}
+	}
+	return nil
+}
+
 func completeResidentRefs(spec environment.WorkerSpec, refs environment.ObjectRefs) environment.ObjectRefs {
 	claims := map[string]string{"workspace": spec.ContainerID + "-workspace", "paseo-home": spec.ContainerID + "-paseo"}
 	names := []string{claims["workspace"]}
@@ -330,14 +343,12 @@ func TestRuntimeUpdatePreservesCreationAgentsAndAcceptedOMPSnapshot(t *testing.T
 	if err := store.SetResidentCandidate(ctx, later); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := creator.UpdateCombination(ctx, codexOnly.ID, "stale-confirmation", 0, codexTarget); !errors.Is(err, apperr.ErrConflict) {
+	if _, _, err := creator.UpdateCombination(ctx, codexOnly.ID, usecase.ResidentUpdate{Key: "stale-confirmation", Target: codexTarget}); !errors.Is(err, apperr.ErrConflict) {
 		t.Fatal("changed publication silently replaced confirmed target", err)
 	}
-	if err := store.SetResidentCandidate(ctx, bothTarget); err != nil {
-		t.Fatal(err)
-	}
 	// An image update cannot install OMP.
-	kept, _, err := creator.UpdateCombination(ctx, codexOnly.ID, "keep-codex", 0, codexTarget)
+	codexTarget.Base = later.Base
+	kept, _, err := creator.UpdateCombination(ctx, codexOnly.ID, usecase.ResidentUpdate{Key: "keep-codex", Target: codexTarget})
 	if err != nil {
 		t.Fatalf("codex-only update: %v", err)
 	}
@@ -345,7 +356,7 @@ func TestRuntimeUpdatePreservesCreationAgentsAndAcceptedOMPSnapshot(t *testing.T
 	if err := json.Unmarshal([]byte(kept.K8sRefsJSON), &refs); err != nil || len(refs.Combination.Agents) != 1 || refs.Combination.Agents["omp"].Repository != "" || refs.VolumeClaims["omp-state"] != "" {
 		t.Fatalf("implicit OMP install: %+v err=%v", refs, err)
 	}
-	if _, _, err := creator.UpdateCombination(ctx, codexOnly.ID, "add-omp", 1, bothTarget); !errors.Is(err, apperr.ErrConflict) {
+	if _, _, err := creator.UpdateCombination(ctx, codexOnly.ID, usecase.ResidentUpdate{Key: "add-omp", Revision: 1, Target: bothTarget}); !errors.Is(err, apperr.ErrConflict) {
 		t.Fatalf("agent addition accepted: %v", err)
 	}
 	both, _, err := creator.Submit(ctx, usecase.CreateRequest{Name: "both-update", Agents: []string{"codex", "omp"}, OMPConfigID: first.ID, GitHubConfigID: fixtureGitHubConfigID, LarkConfigID: fixtureLarkConfigID, CatalogProfileID: fixtureCatalogProfileID})
@@ -353,10 +364,16 @@ func TestRuntimeUpdatePreservesCreationAgentsAndAcceptedOMPSnapshot(t *testing.T
 		t.Fatal(err)
 	}
 	waitForStatus(t, store, both.ID, "running")
-	if _, _, err := creator.UpdateCombination(ctx, both.ID, "remove-omp", 0, codexTarget); !errors.Is(err, apperr.ErrConflict) {
+	bothTarget.Base.Tag = "baseline-v2.17"
+	if err := store.SetResidentCandidate(ctx, bothTarget); err != nil {
+		t.Fatal(err)
+	}
+	codexTarget.Base = bothTarget.Base
+	if _, _, err := creator.UpdateCombination(ctx, both.ID, usecase.ResidentUpdate{Key: "remove-omp", Target: codexTarget}); !errors.Is(err, apperr.ErrConflict) {
 		t.Fatalf("agent removal accepted: %v", err)
 	}
-	accepted, replay, err := creator.UpdateCombination(ctx, both.ID, "keep-both", 0, bothTarget)
+	req := usecase.ResidentUpdate{Key: "keep-both", Target: bothTarget}
+	accepted, replay, err := creator.UpdateCombination(ctx, both.ID, req)
 	if err != nil || replay {
 		t.Fatalf("dual-agent update: %v %v", replay, err)
 	}
@@ -366,7 +383,7 @@ func TestRuntimeUpdatePreservesCreationAgentsAndAcceptedOMPSnapshot(t *testing.T
 	if err := store.SetResidentCandidate(ctx, later); err != nil {
 		t.Fatal(err)
 	}
-	replayed, replay, err := creator.UpdateCombination(ctx, both.ID, "keep-both", 0, bothTarget)
+	replayed, replay, err := creator.UpdateCombination(ctx, both.ID, req)
 	if err != nil || !replay || replayed.K8sRefsJSON != accepted.K8sRefsJSON || replayed.DesiredRevision != accepted.DesiredRevision {
 		t.Fatalf("replay lost accepted target: %v %v", replay, err)
 	}
@@ -385,7 +402,12 @@ func TestRuntimeUpdatePreservesCreationAgentsAndAcceptedOMPSnapshot(t *testing.T
 		t.Fatal(err)
 	}
 	waitForStatus(t, store, ompOnly.ID, "running")
-	kept, _, err = creator.UpdateCombination(ctx, ompOnly.ID, "keep-omp-only", 0, ompTarget)
+	bothTarget.Base.Tag = "baseline-v2.18"
+	if err := store.SetResidentCandidate(ctx, bothTarget); err != nil {
+		t.Fatal(err)
+	}
+	ompTarget.Base = bothTarget.Base
+	kept, _, err = creator.UpdateCombination(ctx, ompOnly.ID, usecase.ResidentUpdate{Key: "keep-omp-only", Target: ompTarget})
 	if err != nil {
 		t.Fatalf("omp-only update: %v", err)
 	}
@@ -397,7 +419,7 @@ func TestRuntimeUpdatePreservesCreationAgentsAndAcceptedOMPSnapshot(t *testing.T
 	if err := service.DeleteInstanceModels(ctx, both.ID); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := creator.UpdateCombination(ctx, both.ID, "keep-missing", 1, bothTarget); !errors.Is(err, omp.ErrSecretMissing) {
+	if _, _, err := creator.UpdateCombination(ctx, both.ID, usecase.ResidentUpdate{Key: "keep-missing", Revision: 1, Target: bothTarget}); !errors.Is(err, omp.ErrSecretMissing) {
 		t.Fatalf("missing secret accepted: %v", err)
 	}
 	if current, _ := store.GetContainer(ctx, both.ID); current.DesiredRevision != 1 {
@@ -406,13 +428,13 @@ func TestRuntimeUpdatePreservesCreationAgentsAndAcceptedOMPSnapshot(t *testing.T
 	if err := service.WriteInstanceModels(ctx, both.ID, []byte("providers:\n  main:\n    apiKey: synthetic-tampered\n")); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := creator.UpdateCombination(ctx, both.ID, "keep-tampered", 1, bothTarget); !errors.Is(err, omp.ErrSecretConflict) {
+	if _, _, err := creator.UpdateCombination(ctx, both.ID, usecase.ResidentUpdate{Key: "keep-tampered", Revision: 1, Target: bothTarget}); !errors.Is(err, omp.ErrSecretConflict) {
 		t.Fatalf("tampered secret accepted: %v", err)
 	}
 	if err := service.WriteInstanceModels(ctx, both.ID, []byte(residentModelsYAML)); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := creator.UpdateCombination(ctx, both.ID, "keep-exact", 1, bothTarget); err != nil {
+	if _, _, err := creator.UpdateCombination(ctx, both.ID, usecase.ResidentUpdate{Key: "keep-exact", Revision: 1, Target: bothTarget}); err != nil {
 		t.Fatalf("exact snapshot rejected: %v", err)
 	}
 }

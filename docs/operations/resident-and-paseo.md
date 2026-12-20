@@ -44,7 +44,7 @@ curl -fsS -H "Authorization: Bearer $TOKEN" "$BASE/v1/resident-candidate"
 
 ```bash
 curl -fsS -H "Authorization: Bearer $TOKEN" "$BASE/v1/containers/$ID/runtime-update-check" > "$MAINT_DIR/$ID-check.json"
-# 核对 status、maintenanceRequired 与 target；更新保持实例原有 Agent 集合不变。
+# 核对 status、maintenanceRequired、target 和 preflight，确认任务和换 Pod 影响。
 # OP_KEY 每次独立操作生成一次；响应未知时复用原键与原请求体，不重新拉取 revision/target。
 jq '{revision,target}' "$MAINT_DIR/$ID-check.json" > "$MAINT_DIR/$ID-update.json"
 curl -fsS -X POST -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" \
@@ -52,9 +52,11 @@ curl -fsS -X POST -H "Authorization: Bearer $TOKEN" -H "Content-Type: applicatio
   "$BASE/v1/containers/$ID/runtime-update"
 ```
 
-- `running` 实例按固定新目标替换；受理时仍为 `released` 的实例只更新目标/模板、不主动唤醒。Agent 集合在创建时固定，整组更新不增删 Codex/OMP 也不重选 OMP 配置。
+- 先保存容器可写层里的个人文件。休眠或替换 Pod 会中断终端和进程，未写入持久卷的软件与配置会丢失。`podReplacement: null` 表示无法判断，`nativeWork: unobserved` 不代表原生会话空闲。
+- 默认 `mode: reject_if_busy`。有未完成 Custom Run 时返回 409，先等待任务完成并重新检查。只有接受中断风险时，才以新操作键和 `"mode":"force"` 提交；系统记录实际操作者和受理时的任务数。强制更新不取消任务，也不阻止受理后进入的新工作。
+- `running` 按固定新目标替换；`released` 必须确认已完全停止才可更新，保存目标不会唤醒。两者同镜像返回 409；`failed` 可显式重试同一组合，受理后转为 `creating`。Agent 集合在创建时固定，整组更新不增删 Codex/OMP 也不重选 OMP 配置。
 - 用 `GET /v1/containers/$ID/runtime-update-status` 独立只读观察实际 Deployment、Pod、镜像、init、Ready 与同 `PodUID` 健康 IPC。观测失败显示“未确认”，不把保存目标或旧 Pod 当成已完成。
-- 更新失败保留原数据卷和身份；修复缺项后沿用原 `Idempotency-Key` 与请求体收敛，不用新键偷偷换候选。源码或镜像回退不等于数据恢复，回退前先按[存储升级与恢复](storage-upgrades.md)在副本核验。
+- 受理结果未知时沿用原 `Idempotency-Key` 和原请求体（包括模式），重放只返回原回执。已确认失败后保留原卷和身份，修复缺项并重新检查后用新键显式恢复。源码或镜像回退不等于数据恢复，回退前先按[存储升级与恢复](storage-upgrades.md)在副本核验。
 
 ---
 

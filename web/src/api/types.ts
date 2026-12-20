@@ -1212,7 +1212,7 @@ export interface paths {
         };
         /**
          * 比较实例与适用的候选组合
-         * @description 仅限实例所有者或显式管理上下文。不查询外部发布，不修改候选、实例、Pod 或连接。 已登记到 Central Host 清单且配置 bridgeCandidate 的实例使用该组合，其余实例使用常驻候选。 target 是按实例保存的 agent 集合投影的确认目标；不因额外 agent 或能力元数据差异要求重建同一镜像。
+         * @description 仅限实例所有者或显式管理上下文。不查询外部发布，不修改候选、实例、Pod 或连接。 已登记到 Central Host 清单且配置 bridgeCandidate 的实例使用该组合，其余实例使用常驻候选。 target 是按实例保存的 agent 集合投影的确认目标；不因额外 agent 或能力元数据差异要求重建同一镜像。 preflight 是只读快照，非终态任务和休眠退净状态在受理时重新核验；不冻结新任务。 no_update 只表示镜像未变化，failed 实例仍可显式重试恢复。
          */
         get: operations["checkResidentUpdate"];
         put?: never;
@@ -1258,7 +1258,7 @@ export interface paths {
         put?: never;
         /**
          * 显式更新实例完整运行组合
-         * @description 在受理事务内比对适用的候选组合，固定用户确认的目标，后续 reconcile 完成替换。 Bridge 目标仅对 Central Host 清单内的实例开放，且必须匹配配置中的 bridgeCandidate。 agent 集合在创建时固定，本端点仅更新同一集合的镜像，不接受配置选择。 已有 OMP 使用已受理快照并精确核验实例 Secret；配置变更使用独立应用入口。 需接受进程中断和运行内容变化，不承诺会话续接或自动回滚。released 保持零副本。 一体式布局不再支持迁移或恢复，原资源不会自动删除。 相同 Idempotency-Key、revision 和 target 的重放沿用不可变已受理目标， 包括历史受理记录；不查询外部发布、解析模板或覆盖较新实例 Secret。 首次受理时目标或实例变化返回409要求重新确认。
+         * @description 在受理事务内比对适用的候选组合，固定用户确认的目标，后续 reconcile 完成替换。 Bridge 目标仅对 Central Host 清单内的实例开放，且必须匹配配置中的 bridgeCandidate。 agent 集合在创建时固定，本端点仅更新同一集合的镜像，不接受配置选择。 已有 OMP 使用已受理快照并精确核验实例 Secret；配置变更使用独立应用入口。 需接受进程中断和运行内容变化，不承诺会话续接或自动回滚。released 保持零副本。 一体式布局不再支持迁移或恢复，原资源不会自动删除。 相同实例、Idempotency-Key、revision、target 和 mode 的重放优先返回不可变已受理目标， 不重新检查当前负载或候选。历史无 mode 记录仅匹配缺省或 reject_if_busy，不代表曾检查忙碌。 首次受理时目标或实例变化、running/released 同镜像、released 未退净或无法确认退净返回 409。 failed 允许同镜像重试，受理后转 creating。非持久化文件、运行进程与终端在替换后不会恢复。
          */
         post: operations["updateResidentCombination"];
         delete?: never;
@@ -3609,6 +3609,28 @@ export interface components {
             status: "available" | "no_update";
             maintenanceRequired: boolean;
             target: components["schemas"]["ResidentCombination"];
+            preflight: {
+                /** @description 已受理组合与登记候选在固定 Agent 集合上的镜像差异，不代表当前运行镜像。 */
+                imageChanges: {
+                    component: string;
+                    from: string;
+                    to: string;
+                }[];
+                /** @description 是否预计替换当前 Pod；无法观测时为 null。 */
+                podReplacement: boolean | null;
+                /**
+                 * @description 休眠实例须为 drained（零副本且无残留 Pod）才允许更新。
+                 * @enum {string}
+                 */
+                releaseDrain: "not_applicable" | "drained" | "pending" | "unknown";
+                /** @description AP 在该 Worker 上已受理、派发中或运行中的 Custom Run 数。 */
+                activeCustomRuns: number;
+                /**
+                 * @description 无原生会话和终端空闲证据。
+                 * @enum {string}
+                 */
+                nativeWork: "unobserved";
+            };
         };
         ResidentPod: {
             uid: string;
@@ -6667,6 +6689,12 @@ export interface operations {
             content: {
                 "application/json": {
                     target: components["schemas"]["ResidentCombination"];
+                    /**
+                     * @description 默认有未完成 Custom Run 时返回 409；force 仅接受中断这些任务的风险，记录操作者和受理时数量，不主动取消任务或绕过其他检查。
+                     * @default reject_if_busy
+                     * @enum {string}
+                     */
+                    mode?: "reject_if_busy" | "force";
                     /**
                      * Format: int64
                      * @description GET 实例返回的 version

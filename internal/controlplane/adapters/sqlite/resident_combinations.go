@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 
+	"github.com/lorelum/agent-platform/internal/controlplane/accounts"
 	"github.com/lorelum/agent-platform/internal/controlplane/assembly/connections"
 	environment "github.com/lorelum/agent-platform/internal/controlplane/environment"
 	apperr "github.com/lorelum/agent-platform/internal/controlplane/support/apperr"
@@ -89,28 +90,29 @@ func pinResidentCandidate(ctx context.Context, tx *sql.Tx, input *usecase.Create
 }
 
 // ReplayResidentUpdate returns an immutable accepted target.
-func (s *Store) ReplayResidentUpdate(ctx context.Context, id, key string, revision int64, target environment.ResidentCombination) (environment.Container, bool, error) {
-	return replayResidentUpdate(ctx, s.db, id, key, revision, target)
+func (s *Store) ReplayResidentUpdate(ctx context.Context, id string, req usecase.ResidentUpdate) (environment.Container, bool, error) {
+	return replayResidentUpdate(ctx, s.db, id, req)
 }
 
-func replayResidentUpdate(ctx context.Context, q queryer, id, key string, revision int64, target environment.ResidentCombination) (environment.Container, bool, error) {
-	if key == "" {
+func replayResidentUpdate(ctx context.Context, q queryer, id string, req usecase.ResidentUpdate) (environment.Container, bool, error) {
+	if req.Key == "" {
 		return environment.Container{}, false, fmt.Errorf("Idempotency-Key required: %w", apperr.ErrInvalid)
 	}
 	var savedTarget string
 	var savedRevision int64
-	err := q.QueryRowContext(ctx, `SELECT target_json,revision FROM resident_updates WHERE container_id=? AND idempotency_key=?`, id, key).Scan(&savedTarget, &savedRevision)
+	var mode string
+	err := q.QueryRowContext(ctx, `SELECT target_json,revision,COALESCE(mode,'reject_if_busy') FROM resident_updates WHERE container_id=? AND idempotency_key=?`, id, req.Key).Scan(&savedTarget, &savedRevision, &mode)
 	if errors.Is(err, sql.ErrNoRows) {
 		return environment.Container{}, false, nil
 	}
 	if err != nil {
 		return environment.Container{}, false, fmt.Errorf("read resident update key: %w", err)
 	}
-	if revision+1 != savedRevision {
+	if req.Revision+1 != savedRevision || mode != req.Mode {
 		return environment.Container{}, false, fmt.Errorf("update key reused: %w", apperr.ErrConflict)
 	}
 	refs, err := environment.ParseK8sRefs(savedTarget)
-	if err != nil || refs.Combination == nil || !environment.SameResidentCombination(*refs.Combination, target) {
+	if err != nil || refs.Combination == nil || !environment.SameResidentCombination(*refs.Combination, req.Target) {
 		return environment.Container{}, false, fmt.Errorf("update key target differs: %w", apperr.ErrConflict)
 	}
 	c, err := scanContainer(q.QueryRowContext(ctx, containerSelect+` WHERE id=?`, id))
@@ -118,17 +120,36 @@ func replayResidentUpdate(ctx context.Context, q queryer, id, key string, revisi
 	return c, true, err
 }
 
-// AcceptResidentUpdate checks the selected candidate and fixes the target in one transaction.
-func (s *Store) AcceptResidentUpdate(ctx context.Context, id, key string, revision int64, target environment.ResidentCombination) (environment.Container, bool, error) {
-	if key == "" {
-		return environment.Container{}, false, fmt.Errorf("Idempotency-Key required: %w", apperr.ErrInvalid)
+func (s *Store) ActiveResidentRuns(ctx context.Context, id string) (int, error) {
+	return activeResidentRuns(ctx, s.db, id)
+}
+
+func activeResidentRuns(ctx context.Context, q queryer, id string) (int, error) {
+	var count int
+	if err := q.QueryRowContext(ctx, `SELECT COUNT(*) FROM agent_runs WHERE worker_id=? AND status IN ('accepted','dispatching','running')`, id).Scan(&count); err != nil {
+		return 0, fmt.Errorf("count active worker runs: %w", err)
 	}
-	tx, err := s.db.BeginTx(ctx, nil)
+	return count, nil
+}
+
+// Reserve the writer before reading Run state. A later Run is not fenced.
+func (s *Store) AcceptResidentUpdate(ctx context.Context, id string, req usecase.ResidentUpdate, observedStatus string) (environment.Container, bool, error) {
+	var accepted environment.Container
+	var replay bool
+	err := s.withImmediateTx(ctx, func(tx queryer) error {
+		var err error
+		accepted, replay, err = acceptResidentUpdate(ctx, tx, id, req, observedStatus)
+		return err
+	})
 	if err != nil {
-		return environment.Container{}, false, fmt.Errorf("begin resident update: %w", err)
+		return environment.Container{}, false, err
 	}
-	defer tx.Rollback()
-	if accepted, replay, err := replayResidentUpdate(ctx, tx, id, key, revision, target); err != nil || replay {
+	return accepted, replay, nil
+}
+
+func acceptResidentUpdate(ctx context.Context, tx queryer, id string, req usecase.ResidentUpdate, observedStatus string) (environment.Container, bool, error) {
+	target, revision := req.Target, req.Revision
+	if accepted, replay, err := replayResidentUpdate(ctx, tx, id, req); err != nil || replay {
 		return accepted, replay, err
 	}
 	c, err := scanContainer(tx.QueryRowContext(ctx, containerSelect+` WHERE id=?`, id))
@@ -137,6 +158,9 @@ func (s *Store) AcceptResidentUpdate(ctx context.Context, id, key string, revisi
 	}
 	if err != nil {
 		return environment.Container{}, false, fmt.Errorf("read resident for update: %w", err)
+	}
+	if c.Status != observedStatus {
+		return environment.Container{}, false, fmt.Errorf("resident status changed: %w", apperr.ErrConflict)
 	}
 	refs, selected, err := environment.PrepareResidentUpdate(c, revision)
 	if err != nil {
@@ -152,6 +176,9 @@ func (s *Store) AcceptResidentUpdate(ctx context.Context, id, key string, revisi
 	}
 	if !environment.SameResidentCombination(projected, target) {
 		return environment.Container{}, false, fmt.Errorf("registered candidate changed; check and confirm again: %w", apperr.ErrConflict)
+	}
+	if c.Status != environment.StatusFailed && environment.SameResidentImages(*refs.Combination, target) {
+		return environment.Container{}, false, fmt.Errorf("运行镜像没有变化: %w", apperr.ErrConflict)
 	}
 	if target.LarkVersion == "" {
 		var references int
@@ -194,12 +221,28 @@ func (s *Store) AcceptResidentUpdate(ctx context.Context, id, key string, revisi
 			return environment.Container{}, false, fmt.Errorf("read applied OMP config: %w", err)
 		}
 	}
+	active, err := activeResidentRuns(ctx, tx, id)
+	if err != nil {
+		return environment.Container{}, false, err
+	}
+	if active > 0 && req.Mode != usecase.ForceUpdate {
+		return environment.Container{}, false, fmt.Errorf("有 %d 个未完成的 Custom Run，请等待完成或确认强制更新: %w", active, apperr.ErrConflict)
+	}
+	actor := accounts.ActorID(ctx)
+	if req.Mode == usecase.ForceUpdate {
+		access, ok := accounts.RequestAccess(ctx)
+		if !ok || actor == "" || access.OwnerID != c.OwnerUserID {
+			return environment.Container{}, false, fmt.Errorf("force requires an authorized actor: %w", apperr.ErrConflict)
+		}
+	}
 	refs = environment.ApplyResidentTarget(id, refs, target)
 	raw, err := json.Marshal(refs)
 	if err != nil {
 		return environment.Container{}, false, fmt.Errorf("encode resident target: %w", err)
 	}
-	if _, err = tx.ExecContext(ctx, `INSERT INTO resident_updates(container_id,idempotency_key,maintenance,target_json,revision,request_omp_config_id) VALUES(?,?,0,?,?,'')`, id, key, string(raw), revision+1); err != nil {
+	if _, err = tx.ExecContext(ctx, `INSERT INTO resident_updates
+		(container_id,idempotency_key,maintenance,target_json,revision,request_omp_config_id,mode,actor_user_id,active_run_count)
+		VALUES(?,?,0,?,?,'',?,?,?)`, id, req.Key, string(raw), revision+1, req.Mode, actor, active); err != nil {
 		return environment.Container{}, false, mapStorageError("accept resident update", err)
 	}
 	_, err = tx.ExecContext(ctx, `UPDATE containers SET k8s_refs_json=?,desired_revision=desired_revision+1,status=CASE WHEN status='failed' THEN 'creating' ELSE status END,failure_reason=NULL,updated_at=datetime('now') WHERE id=? AND desired_revision=?`, string(raw), id, revision)
@@ -211,9 +254,6 @@ func (s *Store) AcceptResidentUpdate(ctx context.Context, id, key string, revisi
 	if c.Status == "failed" {
 		c.Status = "creating"
 		c.FailureReason = ""
-	}
-	if err := tx.Commit(); err != nil {
-		return environment.Container{}, false, fmt.Errorf("commit resident target: %w", err)
 	}
 	return c, false, nil
 }

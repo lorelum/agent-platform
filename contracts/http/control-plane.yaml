@@ -1592,6 +1592,8 @@ paths:
         仅限实例所有者或显式管理上下文。不查询外部发布，不修改候选、实例、Pod 或连接。
         已登记到 Central Host 清单且配置 bridgeCandidate 的实例使用该组合，其余实例使用常驻候选。
         target 是按实例保存的 agent 集合投影的确认目标；不因额外 agent 或能力元数据差异要求重建同一镜像。
+        preflight 是只读快照，非终态任务和休眠退净状态在受理时重新核验；不冻结新任务。
+        no_update 只表示镜像未变化，failed 实例仍可显式重试恢复。
       responses:
         '200':
           description: 已核验发布及实例确认快照
@@ -1646,9 +1648,10 @@ paths:
         已有 OMP 使用已受理快照并精确核验实例 Secret；配置变更使用独立应用入口。
         需接受进程中断和运行内容变化，不承诺会话续接或自动回滚。released 保持零副本。
         一体式布局不再支持迁移或恢复，原资源不会自动删除。
-        相同 Idempotency-Key、revision 和 target 的重放沿用不可变已受理目标，
-        包括历史受理记录；不查询外部发布、解析模板或覆盖较新实例 Secret。
-        首次受理时目标或实例变化返回409要求重新确认。
+        相同实例、Idempotency-Key、revision、target 和 mode 的重放优先返回不可变已受理目标，
+        不重新检查当前负载或候选。历史无 mode 记录仅匹配缺省或 reject_if_busy，不代表曾检查忙碌。
+        首次受理时目标或实例变化、running/released 同镜像、released 未退净或无法确认退净返回 409。
+        failed 允许同镜像重试，受理后转 creating。非持久化文件、运行进程与终端在替换后不会恢复。
       parameters:
         - name: Idempotency-Key
           in: header
@@ -1667,6 +1670,11 @@ paths:
               properties:
                 target:
                   $ref: '#/components/schemas/ResidentCombination'
+                mode:
+                  type: string
+                  enum: [reject_if_busy, force]
+                  default: reject_if_busy
+                  description: 默认有未完成 Custom Run 时返回 409；force 仅接受中断这些任务的风险，记录操作者和受理时数量，不主动取消任务或绕过其他检查。
                 revision:
                   type: integer
                   format: int64
@@ -5849,12 +5857,41 @@ components:
               $ref: '#/components/schemas/ResidentImage'
     ResidentUpdateCheck:
       type: object
-      required: [revision, status, maintenanceRequired, target]
+      required: [revision, status, maintenanceRequired, target, preflight]
       properties:
         revision: { type: integer, format: int64 }
         status: { type: string, enum: [available, no_update] }
         maintenanceRequired: { type: boolean }
         target: { $ref: '#/components/schemas/ResidentCombination' }
+        preflight:
+          type: object
+          required: [imageChanges, podReplacement, releaseDrain, activeCustomRuns, nativeWork]
+          properties:
+            imageChanges:
+              type: array
+              description: 已受理组合与登记候选在固定 Agent 集合上的镜像差异，不代表当前运行镜像。
+              items:
+                type: object
+                required: [component, from, to]
+                properties:
+                  component: { type: string }
+                  from: { type: string }
+                  to: { type: string }
+            podReplacement:
+              type: [boolean, 'null']
+              description: 是否预计替换当前 Pod；无法观测时为 null。
+            releaseDrain:
+              type: string
+              enum: [not_applicable, drained, pending, unknown]
+              description: 休眠实例须为 drained（零副本且无残留 Pod）才允许更新。
+            activeCustomRuns:
+              type: integer
+              minimum: 0
+              description: AP 在该 Worker 上已受理、派发中或运行中的 Custom Run 数。
+            nativeWork:
+              type: string
+              enum: [unobserved]
+              description: 无原生会话和终端空闲证据。
     ResidentPod:
       type: object
       required: [uid, name, images, ready, target, initialized, terminating]

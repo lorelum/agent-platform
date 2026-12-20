@@ -24,6 +24,7 @@ type CreateEnvironmentInput struct {
 // No transaction handle escapes this port.
 type AcceptanceStore interface {
 	CreateContainerIdempotent(context.Context, *CreateEnvironmentInput, string, string, int) (environment.Container, bool, error)
-	ReplayResidentUpdate(context.Context, string, string, int64, environment.ResidentCombination) (environment.Container, bool, error)
-	AcceptResidentUpdate(context.Context, string, string, int64, environment.ResidentCombination) (environment.Container, bool, error)
+	ReplayResidentUpdate(context.Context, string, ResidentUpdate) (environment.Container, bool, error)
+	AcceptResidentUpdate(context.Context, string, ResidentUpdate, string) (environment.Container, bool, error)
+	ActiveResidentRuns(context.Context, string) (int, error)
 }
