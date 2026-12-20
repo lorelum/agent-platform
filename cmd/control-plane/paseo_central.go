@@ -60,6 +60,7 @@ type admissionCertLoader struct {
 	certPath string
 	keyPath  string
 	roots    *x509.CertPool
+	serviceDNS string
 	logger   *slog.Logger
 	now      func() time.Time
 
@@ -72,7 +73,7 @@ type admissionCertLoader struct {
 	lastWarnAt   time.Time
 }
 
-func newAdmissionCertLoader(root string, logger *slog.Logger, now func() time.Time) (*admissionCertLoader, error) {
+func newAdmissionCertLoader(root, namespace string, logger *slog.Logger, now func() time.Time) (*admissionCertLoader, error) {
 	if logger == nil {
 		logger = slog.Default()
 	}
@@ -94,10 +95,20 @@ func newAdmissionCertLoader(root string, logger *slog.Logger, now func() time.Ti
 	if err != nil {
 		return nil, fmt.Errorf("load CP admission TLS key pair: %w", err)
 	}
+	// Self-hosted Central uses the short name even when aliases are present.
+	// Pin the chosen identity across reloads, independently of client SNI.
+	serviceDNS := paseoAdmissionServiceDNS
+	if pair.Leaf.VerifyHostname(serviceDNS) != nil {
+		serviceDNS += "." + namespace + ".svc.cluster.local"
+		if err := pair.Leaf.VerifyHostname(serviceDNS); err != nil {
+			return nil, fmt.Errorf("verify CP admission service DNS: %w", err)
+		}
+	}
 	return &admissionCertLoader{
 		certPath:     certPath,
 		keyPath:      keyPath,
 		roots:        roots,
+		serviceDNS:   serviceDNS,
 		logger:       logger,
 		now:          now,
 		current:      pair,
@@ -127,6 +138,9 @@ func (l *admissionCertLoader) getCertificate(_ *tls.ClientHelloInfo) (*tls.Certi
 		reloadErr = readErr
 	} else {
 		pair, chain, err := validateAdmissionCert(certPEM, keyPEM, l.roots, now)
+		if err == nil {
+			err = pair.Leaf.VerifyHostname(l.serviceDNS)
+		}
 		if err == nil {
 			l.current = pair
 			l.currentChain = chain
@@ -248,7 +262,6 @@ func validateAdmissionCert(certPEM, keyPEM []byte, roots *x509.CertPool, now tim
 	chains, err := leaf.Verify(x509.VerifyOptions{
 		Roots:         roots,
 		Intermediates: intermediates,
-		DNSName:       paseoAdmissionServiceDNS,
 		CurrentTime:   now,
 		KeyUsages:     []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
 	})
@@ -294,12 +307,12 @@ func chainFullyVerified(chains [][]*x509.Certificate, extras []*x509.Certificate
 	return true
 }
 
-func paseoAdmissionTLS(root string, logger *slog.Logger) (*tls.Config, error) {
-	return paseoAdmissionTLSWithClock(root, logger, time.Now)
+func paseoAdmissionTLS(root, namespace string, logger *slog.Logger) (*tls.Config, error) {
+	return paseoAdmissionTLSWithClock(root, namespace, logger, time.Now)
 }
 
-func paseoAdmissionTLSWithClock(root string, logger *slog.Logger, now func() time.Time) (*tls.Config, error) {
-	loader, err := newAdmissionCertLoader(root, logger, now)
+func paseoAdmissionTLSWithClock(root, namespace string, logger *slog.Logger, now func() time.Time) (*tls.Config, error) {
+	loader, err := newAdmissionCertLoader(root, namespace, logger, now)
 	if err != nil {
 		return nil, err
 	}
@@ -315,7 +328,7 @@ func paseoAdmissionTLSWithClock(root string, logger *slog.Logger, now func() tim
 }
 
 func startPaseoAdmission(cfg *config.Config, store *sqlite.Store, k8sClient *k8s.Client, lifecycle *environment.Service, runs *agentrun.Service, logger *slog.Logger) (*http.Server, error) {
-	tlsConfig, err := paseoAdmissionTLS(paseoAdmissionDir, logger)
+	tlsConfig, err := paseoAdmissionTLS(paseoAdmissionDir, cfg.K8sNamespace, logger)
 	if err != nil {
 		return nil, err
 	}

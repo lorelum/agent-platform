@@ -232,7 +232,7 @@ func TestPaseoAdmissionTLSStartupValidation(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := t.TempDir()
 			writeAdmissionFiles(t, dir, tc.caPEM, tc.certPEM, tc.keyPEM)
-			_, err := paseoAdmissionTLSWithClock(dir, logger, func() time.Time { return baseNow })
+			_, err := paseoAdmissionTLSWithClock(dir, "agents", logger, func() time.Time { return baseNow })
 			if err == nil {
 				t.Fatalf("expected startup failure for %s", tc.name)
 			}
@@ -241,6 +241,15 @@ func TestPaseoAdmissionTLSStartupValidation(t *testing.T) {
 }
 
 func TestPaseoAdmissionTLSHotReloadRecoveryAndNoSNI(t *testing.T) {
+	t.Run("self-hosted", func(t *testing.T) {
+		testAdmissionRotation(t, "control-plane", "control-plane.example.svc.cluster.local")
+	})
+	t.Run("namespace FQDN only", func(t *testing.T) {
+		testAdmissionRotation(t, "control-plane.example.svc.cluster.local", "control-plane")
+	})
+}
+
+func testAdmissionRotation(t *testing.T, serviceDNS, otherDNS string) {
 	baseNow := time.Now().UTC().Truncate(time.Second)
 	clock := newTestClock(baseNow)
 	dir := t.TempDir()
@@ -260,16 +269,14 @@ func TestPaseoAdmissionTLSHotReloadRecoveryAndNoSNI(t *testing.T) {
 		key: rogueCA.key,
 	}
 
-	fullBootstrapDNS := []string{
-		"control-plane",
-		"control-plane.agents",
-		"control-plane.agents.svc",
-		"control-plane.agents.svc.cluster.local",
+	fullBootstrapDNS := []string{serviceDNS}
+	if serviceDNS == "control-plane" {
+		fullBootstrapDNS = append(fullBootstrapDNS, "control-plane.example", "control-plane.example.svc", otherDNS)
 	}
 	cert1 := makeTestLeaf(t, "cp-v1", &ca, baseNow.Add(-time.Hour), baseNow.Add(2*time.Hour), fullBootstrapDNS, nil, []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth})
-	// cert2 drops optional namespace aliases and keeps only the required control-plane DNS.
-	cert2 := makeTestLeaf(t, "cp-v2", &ca, baseNow.Add(-time.Hour), baseNow.Add(3*time.Hour), []string{"control-plane"}, nil, []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth})
-	certViaIntermediate := makeTestLeaf(t, "cp-intermediate", &intermediateCA, baseNow.Add(-time.Hour), baseNow.Add(4*time.Hour), []string{"control-plane"}, nil, []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth})
+	cert2 := makeTestLeaf(t, "cp-v2", &ca, baseNow.Add(-time.Hour), baseNow.Add(3*time.Hour), []string{serviceDNS}, nil, []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth})
+	certViaIntermediate := makeTestLeaf(t, "cp-intermediate", &intermediateCA, baseNow.Add(-time.Hour), baseNow.Add(4*time.Hour), []string{serviceDNS}, nil, []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth})
+	changedName := makeTestLeaf(t, "cp-other-name", &ca, baseNow.Add(-time.Hour), baseNow.Add(4*time.Hour), []string{otherDNS}, nil, []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth})
 	cert3 := makeTestLeaf(t, "cp-v3", &ca, baseNow.Add(-time.Hour), baseNow.Add(24*time.Hour), fullBootstrapDNS, nil, []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth})
 	rogueCert := makeTestLeaf(t, "cp-rogue", &rogueCA, baseNow.Add(-time.Hour), baseNow.Add(24*time.Hour), fullBootstrapDNS, nil, []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth})
 	spoofedCert := makeTestLeaf(t, "cp-spoofed", &spoofedCA, baseNow.Add(-time.Hour), baseNow.Add(24*time.Hour), fullBootstrapDNS, nil, []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth})
@@ -283,7 +290,12 @@ func TestPaseoAdmissionTLSHotReloadRecoveryAndNoSNI(t *testing.T) {
 
 	var logs syncLogBuffer
 	logger := slog.New(slog.NewTextHandler(&logs, &slog.HandlerOptions{Level: slog.LevelDebug}))
-	tlsCfg, err := paseoAdmissionTLSWithClock(dir, logger, clock.Now)
+	if serviceDNS != "control-plane" {
+		if _, err := paseoAdmissionTLSWithClock(dir, "other", logger, clock.Now); err == nil {
+			t.Fatal("accepted the Service FQDN of another namespace")
+		}
+	}
+	tlsCfg, err := paseoAdmissionTLSWithClock(dir, "example", logger, clock.Now)
 	if err != nil {
 		t.Fatalf("paseoAdmissionTLSWithClock: %v", err)
 	}
@@ -374,20 +386,20 @@ func TestPaseoAdmissionTLSHotReloadRecoveryAndNoSNI(t *testing.T) {
 	}
 
 	// 1. Initial handshake serves cert1 and enforces VerifyPaseoCentral.
-	peer, err := dialServer("control-plane", clientPair, false)
+	peer, err := dialServer(serviceDNS, clientPair, false)
 	if err != nil {
 		t.Fatalf("initial handshake: %v", err)
 	}
 	if !bytes.Equal(peer.Raw, cert1.cert.Raw) {
 		t.Fatalf("initial peer serial = %v, want cert1 %v", peer.SerialNumber, cert1.cert.SerialNumber)
 	}
-	if _, err := dialServer("control-plane", wrongPair, false); err == nil {
+	if _, err := dialServer(serviceDNS, wrongPair, false); err == nil {
 		t.Fatal("expected VerifyPaseoCentral to reject wrong client URI")
 	}
 
 	// 2. Intermediate-chained rotation signed by fixed Admission CA succeeds without restarting.
 	writeAdmissionFiles(t, dir, nil, append(bytes.Clone(certViaIntermediate.certPEM), intermediateCA.certPEM...), certViaIntermediate.keyPEM)
-	peer, err = dialServer("control-plane", clientPair, false)
+	peer, err = dialServer(serviceDNS, clientPair, false)
 	if err != nil {
 		t.Fatalf("intermediate-chained reload handshake: %v", err)
 	}
@@ -395,9 +407,9 @@ func TestPaseoAdmissionTLSHotReloadRecoveryAndNoSNI(t *testing.T) {
 		t.Fatalf("intermediate peer serial = %v, want %v", peer.SerialNumber, certViaIntermediate.cert.SerialNumber)
 	}
 
-	// 3. Rotation to cert2 (only required DNS:control-plane, dropping optional aliases) works with and without SNI.
+	// 3. Rotation retaining only the required service name works with and without SNI.
 	writeAdmissionFiles(t, dir, nil, cert2.certPEM, cert2.keyPEM)
-	peer, err = dialServer("control-plane", clientPair, false)
+	peer, err = dialServer(serviceDNS, clientPair, false)
 	if err != nil {
 		t.Fatalf("reloaded handshake with SNI: %v", err)
 	}
@@ -415,7 +427,7 @@ func TestPaseoAdmissionTLSHotReloadRecoveryAndNoSNI(t *testing.T) {
 	t.Run("nil logger keeps valid certificate during key rotation", func(t *testing.T) {
 		root := t.TempDir()
 		writeAdmissionFiles(t, root, ca.certPEM, cert2.certPEM, cert2.keyPEM)
-		cfg, err := paseoAdmissionTLSWithClock(root, nil, clock.Now)
+		cfg, err := paseoAdmissionTLSWithClock(root, "example", nil, clock.Now)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -438,10 +450,11 @@ func TestPaseoAdmissionTLSHotReloadRecoveryAndNoSNI(t *testing.T) {
 		{"wrong CA with bundled root", append(bytes.Clone(rogueCert.certPEM), rogueCA.certPEM...), rogueCert.keyPEM},
 		{"spoofed issuer DN and AKI", spoofedCert.certPEM, spoofedCert.keyPEM},
 		{"wrong DNS", wrongDNSCert.certPEM, wrongDNSCert.keyPEM},
+		{"lost startup service name", changedName.certPEM, changedName.keyPEM},
 		{"wrong EKU", wrongEKUCert.certPEM, wrongEKUCert.keyPEM},
 	} {
 		writeAdmissionFiles(t, dir, nil, bad.certPEM, bad.keyPEM)
-		got, err := dialServer("control-plane", clientPair, false)
+		got, err := dialServer(serviceDNS, clientPair, false)
 		if err != nil {
 			t.Fatalf("%s: expected fallback to valid cert2, got err: %v", bad.name, err)
 		}
@@ -459,10 +472,10 @@ func TestPaseoAdmissionTLSHotReloadRecoveryAndNoSNI(t *testing.T) {
 
 	// 5. Advance clock past cert2 expiration while files remain invalid -> GetCertificate returns error (never serves expired cert2).
 	clock.Advance(4 * time.Hour)
-	if _, err := tlsCfg.GetCertificate(&tls.ClientHelloInfo{ServerName: "control-plane"}); err == nil {
+	if _, err := tlsCfg.GetCertificate(&tls.ClientHelloInfo{ServerName: serviceDNS}); err == nil {
 		t.Fatal("GetCertificate must return error when cached cert is expired and replacement is invalid")
 	}
-	if _, err := dialServer("control-plane", clientPair, false); err == nil {
+	if _, err := dialServer(serviceDNS, clientPair, false); err == nil {
 		t.Fatal("handshake must fail when cached cert is expired and replacement is invalid")
 	}
 
@@ -472,7 +485,7 @@ func TestPaseoAdmissionTLSHotReloadRecoveryAndNoSNI(t *testing.T) {
 	errCh := make(chan error, 8)
 	for range 8 {
 		wg.Go(func() {
-			got, err := dialServer("control-plane.agents.svc", clientPair, false)
+			got, err := dialServer(serviceDNS, clientPair, false)
 			if err != nil {
 				errCh <- err
 				return
