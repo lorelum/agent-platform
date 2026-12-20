@@ -48,12 +48,14 @@ func TestPersonalAndExplicitManagementAuthorization(t *testing.T) {
 	if rec := accountRequestTest(s, "POST", "/v1/containers/b/release", ac, struct{}{}); rec.Code != 404 {
 		t.Fatal("foreign lifecycle operation passed authorization")
 	}
-	for _, suffix := range []string{"runtime-update-check", "runtime-update-status"} {
-		if rec := serveSession(s, "GET", "/v1/containers/b/"+suffix, ac, ""); rec.Code != 404 {
-			t.Fatalf("foreign update query reached business handler: %s %d", suffix, rec.Code)
+	adminCookie := authenticatedFixtureCookie(t, s, admin)
+	for _, cookie := range []*http.Cookie{ac, adminCookie} {
+		for _, suffix := range []string{"runtime-update-check", "runtime-update-status"} {
+			if rec := serveSession(s, "GET", "/v1/containers/b/"+suffix, cookie, ""); rec.Code != 404 {
+				t.Fatalf("foreign runtime facts visible: %s %d", suffix, rec.Code)
+			}
 		}
 	}
-	adminCookie := authenticatedFixtureCookie(t, s, admin)
 	if rec := serveSession(s, "GET", "/v1/containers/b", adminCookie, ""); rec.Code != 404 {
 		t.Fatal("admin personal view implicitly managed another owner")
 	}

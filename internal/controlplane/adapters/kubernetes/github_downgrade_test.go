@@ -101,7 +101,7 @@ func TestGitHubDowngradeRemovesAuthorizationAndCapability(t *testing.T) {
 			if err = store.SetResidentCandidate(ctx, candidate); err != nil {
 				t.Fatal(err)
 			}
-			if _, _, err = store.AcceptResidentUpdate(ctx, id, "downgrade", 0, candidate); err != nil {
+			if _, _, err = store.AcceptResidentUpdate(ctx, id, usecase.ResidentUpdate{Key: "downgrade", Target: candidate, Mode: usecase.RejectIfBusy}, "running"); err != nil {
 				t.Fatal(err)
 			}
 			cs.PrependReactor("update", "deployments", func(action ktesting.Action) (bool, runtime.Object, error) {

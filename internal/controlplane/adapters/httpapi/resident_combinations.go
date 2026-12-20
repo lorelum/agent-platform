@@ -5,6 +5,7 @@ import (
 	"github.com/lorelum/agent-platform/internal/controlplane/adapters/workerops"
 	"github.com/lorelum/agent-platform/internal/controlplane/environment"
 	"github.com/lorelum/agent-platform/internal/controlplane/support/apperr"
+	"github.com/lorelum/agent-platform/internal/controlplane/usecase"
 	"github.com/lorelum/agent-platform/internal/workercontract/residentagents"
 	"net/http"
 )
@@ -87,6 +88,7 @@ func (s *Server) handleSetResidentCandidate(w http.ResponseWriter, r *http.Reque
 }
 
 type residentUpdateRequest struct {
+	Mode     *string                   `json:"mode"`
 	Revision *int64                    `json:"revision"`
 	Target   *residentCombinationInput `json:"target"`
 }
@@ -96,7 +98,8 @@ func (s *Server) handleUpdateResident(w http.ResponseWriter, r *http.Request) {
 		writeAPIError(w, http.StatusServiceUnavailable, "INTERNAL", "resident operations unavailable")
 		return
 	}
-	var req residentUpdateRequest
+	mode := usecase.RejectIfBusy
+	req := residentUpdateRequest{Mode: &mode}
 	if err := decodeLimitedJSON(w, r, &req, maxJSONBodyBytes); err != nil {
 		writeAPIError(w, http.StatusBadRequest, "INVALID_ARGUMENT", "invalid resident update")
 		return
@@ -105,7 +108,13 @@ func (s *Server) handleUpdateResident(w http.ResponseWriter, r *http.Request) {
 		writeAPIError(w, http.StatusBadRequest, "INVALID_ARGUMENT", "revision, target and Idempotency-Key are required")
 		return
 	}
-	container, _, err := s.creator.UpdateCombination(r.Context(), r.PathValue("containerID"), r.Header.Get("Idempotency-Key"), *req.Revision, req.Target.ResidentCombination)
+	if req.Mode == nil || *req.Mode == "" {
+		writeAPIError(w, http.StatusBadRequest, "INVALID_ARGUMENT", "invalid update mode")
+		return
+	}
+	container, _, err := s.creator.UpdateCombination(r.Context(), r.PathValue("containerID"), usecase.ResidentUpdate{
+		Key: r.Header.Get("Idempotency-Key"), Revision: *req.Revision, Target: req.Target.ResidentCombination, Mode: *req.Mode,
+	})
 	if err != nil {
 		writeResidentOperationError(w, err)
 		return

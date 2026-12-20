@@ -16,24 +16,35 @@ vi.mock('@/components/Overlay', async (importOriginal) => ({
     <section role="dialog" aria-label={title}>{children}<button onClick={onDismiss}>关闭更新对话框</button></section>,
 }));
 
-it('retries an accepted runtime update with the original key and request after losing its response', async () => {
+it.each([
+  { activeCustomRuns: 0, conflict: false },
+  { activeCustomRuns: 2, conflict: false },
+  { activeCustomRuns: 0, conflict: true },
+])('distinguishes a conflict from an unknown update result: %o', async ({ activeCustomRuns, conflict }) => {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
   const client = new QueryClient({ defaultOptions: { queries: { staleTime: Infinity, retry: false } } });
   const target = { base: { repository: 'base', tag: 'baseline-v2.10' }, agents: { codex: { repository: 'codex', tag: 'baseline-v2.10' } } };
   let version = 7;
   let updates = 0;
   let checks = 0;
+  let releaseDrain = 'drained';
   const requests: Array<{ key: string | null; body: string }> = [];
   let accepted: { key: string | null; body: string } | undefined;
   vi.stubGlobal('fetch', vi.fn(async (path: string, init?: RequestInit) => {
     if (path === '/v1/containers/example/runtime-update-status') return Response.json({ revision: version, state: 'released', pods: [], readyPods: 0, desiredReplicas: 0, templateMatches: true, runtimeMatches: false });
     if (path === '/v1/containers/example/runtime-update-check') {
       checks++;
-      return Response.json({ revision: version, status: 'available', maintenanceRequired: false, target });
+      return Response.json({ revision: version, status: 'available', maintenanceRequired: false, target,
+        preflight: { activeCustomRuns, imageChanges: [{component: 'base', from: 'base:baseline-v2.9', to: 'base:baseline-v2.10'}],
+          podReplacement: false, releaseDrain, nativeWork: 'unobserved' } });
     }
     if (path === '/v1/containers/example/runtime-update' && init?.method === 'POST') {
       const request = { key: new Headers(init.headers).get('Idempotency-Key'), body: String(init.body) };
       requests.push(request);
+      if (conflict) {
+        activeCustomRuns = 1;
+        return Response.json({ error: { code: 'CONFLICT', message: 'Run accepted' } }, { status: 409 });
+      }
       if (!accepted) {
         accepted = request;
         updates++;
@@ -51,7 +62,7 @@ it('retries an accepted runtime update with the original key and request after l
   document.body.append(host);
   const root = createRoot(host);
   const click = async (label: string) => {
-    const button = [...host.querySelectorAll('button')].find((item) => item.textContent?.trim() === label);
+    const button = [...document.querySelectorAll('button')].find((item) => item.textContent?.trim() === label);
     if (!button) throw new Error(`Button not found: ${label}`);
     await act(async () => {
       button.click();
@@ -62,11 +73,33 @@ it('retries an accepted runtime update with the original key and request after l
     await act(async () => root.render(<QueryClientProvider client={client}><RuntimeUpdatePanel detail={{ id: 'example', status: 'released', version: 7, resident: { complete: true, combination: { ...target, base: { repository: 'base', tag: 'baseline-v2.9' } } } }} /></QueryClientProvider>));
     expect(checks).toBe(0);
     await click('检查更新');
-    await click('更新到登记候选');
+    expect(host.textContent).toContain('base:baseline-v2.9 → base:baseline-v2.10');
+    if (activeCustomRuns) {
+      await click('强制更新…');
+      expect(requests).toEqual([]);
+      await click('确认强制更新');
+    } else {
+      await click('更新到登记候选');
+    }
+    if (conflict) {
+      expect(checks).toBe(2);
+      expect(host.textContent).toContain('强制更新…');
+      expect(host.textContent).not.toContain('重试原更新');
+      expect(document.querySelector('[role="dialog"]')).toBeNull();
+      for (const drain of ['pending', 'unknown']) {
+        releaseDrain = drain;
+        await click('检查更新');
+        expect(host.textContent).toContain('暂不能更新');
+        expect(host.textContent).not.toMatch(/强制更新|更新到登记候选|重试原更新/);
+      }
+      expect(requests).toHaveLength(1);
+      expect(JSON.parse(requests[0].body)).toEqual({ revision: 7, target });
+      return;
+    }
     expect(version).toBe(8);
     await click('重试原更新');
     expect(requests).toEqual([accepted, accepted]);
-    expect(JSON.parse(requests[1].body)).toEqual({ revision: 7, target });
+    expect(JSON.parse(requests[1].body)).toEqual({ revision: 7, target, ...(activeCustomRuns ? { mode: 'force' } : {}) });
     expect(checks).toBe(1);
     expect(updates).toBe(1);
   } finally {

@@ -106,7 +106,7 @@ func TestResidentCandidateAndMappingDoNotUpgradeExistingWorker(t *testing.T) {
 			t.Fatalf("publication wrote old Pod template: %v", action)
 		}
 	}
-	if _, _, err := creator.UpdateCombination(ctx, container.ID, "explicit-update", 0, candidate); err != nil {
+	if _, _, err := creator.UpdateCombination(ctx, container.ID, usecase.ResidentUpdate{Key: "explicit-update", Target: candidate}); err != nil {
 		t.Fatal(err)
 	}
 	if err := reconciler.ReconcileOnce(ctx); err != nil {

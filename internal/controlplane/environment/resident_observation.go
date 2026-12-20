@@ -36,6 +36,30 @@ type residentObserver interface {
 	ObserveResident(context.Context, string, ObjectRefs, *ResidentCombination, *BridgeWorker) (ResidentObservation, error)
 }
 
+// VerifyResidentResources is read-only: explicit updates must not repair missing
+// data or mint replacement credentials while checking the current layout.
+func (c *Service) VerifyResidentResources(ctx context.Context, container Container, refs K8sRefs) error {
+	source, ok := c.operator.(interface {
+		VerifyResidentResources(context.Context, WorkerSpec) error
+	})
+	if !ok {
+		return ErrOperatorUnavailable
+	}
+	if refs.Deployment == "" {
+		return fmt.Errorf("missing resident deployment reference: %w", apperr.ErrConflict)
+	}
+	stored := objectRefsFromStored(container.ID, c.namespace(), &refs)
+	spec := WorkerSpec{ContainerID: container.ID, Framework: container.Framework, Namespace: c.namespace(), ExistingRefs: &stored,
+		WorkerContent: refs.VolumeClaims["worker-content"] != "", WorkerContentPending: refs.WorkerContentPending,
+		AgentImages: make(map[string]ImageSpec, len(refs.Combination.Agents))}
+	for name, image := range refs.Combination.Agents {
+		spec.AgentImages[name] = ImageSpec{Repository: image.Repository, Tag: image.Tag}
+	}
+	bounded, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	return source.VerifyResidentResources(bounded, spec)
+}
+
 // ObserveResident reads resource facts without invoking readiness waits, token
 // creation, Attach, or reconciliation. IPC health only proves the matching Pod.
 func (c *Service) ObserveResident(ctx context.Context, id, runtimePodUID string, runtimeHealthy bool) (ResidentObservation, error) {

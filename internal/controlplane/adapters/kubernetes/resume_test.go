@@ -62,6 +62,57 @@ func assertNoRetainedWrites(t *testing.T, cs *fake.Clientset) {
 	}
 }
 
+func TestResidentUpdateAcceptsRepairableFrameworkLabelDrift(t *testing.T) {
+	c, cs, spec, refs := retainedWorker(t, true)
+	spec.ExistingRefs = &refs
+	deployments := cs.AppsV1().Deployments(spec.Namespace)
+	dep, err := deployments.Get(t.Context(), refs.Deployment, metav1.GetOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	delete(dep.Labels, LabelFramework)
+	if _, err := deployments.Update(t.Context(), dep, metav1.UpdateOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	claims := cs.CoreV1().PersistentVolumeClaims(spec.Namespace)
+	pvc, err := claims.Get(t.Context(), refs.VolumeClaims["workspace"], metav1.GetOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	delete(pvc.Labels, LabelFramework)
+	if _, err := claims.Update(t.Context(), pvc, metav1.UpdateOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	cs.ClearActions()
+	if err := c.VerifyResidentResources(t.Context(), spec); err != nil {
+		t.Fatalf("missing framework label blocked update: %v", err)
+	}
+	assertNoRetainedWrites(t, cs)
+}
+
+func TestResidentUpdateRequiresOriginalVolumesAndIdentity(t *testing.T) {
+	for _, resource := range []string{"persistentvolumeclaims", "secrets"} {
+		t.Run(resource, func(t *testing.T) {
+			c, cs, spec, refs := retainedWorker(t, true)
+			spec.ExistingRefs = &refs
+			if err := c.VerifyResidentResources(t.Context(), spec); err != nil {
+				t.Fatal(err)
+			}
+			name := refs.IdentitySecret
+			if resource == "persistentvolumeclaims" {
+				name = refs.VolumeClaims["workspace"]
+			}
+			if err := cs.Tracker().Delete(schema.GroupVersionResource{Version: "v1", Resource: resource}, spec.Namespace, name); err != nil {
+				t.Fatal(err)
+			}
+			if err := c.VerifyResidentResources(t.Context(), spec); !errors.Is(err, environment.ErrObjectNotFound) {
+				t.Fatalf("missing %s admitted: %v", resource, err)
+			}
+			assertNoRetainedWrites(t, cs)
+		})
+	}
+}
+
 func TestResumeMissingRetainedObjectsNeverWrites(t *testing.T) {
 	for _, adopted := range []bool{false, true} {
 		for _, target := range []struct {

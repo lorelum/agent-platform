@@ -392,7 +392,7 @@ export default function ContainerDetail({ id }: { id: string }) {
         ) : confirmAction === 'release' ? (
           <ConfirmDialog
             title={`休眠「${detail.name}」？`}
-            description="将停止运行中的实例并释放算力，工作区与持久化数据卷会保留，后续可随时唤醒恢复。"
+            description="休眠会停止进程和终端并释放算力。工作区和持久卷会保留；未写入持久卷的手装软件和个人配置会丢失，唤醒也无法恢复。"
             tone="danger"
             confirmLabel="确认休眠"
             busyLabel="休眠中…"
