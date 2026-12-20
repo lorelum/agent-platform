@@ -412,6 +412,20 @@ func TestPaseoAdmissionTLSHotReloadRecoveryAndNoSNI(t *testing.T) {
 		t.Fatalf("no-SNI peer serial = %v, want cert2 %v", peerNoSNI.SerialNumber, cert2.cert.SerialNumber)
 	}
 
+	t.Run("nil logger keeps valid certificate during key rotation", func(t *testing.T) {
+		root := t.TempDir()
+		writeAdmissionFiles(t, root, ca.certPEM, cert2.certPEM, cert2.keyPEM)
+		cfg, err := paseoAdmissionTLSWithClock(root, nil, clock.Now)
+		if err != nil {
+			t.Fatal(err)
+		}
+		writeAdmissionFiles(t, root, nil, cert3.certPEM, cert2.keyPEM)
+		got, err := cfg.GetCertificate(&tls.ClientHelloInfo{})
+		if err != nil || !bytes.Equal(got.Certificate[0], cert2.cert.Raw) {
+			t.Fatalf("expected previous valid leaf on key mismatch: %v", err)
+		}
+	})
+
 	// 4. Old valid + bad replacements must keep cert2 and warn (no credential leak).
 	for _, bad := range []struct {
 		name    string

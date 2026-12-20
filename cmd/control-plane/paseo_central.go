@@ -73,6 +73,9 @@ type admissionCertLoader struct {
 }
 
 func newAdmissionCertLoader(root string, logger *slog.Logger, now func() time.Time) (*admissionCertLoader, error) {
+	if logger == nil {
+		logger = slog.Default()
+	}
 	caPEM, err := os.ReadFile(filepath.Join(root, "ca.crt"))
 	if err != nil {
 		return nil, fmt.Errorf("read Central admission trust: %w", err)
