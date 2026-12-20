@@ -68,7 +68,7 @@ CP 从实例 ID 派生接入域名并生成每实例独立密码 Secret（`<cont
 
 | Secret | 使用方与证书材料 |
 | --- | --- |
-| `paseo-cp-admission` | CP 私有监听 `:8091`：`tls.crt`/`tls.key` 对应 CP Service DNS，`ca.crt` 信任 Central 准入客户端 |
+| `paseo-cp-admission` | CP 私有监听 `:8091`：`tls.crt`/`tls.key`（`serverAuth`，须覆盖下述服务名并链向同 Secret 的共享 Admission `ca.crt`），`ca.crt` 同时信任 Central 准入客户端 |
 | `paseo-central-admission` | Central 准入客户端：`tls.crt`/`tls.key`（`clientAuth`，唯一 URI `spiffe://agent-platform/paseo-admission/central`），`ca.crt` 校验 CP |
 | `paseo-worker-ca` | CP 持有的独立 Worker 签发根 `tls.crt` 与私钥 `tls.key` |
 | `paseo-worker-probe` | CP 探测 Worker 的 mTLS 叶子 `tls.crt`/`tls.key` 与 Worker 信任客户端根 `ca.crt` |
@@ -77,6 +77,12 @@ CP 从实例 ID 派生接入域名并生成每实例独立密码 Secret（`<cont
 
 ### 证书轮换与版本配对
 
+- **CP 准入与探针叶证书热重载**：
+  - `paseo-cp-admission`（挂载文件）与 `paseo-worker-probe`（集群 Secret）的叶证书续期后无需重启 CP。准入监听端禁用 TLS 会话票据（不影响既有连接），确保每次新连接均走完整握手读取最新有效叶证书；探针在旧叶有效期内非阻塞异步合并刷新，到期失效时按请求超时等待新叶并限频重试，Bridge、Terminal 与 Skills 共用同一份不可变有效快照。
+  - `paseo-cp-admission` 固定启动时加载的共享 Admission `ca.crt`（支持中间 CA）。CP 优先匹配自托管短名 `control-plane`，否则匹配 `control-plane.<namespace>.svc.cluster.local`，命名空间来自 `CONTROL_PLANE_K8S_NAMESPACE`。续期必须保留启动时选定的名称；若两者都有，CP 固定短名，使用完整域名的 Central 仍需在续期时保留完整域名。
+  - `paseo-worker-probe` 固定启动时的 `ca.crt` 与原有单叶、`clientAuth`、`spiffe://agent-platform/worker-bridge/central` 身份校验，不可运行期更换签发根。
+  - 新材料损坏或不匹配时，旧叶仍在有效期内保旧并告警（不输出凭据），旧叶失效后拒绝新准入或探测；材料恢复有效后自动恢复，无需重启 CP。
+  - **旧部署升级前提**：核对 Central 的 `PASEO_CP_URL` 主机名与服务端 SAN 匹配，服务端叶链向同一 Secret 的 `ca.crt`，探针保留原 `ca.crt` 与有效客户端叶。仅使用上述完整域名的部署不必补短名。独立服务端 CA 或两种名称均不匹配的部署需先调整；根 CA 轮换仍需协调更新信任材料并重启 CP。
 - **Worker 叶证书轮换**：叶子最长有效 90 天（受签发根有效期上限约束），剩余不足 1 天时由 reconciler 撤下目标并通过 `Recreate` 更换 Pod 和私钥。签发根到期前先更新信任材料并重启 CP，再替换受影响 Worker，协调轮换 Central 的 Worker CA、Worker 客户端 CA 与客户端叶子。
 - **CP 自定义 Run 链与回切**：CP 在内存用 `paseo-worker-ca` 签发最长 1 小时的 `run-control-plane` 叶子访问 Worker `:4601`，Worker 校验 `worker.pem` 链中的公开根。切换时先升级 CP 再更新 OMP Worker Pod；回切到仅接受单叶的旧 CP 前，先结束在途 Run，再用回切版本重签 Worker 叶子并核验原生连通。
 - **CP 与 Central 配对升级**：作为一对在维护窗口升级或回切。新版 Central 请求 `mode: online-v2`，与旧 CP 不可混部；Central 与 Worker 同时切换到 `ap-worker-bridge.v2`（`/v1/process`）。启用 `native-argv-v1` Worker 终端时，先更新 Central 再更新 Worker（该终端以 Worker 原生用户运行，赋予终端写权限等同允许以该用户执行命令）。
