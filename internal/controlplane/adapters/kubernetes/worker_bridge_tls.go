@@ -11,6 +11,7 @@ import (
 	"crypto/x509"
 	"encoding/pem"
 	"fmt"
+	"log/slog"
 	"net/url"
 	"slices"
 	"sync"
@@ -24,10 +25,14 @@ import (
 )
 
 const (
-	bridgeIdentity  = "spiffe://agent-platform/worker-bridge/"
-	bridgeLeafTTL   = 90 * 24 * time.Hour
-	bridgeRenewal   = 24 * time.Hour
-	bridgePodUIDKey = "agentplatform.io/bridge-pod-uid"
+	bridgeIdentity            = "spiffe://agent-platform/worker-bridge/"
+	bridgeLeafTTL             = 90 * 24 * time.Hour
+	bridgeRenewal             = 24 * time.Hour
+	bridgePodUIDKey           = "agentplatform.io/bridge-pod-uid"
+	defaultProbeRefreshWindow = 30 * time.Second
+	defaultProbeFailureWindow = 5 * time.Second
+	defaultProbeReadTimeout   = 4 * time.Second
+	probeReloadWarnBackoff    = 30 * time.Second
 )
 
 // WorkerBridgeTLSRefs names two namespace Secrets, both read only by CP.
@@ -37,15 +42,36 @@ type WorkerBridgeTLSRefs struct {
 	ProbeSecret    string
 }
 
+type probeRefreshFlight struct {
+	done chan struct{}
+	cert *tls.Certificate
+	err  error
+}
+
 type bridgeTrust struct {
 	issuer      *x509.Certificate
 	signer      crypto.Signer
 	workerRoots *x509.CertPool
+	clientCA    *x509.Certificate
 	clientRoots *x509.CertPool
 	clientCAPEM []byte
-	probe       tls.Certificate
-	runMu       sync.Mutex
-	runLeaf     *tls.Certificate
+	probeSecret string
+
+	probeMu              sync.Mutex
+	probe                *tls.Certificate
+	probeNextRefresh     time.Time
+	probeLastErr         error
+	probeFlight          *probeRefreshFlight
+	probeRefreshInterval time.Duration
+	probeFailureCooldown time.Duration
+	probeReadTimeout     time.Duration
+	probeLastWarnKey     string
+	probeLastWarnAt      time.Time
+	now                  func() time.Time
+	logger               *slog.Logger
+
+	runMu   sync.Mutex
+	runLeaf *tls.Certificate
 }
 
 // ConfigureWorkerBridge loads the fixed trust material at CP startup.
@@ -70,39 +96,187 @@ func (c *Client) ConfigureWorkerBridge(ctx context.Context, refs WorkerBridgeTLS
 	if !ok {
 		return fmt.Errorf("invalid bridge Worker signing key: %w", environment.ErrInvalidSpec)
 	}
-	clientCA, rest := pem.Decode(probe.Data["ca.crt"])
-	if clientCA == nil || clientCA.Type != "CERTIFICATE" || len(bytes.TrimSpace(rest)) != 0 {
-		return fmt.Errorf("expected a single Central client CA certificate: %w", environment.ErrInvalidSpec)
-	}
-	root, err := x509.ParseCertificate(clientCA.Bytes)
+	root, err := parseSingleCertificatePEM(probe.Data["ca.crt"])
 	if err != nil || !root.IsCA || root.CheckSignatureFrom(root) != nil || bytes.Equal(root.RawSubjectPublicKeyInfo, issuer.Leaf.RawSubjectPublicKeyInfo) {
 		return fmt.Errorf("invalid or shared Central client CA: %w", environment.ErrInvalidSpec)
 	}
-	pair, err := tls.X509KeyPair(probe.Data[corev1.TLSCertKey], probe.Data[corev1.TLSPrivateKeyKey])
-	if err != nil || len(pair.Certificate) != 1 || !hasBridgeIdentity(pair.Leaf, bridgeIdentity+"central", x509.ExtKeyUsageClientAuth) {
-		return fmt.Errorf("invalid bridge mTLS probe key pair or identity: %w", environment.ErrInvalidSpec)
-	}
+	now := time.Now()
 	trust := &bridgeTrust{
-		issuer: issuer.Leaf, signer: signer, workerRoots: x509.NewCertPool(), clientRoots: x509.NewCertPool(),
-		clientCAPEM: probe.Data["ca.crt"], probe: pair,
+		issuer:               issuer.Leaf,
+		signer:               signer,
+		workerRoots:          x509.NewCertPool(),
+		clientCA:             root,
+		clientRoots:          x509.NewCertPool(),
+		clientCAPEM:          bytes.Clone(probe.Data["ca.crt"]),
+		probeSecret:          refs.ProbeSecret,
+		probeRefreshInterval: defaultProbeRefreshWindow,
+		probeFailureCooldown: defaultProbeFailureWindow,
+		probeReadTimeout:     defaultProbeReadTimeout,
+		now:                  time.Now,
+		logger:               slog.Default(),
 	}
 	trust.workerRoots.AddCert(issuer.Leaf)
 	trust.clientRoots.AddCert(root)
-	if err := trust.canIssue(time.Now()); err != nil {
+	if err := trust.canIssue(now); err != nil {
 		return err
 	}
-	if err := trust.checkProbe(time.Now()); err != nil {
+	pair, err := trust.validateProbeSecret(probe, now)
+	if err != nil {
 		return err
 	}
+	trust.probe = pair
+	trust.probeNextRefresh = now.Add(trust.probeRefreshInterval)
 	c.bridge = trust
 	return nil
 }
 
-func (t *bridgeTrust) checkProbe(now time.Time) error {
-	if _, err := t.probe.Leaf.Verify(x509.VerifyOptions{Roots: t.clientRoots, CurrentTime: now, KeyUsages: []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth}}); err != nil {
+func parseSingleCertificatePEM(data []byte) (*x509.Certificate, error) {
+	block, rest := pem.Decode(data)
+	if block == nil || block.Type != "CERTIFICATE" || len(bytes.TrimSpace(rest)) != 0 {
+		return nil, fmt.Errorf("expected a single Central client CA certificate: %w", environment.ErrInvalidSpec)
+	}
+	return x509.ParseCertificate(block.Bytes)
+}
+
+func (t *bridgeTrust) validateProbeSecret(sec *corev1.Secret, now time.Time) (*tls.Certificate, error) {
+	if sec == nil {
+		return nil, fmt.Errorf("missing bridge mTLS probe Secret: %w", environment.ErrInvalidSpec)
+	}
+	root, err := parseSingleCertificatePEM(sec.Data["ca.crt"])
+	if err != nil || t.clientCA == nil || !bytes.Equal(root.Raw, t.clientCA.Raw) {
+		return nil, fmt.Errorf("bridge probe client CA must remain fixed: %w", environment.ErrInvalidSpec)
+	}
+	pair, err := tls.X509KeyPair(sec.Data[corev1.TLSCertKey], sec.Data[corev1.TLSPrivateKeyKey])
+	if err != nil || len(pair.Certificate) != 1 || pair.Leaf == nil || !hasBridgeIdentity(pair.Leaf, bridgeIdentity+"central", x509.ExtKeyUsageClientAuth) {
+		return nil, fmt.Errorf("invalid bridge mTLS probe key pair or identity: %w", environment.ErrInvalidSpec)
+	}
+	if err := t.verifyProbeLeaf(pair.Leaf, now); err != nil {
+		return nil, err
+	}
+	return &pair, nil
+}
+
+func (t *bridgeTrust) verifyProbeLeaf(leaf *x509.Certificate, now time.Time) error {
+	if leaf == nil {
+		return fmt.Errorf("bridge probe certificate missing: %w", environment.ErrInvalidSpec)
+	}
+	if now.Before(leaf.NotBefore) || !leaf.NotAfter.After(now) {
+		return fmt.Errorf("bridge probe certificate expired or not yet valid: %w", environment.ErrInvalidSpec)
+	}
+	if _, err := leaf.Verify(x509.VerifyOptions{Roots: t.clientRoots, CurrentTime: now, KeyUsages: []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth}}); err != nil {
 		return fmt.Errorf("bridge probe certificate verification: %w", err)
 	}
 	return nil
+}
+
+func (t *bridgeTrust) probeValidAt(cert *tls.Certificate, now time.Time) bool {
+	return cert != nil && t.verifyProbeLeaf(cert.Leaf, now) == nil
+}
+
+func (t *bridgeTrust) warnProbeReloadLocked(now time.Time, err error, keepingCurrent bool) {
+	key := fmt.Sprintf("%t:%s", keepingCurrent, err.Error())
+	if key == t.probeLastWarnKey && now.Sub(t.probeLastWarnAt) < probeReloadWarnBackoff {
+		return
+	}
+	t.probeLastWarnKey = key
+	t.probeLastWarnAt = now
+	if keepingCurrent {
+		t.logger.Warn("bridge probe TLS reload failed; keeping current valid certificate", "secret", t.probeSecret, "err", err)
+		return
+	}
+	t.logger.Warn("bridge probe TLS certificate unavailable; rejecting probes", "secret", t.probeSecret, "err", err)
+}
+
+func (t *bridgeTrust) startProbeRefreshLocked(readSecret func(context.Context, string) (*corev1.Secret, error)) *probeRefreshFlight {
+	flight := &probeRefreshFlight{done: make(chan struct{})}
+	t.probeFlight = flight
+	secretName := t.probeSecret
+	timeout := t.probeReadTimeout
+	go func() {
+		refreshCtx, cancel := context.WithTimeout(context.Background(), timeout)
+		defer cancel()
+		sec, err := readSecret(refreshCtx, secretName)
+		t.probeMu.Lock()
+		doneAt := t.now()
+		var next *tls.Certificate
+		if err == nil {
+			next, err = t.validateProbeSecret(sec, doneAt)
+		}
+		if err == nil {
+			t.probe = next
+			t.probeLastErr = nil
+			t.probeNextRefresh = doneAt.Add(t.probeRefreshInterval)
+			t.probeLastWarnKey = ""
+			t.probeLastWarnAt = time.Time{}
+			flight.cert = next
+		} else {
+			t.probeLastErr = err
+			t.probeNextRefresh = doneAt.Add(t.probeFailureCooldown)
+			if t.probeValidAt(t.probe, doneAt) {
+				t.warnProbeReloadLocked(doneAt, err, true)
+				flight.cert = t.probe
+			} else {
+				t.warnProbeReloadLocked(doneAt, err, false)
+				flight.err = fmt.Errorf("bridge probe certificate unavailable: %w", err)
+			}
+		}
+		if t.probeFlight == flight {
+			t.probeFlight = nil
+		}
+		close(flight.done)
+		t.probeMu.Unlock()
+	}()
+	return flight
+}
+
+func (t *bridgeTrust) currentProbe(ctx context.Context, readSecret func(context.Context, string) (*corev1.Secret, error)) (*tls.Certificate, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	t.probeMu.Lock()
+	now := t.now()
+	if t.probeValidAt(t.probe, now) {
+		cert := t.probe
+		if !now.Before(t.probeNextRefresh) && t.probeFlight == nil {
+			t.startProbeRefreshLocked(readSecret)
+		}
+		t.probeMu.Unlock()
+		return cert, nil
+	}
+	if now.Before(t.probeNextRefresh) && t.probeLastErr != nil {
+		err := t.probeLastErr
+		t.warnProbeReloadLocked(now, err, false)
+		t.probeMu.Unlock()
+		return nil, fmt.Errorf("bridge probe certificate unavailable: %w", err)
+	}
+	flight := t.probeFlight
+	if flight == nil {
+		flight = t.startProbeRefreshLocked(readSecret)
+	}
+	t.probeMu.Unlock()
+
+	select {
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	case <-flight.done:
+		if flight.err != nil {
+			return nil, flight.err
+		}
+		if !t.probeValidAt(flight.cert, t.now()) {
+			return nil, fmt.Errorf("bridge probe certificate expired: %w", environment.ErrInvalidSpec)
+		}
+		return flight.cert, nil
+	}
+}
+
+func (c *Client) probeCertificate(ctx context.Context) (*tls.Certificate, error) {
+	if c.bridge == nil {
+		return nil, fmt.Errorf("bridge Worker trust not configured: %w", environment.ErrInvalidSpec)
+	}
+	reader := c.bridgeReader()
+	return c.bridge.currentProbe(ctx, func(readCtx context.Context, name string) (*corev1.Secret, error) {
+		return reader.clientset.CoreV1().Secrets(reader.namespace).Get(readCtx, name, metav1.GetOptions{})
+	})
 }
 
 func (t *bridgeTrust) canIssue(now time.Time) error {

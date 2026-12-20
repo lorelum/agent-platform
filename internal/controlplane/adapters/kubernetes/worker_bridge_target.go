@@ -439,15 +439,16 @@ func (c *Client) writeBridgePublication(ctx context.Context, id, value string, v
 	})
 }
 
-func (t *bridgeTrust) probeWorker(ctx context.Context, target *bridgeTarget, leaf *x509.Certificate, dial func(context.Context, string, string) (net.Conn, error)) error {
+func (c *Client) probeWorker(ctx context.Context, target *bridgeTarget, leaf *x509.Certificate, dial func(context.Context, string, string) (net.Conn, error)) error {
 	ctx, cancel := context.WithTimeout(ctx, 4*time.Second)
 	defer cancel()
-	if err := t.checkProbe(time.Now()); err != nil {
+	probe, err := c.probeCertificate(ctx)
+	if err != nil {
 		return err
 	}
 	transport := &http.Transport{DisableKeepAlives: true, DialContext: dial, TLSClientConfig: &tls.Config{
-		MinVersion: tls.VersionTLS13, RootCAs: t.workerRoots, ServerName: target.TLSServerName,
-		Certificates: []tls.Certificate{t.probe}, NextProtos: []string{"http/1.1"},
+		MinVersion: tls.VersionTLS13, RootCAs: c.bridge.workerRoots, ServerName: target.TLSServerName,
+		Certificates: []tls.Certificate{*probe}, NextProtos: []string{"http/1.1"},
 		VerifyConnection: func(state tls.ConnectionState) error {
 			cert := state.PeerCertificates[0]
 			if !hasBridgeIdentity(cert, bridgeIdentity+"worker/"+target.PodUID, x509.ExtKeyUsageServerAuth) || !bytes.Equal(cert.Raw, leaf.Raw) {
@@ -479,7 +480,10 @@ func (c *Client) WorkerTerminalAvailable(ctx context.Context, workerID, uid, dns
 	}
 	ctx, cancel := context.WithTimeout(ctx, time.Second)
 	defer cancel()
-	transport := c.verifiedWorkerHTTPTransport(uid, dns)
+	transport, err := c.verifiedWorkerHTTPTransport(ctx, uid, dns)
+	if err != nil {
+		return false
+	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodHead, "https://"+net.JoinHostPort(dns, strconv.Itoa(terminalPort))+"/v1/terminal", nil)
 	if err != nil {
 		return false
@@ -500,12 +504,16 @@ func (c *Client) WorkerSkillsAvailable(ctx context.Context, uid, dns string) boo
 	}
 	ctx, cancel := context.WithTimeout(ctx, time.Second)
 	defer cancel()
+	transport, err := c.verifiedWorkerHTTPTransport(ctx, uid, dns)
+	if err != nil {
+		return false
+	}
 	endpoint := "https://" + net.JoinHostPort(dns, strconv.Itoa(bridgePort)) + "/v1/skills?podUid=" + url.QueryEscape(uid)
 	req, err := http.NewRequestWithContext(ctx, http.MethodHead, endpoint, nil)
 	if err != nil {
 		return false
 	}
-	resp, err := c.verifiedWorkerHTTPTransport(uid, dns).RoundTrip(req)
+	resp, err := transport.RoundTrip(req)
 	if err != nil {
 		return false
 	}
@@ -515,22 +523,26 @@ func (c *Client) WorkerSkillsAvailable(ctx context.Context, uid, dns string) boo
 		resp.Header.Get("X-AP-Worker-Skills-Version") == "1"
 }
 
-func (c *Client) verifiedWorkerHTTPTransport(uid, dns string) *http.Transport {
+func (c *Client) verifiedWorkerHTTPTransport(ctx context.Context, uid, dns string) (*http.Transport, error) {
+	probe, err := c.probeCertificate(ctx)
+	if err != nil {
+		return nil, err
+	}
 	return &http.Transport{DisableKeepAlives: true, DialContext: c.bridgeDial, TLSClientConfig: &tls.Config{
 		MinVersion: tls.VersionTLS13, RootCAs: c.bridge.workerRoots, ServerName: dns,
-		Certificates: []tls.Certificate{c.bridge.probe},
+		Certificates: []tls.Certificate{*probe},
 		VerifyConnection: func(state tls.ConnectionState) error {
 			if !hasBridgeIdentity(state.PeerCertificates[0], bridgeIdentity+"worker/"+uid, x509.ExtKeyUsageServerAuth) {
 				return errBridgePodChanged
 			}
 			return nil
 		},
-	}}
+	}}, nil
 }
 
 func (c *Client) verifyBridgeTargetEvidence(ctx context.Context, spec environment.WorkerSpec, refs environment.ObjectRefs, target *bridgeTarget, leaf *x509.Certificate) error {
 	start := time.Now()
-	err := c.bridge.probeWorker(ctx, target, leaf, c.bridgeDial)
+	err := c.probeWorker(ctx, target, leaf, c.bridgeDial)
 	tlsElapsed := time.Since(start)
 	var serviceElapsed, podElapsed time.Duration
 	defer func() {
