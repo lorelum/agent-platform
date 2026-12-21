@@ -31,6 +31,10 @@ func (c *Client) ReadPaseoServerID(ctx context.Context, id string) (string, erro
 	if secret.Immutable == nil || !*secret.Immutable {
 		return "", fmt.Errorf("Paseo identity Secret is mutable: %w", environment.ErrSpecDrift)
 	}
+	return paseoServerID(secret)
+}
+
+func paseoServerID(secret *corev1.Secret) (string, error) {
 	value := string(secret.Data[paseoServerIDKey])
 	raw, ok := strings.CutPrefix(value, "srv_")
 	data, decodeErr := base64.RawURLEncoding.Strict().DecodeString(raw)
@@ -59,6 +63,10 @@ func validatePaseoIdentitySecret(spec environment.WorkerSpec, sec *corev1.Secret
 	// Immutable Secrets keep the validated subPath input stable until explicit replacement.
 	if sec.Immutable == nil || !*sec.Immutable || paseo.ValidateIdentity(sec.Data[paseo.IdentityFilename]) != nil {
 		return fmt.Errorf("%w: Paseo identity Secret %s must contain a valid immutable identity", environment.ErrSpecDrift, sec.Name)
+	}
+	if spec.StorageLayoutVersion == environment.StorageLayoutV2 {
+		_, err := paseoServerID(sec)
+		return err
 	}
 	return nil
 }

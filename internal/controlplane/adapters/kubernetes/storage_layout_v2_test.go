@@ -564,6 +564,22 @@ func TestAdoptExistingWithoutDBCoversLegacyV2AndRejections(t *testing.T) {
 					Name: bridgeVolume, VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{}},
 				})
 			}},
+			{"v2-node-port", true, func(_ *fake.Clientset, _ *appsv1.Deployment, svc *corev1.Service, _ string) {
+				svc.Spec.Type = corev1.ServiceTypeNodePort
+			}},
+			{"v2-publish-unready", true, func(_ *fake.Clientset, _ *appsv1.Deployment, svc *corev1.Service, _ string) {
+				svc.Spec.PublishNotReadyAddresses = true
+			}},
+			{"v2-wrong-selector", true, func(_ *fake.Clientset, _ *appsv1.Deployment, svc *corev1.Service, _ string) {
+				svc.Spec.Selector = map[string]string{LabelWorker: "other"}
+			}},
+			{"v2-udp-bridge", true, func(_ *fake.Clientset, _ *appsv1.Deployment, svc *corev1.Service, _ string) {
+				for i := range svc.Spec.Ports {
+					if svc.Spec.Ports[i].Name == "bridge" {
+						svc.Spec.Ports[i].Protocol = corev1.ProtocolUDP
+					}
+				}
+			}},
 			{"v2-missing-bridge-service-port", true, func(_ *fake.Clientset, _ *appsv1.Deployment, svc *corev1.Service, _ string) {
 				svc.Spec.Ports[0].Port = 6767
 			}},
@@ -576,6 +592,18 @@ func TestAdoptExistingWithoutDBCoversLegacyV2AndRejections(t *testing.T) {
 					if dep.Spec.Template.Spec.Containers[0].VolumeMounts[i].Name == paseoIdentityVolume {
 						dep.Spec.Template.Spec.Containers[0].VolumeMounts[i].ReadOnly = false
 					}
+				}
+			}},
+			{"v2-missing-server-id", true, func(cs *fake.Clientset, _ *appsv1.Deployment, _ *corev1.Service, id string) {
+				secrets := cs.CoreV1().Secrets("agents")
+				secret, err := secrets.Get(ctx, environment.PaseoIdentitySecretName(id), metav1.GetOptions{})
+				if err != nil {
+					t.Error(err)
+					return
+				}
+				delete(secret.Data, paseoServerIDKey)
+				if _, err := secrets.Update(ctx, secret, metav1.UpdateOptions{}); err != nil {
+					t.Error(err)
 				}
 			}},
 			{"v2-missing-identity-secret", true, func(cs *fake.Clientset, _ *appsv1.Deployment, _ *corev1.Service, id string) {

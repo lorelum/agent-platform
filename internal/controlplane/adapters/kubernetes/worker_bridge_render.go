@@ -178,16 +178,7 @@ func verifyBridgeDeploymentTopology(dep *appsv1.Deployment, svc *corev1.Service,
 		return fmt.Errorf("%w: Bridge container port %d missing", environment.ErrSpecDrift, bridgePort)
 	}
 	if svc != nil {
-		hasSvcPort := false
-		for _, port := range svc.Spec.Ports {
-			if port.Name == "bridge" && port.Port == bridgePort && port.TargetPort.IntVal == bridgePort {
-				hasSvcPort = true
-				break
-			}
-		}
-		if !hasSvcPort {
-			return fmt.Errorf("%w: Bridge Service port %d missing", environment.ErrSpecDrift, bridgePort)
-		}
+		return validateBridgeService(svc, dep.Name)
 	}
 	return nil
 }
