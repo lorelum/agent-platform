@@ -39,6 +39,11 @@ func TestResidentObservationBindsTargetPodAndIPCAndReportsReleasedDrift(t *testi
 	spec.Containers[0].VolumeMounts = []corev1.VolumeMount{{
 		Name: "omp-program", MountPath: "/opt/agents/omp", SubPath: "opt/agent-assets/omp", ReadOnly: true,
 	}}
+	copyMount := corev1.VolumeMount{Name: "codex-program", MountPath: "/opt/agents/codex"}
+	spec.InitContainers[0].VolumeMounts = []corev1.VolumeMount{copyMount}
+	copyMount.ReadOnly = true
+	spec.Containers[0].VolumeMounts = append(spec.Containers[0].VolumeMounts, copyMount)
+	spec.Volumes = append(spec.Volumes, corev1.Volume{Name: copyMount.Name, VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{}}})
 	dep := &appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{Name: "resident", Namespace: "agents", UID: "dep", Labels: labels, Generation: 2}, Spec: appsv1.DeploymentSpec{Replicas: &one, Template: corev1.PodTemplateSpec{Spec: spec}}, Status: appsv1.DeploymentStatus{ObservedGeneration: 2}}
 	set := &appsv1.ReplicaSet{ObjectMeta: metav1.ObjectMeta{Name: "resident-rs", Namespace: "agents", UID: "rs", Labels: labels, OwnerReferences: []metav1.OwnerReference{{Kind: "Deployment", UID: "dep", Controller: &controller}}}}
 	refs, err := json.Marshal(environment.K8sRefs{Deployment: "resident", Complete: true, Combination: &target})
@@ -96,14 +101,24 @@ func TestResidentObservationBindsTargetPodAndIPCAndReportsReleasedDrift(t *testi
 	}{
 		{"old-omp-image", "ghcr.io/example/base:baseline-v2.0", "new-pod", "running", "updating", false},
 		{"wrong-omp-mount", "ghcr.io/example/base:baseline-v2.0", "new-pod", "running", "updating", false},
+		{"writable-codex-copy", "ghcr.io/example/base:baseline-v2.0", "new-pod", "running", "updating", false},
 		{"old-ready-pod", "ghcr.io/example/base:baseline-v1.0", "new-pod", "running", "updating", false},
 		{"old-ipc", "ghcr.io/example/base:baseline-v2.0", "old-pod", "running", "updating", false},
 		{"matching-runtime", "ghcr.io/example/base:baseline-v2.0", "new-pod", "running", "complete", false},
+		{"image-not-running", "ghcr.io/example/base:baseline-v2.0", "new-pod", "running", "updating", false},
 		{"released-still-has-pod", "ghcr.io/example/base:baseline-v1.0", "new-pod", "released", "released", false},
 		{"foreign-pod", "ghcr.io/example/base:baseline-v2.0", "new-pod", "running", "", true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			pod := pod.DeepCopy()
+			if tc.name == "image-not-running" {
+				pod.Spec.InitContainers = nil
+				pod.Spec.Volumes[1].VolumeSource = corev1.VolumeSource{Image: &corev1.ImageVolumeSource{Reference: target.Agents["codex"].Reference()}}
+				pod.Spec.Containers[0].VolumeMounts[1].SubPath = "opt/agent-assets/codex"
+				pod.Status = corev1.PodStatus{Phase: corev1.PodPending}
+			}
 			pod.Spec.Containers[0].Image = tc.image
+			pod.Spec.Containers[0].VolumeMounts[1].ReadOnly = tc.name != "writable-codex-copy"
 			pod.Spec.Volumes[0].Image.Reference = ompReference
 			pod.Spec.Containers[0].VolumeMounts[0].SubPath = "opt/agent-assets/omp"
 			if tc.name == "old-omp-image" {
@@ -132,6 +147,9 @@ func TestResidentObservationBindsTargetPodAndIPCAndReportsReleasedDrift(t *testi
 			}
 			if err != nil || result.State != tc.state {
 				t.Fatal("incorrect observed update result", result, err)
+			}
+			if tc.name == "image-not-running" && (len(result.Pods) != 1 || !result.Pods[0].Target || result.Pods[0].Initialized || result.RuntimeMatches || result.Pods[0].Images["codex-assets"] != target.Agents["codex"].Reference()) {
+				t.Fatalf("pending image volume misclassified: %+v", result)
 			}
 			if tc.name == "matching-runtime" && result.Pods[0].Images["omp-assets"] != ompReference {
 				t.Fatalf("observed images omit mounted OMP assets: %+v", result.Pods)

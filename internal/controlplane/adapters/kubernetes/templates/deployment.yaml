@@ -1,5 +1,5 @@
 # Resident worker Deployment 模板（ADR 0029）。一个 Pod、一个公共常驻主容器；
-# Codex 通过 init 复制到 emptyDir，OMP 直接挂载固定资产镜像。
+# 按常驻 Agent 清单投影固定程序镜像，存量复制布局由对拍保留。
 # 统一标签（managed-by/container-id/framework/worker）由 renderer 解码后注入。
 apiVersion: apps/v1
 kind: Deployment

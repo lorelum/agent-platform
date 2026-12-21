@@ -3,6 +3,7 @@ package k8s
 import (
 	"context"
 	"errors"
+	"github.com/lorelum/agent-platform/internal/controlplane/adapters/sqlite/sqlitetest"
 	"github.com/lorelum/agent-platform/internal/controlplane/environment"
 	"testing"
 
@@ -80,6 +81,9 @@ func TestInspectWorkerDerivesSpec(t *testing.T) {
 	if spec.ContainerID != "ctr-live" || spec.Name != "live-worker" || spec.Framework != "codex" || spec.Namespace != "agents" {
 		t.Fatalf("基础字段不符: %+v", spec)
 	}
+	if len(spec.AgentImages) != 0 {
+		t.Fatalf("one-piece worker inferred program images: %+v", spec.AgentImages)
+	}
 	if spec.Image.Repository != "ghcr.io/lorelum/agent-platform/codex-worker" || spec.Image.Tag != "baseline-v2.15" {
 		t.Fatalf("镜像拆分不符: %+v", spec.Image)
 	}
@@ -91,6 +95,58 @@ func TestInspectWorkerDerivesSpec(t *testing.T) {
 	}
 	if len(spec.SecretRefs) != 1 || spec.SecretRefs[0].EnvVar != "PASEO_PASSWORD" || spec.SecretRefs[0].SecretName != "happy-secrets" {
 		t.Fatalf("secretRefs 反推不符（IPC_TOKEN_FILE 静态值应跳过）: %+v", spec.SecretRefs)
+	}
+}
+
+func TestAdoptCodexProgramLayouts(t *testing.T) {
+	for _, tc := range []struct {
+		layout string
+		status string
+	}{
+		{"copy", "released"},
+		{"image", "running"},
+	} {
+		t.Run(tc.layout, func(t *testing.T) {
+			ctx := t.Context()
+			store, _ := sqlitetest.New(t)
+			c, cs, spec, refs := retainedWorker(t, false)
+			deps := cs.AppsV1().Deployments(spec.Namespace)
+			if tc.layout == "copy" {
+				dep, err := deps.Get(ctx, refs.Deployment, metav1.GetOptions{})
+				if err != nil {
+					t.Fatal(err)
+				}
+				seedCodexCopy(&dep.Spec.Template.Spec, spec)
+				if _, err = deps.Update(ctx, dep, metav1.UpdateOptions{}); err != nil {
+					t.Fatal(err)
+				}
+			} else if _, err := c.Resume(ctx, spec, refs); err != nil {
+				t.Fatal(err)
+			}
+			cs.ClearActions()
+			if err := environment.AdoptExisting(ctx, store, c, c, spec.ContainerID, nil); err != nil {
+				t.Fatal(err)
+			}
+			assertNoRetainedWrites(t, cs)
+			record, err := store.GetContainer(ctx, spec.ContainerID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			got, err := environment.ParseK8sRefs(record.K8sRefsJSON)
+			if err != nil || got.Source != "adopted" || record.Status != tc.status || got.Combination == nil ||
+				got.Combination.Agents["codex"].Reference() != imageReference(spec.AgentImages["codex"]) {
+				t.Fatalf("wrong adopted state: %s %+v %v", record.Status, got.Combination, err)
+			}
+			if tc.layout == "copy" {
+				if _, err := c.Resume(ctx, spec, refs); err != nil {
+					t.Fatal(err)
+				}
+				dep, err := deps.Get(ctx, refs.Deployment, metav1.GetOptions{})
+				if err != nil || len(dep.Spec.Template.Spec.InitContainers) != 1 || *dep.Spec.Replicas != 1 {
+					t.Fatalf("wake did not retain copy: %v", err)
+				}
+			}
+		})
 	}
 }
 

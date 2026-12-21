@@ -57,7 +57,7 @@ func residentImagesMatchWith(manifest residentagents.Manifest, spec corev1.PodSp
 			return false
 		}
 		image, selected := target.Agents[agent.ID]
-		if !selected || init.Image != image.Reference() {
+		if !selected || init.Image != image.Reference() || agent.ID == "codex" && !validProgramCopy(spec, agent.Delivery, init) {
 			return false
 		}
 		if _, dup := matched[agent.ID]; dup {
@@ -68,10 +68,37 @@ func residentImagesMatchWith(manifest residentagents.Manifest, spec corev1.PodSp
 	return len(matched) == len(target.Agents)
 }
 
+// The legacy Codex exporter writes the entire volume. Ordinary legacy OMP
+// instead mounts its copy writable, so it does not use this predicate.
+func validProgramCopy(spec corev1.PodSpec, d residentagents.Delivery, init corev1.Container) bool {
+	if !hasWholeProgramMount(init.VolumeMounts, d, false) || !hasWholeProgramMount(spec.Containers[0].VolumeMounts, d, true) {
+		return false
+	}
+	found := false
+	for _, v := range spec.Volumes {
+		if v.Name == d.VolumeName {
+			if found || v.EmptyDir == nil || v.Image != nil {
+				return false
+			}
+			found = true
+		}
+	}
+	return found
+}
+
+func hasWholeProgramMount(mounts []corev1.VolumeMount, d residentagents.Delivery, readOnly bool) bool {
+	for _, m := range mounts {
+		if m.MountPath == d.MountPath {
+			return m.Name == d.VolumeName && m.ReadOnly == readOnly && m.SubPath == "" && m.SubPathExpr == ""
+		}
+	}
+	return false
+}
+
 func hasAgentImageMount(mounts []corev1.VolumeMount, agent residentagents.Agent) bool {
 	for _, mount := range mounts {
 		if mount.Name == agent.Delivery.VolumeName && mount.MountPath == agent.Delivery.MountPath {
-			return mount.SubPath == agent.Delivery.ImageSubPath && mount.ReadOnly
+			return mount.SubPath == agent.Delivery.ImageSubPath && mount.SubPathExpr == "" && mount.ReadOnly
 		}
 	}
 	return false

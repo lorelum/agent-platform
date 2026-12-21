@@ -541,13 +541,17 @@ func TestReconcileRepairsInitResourceDrift(t *testing.T) {
 	c, cs := newFakeOperator(t)
 	spec := testSpec()
 	ctx := context.Background()
-	if _, err := c.Provision(ctx, spec); err != nil {
+	refs, err := c.Provision(ctx, spec)
+	if err != nil {
 		t.Fatal(err)
 	}
+	spec.ExistingRefs = &refs
 	dep, err := cs.AppsV1().Deployments(spec.Namespace).Get(ctx, spec.ContainerID, metav1.GetOptions{})
 	if err != nil {
 		t.Fatal(err)
 	}
+	seedCodexCopy(&dep.Spec.Template.Spec, spec)
+	dep.Spec.Template.Spec.InitContainers[0].Args = []string{"/wrong"}
 	dep.Spec.Template.Spec.InitContainers[0].Resources.Limits[corev1.ResourceCPU] = resource.MustParse("999")
 	if _, err := cs.AppsV1().Deployments(spec.Namespace).Update(ctx, dep, metav1.UpdateOptions{}); err != nil {
 		t.Fatal(err)
@@ -559,6 +563,9 @@ func TestReconcileRepairsInitResourceDrift(t *testing.T) {
 	dep, err = cs.AppsV1().Deployments(spec.Namespace).Get(ctx, spec.ContainerID, metav1.GetOptions{})
 	if err != nil {
 		t.Fatal(err)
+	}
+	if init := dep.Spec.Template.Spec.InitContainers; len(init) != 1 || len(init[0].Args) != 1 || init[0].Args[0] != "/opt/agents/codex" {
+		t.Fatalf("expected repaired Codex copy, got %+v", init)
 	}
 	if got := dep.Spec.Template.Spec.InitContainers[0].Resources.Limits.Cpu(); got.Cmp(resource.MustParse(spec.Resources.Limits.CPU)) != 0 {
 		t.Fatalf("init CPU limit remains %s", got.String())

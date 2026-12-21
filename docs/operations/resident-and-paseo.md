@@ -6,11 +6,18 @@
 
 ## 常驻完整候选与固定组合
 
-常驻环境以 `resident-worker` 为公共基座，入口为 `/usr/local/bin/resident-start`。Codex 通过 initContainer 将 `codex-assets` 导出到 `emptyDir`；新 OMP 模板通过 Kubernetes 只读 `image` 卷将 `omp-assets` 中的 `opt/agent-assets/omp` 挂载到 `/opt/agents/omp`；当固定组合声明 `ompCustomImageVolumeVersion: "1"` 且实例启用 AP Custom 时，同一只读 `image` 卷追加独立的 `subPath`（`opt/agent-assets/omp-custom/runner` 到 `/opt/agents/omp-custom/runner`），不再运行 `omp-assets` 复制 initContainer（已使用复制布局的存量 Deployment 在镜像未变前保持原布局，不触发 Pod 替换）。程序卷随 Pod 重建，不属于 PVC 备份或删除范围。
+常驻环境以 `resident-worker` 为公共基座，入口为 `/usr/local/bin/resident-start`。新建或恢复缺失的 Deployment 默认通过 Kubernetes 只读 `image` 卷，将 `codex-assets`、`omp-assets` 中的 `opt/agent-assets/<agent>` 分别挂到 `/opt/agents/<agent>`。启用 AP Custom 且固定组合声明 `ompCustomImageVolumeVersion: "1"` 时，OMP 同一镜像卷追加 `opt/agent-assets/omp-custom/runner` 到 `/opt/agents/omp-custom/runner` 的独立挂载；未声明时 Custom 仍使用复制。程序卷随 Pod 重建，不属于 PVC 备份或删除范围。
 
 实例的 `resident.combination` 固定基座与所选资产引用。创建受理事务一次性固定完整候选；重启、故障恢复与 `release/wake` 不解析共享最新引用。候选登记、CP 升级均不会自动滚动旧实例。
 
-启用 OMP 只读 `image` 卷前，需确认节点支持可执行只读镜像卷及其 `subPath`。若需回退至仅识别复制布局的旧 CP，在维护窗口停掉自动对拍，将已切换的 Deployment 恢复为当前固定 OMP 镜像对应的 `omp-assets` init 与 `emptyDir` 挂载，再启动旧 CP，保留原 PVC、Secret 与固定引用。
+先按[自托管预检](../getting-started/self-hosting.md)确认可执行镜像卷与 `subPath`。核对 Deployment 和实际 Pod：`codex-program` 的 `image.reference` 应等于固定引用，主容器只读挂载 `opt/agent-assets/codex` 子目录，不再有 `codex-assets` init。已有合法复制布局在对应 Agent 引用不变时保留，释放再唤醒或只更新其他组件也仍复制；显式更换 Codex 引用才切换既有模板。纯 Codex 两种布局都可按下文纳管，来源冲突或残缺时拒绝登记。
+
+回退至不识别镜像卷的旧 CP 时，不能只回退二进制：
+
+1. 在维护窗口通知用户运行中改模板会换 Pod，排空工作并停止自动对拍。盘点已切换的 Deployment（包括零副本），记录各自固定引用、副本期望与原模板。
+2. 对不支持 Codex 镜像卷的版本，将 `codex-program` 改回 `emptyDir`，主容器只读挂载整卷到 `/opt/agents/codex`，去掉 `subPath`。恢复同一固定镜像的 `codex-assets` init，可写挂载该整卷至同一路径，执行 `/usr/local/bin/export-agent-assets /opt/agents/codex`，资源与主容器一致。
+3. 保留目标 CP 支持的 OMP 布局；若目标只支持 OMP 复制，同样恢复固定 `omp-assets` init 和 `emptyDir`，按原 Custom 选择恢复 `--custom-enabled`。双复制时 `codex-assets` 必须在下标 0、`omp-assets` 之前。
+4. 核对原副本期望、PVC、Secret、身份和固定引用未变，再启动旧 CP。检查首次对拍识别原目标、未再次改变 Pod 模板，运行中实例的 Pod UID 不再变化，已释放实例仍为零副本。
 
 ### 常驻镜像 CI 与发布证明
 

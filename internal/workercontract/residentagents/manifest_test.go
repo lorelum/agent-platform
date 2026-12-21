@@ -11,7 +11,7 @@ func TestDefaultManifest(t *testing.T) {
 		t.Fatalf("IDs() = %v, want [codex omp]", got)
 	}
 	codex, ok := m.Lookup("codex")
-	if !ok || codex.Delivery.Mode != DeliveryInitCopy || !codex.AllowAdopt || codex.StateVolume == nil || codex.StateVolume.Role != "codex-home" {
+	if !ok || codex.Delivery.Mode != DeliveryImageVolume || !codex.AllowAdopt || codex.StateVolume == nil || codex.StateVolume.Role != "codex-home" {
 		t.Fatalf("unexpected codex entry: %+v, ok=%v", codex, ok)
 	}
 	omp, ok := m.Lookup("omp")
@@ -102,6 +102,8 @@ func TestManifestRejectsInvalidEntries(t *testing.T) {
 		}()},
 		{"init-copy-missing-container-name", func() []Agent {
 			a := validCodex
+			a.Delivery.Mode = DeliveryInitCopy
+			a.Delivery.ImageSubPath = ""
 			a.Delivery.InitContainerName = ""
 			return []Agent{a}
 		}()},

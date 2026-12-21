@@ -5,9 +5,10 @@
       "displayName": "Codex",
       "imageName": "codex-assets",
       "delivery": {
-        "mode": "init-copy",
+        "mode": "image-volume",
         "volumeName": "codex-program",
         "mountPath": "/opt/agents/codex",
+        "imageSubPath": "opt/agent-assets/codex",
         "initContainerName": "codex-assets"
       },
       "stateVolume": {

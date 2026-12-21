@@ -15,6 +15,67 @@ import (
 	k8stesting "k8s.io/client-go/testing"
 )
 
+func seedCodexCopy(pod *corev1.PodSpec, spec environment.WorkerSpec) {
+	legacy := buildPreRefactorLegacyDeployment(spec, false).Spec.Template.Spec
+	pod.InitContainers = legacy.InitContainers
+	*volumeByName(pod.Volumes, "codex-program") = *volumeByName(legacy.Volumes, "codex-program")
+	*mountByName(pod.Containers[0].VolumeMounts, "codex-program") = *mountByName(legacy.Containers[0].VolumeMounts, "codex-program")
+}
+
+func TestCodexCopyReconcileAndInspection(t *testing.T) {
+	for _, change := range []string{"conflicting-image", "missing-copy-mount", "changed-reference"} {
+		t.Run(change, func(t *testing.T) {
+			ctx := t.Context()
+			c, cs, spec, refs := retainedWorker(t, false)
+			spec.ExistingRefs = &refs
+			deps := cs.AppsV1().Deployments(spec.Namespace)
+			dep, err := deps.Get(ctx, refs.Deployment, metav1.GetOptions{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			pod := &dep.Spec.Template.Spec
+			seedCodexCopy(pod, spec)
+			switch change {
+			case "conflicting-image":
+				volumeByName(pod.Volumes, "codex-program").VolumeSource = corev1.VolumeSource{Image: &corev1.ImageVolumeSource{Reference: imageReference(spec.AgentImages["codex"])}}
+			case "missing-copy-mount":
+				pod.InitContainers[0].VolumeMounts = nil
+			case "changed-reference":
+				image := spec.AgentImages["codex"]
+				image.Tag = "baseline-v3.0"
+				spec.AgentImages["codex"] = image
+			}
+			if _, err := deps.Update(ctx, dep, metav1.UpdateOptions{}); err != nil {
+				t.Fatal(err)
+			}
+			if change != "changed-reference" {
+				if _, err := c.InspectWorker(ctx, spec.ContainerID); !errors.Is(err, environment.ErrIncomplete) {
+					t.Fatalf("invalid asset source accepted: %v", err)
+				}
+			}
+			cs.ClearActions()
+			if _, err := c.ReconcileConfig(ctx, spec); err != nil {
+				t.Fatal(err)
+			}
+			assertNoRetainedWrites(t, cs)
+			if _, err := c.Reconcile(ctx, spec); err != nil {
+				t.Fatal(err)
+			}
+			got, err := c.InspectWorker(ctx, spec.ContainerID)
+			if err != nil || got.AgentImages["codex"] != spec.AgentImages["codex"] {
+				t.Fatalf("wrong recovered image: %+v, %v", got.AgentImages, err)
+			}
+			dep, err = deps.Get(ctx, refs.Deployment, metav1.GetOptions{})
+			if err != nil || len(dep.Spec.Template.Spec.InitContainers) != 0 {
+				t.Fatalf("expected image volume without exporter: %v", err)
+			}
+			if res, err := c.Reconcile(ctx, spec); err != nil || res.Changed {
+				t.Fatalf("second reconcile changed deployment: %+v %v", res, err)
+			}
+		})
+	}
+}
+
 func TestReconcileSuppliesNewRoleBeforeChangingDeployment(t *testing.T) {
 	for _, failure := range []string{"", "create", "foreign", "missing-old"} {
 		t.Run(failure, func(t *testing.T) {
@@ -237,6 +298,7 @@ func TestReconcilePreservesOMPCopyUntilImageChanges(t *testing.T) {
 		t.Fatal(err)
 	}
 	pod := &dep.Spec.Template.Spec
+	seedCodexCopy(pod, spec)
 	volumeByName(pod.Volumes, "omp-program").VolumeSource = corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{}}
 	mount := mountByName(pod.Containers[0].VolumeMounts, "omp-program")
 	mount.SubPath, mount.ReadOnly = "", false
