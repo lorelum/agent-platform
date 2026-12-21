@@ -17,7 +17,7 @@
 
 ## 前置校验：验证集群支持 `ImageVolume` + `subPath`
 
-新创建的 OMP Worker 会通过只读 `image` 卷挂载 `omp-assets` 的 `opt/agent-assets/omp` 到 `/opt/agents/omp`；启用 AP Custom 时，同一 `image` 卷还会追加第二个非嵌套 `subPath`（`opt/agent-assets/omp-custom/runner` 到 `/opt/agents/omp-custom/runner`）。请不要只凭 Kubernetes 版本号判断，直接运行一次性探测 Pod 实测节点与容器运行时（如 containerd / CRI-O）是否同时支持 `ImageVolume`、双 `subPath` 以及 `hostUsers: false`：
+新建 Worker 即使只选择 Codex，也需要可执行的只读 `image` 卷和 `subPath`。Codex、OMP 各自挂载固定镜像中的程序目录；启用 AP Custom 时，OMP 还会追加第二个非嵌套 `subPath`。请不要只凭 Kubernetes 版本号判断，用一次性探测 Pod 验证节点与容器运行时能运行 Codex、挂载 OMP 双子路径并支持 `hostUsers: false`：
 
 ```bash
 NAMESPACE="agent-platform"   # 如需部署到其他命名空间，同步修改此处与后续命令
@@ -46,10 +46,15 @@ spec:
       command: ["/bin/sh", "-ec"]
       args:
         - |
+          /opt/agents/codex/node_modules/.bin/codex --version
           test -x /opt/agents/omp/bin/omp
           test -d /opt/agents/omp-custom/runner
           echo "preflight-ok"
       volumeMounts:
+        - name: codex-program
+          mountPath: /opt/agents/codex
+          subPath: opt/agent-assets/codex
+          readOnly: true
         - name: omp-program
           mountPath: /opt/agents/omp
           subPath: opt/agent-assets/omp
@@ -59,6 +64,10 @@ spec:
           subPath: opt/agent-assets/omp-custom/runner
           readOnly: true
   volumes:
+    - name: codex-program
+      image:
+        reference: ghcr.io/lorelum/agent-platform/codex-assets:${RELEASE_TAG}
+        pullPolicy: IfNotPresent
     - name: omp-program
       image:
         reference: ghcr.io/lorelum/agent-platform/omp-assets:${RELEASE_TAG}

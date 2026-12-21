@@ -116,7 +116,9 @@ func TestResidentCandidateAndMappingDoNotUpgradeExistingWorker(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if updated.Spec.Template.Spec.Containers[0].Image != candidate.Base.Repository+":"+candidate.Base.Tag || updated.Spec.Template.Spec.InitContainers[0].Image != candidate.Agents["codex"].Repository+":"+candidate.Agents["codex"].Tag {
+	if updated.Spec.Template.Spec.Containers[0].Image != candidate.Base.Reference() || !slices.ContainsFunc(updated.Spec.Template.Spec.Volumes, func(v corev1.Volume) bool {
+		return v.Name == "codex-program" && v.Image != nil && v.Image.Reference == candidate.Agents["codex"].Reference()
+	}) {
 		t.Fatalf("explicit update did not install whole target: %+v", updated.Spec.Template.Spec)
 	}
 	if !slices.ContainsFunc(updated.Spec.Template.Spec.Containers[0].Env, func(env corev1.EnvVar) bool {

@@ -50,8 +50,8 @@ func TestSplitResidentRestoresMissingDeploymentWithoutRecreatingData(t *testing.
 	if *dep.Spec.Replicas != 1 || pod.Containers[0].Image != spec.Image.Repository+":"+spec.Image.Tag {
 		t.Fatalf("wrong restored target: %+v", dep.Spec)
 	}
-	if len(pod.InitContainers) != 1 || pod.InitContainers[0].Image != spec.AgentImages["codex"].Repository+":"+spec.AgentImages["codex"].Tag {
-		t.Fatalf("wrong selected asset: %+v", pod.InitContainers)
+	if v := volumeByName(pod.Volumes, "codex-program"); len(pod.InitContainers) != 0 || v == nil || v.Image == nil || v.Image.Reference != imageReference(spec.AgentImages["codex"]) {
+		t.Fatalf("wrong restored asset: %+v", v)
 	}
 	if !reflect.DeepEqual(volumeClaims(pod.Volumes), refs.VolumeClaims) {
 		t.Fatalf("role references lost: %+v", pod.Volumes)

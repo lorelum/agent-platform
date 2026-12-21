@@ -51,7 +51,7 @@ func TestOMPTopologyAddsAssetConfigAndStateWithoutRenamingMainContainer(t *testi
 		t.Fatalf("main container=%s", dep.Spec.Template.Spec.Containers[0].Name)
 	}
 	init := dep.Spec.Template.Spec.InitContainers
-	if len(init) != 1 || init[0].Name != "codex-assets" {
+	if len(init) != 0 {
 		t.Fatalf("init=%+v", init)
 	}
 	program := volumeByName(dep.Spec.Template.Spec.Volumes, "omp-program")
@@ -82,12 +82,20 @@ func TestOMPTopologyAddsAssetConfigAndStateWithoutRenamingMainContainer(t *testi
 	}
 }
 
-func TestCodexOnlyTopologyUnchanged(t *testing.T) {
-	bundle, err := renderWorker(testSpec())
+func TestCodexOnlyMountsFixedProgramImage(t *testing.T) {
+	spec := testSpec()
+	bundle, err := renderWorker(spec)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(bundle.PVCs) != 3 || len(bundle.Deployment.Spec.Template.Spec.InitContainers) != 1 {
+	pod := bundle.Deployment.Spec.Template.Spec
+	v := volumeByName(pod.Volumes, "codex-program")
+	m := mountByName(pod.Containers[0].VolumeMounts, "codex-program")
+	if v == nil || v.EmptyDir != nil || v.Image == nil || v.Image.Reference != imageReference(spec.AgentImages["codex"]) ||
+		v.Image.PullPolicy != corev1.PullIfNotPresent || m == nil || m.MountPath != "/opt/agents/codex" || m.SubPath != "opt/agent-assets/codex" || !m.ReadOnly {
+		t.Fatalf("incorrect Codex delivery: %+v %+v", v, m)
+	}
+	if len(bundle.PVCs) != 3 || len(pod.InitContainers) != 0 {
 		t.Fatalf("pvc=%d init=%d", len(bundle.PVCs), len(bundle.Deployment.Spec.Template.Spec.InitContainers))
 	}
 	for _, vol := range bundle.Deployment.Spec.Template.Spec.Volumes {

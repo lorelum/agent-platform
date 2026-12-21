@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"github.com/lorelum/agent-platform/internal/controlplane/environment"
+	"github.com/lorelum/agent-platform/internal/workercontract/residentagents"
 	"strings"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -91,32 +92,36 @@ func (c *Client) InspectWorker(ctx context.Context, containerID string) (environ
 			}
 		}
 	}
-	hasProgramMount := func(volumeName, mountPath string) bool {
-		for _, mount := range ctn.VolumeMounts {
-			if mount.Name == volumeName && mount.MountPath == mountPath {
-				return true
-			}
-		}
-		return false
-	}
-	for _, init := range dep.Spec.Template.Spec.InitContainers {
+	pod := dep.Spec.Template.Spec
+	for _, init := range pod.InitContainers {
 		if agent, ok := manifest.LookupByInitContainer(init.Name); ok {
 			observedAgents[agent.ID] = true
-			if agent.AllowAdopt && agent.Delivery.Mode == "init-copy" && hasProgramMount(agent.Delivery.VolumeName, agent.Delivery.MountPath) {
-				agentImages[agent.ID] = splitImage(init.Image)
+			if !agent.AllowAdopt {
+				continue
 			}
+			if _, duplicate := agentImages[agent.ID]; duplicate || init.Image == "" || !validProgramCopy(pod, agent.Delivery, init) {
+				return environment.WorkerSpec{}, fmt.Errorf("%w: incomplete or conflicting %s asset copy", environment.ErrIncomplete, agent.ID)
+			}
+			agentImages[agent.ID] = splitImage(init.Image)
 		}
 	}
-	for _, volume := range dep.Spec.Template.Spec.Volumes {
-		if volume.Image == nil {
+	for _, volume := range pod.Volumes {
+		agent, ok := manifest.LookupByProgramVolume(volume.Name)
+		if !ok {
 			continue
 		}
-		if agent, ok := manifest.LookupByProgramVolume(volume.Name); ok {
-			observedAgents[agent.ID] = true
-			if agent.AllowAdopt && agent.Delivery.Mode == "image-volume" && hasAgentImageMount(ctn.VolumeMounts, agent) {
-				agentImages[agent.ID] = splitImage(volume.Image.Reference)
-			}
+		observedAgents[agent.ID] = true
+		if !agent.AllowAdopt {
+			continue
 		}
+		_, matched := agentImages[agent.ID]
+		if volume.EmptyDir != nil && matched && volume.Image == nil {
+			continue
+		}
+		if matched || volume.Image == nil || volume.Image.Reference == "" || agent.Delivery.Mode != residentagents.DeliveryImageVolume || !hasAgentImageMount(ctn.VolumeMounts, agent) {
+			return environment.WorkerSpec{}, fmt.Errorf("%w: incomplete or conflicting %s program volume", environment.ErrIncomplete, agent.ID)
+		}
+		agentImages[agent.ID] = splitImage(volume.Image.Reference)
 	}
 	for _, agent := range manifest.Agents() {
 		if observedAgents[agent.ID] && !agent.AllowAdopt {

@@ -149,7 +149,7 @@ func TestResidentImagesMatchEnforcesDeliveryMode(t *testing.T) {
 	ompImg := environment.ResidentImage{Repository: "ghcr.io/lorelum/agent-platform/omp-assets", Tag: "baseline-v1.0"}
 	agyImg := environment.ResidentImage{Repository: "ghcr.io/lorelum/agent-platform/agy-assets", Tag: "baseline-v1.0"}
 
-	// 1. Codex (declared init-copy) wrongly mounted as an image volume must NOT match.
+	// Mounting the entire image instead of its program directory is not valid.
 	codexAsImageVol := corev1.PodSpec{
 		Containers: []corev1.Container{{
 			Name:  "codex",
@@ -165,11 +165,41 @@ func TestResidentImagesMatchEnforcesDeliveryMode(t *testing.T) {
 			VolumeSource: corev1.VolumeSource{Image: &corev1.ImageVolumeSource{Reference: codexImg.Reference()}},
 		}},
 	}
-	if residentImagesMatchWith(manifest, codexAsImageVol, &environment.ResidentCombination{
+	target := &environment.ResidentCombination{
 		Base:   base,
 		Agents: map[string]environment.ResidentImage{"codex": codexImg},
-	}) {
-		t.Fatal("residentImagesMatchWith accepted Codex as an image volume despite init-copy delivery mode")
+	}
+	if residentImagesMatchWith(manifest, codexAsImageVol, target) {
+		t.Fatal("accepted Codex image without its program subpath")
+	}
+
+	// A whole-volume mount matches the empty subpath of an init-copy declaration.
+	// Only the delivery mode distinguishes it from an allowed image source.
+	codex, _ := manifest.Lookup("codex")
+	codex.Delivery.Mode = residentagents.DeliveryInitCopy
+	codex.Delivery.ImageSubPath = ""
+	copyOnly, err := residentagents.New([]residentagents.Agent{codex})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if residentImagesMatchWith(copyOnly, codexAsImageVol, target) {
+		t.Error("matched an image volume for an init-copy-only agent")
+	}
+	client, cs := seedLiveWorker(t)
+	client.manifest = copyOnly
+	deps := cs.AppsV1().Deployments("agents")
+	dep, err := deps.Get(t.Context(), "ctr-live", metav1.GetOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	pod := &dep.Spec.Template.Spec
+	pod.Volumes = append(pod.Volumes, codexAsImageVol.Volumes...)
+	pod.Containers[0].VolumeMounts = append(pod.Containers[0].VolumeMounts, codexAsImageVol.Containers[0].VolumeMounts...)
+	if _, err := deps.Update(t.Context(), dep, metav1.UpdateOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := client.InspectWorker(t.Context(), dep.Name); !errors.Is(err, environment.ErrIncomplete) {
+		t.Fatalf("image volume for init-copy-only agent: got %v, want ErrIncomplete", err)
 	}
 
 	// 2. Third agent (image-volume only, no initContainerName) delivered via initContainer must NOT match.
@@ -418,6 +448,8 @@ func TestLegacyDeploymentBaselinesReconcileWithoutDrift(t *testing.T) {
 		{"omp-only-image", false, true, false, false, false},
 		{"omp-only-copy", false, true, true, false, false},
 		{"dual", true, true, false, false, false},
+		{"dual-copy", true, true, true, false, false},
+		{"dual-custom-copy", true, true, true, true, false},
 		{"custom-copy", false, true, true, true, false},
 		{"custom-image", false, true, false, true, true},
 	}
@@ -757,8 +789,9 @@ func TestInspectWorkerRejectsUnadoptableThirdAgentWithoutOtherBlockers(t *testin
 
 	addSplitCodexAssets := func(dep *appsv1.Deployment) {
 		dep.Spec.Template.Spec.InitContainers = append(dep.Spec.Template.Spec.InitContainers, corev1.Container{
-			Name:  "codex-assets",
-			Image: "ghcr.io/lorelum/agent-platform/codex-assets:baseline-v2.15",
+			Name:         "codex-assets",
+			Image:        "ghcr.io/lorelum/agent-platform/codex-assets:baseline-v2.15",
+			VolumeMounts: []corev1.VolumeMount{{Name: "codex-program", MountPath: "/opt/agents/codex"}},
 		})
 		dep.Spec.Template.Spec.Volumes = append(dep.Spec.Template.Spec.Volumes, corev1.Volume{
 			Name:         "codex-program",
@@ -804,12 +837,8 @@ func TestInspectWorkerRejectsUnadoptableThirdAgentWithoutOtherBlockers(t *testin
 	if _, err := fakeCS.AppsV1().Deployments("agents").Update(ctx, fakeDep, metav1.UpdateOptions{}); err != nil {
 		t.Fatal(err)
 	}
-	fakeSpec, err := fakeClient.InspectWorker(ctx, "ctr-live")
-	if err != nil {
-		t.Fatalf("legacy fixture unexpectedly rejected: %v", err)
-	}
-	if _, fabricated := fakeSpec.AgentImages["codex"]; fabricated {
-		t.Fatalf("InspectWorker fabricated codex asset from unmounted/mismatched image volume: %+v", fakeSpec.AgentImages)
+	if _, err := fakeClient.InspectWorker(ctx, "ctr-live"); !errors.Is(err, environment.ErrIncomplete) {
+		t.Fatalf("unmounted program volume: got %v, want ErrIncomplete", err)
 	}
 
 	for _, tc := range []struct {

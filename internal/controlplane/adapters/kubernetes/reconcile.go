@@ -127,6 +127,7 @@ func (c *Client) reconcile(ctx context.Context, spec environment.WorkerSpec, mod
 		}
 		// Keep non-platform scratch mounts while adding the selected program volume.
 		wantPod := &bundle.Deployment.Spec.Template.Spec
+		retainCodexAssetCopy(manifest, &dep.Spec.Template.Spec, wantPod)
 		if retainOMPAssetCopy(&dep.Spec.Template.Spec, wantPod, spec.CustomEnabled) &&
 			dep.Spec.Template.Annotations["agentplatform.io/omp-custom-image-volume-version"] == "" {
 			delete(bundle.Deployment.Spec.Template.Annotations, "agentplatform.io/omp-custom-image-volume-version")
@@ -524,6 +525,51 @@ func volumeReferencesDrift(live, want []corev1.Volume, legacyBridgeID string) bo
 		}
 	}
 	return false
+}
+
+func retainCodexAssetCopy(manifest residentagents.Manifest, live, want *corev1.PodSpec) {
+	if len(live.InitContainers) == 0 {
+		return
+	}
+	agent, ok := manifest.Lookup("codex")
+	if !ok || agent.Delivery.Mode != residentagents.DeliveryImageVolume {
+		return
+	}
+	d := agent.Delivery
+	var source *corev1.Container
+	for i := range live.InitContainers {
+		if live.InitContainers[i].Name == d.InitContainerName {
+			if source != nil {
+				return
+			}
+			source = &live.InitContainers[i]
+		}
+	}
+	if source == nil || !validProgramCopy(*live, d, *source) {
+		return
+	}
+	for i := range want.Volumes {
+		v := &want.Volumes[i]
+		if v.Name != d.VolumeName || v.Image == nil || v.Image.Reference != source.Image {
+			continue
+		}
+		// Codex precedes OMP even when the renderer already added a Custom
+		// exporter. Rebuild managed fields, never replay a live command.
+		worker := &want.Containers[0]
+		want.InitContainers = slices.Insert(want.InitContainers, 0, corev1.Container{
+			Name: d.InitContainerName, Image: v.Image.Reference,
+			Command: []string{"/usr/local/bin/export-agent-assets"}, Args: []string{d.MountPath},
+			VolumeMounts: []corev1.VolumeMount{{Name: d.VolumeName, MountPath: d.MountPath}},
+			Resources:    *worker.Resources.DeepCopy(),
+		})
+		v.VolumeSource = corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{}}
+		for j := range worker.VolumeMounts {
+			if worker.VolumeMounts[j].Name == d.VolumeName {
+				worker.VolumeMounts[j].SubPath = ""
+			}
+		}
+		return
+	}
 }
 
 // mergeVolumesInto 仅对齐渲染面引用，保留 DefaultMode 等集群默认值。
