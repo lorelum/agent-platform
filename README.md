@@ -1,6 +1,6 @@
 # AgentPlatform
 
-AgentPlatform 让你把 **Codex** 和 **OMP** 放在自己的 Kubernetes 集群中作为常驻环境运行。即使关闭电脑或切换设备，代码工作区、环境状态与 Agent 会话仍随持久卷保留；你可以通过 Paseo 客户端接入同一个远程工作区，也可以通过 API、定时任务和事件规则驱动自定义 Agent 在隔离沙箱中完成任务并交付结果。
+AgentPlatform 让你把编码 Agent 放在自己的 Kubernetes 集群中作为常驻环境运行。平台采用公共基座与独立 Agent 资产解耦的多 Agent 架构，当前已内置适配 **Codex** 与 **OMP**。即使关闭电脑或切换设备，代码工作区、环境状态与 Agent 会话仍随持久卷保留；你可以通过 Paseo 客户端接入同一个远程工作区，也可以通过 API、定时任务和事件规则驱动自定义 Agent 在隔离沙箱中完成任务并交付结果。
 
 [文档导航](docs/README.md) · [自托管部署指南](docs/getting-started/self-hosting.md) · [首次自定义 Agent 指南](docs/getting-started/first-agent-run.md) · [快速开始](#快速开始) · [架构地图](docs/architecture/README.md)
 
@@ -12,10 +12,10 @@ AgentPlatform 让你把 **Codex** 和 **OMP** 放在自己的 Kubernetes 集群�
 
 AgentPlatform 把这些工程边界收口到你自己的 Kubernetes 集群里：
 
-- **关机不断线的常驻开发环境**：每个 Worker 绑定固定版本的三镜像组合（基座 + Codex 资产 + OMP 资产）与角色持久卷；空闲时 **Release** 释放算力，随时 **Wake** 原地恢复工作区和原生状态。[数据保留边界](docs/operations/resident-and-paseo.md#常驻环境数据保留边界)
-- **统一装配与隔离凭据**：通过控制面和内置 `llm-gateway-v2` 集中管理模型上游、GitHub 授权、Skills、MCP、指令文件与插件，运行密钥留在集群 Secret 中不入库。
-- **自定义 Agent 与自动化交付**：在启用 AP Custom 的 OMP Worker 上创建个人配置，按 API、定时计划或事件规则在每会话独立的工作目录（`/run/agent/work`，不挂载 `/workspace`；原生工作区工具在断网沙箱内执行）中运行，并通过 `save_result` 产出持久化的 Markdown 结果文件。
-- **从 API 启动，在 Paseo 续聊**：控制面持久记录每一轮 conversation、Run 与产物索引；启用配套 `paseo-central` 后，可以直接从 Paseo 客户端打开同一段对话继续工作。[会话契约](contracts/agent-run/v1/paseo.md)
+- **关机不断线的常驻多 Agent 环境**：每个 Worker 采用「公共基座 + 独立 Agent 资产镜像（`ImageVolume` 只读挂载）」的固定组合与角色持久卷，当前已适配 **Codex** 与 **OMP** 并支持创建时按需选配，后续接入新 Agent 无需打成一体镜像；空闲时 **Release** 释放算力，随时 **Wake** 原地恢复工作区和原生状态。[数据保留边界](docs/operations/resident-and-paseo.md#常驻环境数据保留边界) · [多 Agent 设计（ADR 0029）](docs/adr/0029-multi-agent-resident-environment.md)
+- **统一装配与隔离凭据**：通过控制面和内置 `llm-gateway-v2` 集中管理模型上游、GitHub/Lark 等外部连接、Skills、MCP、指令文件与插件，运行密钥留在集群 Secret 中不入库。
+- **自定义 Agent 与自动化交付**：创建个人自定义 Agent 配置，按 API、定时计划或事件规则在每会话独立的工作目录（`/run/agent/work`，不挂载 `/workspace`；原生工作区工具在断网沙箱内执行）中运行，并通过 `save_result` 产出持久化的 Markdown 结果文件（当前由启用 AP Custom 的 OMP Worker 提供）。
+- **从 API 启动，在 Paseo 续聊**：控制面持久记录每一轮 `conversation`、Run 与产物索引；启用配套 `paseo-central` 后，可以直接从 Paseo 客户端打开同一段对话继续工作。[会话契约](contracts/agent-run/v1/paseo.md)
 
 ---
 
@@ -58,8 +58,8 @@ npm run dev -- --host 127.0.0.1
 | 能力 | 所需环境与依赖 | 说明 |
 | --- | --- | --- |
 | 本地启动控制台与账号管理 | Go、Node.js 24、SQLite | 仅验证控制面 API、账号与配置界面，不运行集群 Worker |
-| 创建与管理常驻 Worker | Linux `amd64` Kubernetes（支持 `ImageVolume` + 双 `subPath` + `hostUsers: false` + 默认 `StorageClass`）、发布镜像与集群 Secret | 仓库提供官方最小自托管 Kustomize 套件（[`deploy/self-hosted/`](deploy/self-hosted/)）与 `bootstrap-certs.sh` |
-| 运行自定义 Agent 与自动化 | 已启用 Custom 的常驻 OMP Worker + 模型接入 | 公开版本支持创建个人配置，默认提供原生工具与 `save_result`（Markdown 结果文件），不预置业务 Skill/MCP 或官方业务预设；运行在每会话独立的 `/run/agent/work` 沙箱内 |
+| 创建与管理常驻 Worker | Linux `amd64` Kubernetes（支持 `ImageVolume` + 双 `subPath` + `hostUsers: false` + 默认 `StorageClass`）、发布镜像与集群 Secret | 仓库提供官方最小自托管 Kustomize 套件（[`deploy/self-hosted/`](deploy/self-hosted/)）与 `bootstrap-certs.sh`；当前已适配 Codex、OMP 两种常驻 Agent，创建时可按需选配 |
+| 运行自定义 Agent 与自动化 | 已启用 AP Custom 的常驻 Worker（当前基于 OMP）+ 模型接入 | 公开版本支持创建个人配置，默认提供原生工具与 `save_result`（Markdown 结果文件），不预置业务 Skill/MCP 或官方业务预设；运行在每会话独立的 `/run/agent/work` 沙箱内 |
 | Paseo 原生交互与 API 续聊 | 配套适配版 `paseo-central` 镜像、集群内/私网连通性与 mTLS 证书 | **不支持直接对接未适配的 upstream Paseo**；发布的 `paseo-central` 镜像以 `SKIP_WEB_UI=true` 构建，仅提供客户端 `/ws` 接入与 Worker 路由（不含内置 Paseo Web UI）。无 Central 时，控制台、临时任务与 API 自定义 Agent Run 仍可独立运行 |
 | 独立临时任务（Execution Pod） | 额外配置的 Execution 命名空间与准入环境 | 通过执行 API 创建一次性独立 Pod，交付输入并收集输出，见 [OpenAPI 契约](contracts/http/control-plane.yaml) |
 
@@ -84,7 +84,7 @@ docker build --platform linux/amd64 \
 为避免错误预期，以下边界需要提前了解：
 
 - **不提供免费模型额度**：你需要接入自己的模型提供商 API Key 或内部兼容网关。
-- **不是新的 Coding Agent SDK，也不替代 Codex、OMP 或 Paseo**：AgentPlatform 负责在自有集群中托管、装配、隔离、调度并持久化这些原生运行环境。
+- **不是新的 Coding Agent SDK，也不替代原生编码 Agent 或客户端**：AgentPlatform 负责在自有集群中托管、装配、隔离、调度并持久化原生运行环境（当前已适配 Codex、OMP 与配套 Paseo 客户端）。
 - **不是面向不受信任陌生人开放任意代码执行的公共多租户沙箱**：面向可信个人或团队自托管使用。
 - **公开版本不包含私有业务预设**：平台保留完整的自定义 Agent 配置、权限、工具与 Skill/MCP 运行机制，但不内置业务 Skill、MCP 服务或企业预设。
 - **本地快速开始不能创建 Worker**：完整运行需要满足 `ImageVolume` 与 `UserNamespacesSupport` 要求的 Linux `amd64` Kubernetes 集群。
@@ -105,7 +105,9 @@ flowchart LR
   Central -->|AP 会话与续聊| CP
 ```
 
-Paseo Central 负责客户端连接路由与 Host 交互；控制面持有账号、环境生命周期、配置装配、`conversation` / `Run` 记录与产物索引；常驻 Worker 持有工作区卷与实际 SDK 进程，重启或启动回执丢失时控制面按原 Run 查询恢复，避免重复派发 prompt。[架构地图](docs/architecture/README.md) · [Agent Run 协议](contracts/agent-run/v1/protocol.md)
+Paseo Central 负责客户端连接路由与 Host 交互；控制面持有账号、环境生命周期、配置装配、`conversation` / `Run` 记录与产物索引；常驻 Worker 持有工作区卷与实际 Agent 进程，重启或启动回执丢失时控制面按原 Run 查询恢复，避免重复派发 prompt。
+
+在多 Agent 扩展上，公共基座（`workers/resident/`）与受限运维端（`workers/ops-runtime/`）不绑定单一 Agent，各 Agent 的独立程序资产与原生配置语义分别隔离在 `agents/<agent>/` 和 `internal/controlplane/native/<agent>`；当前常驻环境只适配了 **Codex** 与 **OMP**，新增 Agent 时沿同一边界补充资产镜像与原生适配即可，无需重写公共编排层。[架构地图](docs/architecture/README.md) · [原生边界（ADR 0024）](docs/adr/0024-agent-module-boundaries.md) · [Agent Run 协议](contracts/agent-run/v1/protocol.md)
 
 ---
 
@@ -123,6 +125,18 @@ Paseo Central 负责客户端连接路由与 Host 交互；控制面持有账号
 | 漏洞反馈与平台安全边界 | [安全策略](SECURITY.md) |
 
 欢迎通过 [GitHub Issues](https://github.com/lorelum/agent-platform/issues) 报告问题或讨论改进。提交 PR 时请说明用户可观察到的变化及实际验证结果。
+
+---
+
+## 致谢
+
+AgentPlatform 的构建离不开优秀的开源社区与上游项目，特别感谢以下项目及其贡献者：
+
+- [**Paseo**](https://www.npmjs.com/package/@getpaseo/server)：提供客户端接入与远程 Agent 会话交互能力。
+- [**OpenAI Codex CLI**](https://github.com/openai/codex) 与 [**OMP**](https://www.npmjs.com/package/@oh-my-pi/pi-coding-agent)：提供常驻开发环境中的原生编码 Agent 运行时与 SDK 能力。
+- [**Pi**](https://www.npmjs.com/package/@earendil-works/pi-coding-agent)：提供独立临时任务（Execution Pod）的编码 Agent 执行运行时。
+
+同时也感谢 [Bun](https://github.com/oven-sh/bun)、[GitHub CLI](https://github.com/cli/cli)、[Lark CLI](https://github.com/larksuite/cli) 等底层运行时与工具项目。完整上游许可证与再分发声明见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。
 
 ---
 
