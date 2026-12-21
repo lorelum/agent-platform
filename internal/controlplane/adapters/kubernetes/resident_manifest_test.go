@@ -165,11 +165,41 @@ func TestResidentImagesMatchEnforcesDeliveryMode(t *testing.T) {
 			VolumeSource: corev1.VolumeSource{Image: &corev1.ImageVolumeSource{Reference: codexImg.Reference()}},
 		}},
 	}
-	if residentImagesMatchWith(manifest, codexAsImageVol, &environment.ResidentCombination{
+	target := &environment.ResidentCombination{
 		Base:   base,
 		Agents: map[string]environment.ResidentImage{"codex": codexImg},
-	}) {
+	}
+	if residentImagesMatchWith(manifest, codexAsImageVol, target) {
 		t.Fatal("accepted Codex image without its program subpath")
+	}
+
+	// A whole-volume mount matches the empty subpath of an init-copy declaration.
+	// Only the delivery mode distinguishes it from an allowed image source.
+	codex, _ := manifest.Lookup("codex")
+	codex.Delivery.Mode = residentagents.DeliveryInitCopy
+	codex.Delivery.ImageSubPath = ""
+	copyOnly, err := residentagents.New([]residentagents.Agent{codex})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if residentImagesMatchWith(copyOnly, codexAsImageVol, target) {
+		t.Error("matched an image volume for an init-copy-only agent")
+	}
+	client, cs := seedLiveWorker(t)
+	client.manifest = copyOnly
+	deps := cs.AppsV1().Deployments("agents")
+	dep, err := deps.Get(t.Context(), "ctr-live", metav1.GetOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	pod := &dep.Spec.Template.Spec
+	pod.Volumes = append(pod.Volumes, codexAsImageVol.Volumes...)
+	pod.Containers[0].VolumeMounts = append(pod.Containers[0].VolumeMounts, codexAsImageVol.Containers[0].VolumeMounts...)
+	if _, err := deps.Update(t.Context(), dep, metav1.UpdateOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := client.InspectWorker(t.Context(), dep.Name); !errors.Is(err, environment.ErrIncomplete) {
+		t.Fatalf("image volume for init-copy-only agent: got %v, want ErrIncomplete", err)
 	}
 
 	// 2. Third agent (image-volume only, no initContainerName) delivered via initContainer must NOT match.
