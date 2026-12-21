@@ -135,6 +135,7 @@ AgentPlatform 的构建离不开优秀的开源社区与上游项目，特别感
 - [**Paseo**](https://www.npmjs.com/package/@getpaseo/server)：提供客户端接入与远程 Agent 会话交互能力。
 - [**OpenAI Codex CLI**](https://github.com/openai/codex) 与 [**OMP**](https://www.npmjs.com/package/@oh-my-pi/pi-coding-agent)：提供常驻开发环境中的原生编码 Agent 运行时与 SDK 能力。
 - [**Pi**](https://www.npmjs.com/package/@earendil-works/pi-coding-agent)：提供独立临时任务（Execution Pod）的编码 Agent 执行运行时。
+- [**a13n**](https://github.com/converge-ai-labs/agent-foundation)（`converge-ai-labs/agent-foundation`）：在自有基础设施上运行与管理 AI Agent 的开源实践与思路启发。
 
 同时也感谢 [Bun](https://github.com/oven-sh/bun)、[GitHub CLI](https://github.com/cli/cli)、[Lark CLI](https://github.com/larksuite/cli) 等底层运行时与工具项目。完整上游许可证与再分发声明见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。
 
