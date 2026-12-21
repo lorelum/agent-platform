@@ -312,7 +312,7 @@ func TestResidentUpdateSerializesWithRunAndAuditsForce(t *testing.T) {
 		t.Fatal(err)
 	}
 	initial := releaseCandidate("baseline-v1.0")
-	refs, err := environment.CreationRefs(id, initial, "")
+	refs, err := environment.CreationRefs(id, initial, "", false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -417,5 +417,192 @@ func TestResidentCandidateCorruptionIsNotAdmissionError(t *testing.T) {
 	}
 	if _, err := s.GetResidentCandidate(ctx); err == nil || errors.Is(err, apperr.ErrInvalid) {
 		t.Fatalf("stored corruption must be a dependency failure, not a client input error: %v", err)
+	}
+}
+
+func TestStorageLayoutPinnedProtectedAndPreservedAcrossUpdates(t *testing.T) {
+	ctx := context.Background()
+	s := freshImageStore(t)
+	// Candidate intentionally has NO bridge capability fields: CentralEnabled alone decides v2.
+	candidate := environment.ResidentCombination{
+		Base: environment.ResidentImage{Repository: "ghcr.io/example/resident-worker", Tag: "baseline-v1.0"},
+		Agents: map[string]environment.ResidentImage{
+			"codex": {Repository: "ghcr.io/example/codex-assets", Tag: "baseline-v1.0"},
+			"omp":   {Repository: "ghcr.io/example/omp-assets", Tag: "baseline-v1.0"},
+		},
+	}
+	if err := s.SetResidentCandidate(ctx, candidate); err != nil {
+		t.Fatal(err)
+	}
+
+	// Non-Bridge creation stays legacy (omitted storageLayoutVersion, includes paseo-home).
+	legacy, _, err := s.CreateContainerIdempotent(ctx, &usecase.CreateEnvironmentInput{
+		Container:      environment.Container{ID: "ctr-legacy-1", Name: "legacy", Framework: "codex"},
+		ResidentAgents: []string{"codex"},
+		CentralEnabled: false,
+	}, "k-legacy", "h-legacy", 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	legacyRefs := residentTarget(t, legacy)
+	if legacyRefs.StorageLayoutVersion != environment.StorageLayoutLegacy || legacyRefs.VolumeClaims["paseo-home"] != "ctr-legacy-1-paseo" {
+		t.Fatalf("non-bridge creation changed legacy layout: %+v", legacyRefs)
+	}
+
+	// Bridge creation fixes v2 layout and omits paseo-home for codex/omp/both.
+	for _, tc := range []struct {
+		id     string
+		agents []string
+		wantN  int
+	}{
+		{"ctr-v2-codex", []string{"codex"}, 3},
+		{"ctr-v2-omp", []string{"omp"}, 3},
+		{"ctr-v2-both", []string{"codex", "omp"}, 4},
+	} {
+		created, _, err := s.CreateContainerIdempotent(ctx, &usecase.CreateEnvironmentInput{
+			Container:      environment.Container{ID: tc.id, Name: tc.id, Framework: tc.agents[0]},
+			ResidentAgents: tc.agents,
+			CentralEnabled: true,
+		}, "k-"+tc.id, "h-"+tc.id, 0)
+		if err != nil {
+			t.Fatalf("%s create: %v", tc.id, err)
+		}
+		got := residentTarget(t, created)
+		if got.StorageLayoutVersion != environment.StorageLayoutV2 {
+			t.Fatalf("%s storageLayoutVersion = %q, want %q", tc.id, got.StorageLayoutVersion, environment.StorageLayoutV2)
+		}
+		if _, hasPaseo := got.VolumeClaims["paseo-home"]; hasPaseo {
+			t.Fatalf("%s v2 must not register paseo-home: %+v", tc.id, got.VolumeClaims)
+		}
+		if len(got.VolumeClaims) != tc.wantN {
+			t.Fatalf("%s volumeClaims count = %d, want %d (%+v)", tc.id, len(got.VolumeClaims), tc.wantN, got.VolumeClaims)
+		}
+	}
+
+	// SetK8sRefs SQL guard: reject conflicting layout or opposite-layout VolumeClaims
+	// without contaminating stored rows, while allowing matching complete write-back.
+	v2Claims := map[string]string{"workspace": legacy.ID + "-workspace", "codex-home": legacy.ID + "-codex", "worker-content": legacy.ID + "-worker-content"}
+	attemptUpgrade := legacyRefs
+	attemptUpgrade.Complete = true
+	attemptUpgrade.StorageLayoutVersion = environment.StorageLayoutV2
+	attemptUpgrade.VolumeClaims = v2Claims
+	if err := s.SetK8sRefs(ctx, legacy.ID, attemptUpgrade); !errors.Is(err, environment.ErrSpecDrift) {
+		t.Fatalf("SetK8sRefs accepted v2 upgrade on legacy row: %v", err)
+	}
+	// Legacy version tag with v2-shaped VolumeClaims (missing paseo-home), empty
+	// claim, or renamed paseo-home claim must also fail without altering stored refs.
+	attemptDropPaseo := legacyRefs
+	attemptDropPaseo.Complete = true
+	attemptDropPaseo.VolumeClaims = v2Claims
+	if err := s.SetK8sRefs(ctx, legacy.ID, attemptDropPaseo); !errors.Is(err, environment.ErrSpecDrift) {
+		t.Fatalf("SetK8sRefs accepted legacy write-back missing paseo-home: %v", err)
+	}
+	attemptEmptyPaseo := legacyRefs
+	attemptEmptyPaseo.Complete = true
+	attemptEmptyPaseo.VolumeClaims = map[string]string{"workspace": legacy.ID + "-workspace", "codex-home": legacy.ID + "-codex", "paseo-home": "", "worker-content": legacy.ID + "-worker-content"}
+	if err := s.SetK8sRefs(ctx, legacy.ID, attemptEmptyPaseo); !errors.Is(err, environment.ErrSpecDrift) {
+		t.Fatalf("SetK8sRefs accepted legacy write-back with empty paseo-home: %v", err)
+	}
+	attemptRenamePaseo := legacyRefs
+	attemptRenamePaseo.Complete = true
+	attemptRenamePaseo.VolumeClaims = map[string]string{"workspace": legacy.ID + "-workspace", "codex-home": legacy.ID + "-codex", "paseo-home": "other-paseo-pvc", "worker-content": legacy.ID + "-worker-content"}
+	if err := s.SetK8sRefs(ctx, legacy.ID, attemptRenamePaseo); !errors.Is(err, environment.ErrSpecDrift) {
+		t.Fatalf("SetK8sRefs accepted legacy write-back renaming paseo-home: %v", err)
+	}
+	// Empty failure write-back (e.g. failed render before bundle refs exist) must not clear stored legacy roles.
+	if err := s.SetK8sRefs(ctx, legacy.ID, environment.K8sRefs{Source: "provisioned"}); !errors.Is(err, environment.ErrSpecDrift) {
+		t.Fatalf("SetK8sRefs accepted empty failure write-back clearing paseo-home: %v", err)
+	}
+	reloadedLegacy, err := s.GetContainer(ctx, legacy.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := residentTarget(t, reloadedLegacy); got.StorageLayoutVersion != environment.StorageLayoutLegacy || got.VolumeClaims["paseo-home"] != "ctr-legacy-1-paseo" || got.Complete {
+		t.Fatalf("rejected SetK8sRefs contaminated legacy row: %+v", got)
+	}
+	legacyRefs.Complete = true
+	if err := s.SetK8sRefs(ctx, legacy.ID, legacyRefs); err != nil {
+		t.Fatalf("matching legacy SetK8sRefs failed: %v", err)
+	}
+
+	v2Row, err := s.GetContainer(ctx, "ctr-v2-codex")
+	if err != nil {
+		t.Fatal(err)
+	}
+	v2Orig := residentTarget(t, v2Row)
+	legacyClaimsForV2 := map[string]string{"workspace": v2Row.ID + "-workspace", "codex-home": v2Row.ID + "-codex", "paseo-home": v2Row.ID + "-paseo", "worker-content": v2Row.ID + "-worker-content"}
+	attemptDowngrade := v2Orig
+	attemptDowngrade.Complete = true
+	attemptDowngrade.StorageLayoutVersion = environment.StorageLayoutLegacy
+	attemptDowngrade.VolumeClaims = legacyClaimsForV2
+	if err := s.SetK8sRefs(ctx, v2Row.ID, attemptDowngrade); !errors.Is(err, environment.ErrSpecDrift) {
+		t.Fatalf("SetK8sRefs accepted legacy downgrade on v2 row: %v", err)
+	}
+	attemptInjectPaseo := v2Orig
+	attemptInjectPaseo.Complete = true
+	attemptInjectPaseo.VolumeClaims = legacyClaimsForV2
+	if err := s.SetK8sRefs(ctx, v2Row.ID, attemptInjectPaseo); !errors.Is(err, environment.ErrSpecDrift) {
+		t.Fatalf("SetK8sRefs accepted v2 write-back carrying paseo-home: %v", err)
+	}
+	reloadedV2, err := s.GetContainer(ctx, v2Row.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := residentTarget(t, reloadedV2); got.StorageLayoutVersion != environment.StorageLayoutV2 || got.VolumeClaims["paseo-home"] != "" || got.Complete {
+		t.Fatalf("rejected SetK8sRefs contaminated v2 row: %+v", got)
+	}
+	v2Orig.Complete = true
+	if err := s.SetK8sRefs(ctx, v2Row.ID, v2Orig); err != nil {
+		t.Fatalf("matching v2 SetK8sRefs failed: %v", err)
+	}
+
+	// Unknown layout rejected by SetK8sRefs and AcceptResidentUpdate.
+	bad := v2Orig
+	bad.StorageLayoutVersion = "99"
+	if err := s.SetK8sRefs(ctx, v2Row.ID, bad); !errors.Is(err, environment.ErrSpecDrift) {
+		t.Fatalf("SetK8sRefs accepted unknown layout: %v", err)
+	}
+
+	// Explicit whole-group update preserves each instance's original layout.
+	nextCandidate := candidate
+	nextCandidate.Base.Tag = "baseline-v2.0"
+	nextCandidate.Agents = map[string]environment.ResidentImage{
+		"codex": {Repository: "ghcr.io/example/codex-assets", Tag: "baseline-v2.0"},
+		"omp":   {Repository: "ghcr.io/example/omp-assets", Tag: "baseline-v2.0"},
+	}
+	if err := s.SetResidentCandidate(ctx, nextCandidate); err != nil {
+		t.Fatal(err)
+	}
+	codexTarget, err := nextCandidate.ForAgents([]string{"codex"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.SetContainerStatus(ctx, legacy.ID, "running"); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.SetContainerStatus(ctx, v2Row.ID, "running"); err != nil {
+		t.Fatal(err)
+	}
+	updatedLegacy, _, err := s.AcceptResidentUpdate(ctx, legacy.ID, usecase.ResidentUpdate{Key: "upd-legacy", Revision: 0, Target: codexTarget, Mode: usecase.RejectIfBusy}, "running")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := residentTarget(t, updatedLegacy); got.StorageLayoutVersion != environment.StorageLayoutLegacy || got.VolumeClaims["paseo-home"] == "" {
+		t.Fatalf("explicit update changed legacy storage layout: %+v", got)
+	}
+	updatedV2, _, err := s.AcceptResidentUpdate(ctx, v2Row.ID, usecase.ResidentUpdate{Key: "upd-v2", Revision: 0, Target: codexTarget, Mode: usecase.RejectIfBusy}, "running")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := residentTarget(t, updatedV2); got.StorageLayoutVersion != environment.StorageLayoutV2 || got.VolumeClaims["paseo-home"] != "" {
+		t.Fatalf("explicit update changed v2 storage layout: %+v", got)
+	}
+
+	// Corrupted unknown layout in DB is rejected by AcceptResidentUpdate.
+	if _, err := s.db.ExecContext(ctx, `UPDATE containers SET k8s_refs_json=json_set(k8s_refs_json,'$.storageLayoutVersion','99') WHERE id=?`, v2Row.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := s.AcceptResidentUpdate(ctx, v2Row.ID, usecase.ResidentUpdate{Key: "upd-bad-layout", Revision: 1, Target: codexTarget, Mode: usecase.RejectIfBusy}, "running"); !errors.Is(err, apperr.ErrConflict) || !errors.Is(err, environment.ErrSpecDrift) {
+		t.Fatalf("AcceptResidentUpdate accepted unknown layout: %v", err)
 	}
 }

@@ -121,7 +121,8 @@ CP 从实例 ID 派生接入域名并生成每实例独立密码 Secret（`<cont
 | Codex 状态与指令 | `/root/.codex`（含会话、初始 TOML、`AGENTS.md`、原生 Plugin/信任） | `codex-home` PVC | 保留 | 已有用户配置不被默认模板覆盖；不含平台 MCP 明文密钥 |
 | OMP 状态与指令 | `/var/lib/omp-state`（数据库、会话、附件、指令链接、Plugin、AP Custom 会话与结果文件） | `omp-state` PVC | 保留 | 用户原生登录写入 `agent.db` 的凭据属窄例外，卷备份按敏感数据管控 |
 | 共享内容与 Lark 认证 | `/var/lib/worker-content`（`skills/`、`lark/<config-id>/{config,data}`） | `worker-content` PVC | 保留 | Lark 原生认证目录属窄凭据例外，含该目录的备份必须加密并限制访问 |
-| 平台凭据与身份 | `<id>-paseo-password`、`<id>-paseo-identity`（`server-id`）、`<id>-bridge-tls`、`<id>-omp-models`、`<id>-mcp`、`<id>-lark`、共享 GitHub/Lark/MCP 源 Secret | Kubernetes Secret | 保留（`bridge-tls` 按 Pod UID 重签） | 唯一密钥真源；绝不复制到普通 PVC、日志或仓库 |
+| Paseo 运行目录 | `/root/.paseo` | 存量实例：`paseo-home` PVC；新建 Central Bridge 实例（布局 v2）：`emptyDir` | 存量保留原 PVC；v2 随 Pod 重建 | v2 不创建 `paseo-home` PVC；不改变存量实例布局，也不迁移或删除旧卷 |
+| 平台凭据与身份 | `<id>-paseo-password`、`<id>-paseo-identity`（`daemon-keypair.json` 与 `server-id`）、`<id>-bridge-tls`、`<id>-omp-models`、`<id>-mcp`、`<id>-lark`、共享 GitHub/Lark/MCP 源 Secret | Kubernetes Secret | 保留（`bridge-tls` 按 Pod UID 重签） | 唯一密钥与稳定身份真源，独立于 `/root/.paseo` 备份与恢复；绝不复制到普通 PVC、日志或仓库 |
 | 平台 MCP 内存配置 | `/run/platform-mcp` | memory `emptyDir` | 不直接保留，启动时由实例 Secret + 基底重建 | 原生 `config.toml`/`mcp.json` 链接到此；原地手改不会回写 PVC 基底 |
 | 程序资产与系统工具 | `/opt/agents/{codex,omp}`、`/opt/agent-runtime`、`/opt/paseo-terminal`、`/opt/paseo-worker-assets`、`/opt/managed-{github,lark}` | 镜像 / 只读 `image` 卷 / init `emptyDir` | 不属于持久数据，随 Pod 与固定组合重建 | 非持久化路径上手装的 `apt`/全局工具不保证跨 Pod 保留 |
 
@@ -140,6 +141,7 @@ CP 从实例 ID 派生接入域名并生成每实例独立密码 Secret（`<cont
    ```bash
    control-plane --adopt-worker <container-id>
    ```
-   受支持拆分组合会逐项校验 owned Deployment/Service/PVC、稳定身份与 running worker 的 owned IPC Secret；含 OMP、MCP、Lark 等无法从现场证明接受快照的装配事实仍拒绝普通 adopt，须恢复原 CP DB 备份。
+   受支持拆分组合会逐项校验 owned Deployment/Service/PVC、稳定身份与 running worker 的 owned IPC Secret；无标记的 Deployment 仅按完整旧 PVC 布局纳管，布局 v2 必须同时具备 Deployment 显式标记 `agentplatform.io/storage-layout-version: "2"`、真实 Bridge 拓扑、专属 `/root/.paseo` `emptyDir` 与独立只读身份投影，标记矛盾或缺失均拒绝登记；含 OMP、MCP、Lark 等无法从现场证明接受快照的装配事实仍拒绝普通 adopt，须恢复原 CP DB 备份。
+   > **CP 兼容边界**：只要库中或集群中存在 `storageLayoutVersion: "2"` 实例，**不得直接回退至不识别 v2 布局的旧版 CP**（旧 CP 会按缺 `paseo-home` PVC 拒绝恢复或误判状态）；`<id>-paseo-identity` 独立于 `.paseo` 目录持久化，备份与恢复必须单独保全该 Secret。
 3. 运行 `control-plane resources-inventory --db "$CONTROL_PLANE_DB"`，按[账号与资源归属运维](accounts-and-access.md#多用户资源迁移与独立直连密码)核验原 ConfigMap 中的 `config.toml` / `model-catalog.json` 并准备 owner 映射文件（不含 Secret 值）。
 4. 离线执行 `control-plane resources-migrate --db "$CONTROL_PLANE_DB" --mapping <mapping.json>`。映射全部完成后再启动 CP，核对所有者读取、固定投影、独立密码与 PVC/身份连续性后再开放普通用户。

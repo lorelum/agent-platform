@@ -575,7 +575,7 @@ func TestDualImageVolumeAgentReconcileObserveAndReverseClaims(t *testing.T) {
 			"omp": environment.ResidentImage(spec.AgentImages["omp"]),
 			"agy": environment.ResidentImage(spec.AgentImages["agy"]),
 		},
-	}, "")
+	}, "", false)
 	if err != nil {
 		t.Fatal(err)
 	}

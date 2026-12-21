@@ -47,7 +47,7 @@ func TestResidentForceAdmissionRecordsManagementActor(t *testing.T) {
 	adminCookie := authenticatedFixtureCookie(t, s, admin)
 	const id = "ctr-000000000001"
 	initial := environment.ResidentCombination{Base: environment.ResidentImage{Repository: "ghcr.io/example/base", Tag: "baseline-v1.0"}, Agents: map[string]environment.ResidentImage{"codex": {Repository: "ghcr.io/example/codex", Tag: "baseline-v1.0"}}}
-	refs, err := environment.CreationRefs(id, initial, "")
+	refs, err := environment.CreationRefs(id, initial, "", false)
 	if err != nil {
 		t.Fatal(err)
 	}

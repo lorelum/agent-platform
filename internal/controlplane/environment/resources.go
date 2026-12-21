@@ -73,13 +73,14 @@ type WorkerSpec struct {
 	SecretRefs           []SecretRef
 	WorkerContent        bool
 	WorkerContentPending bool
+	StorageLayoutVersion string
 	// GHVersion is the fixed combination's managed gh capability. An empty
 	// Secret name supplies an empty directory, never inherited authorization.
-	GHVersion             string
-	GitHubSecret          string
-	MCPVersion            string
-	LarkVersion           string
-	PluginInstallVersion  string
+	GHVersion                   string
+	GitHubSecret                string
+	MCPVersion                  string
+	LarkVersion                 string
+	PluginInstallVersion        string
 	WorkerTerminalVersion       string
 	WorkerSkillsVersion         string
 	OMPCustomImageVolumeVersion string
@@ -114,7 +115,8 @@ type ObjectRefs struct {
 	//（dial 路径 GetOrCreate 自愈）；Release 不删它——由 registrar.Unregister
 	// 清理（refs 记录供孤儿扫描覆盖五类对象）；purge（DeleteWithPVCs）随真删除
 	// 一并删除。
-	Secret string `json:"secret,omitempty"`
+	Secret               string `json:"secret,omitempty"`
+	StorageLayoutVersion string `json:"storageLayoutVersion,omitempty"`
 }
 
 // ReconcileResult 是一次对拍的结果，Changed 表示本次实际更新了对象；

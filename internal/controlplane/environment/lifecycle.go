@@ -278,7 +278,10 @@ func (c *Service) workerSpec(ctx context.Context, container Container) (WorkerSp
 	if err := savedTarget.Combination.Validate(); err != nil {
 		return WorkerSpec{}, err
 	}
-	bridge, err := c.resolveBridge(container.ID, *savedTarget.Combination)
+	if err := ValidateStorageLayoutVersion(savedTarget.StorageLayoutVersion); err != nil {
+		return WorkerSpec{}, err
+	}
+	bridge, err := c.resolveBridge(container.ID, *savedTarget.Combination, savedTarget.StorageLayoutVersion)
 	if err != nil {
 		return WorkerSpec{}, err
 	}
@@ -310,7 +313,7 @@ func (c *Service) workerSpec(ctx context.Context, container Container) (WorkerSp
 	// semantics.
 	var existingRefs *ObjectRefs
 	if savedTarget.Complete {
-		refs := ObjectRefs{Namespace: namespace, ContainerID: container.ID, Deployment: savedTarget.Deployment, Service: savedTarget.Service, ConfigMap: savedTarget.ConfigMap, VolumeClaims: savedTarget.VolumeClaims, IdentitySecret: savedTarget.IdentitySecret, Secret: IPCSecretName(container.ID)}
+		refs := ObjectRefs{Namespace: namespace, ContainerID: container.ID, Deployment: savedTarget.Deployment, Service: savedTarget.Service, ConfigMap: savedTarget.ConfigMap, VolumeClaims: savedTarget.VolumeClaims, IdentitySecret: savedTarget.IdentitySecret, Secret: IPCSecretName(container.ID), StorageLayoutVersion: savedTarget.StorageLayoutVersion}
 		if len(savedTarget.SecretRefs) > 0 {
 			refs.Secret = savedTarget.SecretRefs[0]
 		}
@@ -319,20 +322,21 @@ func (c *Service) workerSpec(ctx context.Context, container Container) (WorkerSp
 	return WorkerSpec{
 		ExistingRefs: existingRefs,
 		ContainerID:  container.ID, Name: container.Name, Framework: container.Framework, Namespace: namespace,
-		Image:                 ImageSpec{Repository: image.Repository, Tag: image.Tag},
-		AgentImages:           agentImages,
-		Bridge:                bridge,
-		CustomEnabled:         container.CustomEnabled,
-		WorkerContent:         savedTarget.VolumeClaims["worker-content"] != "",
-		WorkerContentPending:  savedTarget.WorkerContentPending,
-		GHVersion:             savedTarget.Combination.GHVersion,
-		MCPVersion:            savedTarget.Combination.MCPVersion,
-		LarkVersion:           savedTarget.Combination.LarkVersion,
-		PluginInstallVersion:  savedTarget.Combination.PluginInstallVersion,
+		Image:                       ImageSpec{Repository: image.Repository, Tag: image.Tag},
+		AgentImages:                 agentImages,
+		Bridge:                      bridge,
+		CustomEnabled:               container.CustomEnabled,
+		WorkerContent:               savedTarget.VolumeClaims["worker-content"] != "",
+		WorkerContentPending:        savedTarget.WorkerContentPending,
+		StorageLayoutVersion:        savedTarget.StorageLayoutVersion,
+		GHVersion:                   savedTarget.Combination.GHVersion,
+		MCPVersion:                  savedTarget.Combination.MCPVersion,
+		LarkVersion:                 savedTarget.Combination.LarkVersion,
+		PluginInstallVersion:        savedTarget.Combination.PluginInstallVersion,
 		WorkerTerminalVersion:       savedTarget.Combination.WorkerTerminalVersion,
 		WorkerSkillsVersion:         savedTarget.Combination.WorkerSkillsVersion,
 		OMPCustomImageVolumeVersion: savedTarget.Combination.OMPCustomImageVolumeVersion,
-		GitHubSecret:          githubSecret,
+		GitHubSecret:                githubSecret,
 		Resources: ResourceSpec{
 			Requests: ResourceValues{CPU: resources.Requests.CPU, Memory: resources.Requests.Memory},
 			Limits:   ResourceValues{CPU: resources.Limits.CPU, Memory: resources.Limits.Memory},
@@ -672,7 +676,7 @@ var auditSequence atomic.Uint64
 func newAuditID() string { return fmt.Sprintf("%d-%d", time.Now().UnixNano(), auditSequence.Add(1)) }
 
 func storageRefsFromK8s(refs ObjectRefs, complete bool) K8sRefs {
-	out := K8sRefs{Deployment: refs.Deployment, Service: refs.Service, ConfigMap: refs.ConfigMap, VolumeClaims: refs.VolumeClaims, IdentitySecret: refs.IdentitySecret, Complete: complete, Source: "provisioned"}
+	out := K8sRefs{Deployment: refs.Deployment, Service: refs.Service, ConfigMap: refs.ConfigMap, VolumeClaims: refs.VolumeClaims, IdentitySecret: refs.IdentitySecret, Complete: complete, Source: "provisioned", StorageLayoutVersion: refs.StorageLayoutVersion}
 	if refs.Secret != "" {
 		out.SecretRefs = []string{refs.Secret}
 	}
@@ -704,6 +708,7 @@ func objectRefsFromStored(id, namespace string, stored *K8sRefs) ObjectRefs {
 	refs.PVCs = stored.PVCs
 	refs.VolumeClaims = stored.VolumeClaims
 	refs.IdentitySecret = stored.IdentitySecret
+	refs.StorageLayoutVersion = stored.StorageLayoutVersion
 	if len(stored.SecretRefs) > 0 && stored.SecretRefs[0] != "" {
 		refs.Secret = stored.SecretRefs[0]
 	}

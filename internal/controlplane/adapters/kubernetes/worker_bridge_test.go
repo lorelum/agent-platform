@@ -184,6 +184,7 @@ func TestBridgeWorkerReleaseWakeAndTargetIsolation(t *testing.T) {
 		spec.SecretRefs[0].SecretName = id + "-paseo-password"
 		bridge := bridgeMust(workerBridge(id, environment.ResidentCombination{}))
 		spec.Bridge = &bridge
+		spec.StorageLayoutVersion = environment.StorageLayoutV2
 		agents := []string{"codex"}
 		if spec.CustomEnabled {
 			agents = append(agents, "omp")
@@ -214,7 +215,7 @@ func TestBridgeWorkerReleaseWakeAndTargetIsolation(t *testing.T) {
 		bridgeMust(secrets.Update(ctx, password, metav1.UpdateOptions{}))
 		fixtureRefs[id] = refs
 		if err := store.SetK8sRefs(ctx, id, environment.K8sRefs{Complete: true, Combination: &combination, Deployment: refs.Deployment,
-			Service: refs.Service, IdentitySecret: refs.IdentitySecret, ConfigMap: refs.ConfigMap, VolumeClaims: refs.VolumeClaims}); err != nil {
+			Service: refs.Service, IdentitySecret: refs.IdentitySecret, ConfigMap: refs.ConfigMap, VolumeClaims: refs.VolumeClaims, StorageLayoutVersion: refs.StorageLayoutVersion}); err != nil {
 			t.Fatal(err)
 		}
 		if err := store.SetContainerStatus(ctx, id, "running"); err != nil {

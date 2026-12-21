@@ -45,6 +45,9 @@ func (c *Creator) UpdateCombination(ctx context.Context, id string, req Resident
 	if err != nil {
 		return environment.Container{}, false, err
 	}
+	if err := refs.ValidateStorageLayout(c.paseoExposureEnabled); err != nil {
+		return environment.Container{}, false, fmt.Errorf("%w: %w", err, apperr.ErrConflict)
+	}
 	if err := target.ValidateBridgeMode(c.paseoExposureEnabled); err != nil {
 		return environment.Container{}, false, err
 	}

@@ -44,6 +44,9 @@ func AdoptExisting(ctx context.Context, store AdoptStore, operator WorkerOperato
 	if len(spec.AgentImages) == 0 {
 		return fmt.Errorf("one-piece worker adoption is no longer supported: %w", ErrIncomplete)
 	}
+	if err := ValidateStorageLayoutVersion(spec.StorageLayoutVersion); err != nil {
+		return err
+	}
 	if err := codex.ValidateCatalogJSON(spec.Config.ModelCatalogJSON); err != nil {
 		return fmt.Errorf("validate adopted Codex catalog: %w", err)
 	}

@@ -195,8 +195,12 @@ spec:
           claimName: {{ .ClaimName }}
       {{- end }}
       - name: paseo-home
+        {{- if .PaseoHomeEmptyDir }}
+        emptyDir: {}
+        {{- else }}
         persistentVolumeClaim:
           claimName: {{ .ID }}-paseo
+        {{- end }}
       - name: codex-config
         configMap:
           name: {{ .ID }}-config

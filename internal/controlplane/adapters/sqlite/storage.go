@@ -583,6 +583,14 @@ func (s *Store) ConditionalWake(ctx context.Context, id string) (bool, error) {
 
 // SetK8sRefs 写入 Kubernetes 引用快照，不写入 Secret 内容。
 func (s *Store) SetK8sRefs(ctx context.Context, id string, refs environment.K8sRefs) error {
+	if err := environment.ValidateStorageLayoutVersion(refs.StorageLayoutVersion); err != nil {
+		return fmt.Errorf("validate storage layout version: %w", err)
+	}
+	if refs.StorageLayoutVersion == environment.StorageLayoutV2 {
+		if _, hasLegacy := refs.VolumeClaims["paseo-home"]; hasLegacy {
+			return fmt.Errorf("storage layout v2 refs must not include paseo-home PVC: %w: %w", environment.ErrSpecDrift, apperr.ErrConflict)
+		}
+	}
 	raw, err := json.Marshal(refs)
 	if err != nil {
 		return fmt.Errorf("marshal k8s refs: %w", err)
@@ -592,11 +600,25 @@ func (s *Store) SetK8sRefs(ctx context.Context, id string, refs environment.K8sR
 	}
 	// One SQL write preserves the admitted target without a read-to-write
 	// transaction upgrade (concurrent independent containers must not SQLITE_BUSY).
+	// Existing rows reject writes whose storage layout or legacy paseo-home claim
+	// conflicts with the stored snapshot.
 	res, err := s.db.ExecContext(ctx, `UPDATE containers SET k8s_refs_json = json_patch(?, json_object(
 	    'combination', json(COALESCE(json_extract(k8s_refs_json,'$.combination'), json_extract(?,'$.combination'), 'null')),
 	    'larkDeliveryVersion', COALESCE(json_extract(k8s_refs_json,'$.larkDeliveryVersion'), json_extract(?,'$.larkDeliveryVersion')),
 	    'legacyFacts', json(COALESCE(json_extract(?,'$.legacyFacts'), json_extract(k8s_refs_json,'$.legacyFacts'), 'null'))
-	)), updated_at = datetime('now') WHERE id = ?`, string(raw), string(raw), string(raw), string(raw), id)
+	)), updated_at = datetime('now')
+	WHERE id = ?
+	  AND (
+	    k8s_refs_json IS NULL OR k8s_refs_json = ''
+	    OR (
+	      COALESCE(json_extract(k8s_refs_json,'$.storageLayoutVersion'), '') = ?
+	      AND (
+	        json_extract(k8s_refs_json,'$.volumeClaims."paseo-home"') IS NULL
+	        OR json_extract(k8s_refs_json,'$.volumeClaims."paseo-home"') = ?
+	      )
+	    )
+	  )`, string(raw), string(raw), string(raw), string(raw), id,
+		refs.StorageLayoutVersion, refs.VolumeClaims["paseo-home"])
 	if err != nil {
 		return fmt.Errorf("set k8s refs: %w", err)
 	}
@@ -605,6 +627,12 @@ func (s *Store) SetK8sRefs(ctx context.Context, id string, refs environment.K8sR
 		return fmt.Errorf("set k8s refs rows affected: %w", err)
 	}
 	if n == 0 {
+		var exists int
+		if checkErr := s.db.QueryRowContext(ctx, `SELECT 1 FROM containers WHERE id = ?`, id).Scan(&exists); checkErr == nil {
+			return fmt.Errorf("set k8s refs %s: storage layout or volume claims conflict with stored layout: %w: %w", id, environment.ErrSpecDrift, apperr.ErrConflict)
+		} else if !errors.Is(checkErr, sql.ErrNoRows) {
+			return fmt.Errorf("check container %s after refs update: %w", id, checkErr)
+		}
 		return fmt.Errorf("set k8s refs %s: %w", id, apperr.ErrNotFound)
 	}
 	return nil

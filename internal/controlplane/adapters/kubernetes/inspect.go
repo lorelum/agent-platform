@@ -29,12 +29,23 @@ func (c *Client) InspectWorker(ctx context.Context, containerID string) (environ
 	if len(dep.Spec.Template.Spec.Containers) == 0 {
 		return environment.WorkerSpec{}, fmt.Errorf("%w: deployment %s 无容器定义", environment.ErrInvalidSpec, containerID)
 	}
+	depLayout := dep.Annotations[AnnotationStorageLayoutVersion]
+	if err := environment.ValidateStorageLayoutVersion(depLayout); err != nil {
+		return environment.WorkerSpec{}, err
+	}
 	ctn := dep.Spec.Template.Spec.Containers[0]
 	manifest := c.agentManifest()
-	refs := environment.ObjectRefs{Namespace: c.namespace, ContainerID: containerID, Deployment: dep.Name, VolumeClaims: volumeClaims(dep.Spec.Template.Spec.Volumes), Secret: environment.IPCSecretName(containerID)}
-	refs.VolumeClaims, err = residentVolumeClaimsWith(manifest, dep.Spec.Template.Spec)
+	claims, err := validateLiveDeploymentStorageLayout(manifest, dep, depLayout, false)
 	if err != nil {
 		return environment.WorkerSpec{}, err
+	}
+	refs := environment.ObjectRefs{
+		Namespace:            c.namespace,
+		ContainerID:          containerID,
+		Deployment:           dep.Name,
+		VolumeClaims:         claims,
+		Secret:               environment.IPCSecretName(containerID),
+		StorageLayoutVersion: depLayout,
 	}
 	for _, volume := range dep.Spec.Template.Spec.Volumes {
 		if volume.Name == "lark-app" && volume.Secret != nil {
@@ -58,6 +69,19 @@ func (c *Client) InspectWorker(ctx context.Context, containerID string) (environ
 		return environment.WorkerSpec{}, fmt.Errorf("%w: unique service reference required", environment.ErrIncomplete)
 	}
 	refs.Service = services.Items[0].Name
+	var bridge *environment.BridgeWorker
+	if depLayout == environment.StorageLayoutV2 {
+		if err := validatePaseoIdentityMount(dep, containerID); err != nil {
+			return environment.WorkerSpec{}, err
+		}
+		bridge, err = extractBridgeWorker(dep)
+		if err != nil {
+			return environment.WorkerSpec{}, err
+		}
+		if err := verifyBridgeDeploymentTopology(dep, &services.Items[0], containerID, bridge, false); err != nil {
+			return environment.WorkerSpec{}, err
+		}
+	}
 	agentImages := make(map[string]environment.ImageSpec)
 	observedAgents := make(map[string]bool)
 	for _, agent := range manifest.Agents() {
@@ -141,23 +165,29 @@ func (c *Client) InspectWorker(ctx context.Context, containerID string) (environ
 	if name == "" {
 		name = containerID
 	}
+	workerTerminalVersion := dep.Spec.Template.Labels["agentplatform.io/worker-terminal"]
+	if workerTerminalVersion == "v1" {
+		workerTerminalVersion = "1"
+	}
 	return environment.WorkerSpec{
-		ContainerID:           containerID,
-		Name:                  name,
-		Framework:             dep.Labels[LabelFramework],
-		Namespace:             c.namespace,
-		Image:                 environment.ImageSpec{Repository: repository, Tag: tag},
-		AgentImages:           agentImages,
-		ExistingRefs:          &refs,
-		WorkerContent:         refs.VolumeClaims["worker-content"] != "",
-		GHVersion:             dep.Spec.Template.Annotations["agentplatform.io/gh-version"],
-		MCPVersion:            dep.Spec.Template.Annotations["agentplatform.io/mcp-version"],
-		LarkVersion:           dep.Spec.Template.Annotations["agentplatform.io/lark-version"],
-		PluginInstallVersion:  dep.Spec.Template.Annotations["agentplatform.io/plugin-install-version"],
-		WorkerTerminalVersion:       dep.Spec.Template.Labels["agentplatform.io/worker-terminal"],
+		ContainerID:                 containerID,
+		Name:                        name,
+		Framework:                   dep.Labels[LabelFramework],
+		Namespace:                   c.namespace,
+		Image:                       environment.ImageSpec{Repository: repository, Tag: tag},
+		AgentImages:                 agentImages,
+		Bridge:                      bridge,
+		ExistingRefs:                &refs,
+		WorkerContent:               refs.VolumeClaims["worker-content"] != "",
+		StorageLayoutVersion:        depLayout,
+		GHVersion:                   dep.Spec.Template.Annotations["agentplatform.io/gh-version"],
+		MCPVersion:                  dep.Spec.Template.Annotations["agentplatform.io/mcp-version"],
+		LarkVersion:                 dep.Spec.Template.Annotations["agentplatform.io/lark-version"],
+		PluginInstallVersion:        dep.Spec.Template.Annotations["agentplatform.io/plugin-install-version"],
+		WorkerTerminalVersion:       workerTerminalVersion,
 		WorkerSkillsVersion:         dep.Spec.Template.Annotations["agentplatform.io/worker-skills-version"],
 		OMPCustomImageVolumeVersion: dep.Spec.Template.Annotations["agentplatform.io/omp-custom-image-volume-version"],
-		Replicas:              dep.Spec.Replicas,
+		Replicas:                    dep.Spec.Replicas,
 		Resources: environment.ResourceSpec{
 			Requests: environment.ResourceValues{CPU: ctn.Resources.Requests.Cpu().String(), Memory: ctn.Resources.Requests.Memory().String()},
 			Limits:   environment.ResourceValues{CPU: ctn.Resources.Limits.Cpu().String(), Memory: ctn.Resources.Limits.Memory().String()},

@@ -13,6 +13,8 @@ const (
 	DefaultContainerPageSize = 50
 	MaxContainerPageSize     = 100
 	ManagedGHVersion         = "2.97.0"
+	StorageLayoutLegacy      = ""
+	StorageLayoutV2          = "2"
 )
 
 const (
@@ -87,6 +89,30 @@ type K8sRefs struct {
 	WorkerContentPending bool                 `json:"workerContentPending,omitempty"`
 	// Separates the fixed delivery layout from older combinations with the same CLI version.
 	LarkDeliveryVersion string `json:"larkDeliveryVersion,omitempty"`
+	// StorageLayoutVersion fixes the resident storage layout at creation:
+	// "" for legacy paseo-home PVC, "2" for Bridge emptyDir .paseo layout.
+	StorageLayoutVersion string `json:"storageLayoutVersion,omitempty"`
+}
+
+// ValidateStorageLayoutVersion rejects unknown resident storage layouts fail-closed.
+func ValidateStorageLayoutVersion(version string) error {
+	switch version {
+	case StorageLayoutLegacy, StorageLayoutV2:
+		return nil
+	default:
+		return fmt.Errorf("unsupported storage layout version %q: %w", version, ErrSpecDrift)
+	}
+}
+
+// ValidateStorageLayout checks both known layout version and Bridge requirement.
+func (r K8sRefs) ValidateStorageLayout(bridgeEnabled bool) error {
+	if err := ValidateStorageLayoutVersion(r.StorageLayoutVersion); err != nil {
+		return err
+	}
+	if r.StorageLayoutVersion == StorageLayoutV2 && !bridgeEnabled {
+		return fmt.Errorf("storage layout v2 requires Central Paseo (CONTROL_PLANE_PASEO_EXPOSURE_ENABLED): %w", apperr.ErrConflict)
+	}
+	return nil
 }
 
 // ParseK8sRefs decodes stored Kubernetes refs without applying lifecycle policy.
@@ -192,9 +218,9 @@ type ResidentCombination struct {
 	GHVersion string `json:"ghVersion,omitempty"`
 	// MCPVersion asserts the Secret/memory native layout and literal OMP adapter
 	// passed the complete-combination smoke; old combinations leave it absent.
-	MCPVersion            string `json:"mcpVersion,omitempty"`
-	LarkVersion           string `json:"larkVersion,omitempty"`
-	PluginInstallVersion  string `json:"pluginInstallVersion,omitempty"`
+	MCPVersion                  string `json:"mcpVersion,omitempty"`
+	LarkVersion                 string `json:"larkVersion,omitempty"`
+	PluginInstallVersion        string `json:"pluginInstallVersion,omitempty"`
 	WorkerTerminalVersion       string `json:"workerTerminalVersion,omitempty"`
 	WorkerSkillsVersion         string `json:"workerSkillsVersion,omitempty"`
 	OMPCustomImageVolumeVersion string `json:"ompCustomImageVolumeVersion,omitempty"`

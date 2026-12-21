@@ -17,7 +17,7 @@
 
 | 涉及的状态 | 切换后要核对什么 |
 | --- | --- |
-| 常驻环境与 Skills | 核对实例固定的镜像组合、原 PVC 及已注入的文件。还原 CP 数据库后，Worker 卷上后来写入的文件仍在。 |
+| 常驻环境与 Skills | 核对实例固定的镜像组合、存储布局版本（存量保留 `paseo-home` PVC，新建 Bridge v2 布局的 `/root/.paseo` 为 `emptyDir`）、原 PVC、独立 `<id>-paseo-identity` 身份 Secret 及已注入的文件。还原 CP 数据库后，Worker 卷上后来写入的文件仍在；存在 v2 实例时不得回退到不识别 `storageLayoutVersion: "2"` 的旧版 CP。 |
 | MCP 与原生插件 | 核对 DB 中已接受的 MCP 摘要与集群 Secret 投影。Plugin 库条目和 Worker 原生安装状态分别保存，恢复库记录后需在 Worker 上核对已安装的插件。 |
 | 会话与运行历史 | 跨越 `00010` 会删除旧 CP 原生会话元数据（不可逆，需停写备份，不能让旧 CP 直接读新 schema），原生历史保存在 Worker 卷。对于 AP 自定义会话，控制面保存有序交互记录，Worker 保存 SDK 历史。核对同一会话的记录和续聊上下文。[AP 会话契约](../../contracts/agent-run/v1/paseo.md) |
 | AP Custom 配置 | 跨越 `00045` 前记录同账号既有 OMP Worker 和定义，在迁移副本上核对配置清单、已有会话和规则目标。新 Worker 在创建时选择 Custom，默认不选；升级保留旧兼容范围，不把历史内联 Skill 改成同名仓库资源。跨越 `00046` 时，旧版本未指定思考强度，内容 ID 不变。DB 保存创建选择、归属、分配、采用的官方版本和运行证据；恢复 DB 不会还原镜像、SDK 历史、结果文件或集群 Secret。 |

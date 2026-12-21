@@ -48,10 +48,14 @@ func (c *Service) VerifyResidentResources(ctx context.Context, container Contain
 	if refs.Deployment == "" {
 		return fmt.Errorf("missing resident deployment reference: %w", apperr.ErrConflict)
 	}
+	if err := refs.ValidateStorageLayout(c.bridge != nil); err != nil {
+		return fmt.Errorf("%w: %w", err, apperr.ErrConflict)
+	}
 	stored := objectRefsFromStored(container.ID, c.namespace(), &refs)
 	spec := WorkerSpec{ContainerID: container.ID, Framework: container.Framework, Namespace: c.namespace(), ExistingRefs: &stored,
 		WorkerContent: refs.VolumeClaims["worker-content"] != "", WorkerContentPending: refs.WorkerContentPending,
-		AgentImages: make(map[string]ImageSpec, len(refs.Combination.Agents))}
+		StorageLayoutVersion: refs.StorageLayoutVersion,
+		AgentImages:          make(map[string]ImageSpec, len(refs.Combination.Agents))}
 	for name, image := range refs.Combination.Agents {
 		spec.AgentImages[name] = ImageSpec{Repository: image.Repository, Tag: image.Tag}
 	}
@@ -71,6 +75,9 @@ func (c *Service) ObserveResident(ctx context.Context, id, runtimePodUID string,
 	if err != nil || refs.Deployment == "" {
 		return ResidentObservation{}, fmt.Errorf("resident references unavailable; maintenance required: %w", apperr.ErrConflict)
 	}
+	if err := ValidateStorageLayoutVersion(refs.StorageLayoutVersion); err != nil {
+		return ResidentObservation{}, fmt.Errorf("%w: %w", err, apperr.ErrConflict)
+	}
 	source, ok := c.operator.(residentObserver)
 	if !ok {
 		return ResidentObservation{}, ErrOperatorUnavailable
@@ -79,7 +86,7 @@ func (c *Service) ObserveResident(ctx context.Context, id, runtimePodUID string,
 	defer cancel()
 	var bridge *BridgeWorker
 	if refs.Combination != nil && container.Status != "released" && container.Status != "failed" {
-		bridge, err = c.resolveBridge(id, *refs.Combination)
+		bridge, err = c.resolveBridge(id, *refs.Combination, refs.StorageLayoutVersion)
 		if err != nil {
 			return ResidentObservation{}, err
 		}

@@ -255,15 +255,22 @@ func (c *Client) bridgeServiceDNS(ctx context.Context, refs environment.ObjectRe
 	if err := verifyOwnership("bridge Worker service", svc.Name, svc.Labels, bridgeWorkerLabels(refs)); err != nil {
 		return "", err
 	}
-	if svc.Spec.Type != corev1.ServiceTypeClusterIP || svc.Spec.PublishNotReadyAddresses || !reflect.DeepEqual(svc.Spec.Selector, map[string]string{LabelWorker: refs.Deployment}) {
-		return "", fmt.Errorf("bridge Service must route to its ready resident Pod: %w", environment.ErrSpecDrift)
+	if err := validateBridgeService(svc, refs.Deployment); err != nil {
+		return "", err
+	}
+	return svc.Name + "." + c.namespace + ".svc.cluster.local", nil
+}
+
+func validateBridgeService(svc *corev1.Service, deployment string) error {
+	if svc.Spec.Type != corev1.ServiceTypeClusterIP || svc.Spec.PublishNotReadyAddresses || !reflect.DeepEqual(svc.Spec.Selector, map[string]string{LabelWorker: deployment}) {
+		return fmt.Errorf("bridge Service must route to its ready resident Pod: %w", environment.ErrSpecDrift)
 	}
 	for _, port := range svc.Spec.Ports {
 		if port.Name == "bridge" && port.Port == bridgePort && port.TargetPort.IntVal == bridgePort && (port.Protocol == corev1.ProtocolTCP || port.Protocol == "") {
-			return svc.Name + "." + c.namespace + ".svc.cluster.local", nil
+			return nil
 		}
 	}
-	return "", fmt.Errorf("bridge TLS Service port missing: %w", environment.ErrSpecDrift)
+	return fmt.Errorf("bridge TLS Service port missing: %w", environment.ErrSpecDrift)
 }
 
 func (c *Client) bridgeReader() *Client {

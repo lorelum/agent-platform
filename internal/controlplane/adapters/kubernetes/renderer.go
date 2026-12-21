@@ -71,15 +71,16 @@ func (b *renderedBundle) refs(namespace string) environment.ObjectRefs {
 		pvcs[i] = p.Name
 	}
 	return environment.ObjectRefs{
-		Namespace:      namespace,
-		ContainerID:    b.Deployment.Labels[LabelContainerID],
-		Deployment:     b.Deployment.Name,
-		Service:        b.Service.Name,
-		ConfigMap:      b.ConfigMap.Name,
-		PVCs:           pvcs,
-		VolumeClaims:   volumeClaims(b.Deployment.Spec.Template.Spec.Volumes),
-		IdentitySecret: environment.PaseoIdentitySecretName(b.Deployment.Labels[LabelContainerID]),
-		Secret:         environment.IPCSecretName(b.Deployment.Labels[LabelContainerID]),
+		Namespace:            namespace,
+		ContainerID:          b.Deployment.Labels[LabelContainerID],
+		Deployment:           b.Deployment.Name,
+		Service:              b.Service.Name,
+		ConfigMap:            b.ConfigMap.Name,
+		PVCs:                 pvcs,
+		VolumeClaims:         volumeClaims(b.Deployment.Spec.Template.Spec.Volumes),
+		IdentitySecret:       environment.PaseoIdentitySecretName(b.Deployment.Labels[LabelContainerID]),
+		Secret:               environment.IPCSecretName(b.Deployment.Labels[LabelContainerID]),
+		StorageLayoutVersion: b.Deployment.Annotations[AnnotationStorageLayoutVersion],
 	}
 }
 
@@ -101,19 +102,19 @@ var reservedKubernetesVolumes = map[string]struct{}{
 }
 
 var reservedKubernetesMountPaths = map[string]struct{}{
-	"/workspace":                    {},
-	"/root/.paseo":                  {},
-	"/var/lib/worker-content":       {},
-	"/etc/platform-mcp":             {},
-	"/run/platform-mcp":             {},
-	"/etc/omp-config":               {},
-	"/etc/codex-config":             {},
-	"/etc/ipc":                      {},
-	paseo.IdentityPath:              {},
+	"/workspace":                     {},
+	"/root/.paseo":                   {},
+	"/var/lib/worker-content":        {},
+	"/etc/platform-mcp":              {},
+	"/run/platform-mcp":              {},
+	"/etc/omp-config":                {},
+	"/etc/codex-config":              {},
+	"/etc/ipc":                       {},
+	paseo.IdentityPath:               {},
 	"/var/run/agent-platform/github": {},
-	"/etc/platform-lark":            {},
-	bridgeTLSDir:                    {},
-	ompCustomRunnerPath:             {},
+	"/etc/platform-lark":             {},
+	bridgeTLSDir:                     {},
+	ompCustomRunnerPath:              {},
 }
 
 var _ = mustValidateDefaultManifestForKubernetes()
@@ -149,8 +150,26 @@ func validateManifestForKubernetes(manifest residentagents.Manifest) error {
 	return nil
 }
 
+func effectiveStorageLayout(spec environment.WorkerSpec) (string, error) {
+	version := spec.StorageLayoutVersion
+	if spec.ExistingRefs != nil {
+		if err := environment.ValidateStorageLayoutVersion(spec.ExistingRefs.StorageLayoutVersion); err != nil {
+			return "", err
+		}
+		if version != "" && version != spec.ExistingRefs.StorageLayoutVersion {
+			return "", fmt.Errorf("%w: storage layout version mismatch (%q vs %q)", environment.ErrSpecDrift, version, spec.ExistingRefs.StorageLayoutVersion)
+		}
+		version = spec.ExistingRefs.StorageLayoutVersion
+	}
+	if err := environment.ValidateStorageLayoutVersion(version); err != nil {
+		return "", err
+	}
+	return version, nil
+}
+
 // selectedPVCsWith preserves the exact legacy PVC order (workspace, codex-home,
-// paseo-home, omp-state, additional manifest agents, worker-content).
+// paseo-home, omp-state, additional manifest agents, worker-content). Layout v2
+// omits paseo-home while preserving the remaining order.
 func selectedPVCsWith(manifest residentagents.Manifest, spec environment.WorkerSpec) []pvcDef {
 	defs := []pvcDef{
 		{"workspace", "-workspace", pvcWorkspaceStorage},
@@ -160,7 +179,9 @@ func selectedPVCsWith(manifest residentagents.Manifest, spec environment.WorkerS
 			defs = append(defs, pvcDef{codex.StateVolume.Role, codex.StateVolume.ClaimSuffix, codex.StateVolume.DefaultStorage})
 		}
 	}
-	defs = append(defs, pvcDef{"paseo-home", "-paseo", pvcPaseoStorage})
+	if layoutVersion, _ := effectiveStorageLayout(spec); layoutVersion != environment.StorageLayoutV2 {
+		defs = append(defs, pvcDef{"paseo-home", "-paseo", pvcPaseoStorage})
+	}
 	for _, agent := range manifest.Agents() {
 		if agent.ID == "codex" || agent.StateVolume == nil {
 			continue
@@ -296,6 +317,13 @@ func validateSpecWith(manifest residentagents.Manifest, spec *environment.Worker
 	if spec.OMPCustomImageVolumeVersion != "" && spec.OMPCustomImageVolumeVersion != "1" {
 		return fmt.Errorf("%w: unsupported OMP custom image volume version %q", environment.ErrInvalidSpec, spec.OMPCustomImageVolumeVersion)
 	}
+	layoutVersion, err := effectiveStorageLayout(*spec)
+	if err != nil {
+		return err
+	}
+	if layoutVersion == environment.StorageLayoutV2 && spec.Bridge == nil {
+		return fmt.Errorf("%w: storage layout v2 requires Central bridge configuration", environment.ErrInvalidSpec)
+	}
 	if err := environment.ValidateWorkerImagesWith(manifest, *spec); err != nil {
 		return err
 	}
@@ -385,6 +413,7 @@ type deploymentParams struct {
 	StateVolumes          []deploymentStateVolume
 	OMPSelected           bool
 	WorkerContent         bool
+	PaseoHomeEmptyDir     bool
 	MCP                   bool
 	OMPModelsSecret       string
 	CPURequest            string
@@ -406,6 +435,10 @@ func renderDeployment(spec environment.WorkerSpec) (appsv1.Deployment, error) {
 }
 
 func renderDeploymentWith(manifest residentagents.Manifest, spec environment.WorkerSpec) (appsv1.Deployment, error) {
+	layoutVersion, err := effectiveStorageLayout(spec)
+	if err != nil {
+		return appsv1.Deployment{}, err
+	}
 	var initCopyAgents []deploymentProgramAgent
 	var programAgents []deploymentProgramAgent
 	var extraStateVolumes []deploymentStateVolume
@@ -473,6 +506,7 @@ func renderDeploymentWith(manifest residentagents.Manifest, spec environment.Wor
 		MemoryLimit:           spec.Resources.Limits.Memory,
 		SecretRefs:            spec.SecretRefs,
 		WorkerContent:         spec.WorkerContent,
+		PaseoHomeEmptyDir:     layoutVersion == environment.StorageLayoutV2,
 		MCP:                   spec.MCPVersion == "1",
 	}
 	if params.OMPSelected {
@@ -550,6 +584,9 @@ func renderDeploymentWith(manifest residentagents.Manifest, spec environment.Wor
 		dep.Annotations = map[string]string{}
 	}
 	dep.Annotations[AnnotationDisplayName] = spec.Name
+	if layoutVersion == environment.StorageLayoutV2 {
+		dep.Annotations[AnnotationStorageLayoutVersion] = environment.StorageLayoutV2
+	}
 	setWorkerPodUID(&dep.Spec.Template.Spec.Containers[0])
 	if spec.CustomEnabled {
 		if spec.OMPCustomImageVolumeVersion == "1" {

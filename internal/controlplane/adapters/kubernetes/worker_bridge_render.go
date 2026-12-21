@@ -127,3 +127,58 @@ func isBridgeDeployment(dep *appsv1.Deployment) bool {
 		return volume.Name == bridgeVolume
 	})
 }
+
+func extractBridgeWorker(dep *appsv1.Deployment) (*environment.BridgeWorker, error) {
+	if len(dep.Spec.Template.Spec.Containers) != 1 {
+		return nil, fmt.Errorf("%w: single resident container required for Bridge topology", environment.ErrSpecDrift)
+	}
+	values := make(map[string]string, 3)
+	for _, env := range dep.Spec.Template.Spec.Containers[0].Env {
+		switch env.Name {
+		case "PASEO_WORKER_URL", "PASEO_WORKER_HOST", "PASEO_WORKER_TLS_SERVER_NAME":
+			if env.ValueFrom != nil || env.Value == "" {
+				return nil, fmt.Errorf("%w: Bridge endpoint env %s must be a non-empty literal", environment.ErrSpecDrift, env.Name)
+			}
+			if _, dup := values[env.Name]; dup {
+				return nil, fmt.Errorf("%w: duplicate Bridge endpoint env %s", environment.ErrSpecDrift, env.Name)
+			}
+			values[env.Name] = env.Value
+		}
+	}
+	if values["PASEO_WORKER_URL"] == "" || values["PASEO_WORKER_HOST"] == "" || values["PASEO_WORKER_TLS_SERVER_NAME"] == "" {
+		return nil, fmt.Errorf("%w: Bridge endpoint env vars incomplete", environment.ErrSpecDrift)
+	}
+	return &environment.BridgeWorker{
+		WorkerURL:           values["PASEO_WORKER_URL"],
+		WorkerHost:          values["PASEO_WORKER_HOST"],
+		WorkerTLSServerName: values["PASEO_WORKER_TLS_SERVER_NAME"],
+	}, nil
+}
+
+func verifyBridgeDeploymentTopology(dep *appsv1.Deployment, svc *corev1.Service, containerID string, bridge *environment.BridgeWorker, allowShared bool) error {
+	if bridge == nil {
+		return fmt.Errorf("%w: Bridge Worker configuration required", environment.ErrSpecDrift)
+	}
+	if dep.Spec.Strategy.Type != appsv1.RecreateDeploymentStrategyType {
+		return fmt.Errorf("%w: Bridge deployment requires Recreate strategy", environment.ErrSpecDrift)
+	}
+	if !bridgePodWiringMatches(dep, containerID, bridge, allowShared) {
+		return fmt.Errorf("%w: Bridge Pod wiring verification failed", environment.ErrSpecDrift)
+	}
+	hasBridgePort := false
+	for _, port := range dep.Spec.Template.Spec.Containers[0].Ports {
+		if port.ContainerPort == bridgePort {
+			hasBridgePort = true
+		}
+		if port.ContainerPort == 6767 {
+			return fmt.Errorf("%w: Bridge container must not expose legacy Paseo daemon port", environment.ErrSpecDrift)
+		}
+	}
+	if !hasBridgePort {
+		return fmt.Errorf("%w: Bridge container port %d missing", environment.ErrSpecDrift, bridgePort)
+	}
+	if svc != nil {
+		return validateBridgeService(svc, dep.Name)
+	}
+	return nil
+}
