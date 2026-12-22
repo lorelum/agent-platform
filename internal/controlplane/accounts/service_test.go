@@ -59,9 +59,10 @@ func TestRevocationRejectsLateCredentials(t *testing.T) {
 			var late accounts.Credential
 			var loginErr error
 			wg.Go(func() { _, late, loginErr = service.Authenticate(ctx, operation, old) })
+			var renewed accounts.Credential
 			switch operation {
 			case "change":
-				err = service.ChangePassword(ctx, user.ID, old, next)
+				_, renewed, err = service.ChangePassword(ctx, user.ID, old, next)
 			case "reset":
 				_, err = service.ResetPassword(ctx, admin.ID, user.ID)
 			case "disable":
@@ -73,6 +74,12 @@ func TestRevocationRejectsLateCredentials(t *testing.T) {
 			wg.Wait()
 			if _, err = service.Session(ctx, snapshot); !errors.Is(err, accounts.ErrUnauthorized) {
 				t.Fatalf("revoked snapshot accepted: %v", err)
+			}
+			if operation == "change" {
+				active, err := service.Session(ctx, renewed)
+				if err != nil || active.MustChangePassword {
+					t.Fatalf("renewed credential after password change invalid: user=%+v err=%v", active, err)
+				}
 			}
 			if loginErr == nil {
 				if _, err = service.Session(ctx, late); !errors.Is(err, accounts.ErrUnauthorized) {
@@ -198,7 +205,7 @@ func TestPasswordVerificationRejectsOverlongCandidate(t *testing.T) {
 	if _, _, err := service.Authenticate(ctx, "operator", overlong); !errors.Is(err, accounts.ErrUnauthorized) {
 		t.Fatalf("overlong login candidate: %v", err)
 	}
-	if err := service.ChangePassword(ctx, admin.ID, overlong, password(t)); !errors.Is(err, accounts.ErrForbidden) {
+	if _, _, err := service.ChangePassword(ctx, admin.ID, overlong, password(t)); !errors.Is(err, accounts.ErrForbidden) {
 		t.Fatalf("overlong current password: %v", err)
 	}
 	if _, _, err := service.Authenticate(ctx, "operator", original); err != nil {

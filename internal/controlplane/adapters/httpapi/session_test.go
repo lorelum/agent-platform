@@ -236,8 +236,19 @@ func TestAccountCredentialRevocationAndTemporaryPasswordGate(t *testing.T) {
 			t.Fatal("wrong current password invalidated an existing session")
 		}
 	}
-	if rec := accountRequestTest(s, "POST", "/v1/account/password", first, map[string]string{"currentPassword": password, "password": next}); rec.Code != 204 {
-		t.Fatalf("change=%d %s", rec.Code, rec.Body.String())
+	changeRec := accountRequestTest(s, "POST", "/v1/account/password", first, map[string]string{"currentPassword": password, "password": next})
+	if changeRec.Code != 204 {
+		t.Fatalf("change=%d %s", changeRec.Code, changeRec.Body.String())
+	}
+	var renewed *http.Cookie
+	for _, c := range changeRec.Result().Cookies() {
+		if c.Name == managementSessionCookie {
+			renewed = c
+			break
+		}
+	}
+	if renewed == nil || renewed.Value == "" || renewed.Value == first.Value || renewed.MaxAge <= 0 || !renewed.HttpOnly || renewed.SameSite != http.SameSiteStrictMode {
+		t.Fatalf("password change did not rotate current browser session cookie: %+v", renewed)
 	}
 	for _, c := range []*http.Cookie{first, second} {
 		if serveSession(s, "GET", "/v1/auth/session", c, "").Code != 401 {
@@ -247,9 +258,13 @@ func TestAccountCredentialRevocationAndTemporaryPasswordGate(t *testing.T) {
 	if serveSession(s, "GET", "/v1/auth/session", adminCookie, "").Code != 200 {
 		t.Fatal("other user revoked")
 	}
-	first = loginNamed(t, s, "reader", next)
-	if rec := serveSession(s, "GET", "/v1/auth/session", first, ""); !strings.Contains(rec.Body.String(), `"mustChangePassword":false`) {
-		t.Fatal("personal password setup did not clear forced-change state")
+	// The rotated cookie stays signed in with mustChangePassword=false and unlocks normal routes immediately.
+	first = renewed
+	if rec := serveSession(s, "GET", "/v1/auth/session", first, ""); rec.Code != 200 || !strings.Contains(rec.Body.String(), `"mustChangePassword":false`) {
+		t.Fatalf("renewed session after password change invalid: %d %s", rec.Code, rec.Body.String())
+	}
+	if rec := accountRequestTest(s, "PATCH", "/v1/account", first, map[string]string{"username": "reader"}); rec.Code != 200 {
+		t.Fatalf("renewed session remained blocked by temporary-password gate: %d %s", rec.Code, rec.Body.String())
 	}
 	rec = accountRequestTest(s, "POST", "/v1/users/"+reader.ID+"/password", adminCookie, struct{}{})
 	var resetResult accounts.PasswordIssue
@@ -283,11 +298,30 @@ func TestAccountCredentialRevocationAndTemporaryPasswordGate(t *testing.T) {
 		t.Fatal("administrator managed via user API")
 	}
 	nextAdmin := generatedPassword(t)
-	if rec := accountRequestTest(s, "POST", "/v1/account/password", adminCookie, map[string]string{"currentPassword": fixturePassword, "password": nextAdmin}); rec.Code != 204 {
+	adminChange := accountRequestTest(s, "POST", "/v1/account/password", adminCookie, map[string]string{"currentPassword": fixturePassword, "password": nextAdmin})
+	if adminChange.Code != 204 {
 		t.Fatal("admin password change failed")
+	}
+	if serveSession(s, "GET", "/v1/auth/session", adminCookie, "").Code != 401 {
+		t.Fatal("old admin cookie survived password change")
 	}
 	if doReq(t, s.Handler(), "GET", "/v1/containers", "test-token").Code != 200 {
 		t.Fatal("password change rotated bearer")
+	}
+	// Bearer password change must never mint a browser session cookie.
+	bearerPayload, _ := json.Marshal(map[string]string{"currentPassword": nextAdmin, "password": fixturePassword})
+	bearerReq := httptest.NewRequest("POST", "/v1/account/password", strings.NewReader(string(bearerPayload)))
+	bearerReq.Header.Set("Authorization", "Bearer test-token")
+	bearerReq.Header.Set("Content-Type", "application/json")
+	bearerRec := httptest.NewRecorder()
+	s.Handler().ServeHTTP(bearerRec, bearerReq)
+	if bearerRec.Code != 204 {
+		t.Fatalf("bearer password change=%d %s", bearerRec.Code, bearerRec.Body.String())
+	}
+	for _, c := range bearerRec.Result().Cookies() {
+		if c.Name == managementSessionCookie && (c.Value != "" || c.MaxAge > 0) {
+			t.Fatalf("bearer password change minted browser cookie: %+v", c)
+		}
 	}
 	// Simulate a bound account losing its role/state outside the exposed management API.
 	db, err := sql.Open("sqlite", s.cfg.DBPath)

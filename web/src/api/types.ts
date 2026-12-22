@@ -1366,8 +1366,8 @@ export interface paths {
         get?: never;
         put?: never;
         /**
-         * 验证当前密码并改密，撤销全部浏览器会话
-         * @description 当前密码错误返回 403，保留现有会话；401 仅表示当前请求认证无效。成功后撤销该账号全部浏览器会话。
+         * 验证当前密码并改密，撤销其他浏览器会话并为当前浏览器续签新会话
+         * @description 当前密码错误返回 403，保留现有会话；401 仅表示当前请求认证无效。成功后递增账号修订以撤销所有旧会话（含其他设备与旧 Cookie），并为当前 Cookie 会话签发新的会话 Cookie（Bearer 调用不签发浏览器 Cookie）。
          */
         post: operations["changePassword"];
         delete?: never;

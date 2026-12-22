@@ -57,10 +57,49 @@ it('displays account ID openly and submits password update in AccountSettings', 
   await setInputValue(inputs[0]!, 'old-secret-123');
   await setInputValue(inputs[1]!, 'new-secret-456');
   await setInputValue(inputs[2]!, 'new-secret-456');
-  await clickElement(findButton('修改密码并退出', document));
+  await clickElement(findButton('保存新密码', document));
   await flush();
 
   expect(requests.some((r) => r.path === '/v1/account/password' && r.method === 'POST')).toBe(true);
+  expect(requests.some((r) => r.path === '/v1/auth/session')).toBe(true);
+  expect(document.querySelector('[role="dialog"]')).toBeNull();
+});
+
+it('keeps session active and navigates to /environments after forced first-time password change', async () => {
+  vi.stubGlobal('fetch', vi.fn(async (path: string, init?: RequestInit) => {
+    if (path === '/v1/account/password' && init?.method === 'POST') {
+      return new Response(null, { status: 204 });
+    }
+    if (path === '/v1/auth/session') {
+      return Response.json({ id: 'u-new', username: 'new.user', admin: false, enabled: true, mustChangePassword: false });
+    }
+    throw new Error(`Unexpected request: ${path}`);
+  }));
+
+  const client = createTestQueryClient();
+  client.setQueryData(['session'], { id: 'u-new', username: 'new.user', admin: false, enabled: true, mustChangePassword: true });
+  const app = await mountRoute(null, {
+    client,
+    withToast: true,
+    routes: [
+      { path: '/account', element: <AccountSettings /> },
+      { path: '/environments', element: <div>Environments landing</div> },
+    ],
+    initialEntries: ['/account'],
+  });
+  cleanup = app.unmount;
+
+  await clickElement(findButton('修改密码', app.host));
+  await flush();
+  const inputs = [...document.querySelectorAll<HTMLInputElement>('input[type="password"]')];
+  await setInputValue(inputs[0]!, 'temp-pass-123456');
+  await setInputValue(inputs[1]!, 'personal-pass-789');
+  await setInputValue(inputs[2]!, 'personal-pass-789');
+  await clickElement(findButton('保存新密码', document));
+  await flush();
+
+  expect(app.router.state.location.pathname).toBe('/environments');
+  expect(client.getQueryData(['session'])).toMatchObject({ id: 'u-new', mustChangePassword: false });
 });
 
 it('confirms before disabling a user and transitions in-place to worker effects without stacking dialogs', async () => {

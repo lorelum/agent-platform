@@ -4,6 +4,7 @@ import (
 	"errors"
 	"github.com/lorelum/agent-platform/internal/controlplane/accounts"
 	"net/http"
+	"time"
 )
 
 func (s *Server) accountRoutes() {
@@ -43,13 +44,24 @@ func (s *Server) handleChangePassword(w http.ResponseWriter, r *http.Request) {
 	if !accountRequest(w, r, &req) {
 		return
 	}
-	if err := s.accounts.ChangePassword(r.Context(), currentAccount(r).ID, req.CurrentPassword, req.Password); err != nil {
+	_, cred, err := s.accounts.ChangePassword(r.Context(), currentAccount(r).ID, req.CurrentPassword, req.Password)
+	if err != nil {
 		if errors.Is(err, accounts.ErrForbidden) {
 			writeAPIError(w, http.StatusForbidden, "FORBIDDEN", "当前密码不正确，请填写当前账号登录时使用的密码；首次改密请使用该账号的临时密码。")
 			return
 		}
 		writeAccountError(w, err)
 		return
+	}
+	if r.Header.Get("Authorization") == "" {
+		if oldToken := s.sessionCookieToken(r); oldToken != "" {
+			s.sessions.revoke(oldToken)
+			if renewed, issueErr := s.sessions.issue(cred); issueErr == nil {
+				http.SetCookie(w, s.managementCookie(r, renewed, int(managementSessionTTL/time.Second)))
+				w.WriteHeader(204)
+				return
+			}
+		}
 	}
 	http.SetCookie(w, s.managementCookie(r, "", -1))
 	w.WriteHeader(204)
