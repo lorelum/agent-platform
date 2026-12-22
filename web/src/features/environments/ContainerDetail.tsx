@@ -10,7 +10,7 @@ import { StatusBadge, statusLabel } from '@/components/Badge';
 import { ActionButton, CopyButton } from '@/components/Button';
 import { ErrorBanner, InfoBanner, useToast } from '@/components/Feedback';
 import { Icon } from '@/components/Icon';
-import { EmptyState, Field, Loading, PageShell, SectionCard } from '@/components/Layout';
+import { Disclosure, EmptyState, Field, Loading, PageShell, SectionCard } from '@/components/Layout';
 import { ConfirmDialog } from '@/components/Overlay';
 import { OmpApplyPanel } from '@/features/agent-config/omp/OmpApplyPanel';
 import { getWorkerLark } from '@/features/external-cli/lark-api';
@@ -19,9 +19,9 @@ import { MCPPanel } from '@/features/resources/mcp/MCPPanel';
 import { SkillsPanel } from '@/features/resources/skills/SkillsPanel';
 import { purgeContainer, releaseContainer, restartContainer, wakeContainer } from './api';
 import { CodexApplyPanel } from './CodexApplyPanel';
-import { ConnectionInfo } from './ConnectionInfo';
+import { ConnectionInfo, PaseoQuickConnectCard } from './ConnectionInfo';
 import { OwnerBadge } from './OwnerBadge';
-import { RuntimeUpdatePanel } from './RuntimeUpdatePanel';
+import { RuntimeSummaryStrip, RUNTIME_OBSERVATION_REASONS, useRuntimeObservation } from './RuntimeUpdatePanel';
 
 const WorkerAgents = lazy(() =>
   import('@/features/custom-agents/Assignments').then((module) => ({ default: module.WorkerAgents })),
@@ -38,10 +38,10 @@ const TABS = ['overview', 'agents', 'resources', 'runs', 'diagnostics'] as const
 type Tab = (typeof TABS)[number];
 const TAB_LABELS: Record<Tab, string> = {
   overview: '概览',
-  agents: 'Agents',
-  resources: '资源',
-  runs: '运行',
-  diagnostics: '诊断',
+  agents: 'Agent 配置',
+  resources: '能力装配',
+  runs: '任务记录',
+  diagnostics: '运维与诊断',
 };
 
 export default function ContainerDetail({ id }: { id: string }) {
@@ -252,7 +252,7 @@ export default function ContainerDetail({ id }: { id: string }) {
           </div>
         </div>
         <div className="row env-identity-actions">
-          {detail ? <ConnectionInfo id={detail.id} primary={detail.status === 'running'} /> : null}
+          {detail ? <ConnectionInfo id={detail.id} name={detail.name} primary={detail.status === 'running'} /> : null}
           <button
             type="button"
             className="btn btn-ghost"
@@ -281,8 +281,14 @@ export default function ContainerDetail({ id }: { id: string }) {
           <Icon name="refresh" size={14} className="spin" /> {pendingLifecycle}
         </p>
       ) : null}
-      {accepted && (accepted.note || !detail || detail.status === 'creating') ? (
-        <InfoBanner title={accepted.title}>{accepted.note || '正在准备环境。'}</InfoBanner>
+      {status === 'creating' ? (
+        <StartingStatusCard
+          title={accepted?.title || '环境正在启动'}
+          note={accepted?.note || ''}
+          detail={detail}
+        />
+      ) : accepted && accepted.note ? (
+        <InfoBanner title={accepted.title}>{accepted.note}</InfoBanner>
       ) : null}
       {detail?.status === 'failed' && detail.failureReason !== null && detail.failureReason !== undefined ? (
         <div className="banner banner-warn" role="alert">
@@ -328,7 +334,9 @@ export default function ContainerDetail({ id }: { id: string }) {
           {tab === 'overview' ? (
             <Overview
               detail={detail}
+              management={management}
               busy={busy}
+              onSelectTab={selectTab}
               onRestart={() => {
                 setConfirmError(null);
                 setConfirmAction('restart');
@@ -375,7 +383,7 @@ export default function ContainerDetail({ id }: { id: string }) {
         confirmAction === 'purge' ? (
           <ConfirmDialog
             title={`永久删除「${detail.name}」？`}
-            description="将永久销毁 Deployment、Service、ConfigMap、3 个持久化数据卷（PVC）及全部关联 Secret，操作不可恢复。"
+            description="将永久删除此环境及里面保存的所有代码、对话记录和数据，操作不可恢复。"
             tone="danger"
             confirmLabel="确认永久删除"
             busyLabel="删除中…"
@@ -388,7 +396,13 @@ export default function ContainerDetail({ id }: { id: string }) {
                 setConfirmError(null);
               }
             }}
-          />
+          >
+            <Disclosure title="查看将清理的底层资源" variant="inline">
+              <p className="muted small" style={{ margin: 0 }}>
+                将同步销毁该环境对应的 Deployment、Service、ConfigMap、3 个持久化数据卷（PVC）及全部关联 Secret。
+              </p>
+            </Disclosure>
+          </ConfirmDialog>
         ) : confirmAction === 'release' ? (
           <ConfirmDialog
             title={`休眠「${detail.name}」？`}
@@ -443,15 +457,64 @@ function AgentsInline({ detail }: { detail: Schemas['ContainerDetail'] }) {
   );
 }
 
+function StartingStatusCard({
+  title,
+  note,
+  detail,
+}: {
+  title: string;
+  note: string;
+  detail?: Schemas['ContainerDetail'];
+}) {
+  return (
+    <section className="card env-creating-card stack-sm" role="status" aria-label="环境启动状态">
+      <div className="row-between">
+        <div className="row" style={{ gap: 8 }}>
+          <Icon name="spinner" size={16} className="spin activity-icon-info" />
+          <strong>{title}</strong>
+          {detail ? <StartingObservationBadge detail={detail} /> : null}
+        </div>
+        <span className="muted small">页面会自动刷新</span>
+      </div>
+      {note ? <p className="small" style={{ margin: 0 }}>{note}</p> : null}
+      <p className="muted small" style={{ margin: 0 }}>
+        已受理操作，正在等待云端实例与运行通道就绪；实际进度以运行观测状态为准。等待期间可先打开本地 Paseo Desktop，就绪后页面顶部会出现连接入口。
+      </p>
+    </section>
+  );
+}
+
+function StartingObservationBadge({ detail }: { detail: Schemas['ContainerDetail'] }) {
+  const { actual, observationLabel, stateBadgeTone } = useRuntimeObservation(detail);
+  if (!actual || !observationLabel) return null;
+  const reasonText =
+    actual.reason && RUNTIME_OBSERVATION_REASONS[actual.reason]
+      ? `：${RUNTIME_OBSERVATION_REASONS[actual.reason]}`
+      : actual.state === 'failed' && actual.reason
+        ? `：${actual.reason}`
+        : '';
+  return (
+    <span className={`badge ${stateBadgeTone}`}>
+      <span className="badge-dot" aria-hidden="true" />
+      {observationLabel}
+      {reasonText}
+    </span>
+  );
+}
+
 function Overview({
   detail,
+  management,
   busy,
+  onSelectTab,
   onRestart,
   onRelease,
   onPurge,
 }: {
   detail: Schemas['ContainerDetail'];
+  management: boolean;
   busy: 'wake' | 'release' | 'restart' | 'purge' | null;
+  onSelectTab: (tab: Tab) => void;
   onRestart: () => void;
   onRelease: () => void;
   onPurge: () => void;
@@ -460,33 +523,62 @@ function Overview({
   const canRestart = detail.status === 'running';
   const canRelease = detail.status !== 'creating' && detail.status !== 'released' && detail.status !== 'deleting';
   const canPurge = detail.status === 'released';
+  const agents = detail.agents ?? [];
   return (
     <div className="stack">
+      {!management && detail.status === 'running' ? (
+        <PaseoQuickConnectCard id={detail.id} name={detail.name} />
+      ) : null}
       <div className="env-overview-grid">
-        <SectionCard title="外部授权">
+        <SectionCard
+          title="环境能力与外部授权"
+          actions={
+            <div className="row" style={{ gap: 4 }}>
+              <button type="button" className="btn btn-ghost btn-small" onClick={() => onSelectTab('agents')}>
+                Agent 配置
+              </button>
+              <button type="button" className="btn btn-ghost btn-small" onClick={() => onSelectTab('resources')}>
+                能力装配
+              </button>
+            </div>
+          }
+        >
           <div className="kv-grid">
-            <Field label="GitHub">
+            <Field label="已启用 Agent">
+              {agents.length > 0 ? (
+                <div className="row" style={{ gap: 6 }}>
+                  {agents.map((agent) => (
+                    <span key={agent} className="chip">
+                      {agent}
+                    </span>
+                  ))}
+                </div>
+              ) : (
+                <span className="muted">暂未配置</span>
+              )}
+            </Field>
+            <Field label="GitHub 账号">
               {detail.github ? (
                 <div className="stack-sm" style={{ gap: 3 }}>
                   <div className="row" style={{ gap: 6 }}>
                     <strong>{detail.github.name}</strong>
                     <span className={`badge ${detail.github.credentialAvailable ? 'badge-ok' : 'badge-warn'}`}>
-                      {detail.github.credentialAvailable ? '凭据已保存' : '待授权'}
+                      {detail.github.credentialAvailable ? '已授权' : '待授权'}
                     </span>
                   </div>
                   <span className="muted small">{detail.github.login ? `@${detail.github.login}` : '未绑定账号'}</span>
                 </div>
               ) : (
-                <span className="muted">未关联</span>
+                <span className="muted">暂未关联</span>
               )}
             </Field>
-            <Field label="Lark">
+            <Field label="飞书 / Lark 应用">
               {lark.isError ? (
-                '未确认'
+                '暂未确认'
               ) : lark.isPending ? (
                 '读取中…'
               ) : lark.data?.supported === false ? (
-                '旧交付布局，需显式维护'
+                '当前版本暂不支持，需在「运维与诊断」升级'
               ) : lark.data?.selection ? (
                 <div className="stack-sm" style={{ gap: 3 }}>
                   <div className="row" style={{ gap: 6 }}>
@@ -498,20 +590,23 @@ function Overview({
                       ? '环境未运行'
                       : lark.data.user.userName ||
                         lark.data.user.openId ||
-                        (['missing', 'not_configured'].includes(lark.data.user.status) ? '用户未授权' : '用户未确认')}
+                        (['missing', 'not_configured'].includes(lark.data.user.status) ? '用户尚未授权' : '状态待确认')}
                   </span>
                 </div>
               ) : (
-                <span className="muted">未关联</span>
+                <span className="muted">暂未关联（可选）</span>
               )}
             </Field>
           </div>
         </SectionCard>
 
-        <SectionCard title="生命周期">
+        <SectionCard title="运行控制">
           <div className="stack">
             <div className="row-between">
-              <span className="field-label">运行管理</span>
+              <div className="stack-sm" style={{ gap: 2 }}>
+                <span className="field-label">日常操作</span>
+                <span className="muted small">休眠会释放算力但保留代码与工作区</span>
+              </div>
               <div className="row">
                 <ActionButton
                   tone="primary"
@@ -541,7 +636,12 @@ function Overview({
             <div className="section-divider" style={{ margin: 0 }} />
 
             <div className="row-between">
-              <span className="field-label">资源清理</span>
+              <div className="stack-sm" style={{ gap: 2 }}>
+                <span className="field-label">危险操作</span>
+                <span className="muted small">
+                  {canPurge ? '永久删除环境及全部工作区数据' : '需先休眠环境后才能永久删除'}
+                </span>
+              </div>
               <div className="row">
                 <ActionButton
                   variant="danger"
@@ -559,7 +659,7 @@ function Overview({
         </SectionCard>
       </div>
 
-      <RuntimeUpdatePanel key={detail.id} detail={detail} />
+      <RuntimeSummaryStrip key={detail.id} detail={detail} onOpenDiagnostics={() => onSelectTab('diagnostics')} />
     </div>
   );
 }

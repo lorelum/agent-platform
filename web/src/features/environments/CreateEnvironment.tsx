@@ -10,11 +10,12 @@ import { getResidentCandidateOptional, listResidentAgents } from '@/features/run
 import { listGitHubConfigs } from '@/features/external-cli/api';
 import { listLarkConfigs } from '@/features/external-cli/lark-api';
 import { listOmpConfigs } from '@/features/agent-config/omp/api';
-import { listProfiles } from '@/features/agent-config/codex/api';
+import { createDefaultCodexCatalog, listProfiles } from '@/features/agent-config/codex/api';
+import { GitHubAuthorizationDialog } from '@/features/external-cli/ExternalCLI';
 import { listSkillTemplates } from '@/features/resources/skills/api';
 import { snapshotInitialInstruction } from '@/features/resources/instructions/api';
 import { providedBindings as gatewayUpstreams } from '@/features/agent-config/provided-models';
-import { ErrorBanner, FeedbackBanner } from '@/components/Feedback';
+import { ErrorBanner, FeedbackBanner, useToast } from '@/components/Feedback';
 import { FormField } from '@/components/Form';
 import { Icon } from '@/components/Icon';
 import { Disclosure, Field, PageHeader, PageShell } from '@/components/Layout';
@@ -47,14 +48,27 @@ const RESOURCE_PRESETS: ReadonlyArray<{ id: string; title: string; spec: string;
 
 const DEFAULT_RESOURCES: ResourceSpec = RESOURCE_PRESETS[1].values;
 
+const AGENT_DESCRIPTIONS: Readonly<Record<string, { badge?: string; desc: string }>> = {
+  codex: {
+    badge: '推荐',
+    desc: '主力编程与 PR 协作 Agent，可直接使用平台模型网关目录。',
+  },
+  omp: {
+    desc: '支持自定义多模型配置，也是启用自定义 Agent 的运行底座。',
+  },
+};
+
 export default function CreateEnvironment() {
   const queryClient = useQueryClient();
   const navigate = useNavigate();
+  const toast = useToast();
   const [name, setName] = useState('');
   const [agents, setAgents] = useState<Agent[]>(['codex']);
   const [showMore, setShowMore] = useState(false);
   const [ompConfigId, setOmpConfigId] = useState('');
   const [customEnabled, setCustomEnabled] = useState(false);
+  const [authorizingGitHub, setAuthorizingGitHub] = useState(false);
+  const [creatingCatalog, setCreatingCatalog] = useState(false);
   const githubConfigs = useQuery({ queryKey: ['github-configs'], queryFn: listGitHubConfigs });
   const [larkConfigId, setLarkConfigId] = useState('');
   const larkConfigs = useQuery({
@@ -121,7 +135,9 @@ export default function CreateEnvironment() {
     (profile) => profile.framework === 'codex' && !!activeAlias && profile.upstreamAlias === activeAlias,
   );
   const validProfile = profiles.some((profile) => profile.id === profileId);
-  const githubOptions = (githubConfigs.data?.items ?? []).filter((config) => config.credentialAvailable);
+  const githubItems = githubConfigs.data?.items ?? [];
+  const githubOptions = githubItems.filter((config) => config.credentialAvailable);
+  const pendingGitHub = githubItems.find((config) => !config.credentialAvailable);
   const githubConfigId = githubOptions[0]?.id ?? '';
   const validGitHub = githubOptions.length === 1;
   const larkOptions = (larkConfigs.data?.items ?? []).filter((config) => config.secretSaved);
@@ -162,6 +178,49 @@ export default function CreateEnvironment() {
     if (!checked && agent === 'codex') {
       profileManuallyChanged.current = false;
       setProfileId('');
+    }
+  }
+
+  async function onCreateDefaultCatalog() {
+    if (!activeAlias || creatingCatalog || busy) return;
+    setCreatingCatalog(true);
+    setFormError(null);
+    setError(null);
+    try {
+      const created = await createDefaultCodexCatalog(activeAlias);
+      await queryClient.invalidateQueries({ queryKey: queryKeys.agentConfig.catalogProfiles('codex') });
+      profileManuallyChanged.current = true;
+      setProfileId(created.id);
+      toast.success(`已生成并选中默认模型目录「${created.name}」`);
+    } catch (err) {
+      setError(err);
+    } finally {
+      setCreatingCatalog(false);
+    }
+  }
+
+  const missingRequirements: string[] = [];
+  if (!retryRequest) {
+    if (candidateQuery.isSuccess && !candidate) missingRequirements.push('管理员登记常驻运行组合');
+    if (!name.trim()) missingRequirements.push('填写环境名称');
+    if (residentAgentsQuery.isSuccess && !agentsSelectionValid) missingRequirements.push('至少选择一个可用 Agent');
+    if (candidate && agents.some((agent) => !candidate.agents[agent])) {
+      missingRequirements.push('调整所选 Agent（当前运行组合未包含）');
+    }
+    if (hasCodex) {
+      if (upstreamsQuery.isSuccess && !activeAlias) missingRequirements.push('模型网关启用 Responses 上游');
+      else if (activeAlias && profilesQuery.isSuccess && !validProfile) missingRequirements.push('选择或生成 Codex 模型目录');
+    }
+    if (needsOmp && !ompConfigId) missingRequirements.push('选择 OMP 配置');
+    if (githubConfigs.isSuccess && !validGitHub) missingRequirements.push('完成 GitHub 授权');
+    if (candidate && candidate.ghVersion !== '2.97.0') missingRequirements.push('更新至支持 GitHub 的运行组合');
+    if (
+      Boolean(larkConfigId) &&
+      (larkConfigs.isError ||
+        !larkOptions.some((config) => config.id === larkConfigId) ||
+        (candidate && candidate.larkVersion !== '1.0.99'))
+    ) {
+      missingRequirements.push('核对所选 Lark 应用配置');
     }
   }
 
@@ -267,7 +326,12 @@ export default function CreateEnvironment() {
 
   return (
     <PageShell width="narrow" className="env-create">
-      <PageHeader title="新建环境" backTo="/environments" backLabel="环境" />
+      <PageHeader
+        title="新建环境"
+        subtitle="选择 Agent 并确认前置配置，创建完成后可直接用 Paseo Desktop 连接开发。"
+        backTo="/environments"
+        backLabel="环境"
+      />
 
       <ErrorBanner error={error} />
       <ErrorBanner error={residentAgentsQuery.error} />
@@ -337,11 +401,11 @@ export default function CreateEnvironment() {
                 ) : (
                   availableAgents.map((entry) => {
                     const selected = agents.includes(entry.id);
+                    const meta = AGENT_DESCRIPTIONS[entry.id];
                     return (
                       <label
                         key={entry.id}
                         className={`selection-card env-agent-option${selected ? ' selected' : ''}${busy ? ' disabled' : ''}`}
-                        style={{ alignItems: 'center' }}
                       >
                         <input
                           type="checkbox"
@@ -349,7 +413,13 @@ export default function CreateEnvironment() {
                           disabled={busy}
                           onChange={(event) => toggleAgent(entry.id, event.target.checked)}
                         />
-                        {entry.displayName}
+                        <span className="env-agent-option-body">
+                          <span className="env-agent-option-title">
+                            <strong>{entry.displayName}</strong>
+                            {meta?.badge ? <span className="chip">{meta.badge}</span> : null}
+                          </span>
+                          {meta?.desc ? <span className="muted small">{meta.desc}</span> : null}
+                        </span>
                       </label>
                     );
                   })
@@ -357,7 +427,6 @@ export default function CreateEnvironment() {
                 {agentsMetadataReady ? (
                   <label
                     className={`selection-card env-agent-option${needsOmp && customEnabled ? ' selected' : ''}${!needsOmp || busy || !!retryRequest ? ' disabled' : ''}`}
-                    style={{ alignItems: 'center' }}
                     title={!needsOmp ? '需要先选择 OMP' : undefined}
                   >
                     <input
@@ -368,7 +437,14 @@ export default function CreateEnvironment() {
                         setCustomEnabled(event.target.checked);
                       }}
                     />
-                    Custom
+                    <span className="env-agent-option-body">
+                      <span className="env-agent-option-title">
+                        <strong>Custom</strong>
+                      </span>
+                      <span className="muted small">
+                        {needsOmp ? '启用自定义 Agent 与自动化运行能力。' : '启用自定义 Agent（需先勾选 OMP）。'}
+                      </span>
+                    </span>
                   </label>
                 ) : null}
               </div>
@@ -451,11 +527,24 @@ export default function CreateEnvironment() {
                 <ErrorBanner error={profilesQuery.error ?? upstreamsQuery.error} />
                 {upstreamsQuery.isSuccess && !activeAlias ? (
                   <span className="form-error" role="alert">
-                    请先配置唯一的 Responses 生效上游。
+                    模型网关尚未启用 Responses 上游，请联系管理员先在「模型网关」配置上游。
                   </span>
                 ) : null}
                 {activeAlias && profilesQuery.isSuccess && !profiles.length ? (
-                  <span className="form-error">没有与上游「{activeAlias}」匹配的 Codex 模型目录。</span>
+                  <div className="env-inline-helper">
+                    <span className="muted small">
+                      还没有与当前上游 <code className="mono">{activeAlias}</code> 匹配的 Codex 模型目录，可直接一键生成并自动选中。
+                    </span>
+                    <button
+                      type="button"
+                      className="btn btn-small"
+                      disabled={busy || creatingCatalog}
+                      onClick={() => void onCreateDefaultCatalog()}
+                    >
+                      {creatingCatalog ? <Icon name="spinner" size={13} className="spin" /> : <Icon name="plus" size={13} />}
+                      {creatingCatalog ? '生成中…' : '一键生成默认目录'}
+                    </button>
+                  </div>
                 ) : null}
               </FormField>
             ) : null}
@@ -489,7 +578,19 @@ export default function CreateEnvironment() {
                   正在读取 GitHub 授权…
                 </span>
               ) : githubConfigs.isSuccess ? (
-                <FeedbackBanner tone="warning">请先到外部 CLI 授权 GitHub 账号。</FeedbackBanner>
+                <div className="env-inline-helper is-warn">
+                  <span className="small">
+                    创建环境前需完成 GitHub 账号授权（用于容器内克隆仓库与提 PR），可在此直接完成，不会丢失已填内容。
+                  </span>
+                  <button
+                    type="button"
+                    className="btn btn-small"
+                    disabled={busy}
+                    onClick={() => setAuthorizingGitHub(true)}
+                  >
+                    <Icon name="external" size={13} /> 立即授权 GitHub
+                  </button>
+                </div>
               ) : null}
               <ErrorBanner error={githubConfigs.error} />
               {candidate && candidate.ghVersion !== '2.97.0' ? (
@@ -673,7 +774,7 @@ export default function CreateEnvironment() {
           </div>
         ) : null}
 
-        <div className="row">
+        <div className="env-submit-bar">
           <button
             type="button"
             className="btn btn-primary"
@@ -703,9 +804,23 @@ export default function CreateEnvironment() {
             <span className="muted small" role="status">
               等待控制面受理；受理后将打开环境详情。
             </span>
+          ) : !retryRequest && missingRequirements.length > 0 ? (
+            <span className="muted small env-missing-hint" role="status">
+              还差 {missingRequirements.length} 项即可创建：{missingRequirements.join('、')}
+            </span>
           ) : null}
         </div>
       </section>
+      {authorizingGitHub ? (
+        <GitHubAuthorizationDialog
+          target={pendingGitHub ?? 'new'}
+          defaultName="默认 GitHub"
+          onClose={() => {
+            setAuthorizingGitHub(false);
+            void queryClient.invalidateQueries({ queryKey: ['github-configs'] });
+          }}
+        />
+      ) : null}
     </PageShell>
   );
 }

@@ -12,7 +12,7 @@ import { parseYaml } from '@/lib/yaml';
 import { ErrorBanner, useToast } from '@/components/Feedback';
 import { FormField } from '@/components/Form';
 import { Icon } from '@/components/Icon';
-import { Loading, PageHeader, PageShell, SectionCard } from '@/components/Layout';
+import { Disclosure, Loading, PageHeader, PageShell, SectionCard } from '@/components/Layout';
 import { YamlEditor } from '@/components/YamlEditor';
 import { AGENT_CONFIG_PATHS } from '@/features/agent-config/AgentConfigTabs';
 
@@ -330,6 +330,14 @@ export default function OmpConfigEditor({ id }: { id: string }) {
             </div>
           ) : null}
 
+          {isNew ? (
+            <Disclosure title="提示：从本地 ~/.omp 导入配置" variant="inline">
+              <p className="muted small" style={{ margin: 0 }}>
+                可点击下方编辑器右上角「导入 config.yml / models.yml」，直接上传本机 <code className="mono">~/.omp/</code> 下的配置文件作为草稿编辑。
+              </p>
+            </Disclosure>
+          ) : null}
+
           <section className="omp-editor-workspace" aria-label="OMP 配置文件编辑区">
             <div className="omp-editor-toolbar">
               <div className="tabs" role="tablist" aria-label="OMP 配置文件" style={{ borderBottom: 0 }}>
@@ -418,7 +426,7 @@ export default function OmpConfigEditor({ id }: { id: string }) {
             />
 
             <div className="omp-editor-footer">
-              <span>遮罩占位符保留原凭据；清空或删除凭据字段会移除对应 Secret。保存不自动应用。</span>
+              <span>带星号占位符的密钥会保留原值；清空对应字段将移除密钥。保存后需到常驻环境中点击应用才会生效。</span>
               {tab === 'config' && config.doc === null ? (
                 <span className="form-error">config.yml：{config.error}</span>
               ) : tab === 'models' && models.doc === null ? (

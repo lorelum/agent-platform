@@ -49,7 +49,10 @@ export default function Gateway() {
 
   return (
     <PageShell>
-      <PageHeader title="模型网关" />
+      <PageHeader
+        title="模型网关"
+        subtitle="集中配置平台模型供应商与 API 密钥，为全员常驻环境提供统一模型访问入口。"
+      />
       <div className="tabs" role="tablist" aria-label="模型网关">
         {TABS.map((item) => (
           <button
@@ -67,7 +70,7 @@ export default function Gateway() {
         ))}
       </div>
       <div role="tabpanel" id="gateway-panel" aria-labelledby={`gateway-tab-${tab}`}>
-        {tab === 'routes' ? <RoutesTab /> : <GatewayUpstreamsTab />}
+        {tab === 'routes' ? <RoutesTab onOpenUpstreams={() => selectTab('upstreams')} /> : <GatewayUpstreamsTab />}
       </div>
     </PageShell>
   );
@@ -77,13 +80,24 @@ function tabFrom(value: string | null): Tab {
   return value === 'upstreams' ? value : 'routes';
 }
 
-function RoutesTab() {
+function RoutesTab({ onOpenUpstreams }: { onOpenUpstreams: () => void }) {
   const overviewQuery = useGatewayOverview();
   const overview = overviewQuery.data;
+  const noGroups = overview !== undefined && overview.groups.length === 0;
 
   return (
     <div className="stack">
       <ErrorBanner error={overviewQuery.error} />
+      {noGroups ? (
+        <div className="env-inline-helper">
+          <span className="small">
+            还没有上游预设。建议先在「上游预设」创建供应商地址与 API Key，再回到这里一键设为生效；也可直接点右侧「手动覆盖」临时填写。
+          </span>
+          <button type="button" className="btn btn-small" onClick={onOpenUpstreams}>
+            前往上游预设
+          </button>
+        </div>
+      ) : null}
       <div className="table-wrap">
         <table className="table">
           <thead>

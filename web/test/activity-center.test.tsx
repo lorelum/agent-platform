@@ -542,7 +542,7 @@ it('F4: tracks ApplyMCPDialog in background after dialog closes and clears pendi
     expect(app.host.querySelector('[data-testid="pending-flag"]')?.textContent).toBe('false');
     expect(app.host.querySelector('.activity-trigger')?.textContent).toContain('已完成 1');
   });
-  expect(app.host.querySelector('.assembly-toast')?.textContent).toContain('托管 MCP 配置已应用');
+  expect(app.host.querySelector('.assembly-toast')?.textContent).toContain('MCP 工具配置已同步并生效');
 });
 
 it('F4: tracks ApplyPublic in background after dialog closes and clears pending on completion', async () => {

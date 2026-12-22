@@ -97,25 +97,25 @@ export default function Instructions() {
   );
 
   return (
-    <ResourceWorkspace kind="instruction" actions={items.length ? createAction : null}>
-      <div className="page-toolbar">
-        <SearchInput
-          value={keyword}
-          onChange={setKeyword}
-          placeholder="搜索名称或 ID"
-          ariaLabel="搜索用户指令"
-        />
-        <button
-          type="button"
-          className="btn btn-ghost btn-icon-only btn-refresh"
-          aria-label="刷新用户指令"
-          title="刷新用户指令"
-          onClick={() => void query.refetch()}
-          disabled={query.isFetching}
-        >
-          <Icon name="refresh" size={14} className={query.isFetching ? 'spin' : undefined} />
-        </button>
-      </div>
+    <ResourceWorkspace
+      kind="instruction"
+      actions={items.length ? createAction : null}
+      refresh={{
+        label: '刷新用户指令',
+        refreshing: query.isFetching,
+        onRefresh: () => void query.refetch(),
+      }}
+    >
+      {items.length > 0 || keyword.trim() !== '' ? (
+        <div className="page-toolbar">
+          <SearchInput
+            value={keyword}
+            onChange={setKeyword}
+            placeholder="搜索名称或 ID"
+            ariaLabel="搜索用户指令"
+          />
+        </div>
+      ) : null}
       <ErrorBanner error={(!editing ? error : null) ?? query.error} />
       {query.isPending ? (
         <Loading />

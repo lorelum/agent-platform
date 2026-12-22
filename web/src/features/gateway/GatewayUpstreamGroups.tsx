@@ -117,6 +117,7 @@ export function GatewayUpstreamsTab() {
       ) : groupsQuery.data === undefined ? null : groups.length === 0 ? (
         <EmptyState icon="network">
           <h3>暂无上游预设</h3>
+          <p>将模型供应商地址与 API Key 保存为命名预设，方便在协议路由中一键切换与复用。</p>
           <button
             type="button"
             className="btn btn-primary"

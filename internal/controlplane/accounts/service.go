@@ -195,32 +195,39 @@ func (s *Service) Rename(ctx context.Context, actor, name string) (User, error) 
 	}
 	return u, s.record(ctx, actor, "account.renamed", u.ID)
 }
-func (s *Service) ChangePassword(ctx context.Context, actor, current, password string) error {
+func (s *Service) ChangePassword(ctx context.Context, actor, current, password string) (User, Credential, error) {
 	u, err := s.actor(ctx, actor, false)
 	if err != nil {
-		return err
+		return User{}, Credential{}, err
 	}
 	if len(current) > 72 || bcrypt.CompareHashAndPassword([]byte(u.PasswordHash), []byte(current)) != nil {
-		return ErrForbidden
+		return User{}, Credential{}, ErrForbidden
 	}
 	if u.MustChangePassword && current == password {
-		return fmt.Errorf("new password must differ from temporary password: %w", apperr.ErrInvalid)
+		return User{}, Credential{}, fmt.Errorf("new password must differ from temporary password: %w", apperr.ErrInvalid)
 	}
 	u.MustChangePassword = false
-	return s.password(ctx, u, actor, password, "account.password_changed")
+	updated, err := s.password(ctx, u, actor, password, "account.password_changed")
+	if err != nil {
+		return User{}, Credential{}, err
+	}
+	return updated, Credential{UserID: updated.ID, Revision: updated.Revision}, nil
 }
-func (s *Service) password(ctx context.Context, u User, actor, password, action string) error {
+func (s *Service) password(ctx context.Context, u User, actor, password, action string) (User, error) {
 	hash, err := hashPassword(password, s.passwordCost)
 	if err != nil {
-		return err
+		return User{}, err
 	}
 	expected := u.Revision
 	u.PasswordHash = hash
 	u.Revision++
 	if err = s.store.UpdateAccount(ctx, u, expected); err != nil {
-		return err
+		return User{}, err
 	}
-	return s.record(ctx, actor, action, u.ID)
+	if err = s.record(ctx, actor, action, u.ID); err != nil {
+		return User{}, err
+	}
+	return u, nil
 }
 func (s *Service) ordinary(ctx context.Context, actor, id string) (User, error) {
 	if _, err := s.actor(ctx, actor, true); err != nil {
@@ -242,10 +249,11 @@ func (s *Service) ResetPassword(ctx context.Context, actor, id string) (Password
 	}
 	password := rand.Text()
 	u.MustChangePassword = true
-	if err := s.password(ctx, u, actor, password, "account.password_reset"); err != nil {
+	updated, err := s.password(ctx, u, actor, password, "account.password_reset")
+	if err != nil {
 		return PasswordIssue{}, err
 	}
-	return PasswordIssue{User: u, TemporaryPassword: password}, nil
+	return PasswordIssue{User: updated, TemporaryPassword: password}, nil
 }
 func (s *Service) SetEnabled(ctx context.Context, actor, id string, enabled bool) (User, error) {
 	u, err := s.ordinary(ctx, actor, id)
@@ -271,5 +279,6 @@ func (s *Service) Recover(ctx context.Context, password string) error {
 	if err != nil {
 		return err
 	}
-	return s.password(ctx, u, "deployment", password, "account.password_recovered")
+	_, err = s.password(ctx, u, "deployment", password, "account.password_recovered")
+	return err
 }

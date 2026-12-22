@@ -92,6 +92,7 @@ export default function RuntimeAssets({ initialTab = 'resident' }: { initialTab?
     <PageShell>
       <PageHeader
         title="运行资产"
+        subtitle="登记常驻环境的镜像组合与独立任务执行镜像，供新建与升级环境使用。"
         actions={
           <button
             type="button"

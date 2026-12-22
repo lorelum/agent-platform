@@ -781,10 +781,10 @@ async function readStatus(ticket: Tracked, signal: AbortSignal): Promise<Result>
       operation.status === 'completed' ? 'succeeded' : operation.status === 'partial' ? 'partial' : 'unknown';
     const reason =
       operation.status === 'completed'
-        ? '托管 MCP 配置已应用。'
+        ? 'MCP 工具配置已同步并生效。'
         : operation.status === 'partial'
           ? '部分 Agent 或连接未就绪，请进入环境查看详情。'
-          : '结果未知，请回读核实后再操作。';
+          : '结果尚未确认，请点击回读状态核实。';
     return { status, reason };
   }
   if (kind !== 'catalog' && kind !== 'omp') {

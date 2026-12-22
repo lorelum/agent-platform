@@ -18,19 +18,26 @@ export function Capabilities({ workerId, title = workerId ? 'Worker 实测能力
       className={workerId ? 'card stack ca-capabilities-card' : 'card card-compact stack ca-capabilities-card'}
       aria-label={title}
     >
-      <header className="section-head">
-        <h3>{title}</h3>
-        <button
-          type="button"
-          className="btn btn-ghost btn-icon-only btn-small"
-          aria-label={`刷新 ${title}`}
-          title="刷新"
-          disabled={result.isFetching}
-          onClick={() => void result.refetch()}
-        >
-          <Icon name="refresh" size={14} className={result.isFetching ? 'spin' : undefined} />
-        </button>
-      </header>
+      <div className="stack-sm" style={{ gap: 4 }}>
+        <header className="section-head">
+          <h3>{title}</h3>
+          <button
+            type="button"
+            className="btn btn-ghost btn-icon-only btn-small"
+            aria-label={`刷新 ${title}`}
+            title="刷新"
+            disabled={result.isFetching}
+            onClick={() => void result.refetch()}
+          >
+            <Icon name="refresh" size={14} className={result.isFetching ? 'spin' : undefined} />
+          </button>
+        </header>
+        {!workerId ? (
+          <p className="muted small" style={{ margin: 0 }}>
+            配置自定义 Agent 时可选用的内置工具、技能与 MCP 能力清单。
+          </p>
+        ) : null}
+      </div>
       <ErrorBanner error={result.error} />
       {result.isPending ? (
         <Loading />

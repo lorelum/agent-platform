@@ -76,8 +76,8 @@ export default function LarkCLI({ renderHeader }: { renderHeader: (action: React
                 <thead>
                   <tr>
                     <th>环境</th>
-                    <th>投影交付</th>
-                    <th>原生采用</th>
+                    <th>配置同步</th>
+                    <th>Agent 生效</th>
                   </tr>
                 </thead>
                 <tbody>
@@ -102,6 +102,7 @@ export default function LarkCLI({ renderHeader }: { renderHeader: (action: React
         ) : empty ? (
           <EmptyState icon="code">
             <h3>暂无 Lark 配置</h3>
+            <p>接入飞书或 Lark 开放平台企业自建应用，让常驻环境内的 Agent 可直接调用飞书文档、消息与日历。</p>
             <button type="button" className="btn btn-primary" disabled={busy} onClick={() => setEditing('new')}>
               <Icon name="plus" size={15} />
               新建 Lark 配置
@@ -149,6 +150,7 @@ export default function LarkCLI({ renderHeader }: { renderHeader: (action: React
                           type="button"
                           className="btn btn-ghost btn-small"
                           disabled={busy || !config.workers.length}
+                          title={!config.workers.length ? '请先点击左侧「注入」，将该应用配置到至少一个运行中的环境后再进行用户授权' : undefined}
                           onClick={() => setAuthorizing(config.id)}
                         >
                           <Icon name="external" size={14} />
@@ -254,6 +256,11 @@ function ConfigDialog({
             }
           }}
         >
+          {!current ? (
+            <p className="muted small" style={{ margin: 0 }}>
+              前往飞书/Lark 开放平台 → 选择或新建企业自建应用 → 在「凭证与基础信息」中复制 App ID 与 App Secret。
+            </p>
+          ) : null}
           <div className="kv-grid">
             <FormField label="名称" htmlFor="lark-config-name">
               <input
@@ -415,8 +422,8 @@ function InjectDialog({ config, onClose }: { config: Schemas['LarkConfig']; onCl
                       ? `${accepted.name} · ${accepted.appId}`
                       : '未注入'}
               </Field>
-              <Field label="投影交付">{deliveryBadge(native.data?.delivery ?? 'unknown')}</Field>
-              <Field label="原生采用">{deliveryBadge(native.data?.adoption ?? 'unknown')}</Field>
+              <Field label="配置同步">{deliveryBadge(native.data?.delivery ?? 'unknown')}</Field>
+              <Field label="Agent 生效">{deliveryBadge(native.data?.adoption ?? 'unknown')}</Field>
             </div>
             {native.data?.supported === false ? (
               <FeedbackBanner tone="danger">当前环境不支持热注入，请先显式更新运行组合。</FeedbackBanner>
@@ -429,7 +436,7 @@ function InjectDialog({ config, onClose }: { config: Schemas['LarkConfig']; onCl
         {busy ? <FeedbackBanner tone="info">正在提交 Lark 配置…</FeedbackBanner> : null}
         {result ? (
           <FeedbackBanner tone="info">
-            本次请求：投影交付{DELIVERY[result.delivery]}；原生采用{DELIVERY[result.adoption]}。
+            本次请求：配置同步{DELIVERY[result.delivery]}；Agent 生效{DELIVERY[result.adoption]}。
           </FeedbackBanner>
         ) : null}
         <div className="dialog-actions">

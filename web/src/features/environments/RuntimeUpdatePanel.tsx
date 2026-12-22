@@ -18,7 +18,7 @@ const STATE_LABELS: Record<Schemas['ResidentObservation']['state'], string> = {
   maintenance_required: '旧版布局，需维护',
   released: '目标版本已保存',
 };
-const REASONS: Record<string, string> = {
+export const RUNTIME_OBSERVATION_REASONS: Record<string, string> = {
   scale_down_not_observed: '实例尚未完全停止',
   bridge_target_pending: '正在同步运行通道',
   image_pull_failed: '镜像拉取失败',
@@ -28,6 +28,99 @@ const REASONS: Record<string, string> = {
   pod_failed: '运行实例失败',
   progress_deadline_exceeded: '启动等待超时',
 };
+const REASONS = RUNTIME_OBSERVATION_REASONS;
+
+export function useRuntimeObservation(
+  detail: Pick<Schemas['ContainerDetail'], 'id' | 'status' | 'version'>,
+  enabled = true,
+) {
+  const client = useQueryClient();
+  const observation = useQuery({
+    queryKey: ['resident-observation', detail.id, detail.version, detail.status],
+    queryFn: async () => {
+      const result = await apiGet<Schemas['ResidentObservation']>(`/v1/containers/${detail.id}/runtime-update-status`);
+      if (result.revision !== detail.version) {
+        void client.invalidateQueries({ queryKey: queryKeys.environments.detail(detail.id) });
+      }
+      return result;
+    },
+    enabled,
+    retry: false,
+    refetchOnWindowFocus: false,
+    refetchInterval: ({ state }) => {
+      const pending = state.data?.state === 'accepted' || state.data?.state === 'updating';
+      if (!state.error) return pending ? 3000 : false;
+      return (detail.status === 'creating' || pending) &&
+        state.error instanceof ApiError &&
+        state.error.code === 'RUNTIME_OBSERVATION_UNAVAILABLE'
+        ? 3000
+        : false;
+    },
+    refetchIntervalInBackground: false,
+  });
+  const actual = observation.data?.revision === detail.version ? observation.data : undefined;
+  const observationLabel =
+    actual?.state === 'accepted' && detail.status === 'creating'
+      ? '等待运行资源就绪'
+      : actual && STATE_LABELS[actual.state];
+  const stateBadgeTone =
+    actual?.state === 'complete'
+      ? 'badge-ok'
+      : actual?.state === 'failed'
+        ? 'badge-error'
+        : actual?.state === 'maintenance_required'
+          ? 'badge-warn'
+          : actual?.state === 'accepted' || actual?.state === 'updating'
+            ? 'badge-info'
+            : 'badge-neutral';
+  return { observation, actual, observationLabel, stateBadgeTone };
+}
+
+export function RuntimeSummaryStrip({
+  detail,
+  onOpenDiagnostics,
+}: {
+  detail: Pick<Schemas['ContainerDetail'], 'id' | 'resident' | 'status' | 'version'>;
+  onOpenDiagnostics: () => void;
+}) {
+  const combination = detail.resident?.combination;
+  const { observation, actual, observationLabel, stateBadgeTone } = useRuntimeObservation(detail);
+  const needsAttention = actual?.state === 'failed' || actual?.state === 'maintenance_required' || !combination;
+
+  return (
+    <section
+      className={`card runtime-summary-strip${needsAttention ? ' is-warn' : ''}`}
+      role="group"
+      aria-label="运行版本"
+    >
+      <div className="runtime-summary-main">
+        <span className="field-label" style={{ margin: 0 }}>运行版本</span>
+        {combination?.base.tag ? (
+          <span className="chip mono">{combination.base.tag}</span>
+        ) : (
+          <span className="chip">旧版布局</span>
+        )}
+        {actual ? (
+          <span className={`badge ${stateBadgeTone}`}>
+            <span className="badge-dot" aria-hidden="true" />
+            {observationLabel}
+            {actual.reason && REASONS[actual.reason]
+              ? `：${REASONS[actual.reason]}`
+              : actual.state === 'failed' && actual.reason
+                ? `：${actual.reason}`
+                : ''}
+          </span>
+        ) : observation.isPending ? (
+          <span className="muted small">检查运行状态…</span>
+        ) : null}
+      </div>
+      <button type="button" className="btn btn-ghost btn-small" onClick={onOpenDiagnostics}>
+        检查更新与镜像详情
+        <Icon name="chevron-right" size={14} />
+      </button>
+    </section>
+  );
+}
 
 export function RuntimeUpdatePanel({
   detail,
@@ -50,32 +143,7 @@ export function RuntimeUpdatePanel({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<unknown>(null);
 
-  const observation = useQuery({
-    queryKey: ['resident-observation', id, detail.version, detail.status],
-    queryFn: async () => {
-      const result = await apiGet<Schemas['ResidentObservation']>(`/v1/containers/${id}/runtime-update-status`);
-      if (result.revision !== detail.version) void client.invalidateQueries({ queryKey: queryKeys.environments.detail(id) });
-      return result;
-    },
-    retry: false,
-    refetchOnWindowFocus: false,
-    refetchInterval: ({ state }) => {
-      const pending = state.data?.state === 'accepted' || state.data?.state === 'updating';
-      if (!state.error) return pending ? 3000 : false;
-      return (detail.status === 'creating' || pending) &&
-        state.error instanceof ApiError &&
-        state.error.code === 'RUNTIME_OBSERVATION_UNAVAILABLE'
-        ? 3000
-        : false;
-    },
-    refetchIntervalInBackground: false,
-  });
-
-  const actual = observation.data?.revision === detail.version ? observation.data : undefined;
-  const observationLabel =
-    actual?.state === 'accepted' && detail.status === 'creating'
-      ? '等待运行资源就绪'
-      : actual && STATE_LABELS[actual.state];
+  const { observation, actual, observationLabel, stateBadgeTone } = useRuntimeObservation(detail);
   const target = request?.check ?? check;
   const stale = !request && target?.revision !== detail.version;
   const maintenance = !combination || check?.maintenanceRequired;
@@ -142,16 +210,6 @@ export function RuntimeUpdatePanel({
   }
 
   const checkBadgeTone = stale || maintenance ? 'badge-warn' : check?.status === 'no_update' ? 'badge-ok' : 'badge-info';
-  const stateBadgeTone =
-    actual?.state === 'complete'
-      ? 'badge-ok'
-      : actual?.state === 'failed'
-        ? 'badge-error'
-        : actual?.state === 'maintenance_required'
-          ? 'badge-warn'
-          : actual?.state === 'accepted' || actual?.state === 'updating'
-            ? 'badge-info'
-            : 'badge-neutral';
 
   return (
     <section className="card stack" role="group" aria-label="运行版本">

@@ -1,12 +1,13 @@
 import { useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { useNavigate } from 'react-router-dom';
 import type { Schemas } from '@/api/client';
 import { apiSend } from '@/api/client';
 import { getSession, logout, type Account } from '@/api/auth';
 import { queryKeys } from '@/api/queryKeys';
 import { clearSession } from '@/app/Shell';
 import { CopyButton } from '@/components/Button';
-import { ErrorBanner, FeedbackBanner } from '@/components/Feedback';
+import { ErrorBanner, FeedbackBanner, useToast } from '@/components/Feedback';
 import { FormField, PasswordInput } from '@/components/Form';
 import { Icon } from '@/components/Icon';
 import { Loading, PageHeader, PageShell } from '@/components/Layout';
@@ -15,6 +16,8 @@ import { usernamePattern, validPassword } from './AccountDialogs';
 
 export function AccountSettings() {
   const client = useQueryClient();
+  const navigate = useNavigate();
+  const toast = useToast();
   const session = useQuery({ queryKey: queryKeys.session(), queryFn: getSession, staleTime: Infinity });
   const [editing, setEditing] = useState<'username' | 'password' | null>(null);
   const [loggingOut, setLoggingOut] = useState(false);
@@ -42,7 +45,7 @@ export function AccountSettings() {
       <PageHeader title="个人账号" />
       <ErrorBanner error={logoutError} />
       {user.mustChangePassword ? (
-        <FeedbackBanner tone="warning">请修改临时密码，随后重新登录。</FeedbackBanner>
+        <FeedbackBanner tone="warning">首次登录请先修改临时密码，保存后即可直接进入工作环境。</FeedbackBanner>
       ) : null}
 
       <section className="account-profile-card" aria-label="账号信息">
@@ -132,6 +135,18 @@ export function AccountSettings() {
             client.setQueryData(queryKeys.session(), saved);
             setEditing(null);
           }}
+          onPasswordChanged={(updated, wasMustChange) => {
+            setEditing(null);
+            if (!updated) {
+              window.dispatchEvent(new Event('ap-session-expired'));
+              return;
+            }
+            client.setQueryData(queryKeys.session(), updated);
+            toast.success(wasMustChange ? '密码已设置，欢迎使用 AgentPlatform' : '密码已修改，其他设备会话已退出');
+            if (wasMustChange) {
+              navigate('/environments', { replace: true });
+            }
+          }}
         />
       ) : null}
     </PageShell>
@@ -143,11 +158,13 @@ function AccountDialog({
   user,
   onClose,
   onRenamed,
+  onPasswordChanged,
 }: {
   mode: 'username' | 'password';
   user: Account;
   onClose: () => void;
   onRenamed: (user: Account) => void;
+  onPasswordChanged: (updated: Account | null, wasMustChange: boolean) => void;
 }) {
   const [username, setUsername] = useState(user.username);
   const [busy, setBusy] = useState(false);
@@ -200,7 +217,13 @@ function AccountDialog({
                 currentPassword,
                 password,
               } satisfies Schemas['ChangePasswordRequest']);
-              window.dispatchEvent(new Event('ap-session-expired'));
+              let refreshed: Account | null = null;
+              try {
+                refreshed = await getSession();
+              } catch {
+                refreshed = null;
+              }
+              onPasswordChanged(refreshed, user.mustChangePassword);
             }
           } catch (err) {
             setError(err);
@@ -236,7 +259,7 @@ function AccountDialog({
               <FormField
                 label="当前账号"
                 htmlFor="account-current-username"
-                hint="修改后，所有浏览器会话需重新登录。"
+                hint="修改后将保持当前登录状态，其他设备上的会话将自动退出。"
               >
                 <input
                   id="account-current-username"
@@ -301,7 +324,7 @@ function AccountDialog({
               type="submit"
               disabled={busy || (mode === 'username' && username === user.username)}
             >
-              {busy ? '保存中…' : mode === 'username' ? '保存' : '修改密码并退出'}
+              {busy ? '保存中…' : mode === 'username' ? '保存' : '保存新密码'}
             </button>
           </div>
         </fieldset>

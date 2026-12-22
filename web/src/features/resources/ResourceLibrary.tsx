@@ -83,10 +83,10 @@ export function PublicResult({ result }: { result: Schemas['PublicApplyResult'] 
     <div className="card-subtle stack-sm" role="status">
       <div className="row">
         <StatusBadge value={result.status === 'completed' ? 'succeeded' : ['accepted', 'dispatched'].includes(result.status) ? 'applying' : result.status} />
-        {result.file ? <span className="muted small">文件：{result.file}</span> : null}
-        {typeof result.native === 'string' ? <span className="muted small">原生操作：{result.native}</span> : null}
-        {result.persistence ? <span className="muted small">持久化：{result.persistence}</span> : null}
-        {result.reloadStatus ? <span className="muted small">Reload：{result.reloadStatus}</span> : null}
+        {result.file ? <span className="muted small">文件同步：{result.file}</span> : null}
+        {typeof result.native === 'string' ? <span className="muted small">Agent 生效：{result.native}</span> : null}
+        {result.persistence ? <span className="muted small">配置保存：{result.persistence}</span> : null}
+        {result.reloadStatus ? <span className="muted small">热重载：{result.reloadStatus}</span> : null}
       </div>
       {result.reason ? <p className="muted small">{result.reason}</p> : null}
       {result.items?.map((item) => (
@@ -104,6 +104,12 @@ export function PublicResult({ result }: { result: Schemas['PublicApplyResult'] 
 }
 
 const resourceIcons: Record<PublicKind, IconName> = { skill: 'skill', mcp: 'mcp', plugin: 'package', instruction: 'instructions' };
+const resourceSubtitles: Record<PublicKind, string> = {
+  skill: '可复用的工作流与脚本包，安装到环境后 Agent 会按固定步骤协助完成任务。',
+  instruction: '全局工作规范（AGENTS.md），告诉 Agent 你的代码风格、工程约定与注意事项。',
+  mcp: '为 Agent 接入外部工具与数据源（如文档检索、数据库、浏览器等）。',
+  plugin: '为 Codex 或 OMP 安装原生插件与 Hook 扩展能力。',
+};
 type PublicAction = 'view' | 'copy' | 'apply';
 
 export function SharedRecommendations({ kind }: { kind: PublicKind }) {
@@ -184,11 +190,29 @@ export function SharedRecommendations({ kind }: { kind: PublicKind }) {
   );
 }
 
-export function ResourceWorkspace({ kind, actions, children }: { kind: PublicKind; actions: ReactNode; children: ReactNode }) {
+export interface WorkspaceRefresh {
+  onRefresh: () => void;
+  refreshing?: boolean;
+  disabled?: boolean;
+  label: string;
+}
+
+export function ResourceWorkspace({
+  kind,
+  actions,
+  refresh,
+  children,
+}: {
+  kind: PublicKind;
+  actions: ReactNode;
+  refresh?: WorkspaceRefresh;
+  children: ReactNode;
+}) {
   const [params, setParams] = useSearchParams();
   const shared = params.get('view') === 'shared';
-  const templates = kind === 'skill' && !shared && params.get('tab') !== 'content';
+  const templates = kind === 'skill' && !shared && params.get('tab') === 'templates';
   const [publishing, setPublishing] = useState(false);
+  const [refreshingShared, setRefreshingShared] = useState(false);
   const client = useQueryClient();
   const session = useQuery({ queryKey: ['session'], queryFn: getSession, staleTime: Infinity });
   const canManage = session.data?.admin === true;
@@ -199,6 +223,7 @@ export function ResourceWorkspace({ kind, actions, children }: { kind: PublicKin
       next.delete('version');
       next.delete('action');
       next.delete('tab');
+      next.delete('highlight');
       if (view === 'shared') next.set('view', 'shared'); else next.delete('view');
       if (view === 'templates') next.set('tab', 'templates');
       if (view === 'mine' && kind === 'skill') next.set('tab', 'content');
@@ -206,34 +231,73 @@ export function ResourceWorkspace({ kind, actions, children }: { kind: PublicKin
     });
   }
 
+  async function refreshShared() {
+    if (refreshingShared) return;
+    setRefreshingShared(true);
+    try {
+      await client.refetchQueries({ queryKey: ['public-resources', kind] });
+    } finally {
+      setRefreshingShared(false);
+    }
+  }
+
   return (
     <PageShell>
       <PageHeader
         title={publicLabels[kind]}
+        subtitle={resourceSubtitles[kind]}
         actions={
           shared ? (
-            canManage ? (
-              <button type="button" className="btn btn-primary" onClick={() => setPublishing(true)}>
-                <Icon name="upload" size={15} />发布 / 更新资源
+            <>
+              <button
+                type="button"
+                className="btn btn-ghost btn-icon-only btn-refresh"
+                aria-label="刷新共享资源"
+                title="刷新共享资源"
+                disabled={refreshingShared}
+                onClick={() => void refreshShared()}
+              >
+                <Icon name="refresh" size={14} className={refreshingShared ? 'spin' : undefined} />
               </button>
-            ) : null
-          ) : actions
+              {canManage ? (
+                <button type="button" className="btn btn-primary" onClick={() => setPublishing(true)}>
+                  <Icon name="upload" size={15} />发布 / 更新资源
+                </button>
+              ) : null}
+            </>
+          ) : (
+            <>
+              {refresh ? (
+                <button
+                  type="button"
+                  className="btn btn-ghost btn-icon-only btn-refresh"
+                  aria-label={refresh.label}
+                  title={refresh.label}
+                  disabled={refresh.disabled ?? refresh.refreshing}
+                  onClick={refresh.onRefresh}
+                >
+                  <Icon name="refresh" size={14} className={refresh.refreshing ? 'spin' : undefined} />
+                </button>
+              ) : null}
+              {actions}
+            </>
+          )
         }
       />
       <nav className="tabs" aria-label={`${publicLabels[kind]}资源视图`}>
+        <button type="button" className={`tab${!shared && !templates ? ' active' : ''}`} aria-current={!shared && !templates ? 'page' : undefined} onClick={() => change('mine')}>
+          我的{publicLabels[kind]}
+        </button>
         {kind === 'skill' ? (
           <button type="button" className={`tab${templates ? ' active' : ''}`} aria-current={templates ? 'page' : undefined} onClick={() => change('templates')}>
             组合模板
           </button>
         ) : null}
-        <button type="button" className={`tab${!shared && !templates ? ' active' : ''}`} aria-current={!shared && !templates ? 'page' : undefined} onClick={() => change('mine')}>
-          我的{publicLabels[kind]}
-        </button>
         <button type="button" className={`tab${shared ? ' active' : ''}`} aria-current={shared ? 'page' : undefined} onClick={() => change('shared')}>
           团队共享
         </button>
       </nav>
-      {shared ? <SharedResources kind={kind} canManage={canManage} /> : <div className="stack">{children}</div>}
+      {shared ? <SharedResources kind={kind} canManage={canManage} userId={session.data?.id ?? null} /> : <div className="stack">{children}</div>}
       {canManage && publishing ? (
         <PublishDialog
           kind={kind}
@@ -257,7 +321,96 @@ export function ResourceWorkspace({ kind, actions, children }: { kind: PublicKin
   );
 }
 
-function SharedResources({ kind, canManage }: { kind: PublicKind; canManage: boolean }) {
+const SHARED_GUIDE_DISMISSED_PREFIX = 'ap-shared-guide-dismissed';
+
+function readSharedGuideDismissed(storageKey: string | null): boolean {
+  if (!storageKey) return false;
+  try {
+    return window.localStorage.getItem(storageKey) === '1';
+  } catch {
+    return false;
+  }
+}
+
+function SharedUsageGuide({
+  kind,
+  userId,
+  highlightedName,
+  onClearHighlight,
+}: {
+  kind: PublicKind;
+  userId: string | null;
+  highlightedName: string | null;
+  onClearHighlight: () => void;
+}) {
+  const storageKey = userId ? `${SHARED_GUIDE_DISMISSED_PREFIX}:${userId}` : null;
+  const [dismissed, setDismissed] = useState(() => readSharedGuideDismissed(storageKey));
+
+  useEffect(() => {
+    setDismissed(readSharedGuideDismissed(storageKey));
+  }, [storageKey]);
+
+  if (dismissed && !highlightedName) return null;
+
+  function dismissGuide() {
+    setDismissed(true);
+    if (!storageKey) return;
+    try {
+      window.localStorage.setItem(storageKey, '1');
+    } catch {
+      // ignore storage unavailability
+    }
+  }
+
+  return (
+    <section className="shared-usage-guide" aria-label="团队共享操作指引">
+      <div className="shared-usage-guide-head">
+        <div className="row" style={{ gap: 8 }}>
+          <Icon name="info" size={15} className="shared-usage-guide-icon" />
+          <strong className="small">
+            {highlightedName
+              ? `已为你定位「${highlightedName}」— 试试下面这些操作`
+              : `如何使用团队共享${publicLabels[kind]}`}
+          </strong>
+        </div>
+        <div className="row" style={{ gap: 4 }}>
+          {highlightedName ? (
+            <button type="button" className="btn btn-ghost btn-small" onClick={onClearHighlight}>
+              清除定位
+            </button>
+          ) : (
+            <button type="button" className="btn btn-ghost btn-small" onClick={dismissGuide}>
+              收起提示
+            </button>
+          )}
+        </div>
+      </div>
+      <div className="shared-usage-guide-items">
+        <span className="shared-usage-guide-item">
+          <span className="chip">点击名称</span>
+          <span className="muted small">查看完整内容与配置说明</span>
+        </span>
+        <span className="shared-usage-guide-item">
+          <span className="chip">复制</span>
+          <span className="muted small">保存到「我的{publicLabels[kind]}」，便于后续编辑或复用</span>
+        </span>
+        {kind === 'skill' ? (
+          <span className="shared-usage-guide-item">
+            <span className="chip">注入环境</span>
+            <span className="muted small">先点「复制」保存到个人库，再在「组合模板」中一键注入环境</span>
+          </span>
+        ) : (
+          <span className="shared-usage-guide-item">
+            <span className="chip">选用</span>
+            <span className="muted small">直接配置到正在运行的常驻环境中</span>
+          </span>
+        )}
+      </div>
+    </section>
+  );
+}
+
+function SharedResources({ kind, canManage, userId }: { kind: PublicKind; canManage: boolean; userId: string | null }) {
   const toast = useToast();
   const client = useQueryClient();
   const versions = useQuery({ queryKey: ['public-resources', kind], queryFn: () => listPublicVersions(kind) });
@@ -267,11 +420,30 @@ function SharedResources({ kind, canManage }: { kind: PublicKind; canManage: boo
   const [confirmWithdraw, setConfirmWithdraw] = useState<PublicVersionSummary | null>(null);
   const [withdrawError, setWithdrawError] = useState<unknown>(null);
   const id = params.get('version');
+  const highlightId = params.get('highlight');
   const action = params.get('action');
   const mode: PublicAction = action === 'copy' || (action === 'apply' && kind !== 'skill') ? action : 'view';
   const needle = keyword.trim().toLowerCase();
   const published = (versions.data?.items ?? []).filter((version) => !version.withdrawn);
   const items = published.filter((version) => version.name.toLowerCase().includes(needle));
+  const highlightedItem = highlightId ? published.find((version) => version.id === highlightId) ?? null : null;
+
+  useEffect(() => {
+    if (!highlightId || !highlightedItem) return;
+    const node = document.getElementById(`shared-entry-${highlightId}`);
+    node?.scrollIntoView?.({ behavior: 'smooth', block: 'center' });
+  }, [highlightId, highlightedItem]);
+
+  function clearHighlight() {
+    setParams(
+      (current) => {
+        const next = new URLSearchParams(current);
+        next.delete('highlight');
+        return next;
+      },
+      { replace: true },
+    );
+  }
 
   function show(version: PublicVersionSummary, nextAction: PublicAction) {
     setParams((current) => {
@@ -310,6 +482,7 @@ function SharedResources({ kind, canManage }: { kind: PublicKind; canManage: boo
       <SharedResourceEntry
         key={version.resourceId}
         version={version}
+        highlighted={Boolean(highlightId && version.id === highlightId)}
         maintain={canManage}
         withdrawingId={withdrawingId}
         onAction={show}
@@ -323,32 +496,35 @@ function SharedResources({ kind, canManage }: { kind: PublicKind; canManage: boo
 
   return (
     <div className="stack">
-      <div className="page-toolbar">
-        <div className="toolbar-group">
-          <SearchInput
-            value={keyword}
-            onChange={setKeyword}
-            placeholder="搜索名称"
-            ariaLabel={`搜索共享${publicLabels[kind]}`}
-          />
+      {published.length > 0 ? (
+        <SharedUsageGuide
+          kind={kind}
+          userId={userId}
+          highlightedName={highlightedItem?.name ?? null}
+          onClearHighlight={clearHighlight}
+        />
+      ) : null}
+      {published.length > 0 || keyword.trim() !== '' ? (
+        <div className="page-toolbar">
+          <div className="toolbar-group">
+            <SearchInput
+              value={keyword}
+              onChange={setKeyword}
+              placeholder="搜索名称"
+              ariaLabel={`搜索共享${publicLabels[kind]}`}
+            />
+          </div>
         </div>
-        <button
-          type="button"
-          className="btn btn-ghost btn-icon-only btn-refresh"
-          aria-label="刷新共享资源"
-          title="刷新共享资源"
-          disabled={versions.isFetching}
-          onClick={() => void versions.refetch()}
-        >
-          <Icon name="refresh" size={14} className={versions.isFetching ? 'spin' : undefined} />
-        </button>
-      </div>
+      ) : null}
       <ErrorBanner error={versions.error ?? (!confirmWithdraw ? withdrawError : null)} />
       {versions.isPending ? (
         <Loading />
       ) : versions.isError && !versions.data ? null : !items.length ? (
         <EmptyState icon={published.length ? 'search' : resourceIcons[kind]}>
           <h3>{published.length ? '没有匹配的资源' : `暂无共享${publicLabels[kind]}`}</h3>
+          {!published.length ? (
+            <p>管理员发布团队共享资源后，成员可在此一键保存到个人库或配置到常驻环境。</p>
+          ) : null}
         </EmptyState>
       ) : kind === 'skill' ? (
         <div className="card-grid">{items.map(entry)}</div>
@@ -419,12 +595,14 @@ function SharedResources({ kind, canManage }: { kind: PublicKind; canManage: boo
 
 function SharedResourceEntry({
   version,
+  highlighted = false,
   maintain,
   withdrawingId,
   onAction,
   onWithdraw,
 }: {
   version: PublicVersionSummary;
+  highlighted?: boolean;
   maintain: boolean;
   withdrawingId: string | null;
   onAction: (version: PublicVersionSummary, action: PublicAction) => void;
@@ -434,11 +612,21 @@ function SharedResourceEntry({
   const published = new Date(version.publishedAt);
   const actions = (
     <div className="table-actions">
-      <button type="button" className="btn btn-ghost btn-small" onClick={() => onAction(version, 'copy')}>
+      <button
+        type="button"
+        className="btn btn-ghost btn-small"
+        title="保存到我的资源库，便于后续编辑或复用"
+        onClick={() => onAction(version, 'copy')}
+      >
         <Icon name="copy" size={14} />复制
       </button>
       {version.kind !== 'skill' ? (
-        <button type="button" className="btn btn-ghost btn-small" onClick={() => onAction(version, 'apply')}>
+        <button
+          type="button"
+          className="btn btn-ghost btn-small"
+          title="直接配置到运行中的常驻环境"
+          onClick={() => onAction(version, 'apply')}
+        >
           <Icon name="upload" size={14} />选用
         </button>
       ) : null}
@@ -458,17 +646,27 @@ function SharedResourceEntry({
 
   if (version.kind === 'skill') {
     return (
-      <article className="card card-compact stack-sm">
+      <article
+        id={`shared-entry-${version.id}`}
+        className={`card card-compact stack-sm${highlighted ? ' shared-entry-highlighted' : ''}`}
+      >
         <div className="skill-card-head">
           <Link
             className="skill-card-title"
+            title="点击查看 Skill 详情与文件"
             to={`/skills/${encodeURIComponent(version.id)}?view=shared${params.get('scope') === 'management' ? '&scope=management' : ''}`}
           >
             <SkillIcon name={version.name} />
             <strong style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{version.name}</strong>
+            {highlighted ? <span className="chip chip-signal">已定位</span> : null}
           </Link>
           <div className="skill-card-actions">
-            <button type="button" className="btn btn-ghost btn-small" onClick={() => onAction(version, 'copy')}>
+            <button
+              type="button"
+              className="btn btn-ghost btn-small"
+              title="保存到我的 Skill 库，便于后续在组合模板中注入环境"
+              onClick={() => onAction(version, 'copy')}
+            >
               <Icon name="copy" size={14} />复制
             </button>
             {maintain ? (
@@ -515,16 +713,23 @@ function SharedResourceEntry({
   const name = (
     <button
       type="button"
+      title="点击查看资源详情"
       onClick={() => onAction(version, 'view')}
       style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-start', gap: 2, padding: 0, border: 0, background: 'transparent', textAlign: 'left' }}
     >
-      <strong>{version.name}</strong>
+      <span className="row" style={{ gap: 6 }}>
+        <strong>{version.name}</strong>
+        {highlighted ? <span className="chip chip-signal">已定位</span> : null}
+      </span>
       <span className="muted small">{version.author}</span>
     </button>
   );
 
   return (
-    <tr>
+    <tr
+      id={`shared-entry-${version.id}`}
+      className={highlighted ? 'shared-row-highlighted' : undefined}
+    >
       <td>
         {version.kind === 'plugin' ? (
           <div className="row" style={{ gap: 10 }}>

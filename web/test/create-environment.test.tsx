@@ -112,7 +112,7 @@ it.each([false, true])('creates an OMP Worker with AP Custom only when opted in 
   await changeName('My Worker');
   const codex = host.querySelector<HTMLInputElement>('.env-agent-option input')!;
   await act(async () => codex.click());
-  const enabled = [...host.querySelectorAll('label')].find(el => el.textContent?.trim() === 'Custom')!.querySelector('input')!;
+  const enabled = [...host.querySelectorAll('label.env-agent-option')].find(el => el.textContent?.includes('Custom'))!.querySelector('input')!;
   const omp = host.querySelector<HTMLInputElement>('.env-agent-option:nth-child(2) input')!;
   expect(enabled.disabled).toBe(true);
   await act(async () => omp.click());
@@ -269,4 +269,102 @@ it('blocks an otherwise submittable Codex-only creation when resident-agents fai
   await flush();
   expect(submitButton().disabled).toBe(false);
   expect(host.querySelectorAll<HTMLInputElement>('.env-agent-option input[type="checkbox"]')[0]?.checked).toBe(true);
+});
+
+it('supports inline Codex catalog generation and lists missing requirements when submit is blocked', async () => {
+  client.setQueryData(['catalog', 'profiles', 'codex'], []);
+  client.setQueryData(['github-configs'], { items: [], ghVersion: '2.97.0' });
+  let createdProfile: Record<string, unknown> | null = null;
+  vi.stubGlobal('fetch', vi.fn(async (path: string, init?: RequestInit) => {
+    if (path.startsWith('/v1/provided-models')) {
+      return Response.json({ models: [{ id: 'gpt-5.3-codex' }] });
+    }
+    if (path === '/v1/catalog/profiles' && init?.method === 'POST') {
+      createdProfile = JSON.parse(String(init.body));
+      return Response.json(createdProfile, { status: 201 });
+    }
+    if (path === '/v1/catalog/profiles') {
+      return Response.json({ items: createdProfile ? [createdProfile] : [] });
+    }
+    throw Error(`Unexpected request: ${init?.method ?? 'GET'} ${path}`);
+  }));
+
+  await act(async () => {
+    root.render(<QueryClientProvider client={client}><RouterProvider router={router} /></QueryClientProvider>);
+  });
+  await flush();
+
+  expect(submitButton().disabled).toBe(true);
+  expect(host.textContent).toContain('还差 3 项即可创建');
+  expect(host.textContent).toContain('完成 GitHub 授权');
+  expect(host.textContent).toContain('立即授权 GitHub');
+
+  const genButton = [...host.querySelectorAll<HTMLButtonElement>('button')].find((b) =>
+    b.textContent?.includes('一键生成默认目录'),
+  );
+  expect(genButton).toBeDefined();
+  await act(async () => genButton!.click());
+  await flush();
+  expect(createdProfile).not.toBeNull();
+  expect(host.textContent).not.toContain('选择或生成 Codex 模型目录');
+});
+
+it('reuses existing pending GitHub configId during inline authorization instead of creating a duplicate', async () => {
+  const pendingConfig = {
+    id: 'github-pending-01',
+    name: '默认 GitHub',
+    login: '',
+    accountId: 0,
+    secretName: 'github-pending-01-oauth',
+    credentialAvailable: false,
+    workers: [],
+  };
+  client.setQueryData(['github-configs'], { items: [pendingConfig], ghVersion: '2.97.0' });
+  let authPayload: Record<string, unknown> | null = null;
+  vi.stubGlobal('fetch', vi.fn(async (path: string, init?: RequestInit) => {
+    if (path.startsWith('/v1/github-authorizations/') && init?.method === 'PUT') {
+      authPayload = JSON.parse(String(init.body));
+      return Response.json({
+        id: 'attempt-1',
+        configId: pendingConfig.id,
+        state: 'waiting',
+        user_code: 'ABCD-1234',
+        verification_uri: 'https://github.com/login/device',
+      });
+    }
+    if (path.startsWith('/v1/github-authorizations/') && (!init?.method || init.method === 'GET')) {
+      return Response.json({
+        id: 'attempt-1',
+        configId: pendingConfig.id,
+        state: 'waiting',
+        user_code: 'ABCD-1234',
+        verification_uri: 'https://github.com/login/device',
+      });
+    }
+    if (path.startsWith('/v1/github-authorizations/') && init?.method === 'DELETE') {
+      return Response.json({ id: 'attempt-1', configId: pendingConfig.id, state: 'cancelled' });
+    }
+    throw Error(`Unexpected request: ${init?.method ?? 'GET'} ${path}`);
+  }));
+
+  await act(async () => {
+    root.render(<QueryClientProvider client={client}><RouterProvider router={router} /></QueryClientProvider>);
+  });
+  await flush();
+
+  const authBtn = [...host.querySelectorAll<HTMLButtonElement>('button')].find((b) =>
+    b.textContent?.includes('立即授权 GitHub'),
+  );
+  expect(authBtn).toBeDefined();
+  await act(async () => authBtn!.click());
+  await flush();
+
+  const startBtn = [...document.querySelectorAll<HTMLButtonElement>('button')].find((b) =>
+    b.textContent?.trim() === '网页授权',
+  );
+  expect(startBtn).toBeDefined();
+  await act(async () => startBtn!.click());
+  await flush();
+
+  expect(authPayload).toEqual({ configId: pendingConfig.id });
 });

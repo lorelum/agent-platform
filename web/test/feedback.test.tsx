@@ -112,7 +112,7 @@ it('locks Codex application to the current environment and waits for operation-s
     throw Error(`Unexpected request: ${path}`);
   }));
   await mount(<ContainerDetail id="example" />);
-  await click(button('Agents')); await flush();
+  await click(button('Agent 配置')); await flush();
   expect(document.querySelector('[aria-label="选择目标环境"]')).toBeNull();
   expect(document.querySelector('[role="dialog"]')).toBeNull();
   await click([...host.querySelectorAll<HTMLElement>('button')].find(x => x.textContent?.includes('查看应用详情'))!);
@@ -142,7 +142,7 @@ it('follows the associated upstream and clears old model results before loading 
   const groups = { groups: [{ alias: 'upstream-a' }], activeAlias: 'default-a' };
   client.setQueryData(['provided', 'bindings', 'responses'], groups);
   await mount(<CatalogProfileEditor id="new" />);
-  await click(button('从上游导入'));
+  expect(button('从上游导入').getAttribute('aria-expanded')).toBe('true');
   expect(host.querySelector('[aria-label="上游来源"]')!.textContent).toContain('default-a');
   await click(button('拉取名单')); await flush();
   expect(host.querySelector('.config-chips')!.textContent).toContain('model-a');

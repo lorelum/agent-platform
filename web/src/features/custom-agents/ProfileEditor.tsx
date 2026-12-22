@@ -15,7 +15,20 @@ import { DeleteProfileDialog } from './DeleteProfileDialog';
 
 const tabs = [{ key: 'config', label: '配置' }, { key: 'automation', label: '自动化' }] as const;
 const levels = ['auto', 'off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'] as const satisfies readonly NonNullable<Profile['thinkingLevel']>[];
-const thinkingOptions = [{ value: '', label: 'default' }, ...levels.map((value) => ({ value, label: value }))];
+const thinkingDescriptions: Record<(typeof levels)[number], string> = {
+  auto: 'auto（自动调节）',
+  off: 'off（关闭思考）',
+  minimal: 'minimal（极简）',
+  low: 'low（快速响应）',
+  medium: 'medium（均衡）',
+  high: 'high（深度思考）',
+  xhigh: 'xhigh（超高深度）',
+  max: 'max（最高深度）',
+};
+const thinkingOptions = [
+  { value: '', label: 'default（跟随模型默认）' },
+  ...levels.map((value) => ({ value, label: thinkingDescriptions[value] })),
+];
 
 export default function ProfileEditor() {
   const { id } = useParams();
@@ -112,7 +125,12 @@ export default function ProfileEditor() {
             </nav>
           ) : null}
           {tab === 'config' ? (
-            <ProfileForm key={`${id ? 'edit' : 'new'}:${sourceId ?? ''}`} profile={detail.data} creating={!id} />
+            <ProfileForm
+              key={`${id ? 'edit' : 'new'}:${sourceId ?? ''}`}
+              profile={detail.data}
+              creating={!id}
+              onOpenWorkers={id ? () => setPanel('workers') : undefined}
+            />
           ) : detail.data ? (
             <ProfileWorkers key={id} profile={detail.data} ownerId={account.data?.id} tab="automation" />
           ) : null}
@@ -133,7 +151,15 @@ export default function ProfileEditor() {
 
 type Draft = Pick<Profile, 'id' | 'name' | 'model' | 'thinkingLevel' | 'systemInstructions'> & { baseRevision: number; selections?: Selections };
 
-function ProfileForm({ profile, creating }: { profile?: Profile; creating: boolean }) {
+function ProfileForm({
+  profile,
+  creating,
+  onOpenWorkers,
+}: {
+  profile?: Profile;
+  creating: boolean;
+  onOpenWorkers?: () => void;
+}) {
   const client = useQueryClient();
   const go = useNavigate();
   const [draft, setDraft] = useState<Draft | null>(null);
@@ -221,6 +247,16 @@ function ProfileForm({ profile, creating }: { profile?: Profile; creating: boole
             </button>
           </div>
         ) : null}
+        {!creating && profile?.source === 'mine' && profile.workerCount === 0 && onOpenWorkers ? (
+          <div className="env-inline-helper" style={{ flexShrink: 0 }}>
+            <span className="small">
+              配置已就绪，尚未分配到任何常驻环境。点击右侧按钮选择环境即可启用运行。
+            </span>
+            <button type="button" className="btn btn-small" onClick={onOpenWorkers}>
+              <Icon name="server" size={13} /> 分配到环境
+            </button>
+          </div>
+        ) : null}
         <ErrorBanner error={adopt.error} />
         <ErrorBanner error={save.error} />
         <div className="profile-editor-workspace">
@@ -258,10 +294,13 @@ function ProfileForm({ profile, creating }: { profile?: Profile; creating: boole
                     <span>名称</span>
                     <input required value={values.name} disabled={save.isPending} onChange={(e) => change('name', e.target.value)} />
                   </label>
-                  <label className="form-field">
-                    <span>模型</span>
-                    <input required placeholder="provider/model" value={values.model} disabled={save.isPending} onChange={(e) => change('model', e.target.value)} />
-                  </label>
+                  <div className="stack-sm" style={{ gap: 6 }}>
+                    <label className="form-field">
+                      <span>模型</span>
+                      <input required placeholder="例如 openai/gpt-5.3-codex" value={values.model} disabled={save.isPending} onChange={(e) => change('model', e.target.value)} />
+                    </label>
+                    <span className="muted small">格式为 provider/model，需与环境中 OMP 配置的 models.yml 一致</span>
+                  </div>
                   <div className="form-field">
                     <span className="field-label">思考强度</span>
                     <SelectMenu
@@ -352,7 +391,7 @@ function ProfileForm({ profile, creating }: { profile?: Profile; creating: boole
                 </button>
               ) : null}
               <button className="btn btn-primary" type="submit" disabled={!canPublish}>
-                {save.isPending ? '发布中…' : creating ? '创建并发布 r1' : '发布新版本'}
+                {save.isPending ? '发布中…' : creating ? '创建配置' : '发布新版本'}
               </button>
             </div>
           </div>

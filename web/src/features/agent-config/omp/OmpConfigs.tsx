@@ -60,34 +60,39 @@ export default function OmpConfigs() {
     <PageShell>
       <PageHeader
         title="原生 Agent 配置"
+        subtitle="管理 Codex 可选模型目录与 OMP 配置文件，新建环境或运行中均可切换生效。"
         actions={
-          configs.length > 0 ? (
-            <button type="button" className="btn btn-primary" onClick={() => go(AGENT_CONFIG_PATHS.ompNew)}>
-              <Icon name="plus" size={15} /> 新建配置
+          <>
+            <button
+              type="button"
+              className="btn btn-ghost btn-icon-only btn-refresh"
+              aria-label="刷新 OMP 配置"
+              title="刷新 OMP 配置"
+              onClick={() => void configsQuery.refetch()}
+              disabled={configsQuery.isFetching}
+            >
+              <Icon name="refresh" size={14} className={configsQuery.isFetching ? 'spin' : undefined} />
             </button>
-          ) : null
+            {configs.length > 0 ? (
+              <button type="button" className="btn btn-primary" onClick={() => go(AGENT_CONFIG_PATHS.ompNew)}>
+                <Icon name="plus" size={15} /> 新建配置
+              </button>
+            ) : null}
+          </>
         }
       />
       <AgentConfigTabs active="omp" />
 
-      <div className="page-toolbar">
-        <SearchInput
-          value={keyword}
-          onChange={setKeyword}
-          placeholder="搜索名称或 ID"
-          ariaLabel="搜索 OMP 配置"
-        />
-        <button
-          type="button"
-          className="btn btn-ghost btn-icon-only btn-refresh"
-          aria-label="刷新 OMP 配置"
-          title="刷新 OMP 配置"
-          onClick={() => void configsQuery.refetch()}
-          disabled={configsQuery.isFetching}
-        >
-          <Icon name="refresh" size={14} className={configsQuery.isFetching ? 'spin' : undefined} />
-        </button>
-      </div>
+      {configs.length > 0 || keyword.trim() !== '' ? (
+        <div className="page-toolbar">
+          <SearchInput
+            value={keyword}
+            onChange={setKeyword}
+            placeholder="搜索名称或 ID"
+            ariaLabel="搜索 OMP 配置"
+          />
+        </div>
+      ) : null}
 
       <ErrorBanner error={configsQuery.error} />
 

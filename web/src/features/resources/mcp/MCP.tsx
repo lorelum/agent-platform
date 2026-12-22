@@ -121,22 +121,22 @@ export default function MCP() {
   );
 
   return (
-    <ResourceWorkspace kind="mcp" actions={items.length ? createAction : null}>
-      <div className="page-toolbar">
-        <div className="toolbar-group">
-          <SearchInput value={keyword} onChange={setKeyword} placeholder="搜索名称或 ID" ariaLabel="搜索 MCP" />
+    <ResourceWorkspace
+      kind="mcp"
+      actions={items.length ? createAction : null}
+      refresh={{
+        label: '刷新 MCP',
+        refreshing: sources.isFetching,
+        onRefresh: () => void sources.refetch(),
+      }}
+    >
+      {items.length > 0 || keyword.trim() !== '' ? (
+        <div className="page-toolbar">
+          <div className="toolbar-group">
+            <SearchInput value={keyword} onChange={setKeyword} placeholder="搜索名称或 ID" ariaLabel="搜索 MCP" />
+          </div>
         </div>
-        <button
-          type="button"
-          className="btn btn-ghost btn-icon-only btn-refresh"
-          aria-label="刷新 MCP"
-          title="刷新 MCP"
-          disabled={sources.isFetching}
-          onClick={() => void sources.refetch()}
-        >
-          <Icon name="refresh" size={14} className={sources.isFetching ? 'spin' : undefined} />
-        </button>
-      </div>
+      ) : null}
       <ErrorBanner error={sources.error ?? (!editing ? error : null)} />
       {sources.isPending ? (
         <Loading />
