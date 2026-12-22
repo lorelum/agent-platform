@@ -2,17 +2,23 @@ package k8s
 
 import (
 	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
 	"crypto/sha256"
 	"crypto/tls"
 	"crypto/x509"
 	"encoding/json"
+	"encoding/pem"
 	"errors"
 	"fmt"
 	"io"
 	"log/slog"
+	"math/big"
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -35,9 +41,10 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/kubernetes"
-	kubeapps "k8s.io/client-go/kubernetes/typed/apps/v1"
-	kubescheme "k8s.io/client-go/kubernetes/scheme"
 	"k8s.io/client-go/kubernetes/fake"
+	kubescheme "k8s.io/client-go/kubernetes/scheme"
+	kubeapps "k8s.io/client-go/kubernetes/typed/apps/v1"
+	kubecore "k8s.io/client-go/kubernetes/typed/core/v1"
 	"k8s.io/client-go/rest"
 )
 
@@ -48,14 +55,15 @@ type bridgeCASAPIServer struct {
 	cs     *fake.Clientset
 	server *httptest.Server
 
-	mu              sync.Mutex
-	cmVersion       int64
-	cmWritePayloads []map[string]string
-	cmConflicts     int
-	cmUpdates       int
-	cmCreates       int
-	getCounts       map[string]int
-	hook            func(r *http.Request, resource, name string, cmBody *corev1.ConfigMap) (int, runtime.Object)
+	mu                     sync.Mutex
+	cmVersion              int64
+	cmWritePayloads        []map[string]string
+	cmConflicts            int
+	cmUpdates              int
+	cmCreates              int
+	getCounts              map[string]int
+	allowRestartMutations bool
+	hook                   func(w http.ResponseWriter, r *http.Request, resource, name string, cmBody *corev1.ConfigMap) (handled bool)
 }
 
 func newBridgeCASAPIServer(t *testing.T, cs *fake.Clientset) *bridgeCASAPIServer {
@@ -68,6 +76,13 @@ func newBridgeCASAPIServer(t *testing.T, cs *fake.Clientset) *bridgeCASAPIServer
 	s.server = httptest.NewServer(http.HandlerFunc(s.serveHTTP))
 	t.Cleanup(s.server.Close)
 	return s
+}
+
+func writeStatusError(w http.ResponseWriter, statusErr *apierrors.StatusError) {
+	st := statusErr.Status()
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(int(st.Code))
+	_ = json.NewEncoder(w).Encode(&st)
 }
 
 func (s *bridgeCASAPIServer) serveHTTP(w http.ResponseWriter, r *http.Request) {
@@ -93,29 +108,37 @@ func (s *bridgeCASAPIServer) serveHTTP(w http.ResponseWriter, r *http.Request) {
 		s.getCounts[resource]++
 	}
 	hook := s.hook
+	allowRestart := s.allowRestartMutations
 	s.mu.Unlock()
 
-	if hook != nil {
-		if status, obj := hook(r, resource, name, cmBody); status != 0 {
-			w.Header().Set("Content-Type", "application/json")
-			w.WriteHeader(status)
-			if obj != nil {
-				_ = json.NewEncoder(w).Encode(obj)
-			}
-			return
-		}
+	if hook != nil && hook(w, r, resource, name, cmBody) {
+		return
 	}
 
 	var obj runtime.Object
 	var err error
 	switch resource {
 	case "deployments":
-		if r.Method != http.MethodGet {
+		switch r.Method {
+		case http.MethodGet:
+			if name == "" {
+				obj, err = s.cs.AppsV1().Deployments("agents").List(ctx, opts)
+			} else {
+				obj, err = s.cs.AppsV1().Deployments("agents").Get(ctx, name, metav1.GetOptions{})
+			}
+		case http.MethodPut:
+			if !allowRestart {
+				err = fmt.Errorf("unexpected deployment write %s %s", r.Method, name)
+			} else {
+				var dep appsv1.Deployment
+				if _, _, decErr := kubescheme.Codecs.UniversalDeserializer().Decode(rawBody, nil, &dep); decErr != nil {
+					err = decErr
+				} else {
+					obj, err = s.cs.AppsV1().Deployments("agents").Update(ctx, &dep, metav1.UpdateOptions{})
+				}
+			}
+		default:
 			err = fmt.Errorf("unexpected deployment write %s %s", r.Method, name)
-		} else if name == "" {
-			obj, err = s.cs.AppsV1().Deployments("agents").List(ctx, opts)
-		} else {
-			obj, err = s.cs.AppsV1().Deployments("agents").Get(ctx, name, metav1.GetOptions{})
 		}
 	case "replicasets":
 		if r.Method != http.MethodGet {
@@ -166,6 +189,13 @@ func (s *bridgeCASAPIServer) serveHTTP(w http.ResponseWriter, r *http.Request) {
 				err = decErr
 			} else {
 				obj, err = s.cs.CoreV1().Secrets("agents").Update(ctx, &sec, metav1.UpdateOptions{})
+			}
+		case http.MethodDelete:
+			if !allowRestart {
+				err = fmt.Errorf("unexpected secret method %s %s", r.Method, name)
+			} else {
+				err = s.cs.CoreV1().Secrets("agents").Delete(ctx, name, metav1.DeleteOptions{})
+				obj = &metav1.Status{Status: metav1.StatusSuccess}
 			}
 		default:
 			err = fmt.Errorf("unexpected secret method %s %s", r.Method, name)
@@ -230,9 +260,7 @@ func (s *bridgeCASAPIServer) serveHTTP(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		var statusErr *apierrors.StatusError
 		if errors.As(err, &statusErr) {
-			w.Header().Set("Content-Type", "application/json")
-			w.WriteHeader(int(statusErr.Status().Code))
-			_ = json.NewEncoder(w).Encode(statusErr.Status())
+			writeStatusError(w, statusErr)
 			return
 		}
 		w.WriteHeader(http.StatusInternalServerError)
@@ -273,12 +301,78 @@ func (s *bridgeCASAPIServer) targetData(t *testing.T) map[string]string {
 	return cm.Data
 }
 
+// recordingBridgeClient transparently delegates every call to the real *Client
+// while recording per-Worker Reconcile, SyncBridgeTarget, and history verify
+// counts so capacity tests cannot confuse foreground Admit probes with periodic
+// sync completion or guess whether long-poll requests actually parked.
+type recordingBridgeClient struct {
+	*Client
+	mu                 sync.Mutex
+	reconcileOK        map[string]int
+	reconcileErrs      map[string]int
+	syncOK             map[string]int
+	syncErrs           map[string]int
+	historyVerifyCalls map[string]int
+}
+
+func newRecordingBridgeClient(c *Client) *recordingBridgeClient {
+	return &recordingBridgeClient{
+		Client:             c,
+		reconcileOK:        make(map[string]int),
+		reconcileErrs:      make(map[string]int),
+		syncOK:             make(map[string]int),
+		syncErrs:           make(map[string]int),
+		historyVerifyCalls: make(map[string]int),
+	}
+}
+
+func (r *recordingBridgeClient) Reconcile(ctx context.Context, spec environment.WorkerSpec) (environment.ReconcileResult, error) {
+	res, err := r.Client.Reconcile(ctx, spec)
+	r.mu.Lock()
+	if err == nil {
+		r.reconcileOK[spec.ContainerID]++
+	} else {
+		r.reconcileErrs[spec.ContainerID]++
+	}
+	r.mu.Unlock()
+	return res, err
+}
+
+func (r *recordingBridgeClient) SyncBridgeTarget(ctx context.Context, spec environment.WorkerSpec, refs environment.ObjectRefs, uid func() string) error {
+	err := r.Client.SyncBridgeTarget(ctx, spec, refs, uid)
+	r.mu.Lock()
+	if err == nil {
+		r.syncOK[refs.ContainerID]++
+	} else {
+		r.syncErrs[refs.ContainerID]++
+	}
+	r.mu.Unlock()
+	return err
+}
+
+func (r *recordingBridgeClient) VerifyPaseoHistoryTarget(ctx context.Context, id string, stored environment.K8sRefs, uid string) error {
+	r.mu.Lock()
+	r.historyVerifyCalls[id]++
+	r.mu.Unlock()
+	return r.Client.VerifyPaseoHistoryTarget(ctx, id, stored, uid)
+}
+
+func (r *recordingBridgeClient) resetCycle() {
+	r.mu.Lock()
+	r.reconcileOK = make(map[string]int)
+	r.reconcileErrs = make(map[string]int)
+	r.syncOK = make(map[string]int)
+	r.syncErrs = make(map[string]int)
+	r.mu.Unlock()
+}
+
 type bridgeSyncCluster struct {
 	t          *testing.T
 	ctx        context.Context
 	cs         *fake.Clientset
 	api        *bridgeCASAPIServer
 	client     *Client
+	recorder   *recordingBridgeClient
 	store      *storage.Store
 	env        *environment.Service
 	admission  *usecase.PaseoAdmission
@@ -323,6 +417,7 @@ func newBridgeSyncClusterWithOMP(t *testing.T, workerCount, ompCount int, publis
 	if err := client.ConfigureWorkerBridge(ctx, WorkerBridgeTLSRefs{WorkerCASecret: "bridge-worker-ca", ProbeSecret: "bridge-cp-probe"}); err != nil {
 		t.Fatal(err)
 	}
+	recorder := newRecordingBridgeClient(client)
 
 	c := &bridgeSyncCluster{
 		t:          t,
@@ -330,6 +425,7 @@ func newBridgeSyncClusterWithOMP(t *testing.T, workerCount, ompCount int, publis
 		cs:         cs,
 		api:        api,
 		client:     client,
+		recorder:   recorder,
 		dialMap:    make(map[string]string),
 		runtimeUID: make(map[string]string),
 		probeHits:  make(map[string]int),
@@ -409,7 +505,7 @@ func newBridgeSyncClusterWithOMP(t *testing.T, workerCount, ompCount int, publis
 		}
 	}
 
-	env := environment.NewService(store, client, client, registrar, "agents", logger)
+	env := environment.NewService(store, recorder, client, registrar, "agents", logger)
 	app := agentconfig.NewApplication(store, nil, env, nil, nil)
 	usecase.NewCreator(usecase.CreatorDeps{Store: store, Environment: env, AgentConfig: app})
 	workerBridge := func(id string, _ environment.ResidentCombination) (environment.BridgeWorker, error) {
@@ -424,7 +520,7 @@ func newBridgeSyncClusterWithOMP(t *testing.T, workerCount, ompCount int, publis
 	}
 	c.env = env
 	c.reconciler = environment.NewReconciler(env, logger)
-	c.admission = bridgeMust(usecase.NewPaseoAdmission(ctx, env, store, client, "example.internal", "agents"))
+	c.admission = bridgeMust(usecase.NewPaseoAdmission(ctx, env, store, recorder, "example.internal", "agents"))
 
 	catalog := bridgeMust(json.Marshal(codex.DefaultConfig()))
 	for i := 0; i < workerCount; i++ {
@@ -494,12 +590,8 @@ func (c *bridgeSyncCluster) addReadyWorker(id, uid string, catalog []byte, worke
 	if err := c.store.SetContainerStatus(c.ctx, id, environment.StatusRunning); err != nil {
 		c.t.Fatal(err)
 	}
-
-	// Settle accepted desired spec (e.g. Custom projection on OMP Workers) before creating Pod.
 	if withOMP {
-		settled := bridgeMust(c.store.GetContainer(c.ctx, id))
 		spec.ExistingRefs = &refs
-		_ = settled
 	}
 
 	dep := bridgeMust(c.cs.AppsV1().Deployments("agents").Get(c.ctx, id, metav1.GetOptions{}))
@@ -604,9 +696,76 @@ func (c *bridgeSyncCluster) uidFunc(id string) func() string {
 	}
 }
 
-func statusObj(err *apierrors.StatusError) runtime.Object {
-	st := err.Status()
-	return &st
+func (c *bridgeSyncCluster) clearTargetEntry(id string) {
+	c.t.Helper()
+	cm := bridgeMust(c.cs.CoreV1().ConfigMaps("agents").Get(c.ctx, bridgeTargetConfigMap, metav1.GetOptions{})).DeepCopy()
+	delete(cm.Data, id+".json")
+	c.api.mu.Lock()
+	c.api.cmVersion++
+	cm.ResourceVersion = strconv.FormatInt(c.api.cmVersion, 10)
+	c.api.mu.Unlock()
+	bridgeMust(c.cs.CoreV1().ConfigMaps("agents").Update(c.ctx, cm, metav1.UpdateOptions{}))
+}
+
+func issueCustomWindowLeaf(t *testing.T, trust *bridgeTrust, uid, dns string, notBefore, notAfter time.Time) map[string][]byte {
+	t.Helper()
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	identity := &url.URL{Scheme: "spiffe", Host: "agent-platform", Path: "/worker-bridge/worker/" + uid}
+	tmpl := &x509.Certificate{
+		SerialNumber: big.NewInt(time.Now().UnixNano()),
+		NotBefore:    notBefore,
+		NotAfter:     notAfter,
+		KeyUsage:     x509.KeyUsageDigitalSignature,
+		ExtKeyUsage:  []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
+		DNSNames:     []string{dns},
+		URIs:         []*url.URL{identity},
+	}
+	der, err := x509.CreateCertificate(rand.Reader, tmpl, trust.issuer, key.Public(), trust.signer)
+	if err != nil {
+		t.Fatal(err)
+	}
+	privDER, err := x509.MarshalPKCS8PrivateKey(key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return map[string][]byte{
+		bridgeCertKey:    append(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}), pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: trust.issuer.Raw})...),
+		bridgePrivateKey: pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: privDER}),
+		bridgeClientCA:   trust.clientCAPEM,
+	}
+}
+
+func waitStage(t *testing.T, stage <-chan struct{}, done <-chan error, label string) {
+	t.Helper()
+	select {
+	case <-stage:
+	case err := <-done:
+		t.Fatalf("operation exited before reaching %s: %v", label, err)
+	case <-time.After(3 * time.Second):
+		t.Fatalf("timed out waiting for %s", label)
+	}
+}
+
+// throttledCoreClient throttles CoreV1 Services reads via a real client-go
+// RateLimiter while keeping ConfigMaps writable so any bogus clearBridgeOnError
+// write during a CoreV1 throttle failure would succeed and be caught.
+type throttledCoreClient struct {
+	kubernetes.Interface
+	core kubecore.CoreV1Interface
+}
+
+func (t throttledCoreClient) CoreV1() kubecore.CoreV1Interface { return t.core }
+
+type throttledCoreV1 struct {
+	kubecore.CoreV1Interface
+	throttledServices kubecore.CoreV1Interface
+}
+
+func (t throttledCoreV1) Services(ns string) kubecore.ServiceInterface {
+	return t.throttledServices.Services(ns)
 }
 
 func TestBridgeSyncTransientErrorsCombinedPriorityAndDefinitiveWithdrawal(t *testing.T) {
@@ -628,11 +787,12 @@ func TestBridgeSyncTransientErrorsCombinedPriorityAndDefinitiveWithdrawal(t *tes
 		} {
 			c.api.resetStats()
 			c.api.mu.Lock()
-			c.api.hook = func(r *http.Request, resource, name string, _ *corev1.ConfigMap) (int, runtime.Object) {
+			c.api.hook = func(w http.ResponseWriter, r *http.Request, resource, name string, _ *corev1.ConfigMap) bool {
 				if r.Method == http.MethodGet && resource == "services" && name == workerA {
-					return tc.status, statusObj(tc.err)
+					writeStatusError(w, tc.err)
+					return true
 				}
-				return 0, nil
+				return false
 			}
 			c.api.mu.Unlock()
 
@@ -701,67 +861,260 @@ func TestBridgeSyncTransientErrorsCombinedPriorityAndDefinitiveWithdrawal(t *tes
 		}
 	})
 
-	t.Run("main clientset rate-limiter deadline in ReconcileOnce with valid parent ctx preserves target", func(t *testing.T) {
-		c.api.resetStats()
-		// Drain an AppsV1 client at 0.01 QPS (100s/token > 30s opCtx deadline) so
-		// operator.Reconcile hits a real client-go rate-limiter deadline error in <1ms
-		// while parent ctx stays valid and CoreV1 ConfigMap writes remain allowed!
-		congestedApps := bridgeMust(kubeapps.NewForConfig(&rest.Config{Host: c.api.server.URL, QPS: 0.01, Burst: 1}))
-		if !congestedApps.RESTClient().GetRateLimiter().TryAccept() {
-			t.Fatal("could not drain congested AppsV1 burst")
-		}
-		origClientset := c.client.clientset
-		c.client.clientset = bridgeFixtureAppsClient{Interface: origClientset, apps: congestedApps}
-		defer func() { c.client.clientset = origClientset }()
+	t.Run("leaf certificate renewal recovery on unready Pod and expired-vs-renewal issuer failure matrix", func(t *testing.T) {
+		origLeafSec := bridgeMust(c.cs.CoreV1().Secrets("agents").Get(c.ctx, bridgeSecretName(workerA), metav1.GetOptions{})).DeepCopy()
+		origPod := bridgeMust(c.cs.CoreV1().Pods("agents").Get(c.ctx, "pod-01", metav1.GetOptions{})).DeepCopy()
+		origDep := bridgeMust(c.cs.AppsV1().Deployments("agents").Get(c.ctx, workerA, metav1.GetOptions{})).DeepCopy()
+		origIssuerNotAfter := c.client.bridge.issuer.NotAfter
+		dnsA := workerA + ".agents.svc.cluster.local"
+		defer func() {
+			c.client.bridge.issuer.NotAfter = origIssuerNotAfter
+			c.api.mu.Lock()
+			c.api.allowRestartMutations = false
+			c.api.mu.Unlock()
+			if _, err := c.cs.CoreV1().Secrets("agents").Update(c.ctx, origLeafSec, metav1.UpdateOptions{}); apierrors.IsNotFound(err) {
+				bridgeMust(c.cs.CoreV1().Secrets("agents").Create(c.ctx, origLeafSec, metav1.CreateOptions{}))
+			}
+			bridgeMust(c.cs.CoreV1().Pods("agents").UpdateStatus(c.ctx, origPod, metav1.UpdateOptions{}))
+			bridgeMust(c.cs.AppsV1().Deployments("agents").Update(c.ctx, origDep, metav1.UpdateOptions{}))
+			_ = c.client.SyncBridgeTarget(c.ctx, c.specs[workerA], c.refs[workerA], c.uidFunc(workerA))
+		}()
 
-		if err := c.reconciler.ReconcileOnce(c.ctx); err == nil || !clientThrottleDeadline(err) {
-			t.Fatalf("expected real client-go throttle deadline error from ReconcileOnce ListManaged, got %v", err)
+		// 1. Ready Pod + still-valid leaf inside advance renewal window + CP issuer cannot issue -> preserve target.
+		nearExpiry := issueCustomWindowLeaf(t, c.client.bridge, "pod-01", dnsA, time.Now().Add(-time.Hour), time.Now().Add(2*time.Hour))
+		sec := origLeafSec.DeepCopy()
+		sec.Data = nearExpiry
+		bridgeMust(c.cs.CoreV1().Secrets("agents").Update(c.ctx, sec, metav1.UpdateOptions{}))
+		c.client.bridge.issuer.NotAfter = time.Now().Add(time.Hour)
+		c.api.resetStats()
+		if err := c.client.SyncBridgeTarget(c.ctx, c.specs[workerA], c.refs[workerA], c.uidFunc(workerA)); !errors.Is(err, environment.ErrInvalidSpec) {
+			t.Fatalf("still-valid leaf in renewal window with expiring CA: err = %v, want ErrInvalidSpec", err)
+		}
+		if got := c.api.targetData(t)[workerA+".json"]; got != wantA {
+			t.Fatalf("still-valid leaf inside renewal window must preserve target when issuer cannot issue: got %s", got)
 		}
 		c.api.mu.Lock()
 		writes := len(c.api.cmWritePayloads)
 		c.api.mu.Unlock()
 		if writes != 0 {
-			t.Fatalf("main clientset throttle timeout triggered %d ConfigMap writes, want 0", writes)
+			t.Fatalf("still-valid leaf renewal preservation wrote ConfigMap %d times, want 0", writes)
 		}
-		data := c.api.targetData(t)
-		if data[workerA+".json"] != wantA || data[workerB+".json"] != wantB {
-			t.Fatalf("main clientset throttle timeout withdrew healthy targets: A=%s B=%s", data[workerA+".json"], data[workerB+".json"])
+
+		// 2. Ready Pod + ALREADY EXPIRED leaf + CP issuer cannot issue -> MUST withdraw target.
+		expiredLeaf := issueCustomWindowLeaf(t, c.client.bridge, "pod-01", dnsA, time.Now().Add(-30*time.Minute), time.Now().Add(-time.Minute))
+		sec = origLeafSec.DeepCopy()
+		sec.Data = expiredLeaf
+		bridgeMust(c.cs.CoreV1().Secrets("agents").Update(c.ctx, sec, metav1.UpdateOptions{}))
+		if err := c.client.SyncBridgeTarget(c.ctx, c.specs[workerA], c.refs[workerA], c.uidFunc(workerA)); !errors.Is(err, environment.ErrInvalidSpec) {
+			t.Fatalf("expired leaf with expiring CA: err = %v, want ErrInvalidSpec", err)
 		}
-		// Restore main clientset and confirm independent cold admission succeeds.
-		c.client.clientset = origClientset
-		if lease, err := c.admission.Admit(c.ctx, workerA+".example.internal", c.passwords[workerA], false); err != nil || lease.Target.PodUID != "pod-01" {
-			t.Fatalf("Admit after main clientset throttle recovery: target=%+v err=%v", lease.Target, err)
+		if got := c.api.targetData(t)[workerA+".json"]; got != `{"target":null}` {
+			t.Fatalf("expired leaf must withdraw target even when CP issuer cannot issue: got %s", got)
+		}
+
+		// 3. Unready Pod + expired leaf + valid CP issuer -> MUST invoke Restart recovery (not merely withdraw).
+		c.client.bridge.issuer.NotAfter = origIssuerNotAfter
+		unready := origPod.DeepCopy()
+		unready.Status.Conditions = []corev1.PodCondition{{Type: corev1.PodReady, Status: corev1.ConditionFalse}}
+		bridgeMust(c.cs.CoreV1().Pods("agents").UpdateStatus(c.ctx, unready, metav1.UpdateOptions{}))
+		c.api.mu.Lock()
+		c.api.allowRestartMutations = true
+		c.api.mu.Unlock()
+		if err := c.client.SyncBridgeTarget(c.ctx, c.specs[workerA], c.refs[workerA], c.uidFunc(workerA)); err != nil {
+			t.Fatalf("unready Pod with expired leaf and valid issuer should trigger Restart, got err: %v", err)
+		}
+		depAfter := bridgeMust(c.cs.AppsV1().Deployments("agents").Get(c.ctx, workerA, metav1.GetOptions{}))
+		if depAfter.Spec.Template.Annotations["agentplatform.io/restarted-at"] == "" {
+			t.Fatal("unready Pod with expired leaf did not trigger Restart recovery")
 		}
 	})
 
-	t.Run("409 conflict exhaustion on real publish Update does not repeat mTLS probe or write null", func(t *testing.T) {
-		cm := bridgeMust(c.cs.CoreV1().ConfigMaps("agents").Get(c.ctx, bridgeTargetConfigMap, metav1.GetOptions{})).DeepCopy()
-		delete(cm.Data, workerB+".json")
-		c.api.mu.Lock()
-		c.api.cmVersion++
-		cm.ResourceVersion = strconv.FormatInt(c.api.cmVersion, 10)
-		c.api.mu.Unlock()
-		bridgeMust(c.cs.CoreV1().ConfigMaps("agents").Update(c.ctx, cm, metav1.UpdateOptions{}))
+	t.Run("lifecycle main-client real fault matrix through ReconcileOnce preserves healthy targets", func(t *testing.T) {
+		origClientset := c.client.clientset
+		defer func() {
+			c.client.clientset = origClientset
+			c.api.mu.Lock()
+			c.api.hook = nil
+			c.api.mu.Unlock()
+		}()
 
+		for _, tc := range []struct {
+			name  string
+			setup func(t *testing.T)
+		}{
+			{
+				name: "AppsV1 client-go rate-limiter deadline",
+				setup: func(t *testing.T) {
+					congestedApps := bridgeMust(kubeapps.NewForConfig(&rest.Config{Host: c.api.server.URL, QPS: 0.01, Burst: 1}))
+					if !congestedApps.RESTClient().GetRateLimiter().TryAccept() {
+						t.Fatal("could not drain AppsV1 burst")
+					}
+					c.client.clientset = bridgeFixtureAppsClient{Interface: origClientset, apps: congestedApps}
+				},
+			},
+			{
+				name: "CoreV1 client-go rate-limiter deadline",
+				setup: func(t *testing.T) {
+					congestedCore := bridgeMust(kubecore.NewForConfig(&rest.Config{Host: c.api.server.URL, QPS: 0.01, Burst: 1}))
+					if !congestedCore.RESTClient().GetRateLimiter().TryAccept() {
+						t.Fatal("could not drain CoreV1 burst")
+					}
+					// Only Services GET is throttled; ConfigMaps remain writable so any bogus clearBridgeOnError would succeed.
+					c.client.clientset = throttledCoreClient{
+						Interface: origClientset,
+						core:      throttledCoreV1{CoreV1Interface: origClientset.CoreV1(), throttledServices: congestedCore},
+					}
+				},
+			},
+			{
+				name: "lifecycle Reconcile API 429",
+				setup: func(t *testing.T) {
+					c.api.mu.Lock()
+					c.api.hook = func(w http.ResponseWriter, r *http.Request, resource, name string, _ *corev1.ConfigMap) bool {
+						if r.Method == http.MethodGet && resource == "deployments" && name == workerA {
+							writeStatusError(w, apierrors.NewTooManyRequests("throttled", 1))
+							return true
+						}
+						return false
+					}
+					c.api.mu.Unlock()
+				},
+			},
+			{
+				name: "lifecycle Reconcile API 503",
+				setup: func(t *testing.T) {
+					c.api.mu.Lock()
+					c.api.hook = func(w http.ResponseWriter, r *http.Request, resource, name string, _ *corev1.ConfigMap) bool {
+						if r.Method == http.MethodGet && resource == "deployments" && name == workerA {
+							writeStatusError(w, apierrors.NewServiceUnavailable("busy"))
+							return true
+						}
+						return false
+					}
+					c.api.mu.Unlock()
+				},
+			},
+			{
+				name: "lifecycle Reconcile transient TCP reset",
+				setup: func(t *testing.T) {
+					c.api.mu.Lock()
+					c.api.hook = func(w http.ResponseWriter, r *http.Request, resource, name string, _ *corev1.ConfigMap) bool {
+						if r.Method == http.MethodGet && resource == "deployments" && name == workerA {
+							if hj, ok := w.(http.Hijacker); ok {
+								if conn, _, err := hj.Hijack(); err == nil {
+									_ = conn.Close()
+									return true
+								}
+							}
+						}
+						return false
+					}
+					c.api.mu.Unlock()
+				},
+			},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				c.client.clientset = origClientset
+				c.api.mu.Lock()
+				c.api.hook = nil
+				c.api.mu.Unlock()
+				c.api.resetStats()
+				c.recorder.resetCycle()
+				tc.setup(t)
+
+				_ = c.reconciler.ReconcileOnce(c.ctx)
+				c.client.clientset = origClientset
+				c.api.mu.Lock()
+				c.api.hook = nil
+				c.api.mu.Unlock()
+
+				c.recorder.mu.Lock()
+				reconcileErrA := c.recorder.reconcileErrs[workerA]
+				c.recorder.mu.Unlock()
+				if reconcileErrA == 0 {
+					t.Fatalf("%s: expected operator.Reconcile error for %s", tc.name, workerA)
+				}
+				c.api.mu.Lock()
+				writes := len(c.api.cmWritePayloads)
+				c.api.mu.Unlock()
+				if writes != 0 {
+					t.Fatalf("%s triggered %d ConfigMap writes, want 0", tc.name, writes)
+				}
+				if got := c.api.targetData(t)[workerA+".json"]; got != wantA {
+					t.Fatalf("%s withdrew healthy target: %s", tc.name, got)
+				}
+				if lease, err := c.admission.Admit(c.ctx, workerA+".example.internal", c.passwords[workerA], false); err != nil || lease.Target.PodUID != "pod-01" {
+					t.Fatalf("Admit after %s: target=%+v err=%v", tc.name, lease.Target, err)
+				}
+			})
+		}
+
+		// Contrast: confirmed missing PVC when withdrawal write itself hits 503
+		// preserves existing fail-closed transition to failed / object_missing.
+		t.Run("missing PVC with withdrawal 503 still fails closed without pretending success", func(t *testing.T) {
+			pvcName := c.refs[workerB].VolumeClaims["workspace"]
+			savedPVC := bridgeMust(c.cs.CoreV1().PersistentVolumeClaims("agents").Get(c.ctx, pvcName, metav1.GetOptions{})).DeepCopy()
+			if err := c.cs.CoreV1().PersistentVolumeClaims("agents").Delete(c.ctx, pvcName, metav1.DeleteOptions{}); err != nil {
+				t.Fatal(err)
+			}
+			defer func() {
+				c.api.mu.Lock()
+				c.api.hook = nil
+				c.api.mu.Unlock()
+				_, _ = c.cs.CoreV1().PersistentVolumeClaims("agents").Create(c.ctx, savedPVC, metav1.CreateOptions{})
+				_ = c.store.SetContainerStatus(c.ctx, workerB, environment.StatusRunning)
+			}()
+			var withdrawalAttempted atomic.Int32
+			c.api.mu.Lock()
+			c.api.hook = func(w http.ResponseWriter, r *http.Request, resource, name string, cmBody *corev1.ConfigMap) bool {
+				if r.Method == http.MethodPut && resource == "configmaps" && name == bridgeTargetConfigMap && cmBody != nil && cmBody.Data[workerB+".json"] == `{"target":null}` {
+					withdrawalAttempted.Add(1)
+					writeStatusError(w, apierrors.NewServiceUnavailable("cm write failed"))
+					return true
+				}
+				return false
+			}
+			c.api.mu.Unlock()
+
+			if err := c.reconciler.ReconcileOnce(c.ctx); err != nil {
+				t.Fatalf("ReconcileOnce: %v", err)
+			}
+			if withdrawalAttempted.Load() == 0 {
+				t.Fatal("expected withdrawal write attempt on missing PVC")
+			}
+			ctr := bridgeMust(c.store.GetContainer(c.ctx, workerB))
+			if ctr.Status != "failed" || ctr.FailureReason != environment.FailureReasonObjectMissing {
+				t.Fatalf("missing PVC container state = (%q, %q), want (failed, %q)", ctr.Status, ctr.FailureReason, environment.FailureReasonObjectMissing)
+			}
+			// Even with stale ConfigMap entry after failed withdrawal, Admit rejects non-running Worker fail-closed.
+			if _, err := c.admission.Admit(c.ctx, workerB+".example.internal", c.passwords[workerB], false); err == nil {
+				t.Fatal("Admit must reject failed Worker even when withdrawal write failed")
+			}
+		})
+	})
+
+	t.Run("409 conflict exhaustion on real publish Update does not repeat mTLS probe or write null", func(t *testing.T) {
+		c.clearTargetEntry(workerB)
 		c.api.resetStats()
 		c.mu.Lock()
 		c.probeHits[workerB] = 0
 		c.mu.Unlock()
 		var publishConflicts, nullAttempts atomic.Int32
 		c.api.mu.Lock()
-		c.api.hook = func(r *http.Request, resource, name string, cmBody *corev1.ConfigMap) (int, runtime.Object) {
+		c.api.hook = func(w http.ResponseWriter, r *http.Request, resource, name string, cmBody *corev1.ConfigMap) bool {
 			if r.Method == http.MethodPut && resource == "configmaps" && name == bridgeTargetConfigMap && cmBody != nil {
 				val := cmBody.Data[workerB+".json"]
 				if val == `{"target":null}` {
 					nullAttempts.Add(1)
-					return 0, nil // Explicitly allow withdrawal writes to expose any bogus fallback.
+					return false // Explicitly allow withdrawal writes to expose any bogus fallback.
 				}
 				if strings.Contains(val, `"podUid":"pod-02"`) {
 					publishConflicts.Add(1)
-					return http.StatusConflict, statusObj(apierrors.NewConflict(corev1.Resource("configmaps"), bridgeTargetConfigMap, errors.New("external writer")))
+					writeStatusError(w, apierrors.NewConflict(corev1.Resource("configmaps"), bridgeTargetConfigMap, errors.New("external writer")))
+					return true
 				}
 			}
-			return 0, nil
+			return false
 		}
 		c.api.mu.Unlock()
 
@@ -782,7 +1135,7 @@ func TestBridgeSyncTransientErrorsCombinedPriorityAndDefinitiveWithdrawal(t *tes
 		probes := c.probeHits[workerB]
 		c.mu.Unlock()
 		if probes != 1 {
-			t.Fatalf("409 conflict retries ran %d mTLS probes, want exactly 1 (probe must not repeat on 409)", probes)
+			t.Fatalf("409 conflict retries ran %d mTLS probes, want exactly 1", probes)
 		}
 		data := c.api.targetData(t)
 		if data[workerA+".json"] != wantA {
@@ -814,16 +1167,17 @@ func TestBridgeSyncTransientErrorsCombinedPriorityAndDefinitiveWithdrawal(t *tes
 		c.mu.Unlock()
 		var createConflicts, nullAttempts atomic.Int32
 		c.api.mu.Lock()
-		c.api.hook = func(r *http.Request, resource, _ string, cmBody *corev1.ConfigMap) (int, runtime.Object) {
+		c.api.hook = func(w http.ResponseWriter, r *http.Request, resource, _ string, cmBody *corev1.ConfigMap) bool {
 			if r.Method == http.MethodPost && resource == "configmaps" && cmBody != nil && cmBody.Name == bridgeTargetConfigMap {
 				if cmBody.Data[workerA+".json"] == `{"target":null}` {
 					nullAttempts.Add(1)
-					return 0, nil
+					return false
 				}
 				createConflicts.Add(1)
-				return http.StatusConflict, statusObj(apierrors.NewAlreadyExists(corev1.Resource("configmaps"), bridgeTargetConfigMap))
+				writeStatusError(w, apierrors.NewAlreadyExists(corev1.Resource("configmaps"), bridgeTargetConfigMap))
+				return true
 			}
-			return 0, nil
+			return false
 		}
 		c.api.mu.Unlock()
 
@@ -846,33 +1200,60 @@ func TestBridgeSyncTransientErrorsCombinedPriorityAndDefinitiveWithdrawal(t *tes
 	})
 
 	t.Run("cancellation during lock wait exits promptly without withdrawal", func(t *testing.T) {
+		// Clear workerA so commitBridgeTargetKey actually needs a write and enters lockBridgePublication.
+		c.clearTargetEntry(workerA)
 		unlock, _, err := c.client.lockBridgePublication(c.ctx)
 		if err != nil {
 			t.Fatal(err)
 		}
-		// 2nd uid() call happens strictly after verifyBridgeTargetEvidence completes
-		// and right before entering commitBridgeTargetKey -> lockBridgePublication.
-		var uidCalls atomic.Int32
-		enteredLockWait := make(chan struct{})
-		uidHook := func() string {
-			if uidCalls.Add(1) == 2 {
-				close(enteredLockWait)
+		var podListCount atomic.Int32
+		recheckFlushed := make(chan struct{})
+		c.api.mu.Lock()
+		c.api.hook = func(w http.ResponseWriter, r *http.Request, resource, _ string, _ *corev1.ConfigMap) bool {
+			if r.Method == http.MethodGet && resource == "pods" && r.URL.Query().Get("labelSelector") == LabelWorker+"="+workerA {
+				// 3rd Pod LIST is confirmBridgePodFresh immediately before lockBridgePublication.
+				if podListCount.Add(1) == 3 {
+					list, listErr := c.cs.CoreV1().Pods("agents").List(r.Context(), metav1.ListOptions{LabelSelector: LabelWorker + "=" + workerA})
+					if listErr != nil {
+						w.WriteHeader(http.StatusInternalServerError)
+						return true
+					}
+					w.Header().Set("Content-Type", "application/json")
+					_ = json.NewEncoder(w).Encode(list)
+					if f, ok := w.(http.Flusher); ok {
+						f.Flush()
+					}
+					close(recheckFlushed)
+					return true
+				}
 			}
-			return c.uidFunc(workerA)()
+			return false
 		}
+		c.api.mu.Unlock()
 		c.api.resetStats()
 
 		cancelCtx, cancel := context.WithCancel(c.ctx)
 		done := make(chan error, 1)
 		go func() {
-			done <- c.client.SyncBridgeTarget(cancelCtx, c.specs[workerA], c.refs[workerA], uidHook)
+			done <- c.client.SyncBridgeTarget(cancelCtx, c.specs[workerA], c.refs[workerA], c.uidFunc(workerA))
 		}()
-		<-enteredLockWait
+		waitStage(t, recheckFlushed, done, "confirmBridgePodFresh before lock wait")
+		// Wait briefly for loopback client to decode response and park on bridgeWriteSem.
+		select {
+		case err := <-done:
+			unlock()
+			t.Fatalf("SyncBridgeTarget exited before cancel while lock held: %v", err)
+		case <-time.After(15 * time.Millisecond):
+		}
 		cancelStart := time.Now()
 		cancel()
 		err = <-done
 		elapsed := time.Since(cancelStart)
 		unlock()
+		c.api.mu.Lock()
+		c.api.hook = nil
+		c.api.mu.Unlock()
+
 		if !errors.Is(err, context.Canceled) {
 			t.Fatalf("expected context.Canceled from lock wait, got %v", err)
 		}
@@ -882,41 +1263,41 @@ func TestBridgeSyncTransientErrorsCombinedPriorityAndDefinitiveWithdrawal(t *tes
 		c.api.mu.Lock()
 		writes := len(c.api.cmWritePayloads)
 		c.api.mu.Unlock()
-		if writes != 0 || c.api.targetData(t)[workerA+".json"] != wantA {
-			t.Fatalf("canceled lock wait altered ConfigMap: writes=%d target=%s", writes, c.api.targetData(t)[workerA+".json"])
+		if writes != 0 {
+			t.Fatalf("canceled lock wait wrote ConfigMap %d times, want 0", writes)
 		}
-		if err := c.client.SyncBridgeTarget(c.ctx, c.specs[workerB], c.refs[workerB], c.uidFunc(workerB)); err != nil {
-			t.Fatalf("workerB sync after workerA cancel: %v", err)
+		// Republish cleanly with a fresh context and confirm Admit succeeds.
+		if err := c.client.SyncBridgeTarget(c.ctx, c.specs[workerA], c.refs[workerA], c.uidFunc(workerA)); err != nil {
+			t.Fatalf("republish workerA after lock-wait cancel: %v", err)
 		}
 		if _, err := c.admission.Admit(c.ctx, workerA+".example.internal", c.passwords[workerA], false); err != nil {
 			t.Fatalf("Admit workerA with fresh ctx: %v", err)
 		}
 	})
 
-	t.Run("cancellation during 409 conflict backoff exits promptly without withdrawal", func(t *testing.T) {
-		// Clear workerB so SyncBridgeTarget performs a real Update and enters 409 backoff.
-		cm := bridgeMust(c.cs.CoreV1().ConfigMaps("agents").Get(c.ctx, bridgeTargetConfigMap, metav1.GetOptions{})).DeepCopy()
-		delete(cm.Data, workerB+".json")
+	t.Run("cancellation during 409 conflict backoff timer exits before next retry without withdrawal", func(t *testing.T) {
+		c.clearTargetEntry(workerB)
+		fourthConflictFlushed := make(chan struct{})
+		var putAttempts, nullAttempts atomic.Int32
 		c.api.mu.Lock()
-		c.api.cmVersion++
-		cm.ResourceVersion = strconv.FormatInt(c.api.cmVersion, 10)
-		c.api.mu.Unlock()
-		bridgeMust(c.cs.CoreV1().ConfigMaps("agents").Update(c.ctx, cm, metav1.UpdateOptions{}))
-
-		firstConflict := make(chan struct{})
-		var once sync.Once
-		var nullAttempts atomic.Int32
-		c.api.mu.Lock()
-		c.api.hook = func(r *http.Request, resource, name string, cmBody *corev1.ConfigMap) (int, runtime.Object) {
+		c.api.hook = func(w http.ResponseWriter, r *http.Request, resource, name string, cmBody *corev1.ConfigMap) bool {
 			if r.Method == http.MethodPut && resource == "configmaps" && name == bridgeTargetConfigMap && cmBody != nil {
 				if cmBody.Data[workerB+".json"] == `{"target":null}` {
 					nullAttempts.Add(1)
-					return 0, nil
+					return false
 				}
-				once.Do(func() { close(firstConflict) })
-				return http.StatusConflict, statusObj(apierrors.NewConflict(corev1.Resource("configmaps"), bridgeTargetConfigMap, errors.New("external writer")))
+				n := putAttempts.Add(1)
+				writeStatusError(w, apierrors.NewConflict(corev1.Resource("configmaps"), bridgeTargetConfigMap, errors.New("external writer")))
+				if f, ok := w.(http.Flusher); ok {
+					f.Flush()
+				}
+				// After the 4th 409 response is flushed, backoff is 120ms (15->30->60->120ms).
+				if n == 4 {
+					close(fourthConflictFlushed)
+				}
+				return true
 			}
-			return 0, nil
+			return false
 		}
 		c.api.mu.Unlock()
 
@@ -925,7 +1306,13 @@ func TestBridgeSyncTransientErrorsCombinedPriorityAndDefinitiveWithdrawal(t *tes
 		go func() {
 			done <- c.client.SyncBridgeTarget(cancelCtx, c.specs[workerB], c.refs[workerB], c.uidFunc(workerB))
 		}()
-		<-firstConflict
+		waitStage(t, fourthConflictFlushed, done, "4th 409 flushed before 120ms backoff")
+		// Give client 20ms to read the flushed 409 and enter the 120ms backoff timer, then cancel.
+		select {
+		case err := <-done:
+			t.Fatalf("SyncBridgeTarget exited early during 120ms backoff: %v", err)
+		case <-time.After(20 * time.Millisecond):
+		}
 		cancelStart := time.Now()
 		cancel()
 		err := <-done
@@ -937,8 +1324,11 @@ func TestBridgeSyncTransientErrorsCombinedPriorityAndDefinitiveWithdrawal(t *tes
 		if !errors.Is(err, context.Canceled) {
 			t.Fatalf("expected context.Canceled from conflict backoff, got %v", err)
 		}
-		if elapsed > 200*time.Millisecond {
-			t.Fatalf("conflict backoff did not exit promptly on cancel: %v", elapsed)
+		if elapsed > 60*time.Millisecond {
+			t.Fatalf("conflict backoff waited %v after cancel (did not interrupt 120ms timer)", elapsed)
+		}
+		if got := putAttempts.Load(); got != 4 {
+			t.Fatalf("expected exactly 4 PUT attempts before backoff cancel, got %d", got)
 		}
 		if nullAttempts.Load() != 0 {
 			t.Fatalf("canceled conflict backoff wrote %d null entries, want 0", nullAttempts.Load())
@@ -954,11 +1344,12 @@ func TestBridgeSyncTransientErrorsCombinedPriorityAndDefinitiveWithdrawal(t *tes
 		bridgeMust(c.cs.CoreV1().Pods("agents").UpdateStatus(c.ctx, pod, metav1.UpdateOptions{}))
 
 		c.api.mu.Lock()
-		c.api.hook = func(r *http.Request, resource, name string, _ *corev1.ConfigMap) (int, runtime.Object) {
+		c.api.hook = func(w http.ResponseWriter, r *http.Request, resource, name string, _ *corev1.ConfigMap) bool {
 			if r.Method == http.MethodGet && resource == "services" && name == workerA {
-				return http.StatusServiceUnavailable, statusObj(apierrors.NewServiceUnavailable("transient service read error"))
+				writeStatusError(w, apierrors.NewServiceUnavailable("transient service read error"))
+				return true
 			}
-			return 0, nil
+			return false
 		}
 		c.api.mu.Unlock()
 
@@ -991,14 +1382,15 @@ func TestBridgeSyncTransientErrorsCombinedPriorityAndDefinitiveWithdrawal(t *tes
 		c.api.resetStats()
 		var cmGets atomic.Int32
 		c.api.mu.Lock()
-		c.api.hook = func(r *http.Request, resource, name string, _ *corev1.ConfigMap) (int, runtime.Object) {
+		c.api.hook = func(w http.ResponseWriter, r *http.Request, resource, name string, _ *corev1.ConfigMap) bool {
 			if r.Method == http.MethodGet && resource == "configmaps" && name == bridgeTargetConfigMap {
 				cmGets.Add(1)
 			}
 			if r.Method == http.MethodPut && resource == "secrets" && name == bridgeSecretName(workerA) {
-				return http.StatusServiceUnavailable, statusObj(apierrors.NewServiceUnavailable("secret store unavailable"))
+				writeStatusError(w, apierrors.NewServiceUnavailable("secret store unavailable"))
+				return true
 			}
-			return 0, nil
+			return false
 		}
 		c.api.mu.Unlock()
 
@@ -1070,7 +1462,7 @@ func TestBridgeTargetSerializationSlowProbeFreshnessAndFirstPublish(t *testing.T
 		go func() {
 			doneA <- c.client.SyncBridgeTarget(c.ctx, c.specs[workerA], c.refs[workerA], c.uidFunc(workerA))
 		}()
-		<-probeEntered
+		waitStage(t, probeEntered, doneA, "workerA slow probe")
 
 		// While workerA is blocked inside its mTLS probe, workerB publishes and withdraws freely.
 		start := time.Now()
@@ -1091,90 +1483,178 @@ func TestBridgeTargetSerializationSlowProbeFreshnessAndFirstPublish(t *testing.T
 		c.dialHook = nil
 		c.mu.Unlock()
 
-		// Deterministic freshness check 1: real Kubernetes Pod replacement while waiting on lock
-		// (even when in-memory runtimeUID has not updated yet) is caught by confirmBridgePodFresh
-		// OUTSIDE the global lock, and a slow confirmBridgePodFresh does NOT block ClearBridgeTarget!
-		unlock, _, err := c.client.lockBridgePublication(c.ctx)
-		if err != nil {
-			t.Fatal(err)
-		}
-		var uidCalls atomic.Int32
-		readyForLock := make(chan struct{})
-		uidHook := func() string {
-			if uidCalls.Add(1) == 2 {
-				close(readyForLock)
-			}
-			return c.uidFunc(workerB)()
-		}
-		recheckStarted := make(chan struct{})
+		// Prove slow confirmBridgePodFresh runs OUTSIDE the global lock and never blocks ClearBridgeTarget.
+		recheckEntered := make(chan struct{})
 		recheckRelease := make(chan struct{})
-		var recheckOnce sync.Once
-		var sawInitialPodLists atomic.Int32
+		var podLists atomic.Int32
 		c.api.mu.Lock()
-		c.api.hook = func(r *http.Request, resource, _ string, _ *corev1.ConfigMap) (int, runtime.Object) {
+		c.api.hook = func(_ http.ResponseWriter, r *http.Request, resource, _ string, _ *corev1.ConfigMap) bool {
 			if r.Method == http.MethodGet && resource == "pods" && r.URL.Query().Get("labelSelector") == LabelWorker+"="+workerB {
-				// 1st list: prepareBridgePod, 2nd list: verifyBridgeTargetEvidence, 3rd list: confirmBridgePodFresh!
-				if sawInitialPodLists.Add(1) == 3 {
-					recheckOnce.Do(func() { close(recheckStarted) })
+				if podLists.Add(1) == 3 {
+					close(recheckEntered)
 					<-recheckRelease
 				}
 			}
-			return 0, nil
+			return false
 		}
 		c.api.mu.Unlock()
 
-		staleDone := make(chan error, 1)
+		doneB := make(chan error, 1)
 		go func() {
-			staleDone <- c.client.SyncBridgeTarget(c.ctx, c.specs[workerB], c.refs[workerB], uidHook)
+			doneB <- c.client.SyncBridgeTarget(c.ctx, c.specs[workerB], c.refs[workerB], c.uidFunc(workerB))
 		}()
-		<-readyForLock
-		// Replace the actual K8s Pod UID while workerB is waiting for the write lock (keep runtimeUID="pod-02"!).
-		oldPod := bridgeMust(c.cs.CoreV1().Pods("agents").Get(c.ctx, "pod-02", metav1.GetOptions{})).DeepCopy()
-		if err := c.cs.CoreV1().Pods("agents").Delete(c.ctx, "pod-02", metav1.DeleteOptions{}); err != nil {
-			t.Fatal(err)
-		}
-		newPod := oldPod.DeepCopy()
-		newPod.Name = "pod-02-new"
-		newPod.UID = "pod-02-new"
-		bridgeMust(c.cs.CoreV1().Pods("agents").Create(c.ctx, newPod, metav1.CreateOptions{}))
-		unlock()
-
-		// Wait until workerB enters confirmBridgePodFresh, then prove ClearBridgeTarget for workerA
-		// does NOT block while confirmBridgePodFresh is parked (proving Pod LIST runs outside global lock).
-		<-recheckStarted
+		waitStage(t, recheckEntered, doneB, "workerB confirmBridgePodFresh")
 		clearStart := time.Now()
 		if err := c.client.ClearBridgeTarget(c.ctx, workerA); err != nil {
+			close(recheckRelease)
 			t.Fatalf("ClearBridgeTarget blocked by slow confirmBridgePodFresh: %v", err)
 		}
 		if time.Since(clearStart) > 300*time.Millisecond {
+			close(recheckRelease)
 			t.Fatalf("ClearBridgeTarget took %v during slow Pod recheck", time.Since(clearStart))
 		}
 		close(recheckRelease)
 		c.api.mu.Lock()
 		c.api.hook = nil
 		c.api.mu.Unlock()
-
-		if err := <-staleDone; !errors.Is(err, environment.ErrBridgeTargetChanged) {
-			t.Fatalf("expected ErrBridgeTargetChanged when K8s Pod replaced during lock wait, got %v", err)
-		}
-		if got := c.api.targetData(t)[workerB+".json"]; got != `{"target":null}` {
-			t.Fatalf("stale pod-02 was written after K8s Pod replacement: %s", got)
+		if err := <-doneB; err != nil {
+			t.Fatalf("workerB publish after slow recheck: %v", err)
 		}
 	})
 
-	t.Run("runtimeUID change during in-flight ConfigMap GET inside lock blocks stale write", func(t *testing.T) {
+	t.Run("freshness scenario A: uncontended slow ConfigMap GET rejects replaced K8s Pod even when runtimeUID unchanged", func(t *testing.T) {
+		c := newBridgeSyncCluster(t, 1, false)
+		workerA := "ctr-000000000001"
+		var replaced atomic.Bool
+		c.api.mu.Lock()
+		c.api.hook = func(_ http.ResponseWriter, r *http.Request, resource, name string, _ *corev1.ConfigMap) bool {
+			if r.Method == http.MethodGet && resource == "configmaps" && name == bridgeTargetConfigMap && !replaced.Swap(true) {
+				// Replace ONLY the K8s Pod UID during an uncontended ConfigMap GET (keep runtimeUID="pod-01").
+				oldPod := bridgeMust(c.cs.CoreV1().Pods("agents").Get(c.ctx, "pod-01", metav1.GetOptions{})).DeepCopy()
+				if err := c.cs.CoreV1().Pods("agents").Delete(c.ctx, "pod-01", metav1.DeleteOptions{}); err != nil {
+					t.Error(err)
+				}
+				newPod := oldPod.DeepCopy()
+				newPod.Name = "pod-01-replaced"
+				newPod.UID = "pod-01-replaced"
+				bridgeMust(c.cs.CoreV1().Pods("agents").Create(c.ctx, newPod, metav1.CreateOptions{}))
+			}
+			return false
+		}
+		c.api.mu.Unlock()
+
+		err := c.client.SyncBridgeTarget(c.ctx, c.specs[workerA], c.refs[workerA], c.uidFunc(workerA))
+		c.api.mu.Lock()
+		c.api.hook = nil
+		c.api.mu.Unlock()
+		if !errors.Is(err, environment.ErrBridgeTargetChanged) {
+			t.Fatalf("expected ErrBridgeTargetChanged when K8s Pod replaced during ConfigMap GET, got %v", err)
+		}
+		if got := c.api.targetData(t)[workerA+".json"]; strings.Contains(got, `"podUid":"pod-01"`) {
+			t.Fatalf("stale pod-01 published after K8s Pod replacement during ConfigMap GET: %s", got)
+		}
+	})
+
+	t.Run("freshness scenario B: K8s Pod replaced during second lock wait is rejected even when runtimeUID unchanged", func(t *testing.T) {
+		c := newBridgeSyncCluster(t, 1, false)
+		workerA := "ctr-000000000001"
+		unlock1, _, err := c.client.lockBridgePublication(c.ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var podLists atomic.Int32
+		firstRecheckFlushed := make(chan struct{})
+		secondRecheckEntered := make(chan struct{})
+		secondRecheckRelease := make(chan struct{})
+		secondRecheckFlushed := make(chan struct{})
+		c.api.mu.Lock()
+		c.api.hook = func(w http.ResponseWriter, r *http.Request, resource, _ string, _ *corev1.ConfigMap) bool {
+			if r.Method == http.MethodGet && resource == "pods" && r.URL.Query().Get("labelSelector") == LabelWorker+"="+workerA {
+				n := podLists.Add(1)
+				if n == 3 {
+					// 1st confirmBridgePodFresh (about to hit lock wait #1).
+					list := bridgeMust(c.cs.CoreV1().Pods("agents").List(r.Context(), metav1.ListOptions{LabelSelector: LabelWorker + "=" + workerA}))
+					w.Header().Set("Content-Type", "application/json")
+					_ = json.NewEncoder(w).Encode(list)
+					if f, ok := w.(http.Flusher); ok {
+						f.Flush()
+					}
+					close(firstRecheckFlushed)
+					return true
+				}
+				if n == 4 {
+					// 2nd confirmBridgePodFresh (after lock wait #1 caused local retry).
+					close(secondRecheckEntered)
+					<-secondRecheckRelease
+					list := bridgeMust(c.cs.CoreV1().Pods("agents").List(r.Context(), metav1.ListOptions{LabelSelector: LabelWorker + "=" + workerA}))
+					w.Header().Set("Content-Type", "application/json")
+					_ = json.NewEncoder(w).Encode(list)
+					if f, ok := w.(http.Flusher); ok {
+						f.Flush()
+					}
+					close(secondRecheckFlushed)
+					return true
+				}
+			}
+			return false
+		}
+		c.api.mu.Unlock()
+
+		done := make(chan error, 1)
+		go func() {
+			done <- c.client.SyncBridgeTarget(c.ctx, c.specs[workerA], c.refs[workerA], c.uidFunc(workerA))
+		}()
+		waitStage(t, firstRecheckFlushed, done, "1st confirmBridgePodFresh before lock wait #1")
+		// Wait briefly so goroutine parks on lock #1 (waited=true), then release lock #1.
+		time.Sleep(15 * time.Millisecond)
+		unlock1()
+
+		// Wait until goroutine enters its 2nd confirmBridgePodFresh; re-acquire lock #2 BEFORE letting it finish.
+		waitStage(t, secondRecheckEntered, done, "2nd confirmBridgePodFresh after lock wait #1")
+		unlock2, _, err := c.client.lockBridgePublication(c.ctx)
+		if err != nil {
+			close(secondRecheckRelease)
+			t.Fatal(err)
+		}
+		close(secondRecheckRelease)
+		waitStage(t, secondRecheckFlushed, done, "2nd confirmBridgePodFresh flushed before lock wait #2")
+		// Wait briefly so goroutine parks on lock #2, then replace actual K8s Pod (keeping runtimeUID="pod-01") and release lock #2!
+		time.Sleep(15 * time.Millisecond)
+		oldPod := bridgeMust(c.cs.CoreV1().Pods("agents").Get(c.ctx, "pod-01", metav1.GetOptions{})).DeepCopy()
+		if err := c.cs.CoreV1().Pods("agents").Delete(c.ctx, "pod-01", metav1.DeleteOptions{}); err != nil {
+			unlock2()
+			t.Fatal(err)
+		}
+		newPod := oldPod.DeepCopy()
+		newPod.Name = "pod-01-second-wait"
+		newPod.UID = "pod-01-second-wait"
+		bridgeMust(c.cs.CoreV1().Pods("agents").Create(c.ctx, newPod, metav1.CreateOptions{}))
+		unlock2()
+
+		err = <-done
+		c.api.mu.Lock()
+		c.api.hook = nil
+		c.api.mu.Unlock()
+		if !errors.Is(err, environment.ErrBridgeTargetChanged) {
+			t.Fatalf("expected ErrBridgeTargetChanged when K8s Pod replaced during 2nd lock wait, got %v", err)
+		}
+		if got := c.api.targetData(t)[workerA+".json"]; strings.Contains(got, `"podUid":"pod-01"`) {
+			t.Fatalf("stale pod-01 published after K8s Pod replacement during 2nd lock wait: %s", got)
+		}
+	})
+
+	t.Run("runtimeUID change during in-flight ConfigMap GET blocks stale write", func(t *testing.T) {
 		c := newBridgeSyncCluster(t, 1, false)
 		workerA := "ctr-000000000001"
 		var mutated atomic.Bool
 		c.api.mu.Lock()
-		c.api.hook = func(r *http.Request, resource, name string, _ *corev1.ConfigMap) (int, runtime.Object) {
+		c.api.hook = func(_ http.ResponseWriter, r *http.Request, resource, name string, _ *corev1.ConfigMap) bool {
 			if r.Method == http.MethodGet && resource == "configmaps" && name == bridgeTargetConfigMap && !mutated.Swap(true) {
-				// Mutate in-memory WorkerOps UID WHILE ConfigMap GET is in flight inside the write lock.
 				c.mu.Lock()
 				c.runtimeUID[workerA] = "pod-01-replaced"
 				c.mu.Unlock()
 			}
-			return 0, nil
+			return false
 		}
 		c.api.mu.Unlock()
 

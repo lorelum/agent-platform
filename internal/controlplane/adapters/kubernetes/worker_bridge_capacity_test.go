@@ -44,10 +44,11 @@ func (capacityRunTransport) Target(context.Context, agentrun.Job) (agentrun.Targ
 // Control Plane HTTP stack under real client-go rate limiters:
 //   - 30 Running Workers (10 v2 codex+omp with active SQLite conversations + 20 v2 codex)
 //   - 10 concurrent real HTTP GET /events?after=N&waitMs=4000 long-poll sessions
-//     that truly park, wake on committed SQLite events, and run post-park rechecks
+//     with verified pre-park + post-park credential/Pod rechecks (historyVerify delta == 2),
+//     committed SQLite events, event-driven wakeups, and cursor advancement
 //   - continuous cross-Worker HTTP POST /internal/paseo/v1/remote-admit calls
-//   - 2 consecutive ReconcileOnce cycles asserting every single Worker runs a
-//     real mTLS probe on each cycle (preventing silent-failure false passes)
+//   - 2 consecutive ReconcileOnce cycles directly observing per-Worker Reconcile and
+//     SyncBridgeTarget completion (cannot be spoofed by foreground Admit probes)
 func TestBridge30WorkerRealHTTPLongPollAndColdAdmissionCapacity(t *testing.T) {
 	const (
 		workerCount      = 30
@@ -73,10 +74,10 @@ func TestBridge30WorkerRealHTTPLongPollAndColdAdmissionCapacity(t *testing.T) {
 	}
 
 	type sessionInfo struct {
-		workerID string
-		podUID   string
-		cid      string
-		cursor   int64
+		workerID      string
+		podUID        string
+		cid           string
+		initialCursor int64
 	}
 	sessions := make([]sessionInfo, longPollSessions)
 	for i := range longPollSessions {
@@ -110,7 +111,7 @@ func TestBridge30WorkerRealHTTPLongPollAndColdAdmissionCapacity(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		sessions[i] = sessionInfo{workerID: id, podUID: podUID, cid: receipt.ConversationID, cursor: snap.SnapshotCursor}
+		sessions[i] = sessionInfo{workerID: id, podUID: podUID, cid: receipt.ConversationID, initialCursor: snap.SnapshotCursor}
 	}
 
 	centralURI, err := url.Parse("spiffe://agent-platform/paseo-admission/central")
@@ -120,13 +121,7 @@ func TestBridge30WorkerRealHTTPLongPollAndColdAdmissionCapacity(t *testing.T) {
 	centralLeaf := &x509.Certificate{URIs: []*url.URL{centralURI}}
 	handler := httpapi.NewPaseoAdmissionHandler(admission)
 	doHTTP := func(reqCtx context.Context, method, path, podUID string, body []byte) *httptest.ResponseRecorder {
-		var rBody *bytes.Reader
-		if body != nil {
-			rBody = bytes.NewReader(body)
-		} else {
-			rBody = bytes.NewReader(nil)
-		}
-		r := httptest.NewRequest(method, path, rBody).WithContext(reqCtx)
+		r := httptest.NewRequest(method, path, bytes.NewReader(body)).WithContext(reqCtx)
 		if podUID != "" {
 			r.Header.Set(wire.PodHeader, podUID)
 		}
@@ -147,8 +142,14 @@ func TestBridge30WorkerRealHTTPLongPollAndColdAdmissionCapacity(t *testing.T) {
 	defer stop()
 
 	sessionOK := make([]atomic.Int64, longPollSessions)
-	sessionParkedWake := make([]atomic.Int64, longPollSessions)
+	sessionParkedRechecked := make([]atomic.Int64, longPollSessions)
+	sessionEventWoken := make([]atomic.Int64, longPollSessions)
+	sessionFinalCursor := make([]atomic.Int64, longPollSessions)
 	sessionErr := make([]atomic.Int64, longPollSessions)
+	producedEvents := make([]atomic.Int64, longPollSessions)
+	var produceErr atomic.Int64
+	var firstProduceErrMu sync.Mutex
+	var firstProduceErr error
 	var admitOK, admitErr, maxAdmitNs atomic.Int64
 	var admittedMu sync.Mutex
 	admittedWorkers := make(map[string]struct{}, workerCount)
@@ -157,15 +158,15 @@ func TestBridge30WorkerRealHTTPLongPollAndColdAdmissionCapacity(t *testing.T) {
 	// 10 real HTTP GET /events?after=N&waitMs=4000 long-poll loops (8s HTTP timeout).
 	for i := range longPollSessions {
 		sess := sessions[i]
+		sessionFinalCursor[i].Store(sess.initialCursor)
 		bgWG.Go(func() {
-			cursor := sess.cursor
+			cursor := sess.initialCursor
 			for runCtx.Err() == nil {
+				beforeChecks := f.HistoryVerifyCount(sess.workerID)
 				reqCtx, cancel := context.WithTimeout(runCtx, 8*time.Second)
 				path := fmt.Sprintf("/internal/paseo/v1/workers/%s/agent-conversations/%s/events?after=%d&waitMs=4000",
 					sess.workerID, sess.cid, cursor)
-				start := time.Now()
 				w := doHTTP(reqCtx, http.MethodGet, path, sess.podUID, nil)
-				elapsed := time.Since(start)
 				cancel()
 				if runCtx.Err() != nil {
 					return
@@ -179,20 +180,27 @@ func TestBridge30WorkerRealHTTPLongPollAndColdAdmissionCapacity(t *testing.T) {
 					sessionErr[i].Add(1)
 					continue
 				}
+				checkDelta := f.HistoryVerifyCount(sess.workerID) - beforeChecks
 				sessionOK[i].Add(1)
+				if checkDelta == 2 {
+					// Exactly 2 VerifyPaseoHistoryTarget calls prove WaitForEvents parked
+					// and completed the post-park credential + Pod recheck.
+					sessionParkedRechecked[i].Add(1)
+					if len(page.Events) > 0 && page.Cursor > cursor {
+						sessionEventWoken[i].Add(1)
+					}
+				}
 				if page.Cursor > cursor {
 					cursor = page.Cursor
-				}
-				if len(page.Events) > 0 || elapsed >= 3*time.Second {
-					sessionParkedWake[i].Add(1)
+					sessionFinalCursor[i].Store(cursor)
 				}
 			}
 		})
 	}
 
 	// Periodically commit real SQLite events (staggered ~4s cadence per session,
-	// matching ~15 QPS of 10 sustained active Custom long-poll sessions) so parked
-	// HTTP long-poll requests genuinely wake up on real events and run post-park rechecks.
+	// matching ~15 QPS of 10 sustained active Custom long-poll sessions).
+	// Never swallow producer errors during active test execution.
 	bgWG.Go(func() {
 		ticker := time.NewTicker(400 * time.Millisecond)
 		defer ticker.Stop()
@@ -213,9 +221,30 @@ func TestBridge30WorkerRealHTTPLongPollAndColdAdmissionCapacity(t *testing.T) {
 					MessageID: fmt.Sprintf("m-%d-%d", i, idx), Input: "ping",
 				})
 				if err != nil {
+					if runCtx.Err() != nil {
+						return
+					}
+					produceErr.Add(1)
+					firstProduceErrMu.Lock()
+					if firstProduceErr == nil {
+						firstProduceErr = fmt.Errorf("StartConversation(%s): %w", sess.workerID, err)
+					}
+					firstProduceErrMu.Unlock()
 					continue
 				}
-				_ = store.RecordAgentRun(runCtx, agentrun.Job{Run: agentrun.Run{Receipt: rec, Status: agentrun.Accepted}}, agentrun.Failed, "", "done")
+				if err := store.RecordAgentRun(runCtx, agentrun.Job{Run: agentrun.Run{Receipt: rec, Status: agentrun.Accepted}}, agentrun.Failed, "", "done"); err != nil {
+					if runCtx.Err() != nil {
+						return
+					}
+					produceErr.Add(1)
+					firstProduceErrMu.Lock()
+					if firstProduceErr == nil {
+						firstProduceErr = fmt.Errorf("RecordAgentRun(%s): %w", sess.workerID, err)
+					}
+					firstProduceErrMu.Unlock()
+					continue
+				}
+				producedEvents[i].Add(1)
 			}
 		}
 	})
@@ -260,11 +289,12 @@ func TestBridge30WorkerRealHTTPLongPollAndColdAdmissionCapacity(t *testing.T) {
 		}
 	})
 
-	// Run 2 consecutive ReconcileOnce cycles and verify EVERY Worker actually
-	// completed its health probe on each cycle (preventing silent-failure false passes).
+	// Run 2 consecutive ReconcileOnce cycles and directly verify that EVERY Worker
+	// succeeded in both operator.Reconcile and SyncBridgeTarget on each cycle
+	// (distinct from foreground Admit probes).
 	var cycleDurations [2]time.Duration
 	for cycle := range 2 {
-		f.ResetProbeHits()
+		f.ResetCycleRecords()
 		start := time.Now()
 		if err := f.Reconciler().ReconcileOnce(ctx); err != nil {
 			stop()
@@ -272,13 +302,18 @@ func TestBridge30WorkerRealHTTPLongPollAndColdAdmissionCapacity(t *testing.T) {
 			t.Fatalf("cycle %d ReconcileOnce: %v", cycle+1, err)
 		}
 		cycleDurations[cycle] = time.Since(start)
-		hits := f.ProbeHitsSnapshot()
+		rec := f.CycleRecordsSnapshot()
 		for i := range workerCount {
 			id := fmt.Sprintf("ctr-%012x", i+1)
-			if hits[id] < 1 {
+			if rec.ReconcileOK[id] != 1 || rec.ReconcileErrs[id] != 0 {
 				stop()
 				bgWG.Wait()
-				t.Fatalf("cycle %d: worker %s ran %d mTLS probes (want >= 1; silent reconcile/sync failure)", cycle+1, id, hits[id])
+				t.Fatalf("cycle %d: worker %s Reconcile ok=%d err=%d, want (1, 0)", cycle+1, id, rec.ReconcileOK[id], rec.ReconcileErrs[id])
+			}
+			if rec.SyncOK[id] != 1 || rec.SyncErrs[id] != 0 {
+				stop()
+				bgWG.Wait()
+				t.Fatalf("cycle %d: worker %s SyncBridgeTarget ok=%d err=%d, want (1, 0)", cycle+1, id, rec.SyncOK[id], rec.SyncErrs[id])
 			}
 		}
 	}
@@ -291,16 +326,18 @@ func TestBridge30WorkerRealHTTPLongPollAndColdAdmissionCapacity(t *testing.T) {
 	distinctAdmitted := len(admittedWorkers)
 	admittedMu.Unlock()
 
-	var totalSessOK, totalSessErr, totalParkedWake int64
+	var totalSessOK, totalParkedRechecked, totalEventWoken, totalProduced, totalSessErr int64
 	for i := range longPollSessions {
 		totalSessOK += sessionOK[i].Load()
+		totalParkedRechecked += sessionParkedRechecked[i].Load()
+		totalEventWoken += sessionEventWoken[i].Load()
+		totalProduced += producedEvents[i].Load()
 		totalSessErr += sessionErr[i].Load()
-		totalParkedWake += sessionParkedWake[i].Load()
 	}
 
-	t.Logf("30 Workers (10 OMP+20 Codex) x 2 cycles + 10 real HTTP long-poll + HTTP remote-admit: cycle1=%v cycle2=%v admit_ok=%d (distinct=%d) admit_err=%d max_admit=%v longpoll_ok=%d parked_wake=%d longpoll_err=%d cm_writes=%d cm_conflicts=%d",
+	t.Logf("30 Workers (10 OMP+20 Codex) x 2 cycles + 10 real HTTP long-poll + HTTP remote-admit: cycle1=%v cycle2=%v admit_ok=%d (distinct=%d) admit_err=%d max_admit=%v longpoll_ok=%d parked_rechecked=%d event_woken=%d produced=%d longpoll_err=%d cm_writes=%d cm_conflicts=%d",
 		cycleDurations[0], cycleDurations[1], admitOK.Load(), distinctAdmitted, admitErr.Load(),
-		time.Duration(maxAdmitNs.Load()), totalSessOK, totalParkedWake, totalSessErr, writes, conflicts)
+		time.Duration(maxAdmitNs.Load()), totalSessOK, totalParkedRechecked, totalEventWoken, totalProduced, totalSessErr, writes, conflicts)
 
 	for cycle, d := range cycleDurations {
 		if d >= environment.DefaultReconcileInterval {
@@ -316,10 +353,14 @@ func TestBridge30WorkerRealHTTPLongPollAndColdAdmissionCapacity(t *testing.T) {
 	if time.Duration(maxAdmitNs.Load()) >= 8*time.Second {
 		t.Fatalf("max HTTP remote-admit latency exceeded 8s budget: %v", time.Duration(maxAdmitNs.Load()))
 	}
+	if produceErr.Load() != 0 {
+		t.Fatalf("SQLite event producer failed %d times (first=%v)", produceErr.Load(), firstProduceErr)
+	}
 	for i := range longPollSessions {
-		if sessionErr[i].Load() != 0 || sessionOK[i].Load() < 2 || sessionParkedWake[i].Load() < 1 {
-			t.Fatalf("long-poll session %d (%s): ok=%d parked_wake=%d err=%d (every session must progress with 0 errors)",
-				i, sessions[i].workerID, sessionOK[i].Load(), sessionParkedWake[i].Load(), sessionErr[i].Load())
+		if sessionErr[i].Load() != 0 || producedEvents[i].Load() < 1 || sessionParkedRechecked[i].Load() < 2 || sessionEventWoken[i].Load() < 1 || sessionFinalCursor[i].Load() <= sessions[i].initialCursor {
+			t.Fatalf("long-poll session %d (%s): ok=%d parked_rechecked=%d event_woken=%d produced=%d cursor=%d->%d err=%d",
+				i, sessions[i].workerID, sessionOK[i].Load(), sessionParkedRechecked[i].Load(), sessionEventWoken[i].Load(),
+				producedEvents[i].Load(), sessions[i].initialCursor, sessionFinalCursor[i].Load(), sessionErr[i].Load())
 		}
 	}
 	data := f.TargetData(t)

@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/lorelum/agent-platform/internal/controlplane/environment"
@@ -39,6 +40,7 @@ type Client struct {
 	admissionBridge bridgeAdmissionFlights
 	bridgeWriteOnce sync.Once
 	bridgeWriteSem  chan struct{}
+	bridgeWriteSeq  atomic.Uint64
 	manifest        residentagents.Manifest
 }
 

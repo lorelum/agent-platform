@@ -518,7 +518,7 @@ func (c *Client) verifyAndCommitBridgeTarget(ctx context.Context, spec environme
 	return c.commitBridgeTargetKey(ctx, refs.ContainerID, bridgeTargetJSON(target), recheckPod, checkUID)
 }
 
-// Each write changes one key. Process-local serialization eliminates in-process
+// Each write changes one key. Process-local serialization avoids internal
 // ConfigMap resourceVersion contention while keeping mTLS probes, Pod freshness
 // rechecks, and conflict retry backoff outside the global write lock. External
 // 409/AlreadyExists conflicts retry within a bounded context-aware window.
@@ -529,122 +529,69 @@ func (c *Client) commitBridgeTargetKey(ctx context.Context, id, value string, re
 	maps := c.clientset.CoreV1().ConfigMaps(c.namespace)
 	key := id + ".json"
 	attemptCtx := ctx
-	var (
-		retryBounded  bool
-		retryDeadline time.Time
-		lastErr       error
-		needRecheck   bool
-		recheckedWait bool
-	)
+	var retryCancel context.CancelFunc
+	var lastErr error
 	backoff := bridgeWriteInitialBackoff
-	for attempt := 0; attempt < bridgeWriteMaxAttempts; {
+	for conflicts := 0; conflicts < bridgeWriteMaxAttempts; {
 		if err := ctx.Err(); err != nil {
 			return false, err
 		}
-		if retryBounded && attemptCtx.Err() != nil {
+		if retryCancel != nil && attemptCtx.Err() != nil {
 			return false, lastErr
 		}
-		if needRecheck && recheckPod != nil {
-			workerInvalid, err := recheckPod(attemptCtx)
-			if err != nil {
-				if retryBounded && ctx.Err() == nil && errors.Is(err, context.DeadlineExceeded) {
-					return false, lastErr
+		var (
+			cm       *corev1.ConfigMap
+			notFound bool
+			seq      uint64
+		)
+		if recheckPod != nil {
+			seq = c.bridgeWriteSeq.Load()
+			var err error
+			cm, err = maps.Get(attemptCtx, bridgeTargetConfigMap, metav1.GetOptions{})
+			notFound = apierrors.IsNotFound(err)
+			if err != nil && !notFound {
+				return false, commitRetryErr(ctx, attemptCtx, lastErr, err)
+			}
+			if !notFound {
+				if err := verifyOwnership("Central target ConfigMap", cm.Name, cm.Labels, targetConfigLabels()); err != nil {
+					return false, err
 				}
-				return workerInvalid, err
+				if cm.Data[key] == value {
+					return false, nil
+				}
 			}
-			needRecheck = false
-		}
-		unlock, waited, err := c.lockBridgePublication(attemptCtx)
-		if err != nil {
-			if retryBounded && ctx.Err() == nil {
-				return false, lastErr
-			}
-			return false, err
-		}
-		cm, err := maps.Get(attemptCtx, bridgeTargetConfigMap, metav1.GetOptions{})
-		notFound := apierrors.IsNotFound(err)
-		if err != nil && !notFound {
-			unlock()
-			if retryBounded && ctx.Err() == nil && errors.Is(err, context.DeadlineExceeded) {
-				return false, lastErr
-			}
-			return false, err
-		}
-		if notFound && value == "" {
-			unlock()
-			return false, nil
-		}
-		if !notFound {
-			if err := verifyOwnership("Central target ConfigMap", cm.Name, cm.Labels, targetConfigLabels()); err != nil {
-				unlock()
-				return false, err
-			}
-			if cm.Data[key] == value {
-				unlock()
-				return false, nil
+			// Always confirm Pod freshness strictly after ConfigMap GET completes
+			// and outside the global write lock so slow GETs cannot publish a stale
+			// Pod and background Pod LISTs never stall Release/Restart/Purge.
+			if workerInvalid, err := recheckPod(attemptCtx); err != nil {
+				return workerInvalid, commitRetryErr(ctx, attemptCtx, lastErr, err)
 			}
 		}
-		// If we waited behind another writer before entering the lock and a real
-		// write is needed, verify Pod freshness outside the global lock once so
-		// background Pod LIST traffic never blocks Release/Restart/Purge.
-		if waited && !recheckedWait && recheckPod != nil {
-			unlock()
-			recheckedWait = true
-			needRecheck = true
+		retryLocal, err := c.tryCommitBridgeTarget(attemptCtx, key, value, cm, notFound, seq, checkUID)
+		if retryLocal {
 			continue
 		}
-		// Run the cheap in-memory WorkerOps UID check strictly after the last
-		// blocking Kubernetes read (ConfigMap GET) and immediately before writing.
-		if checkUID != nil {
-			if err := checkUID(); err != nil {
-				unlock()
-				return true, err
-			}
-		}
-		if notFound {
-			_, err = maps.Create(attemptCtx, &corev1.ConfigMap{
-				ObjectMeta: metav1.ObjectMeta{Name: bridgeTargetConfigMap, Labels: targetConfigLabels()},
-				Data:       map[string]string{key: value},
-			}, metav1.CreateOptions{})
-		} else {
-			updated := cm.DeepCopy()
-			if value == "" {
-				delete(updated.Data, key)
-			} else {
-				if updated.Data == nil {
-					updated.Data = make(map[string]string, 1)
-				}
-				updated.Data[key] = value
-			}
-			_, err = maps.Update(attemptCtx, updated, metav1.UpdateOptions{})
-		}
-		unlock()
 		if err == nil {
 			return false, nil
 		}
+		if errors.Is(err, errBridgePodChanged) {
+			return true, err
+		}
 		if !(apierrors.IsConflict(err) || apierrors.IsAlreadyExists(err)) {
-			if retryBounded && ctx.Err() == nil && errors.Is(err, context.DeadlineExceeded) {
-				return false, lastErr
-			}
-			return false, err
+			return false, commitRetryErr(ctx, attemptCtx, lastErr, err)
 		}
 		lastErr = err
-		attempt++
-		if attempt >= bridgeWriteMaxAttempts {
+		conflicts++
+		if conflicts >= bridgeWriteMaxAttempts {
 			break
 		}
-		if !retryBounded {
-			retryDeadline = time.Now().Add(bridgeWriteRetryWindow)
+		if retryCancel == nil {
 			var cancel context.CancelFunc
-			attemptCtx, cancel = context.WithDeadline(ctx, retryDeadline)
+			attemptCtx, cancel = context.WithTimeout(ctx, bridgeWriteRetryWindow)
 			defer cancel()
-			retryBounded = true
+			retryCancel = cancel
 		}
-		remaining := time.Until(retryDeadline)
-		if remaining <= 0 {
-			break
-		}
-		timer := time.NewTimer(min(backoff, remaining))
+		timer := time.NewTimer(backoff)
 		select {
 		case <-ctx.Done():
 			timer.Stop()
@@ -655,10 +602,71 @@ func (c *Client) commitBridgeTargetKey(ctx context.Context, id, value string, re
 		case <-timer.C:
 		}
 		backoff = min(backoff*2, bridgeWriteMaxBackoff)
-		needRecheck = recheckPod != nil
-		recheckedWait = false
 	}
 	return false, lastErr
+}
+
+func (c *Client) tryCommitBridgeTarget(ctx context.Context, key, value string, cm *corev1.ConfigMap, notFound bool, expectSeq uint64, checkUID func() error) (bool, error) {
+	unlock, waited, err := c.lockBridgePublication(ctx)
+	if err != nil {
+		return false, err
+	}
+	defer unlock()
+	maps := c.clientset.CoreV1().ConfigMaps(c.namespace)
+	if checkUID != nil {
+		// If we waited for the lock or another local writer committed since our
+		// ConfigMap snapshot, discard the old evidence and re-read outside the lock.
+		if waited || c.bridgeWriteSeq.Load() != expectSeq {
+			return true, nil
+		}
+		if err := checkUID(); err != nil {
+			return false, err
+		}
+	} else {
+		cm, err = maps.Get(ctx, bridgeTargetConfigMap, metav1.GetOptions{})
+		notFound = apierrors.IsNotFound(err)
+		if err != nil && !notFound {
+			return false, err
+		}
+		if notFound && value == "" {
+			return false, nil
+		}
+		if !notFound {
+			if err := verifyOwnership("Central target ConfigMap", cm.Name, cm.Labels, targetConfigLabels()); err != nil {
+				return false, err
+			}
+			if cm.Data[key] == value {
+				return false, nil
+			}
+		}
+	}
+	if notFound {
+		_, err = maps.Create(ctx, &corev1.ConfigMap{
+			ObjectMeta: metav1.ObjectMeta{Name: bridgeTargetConfigMap, Labels: targetConfigLabels()},
+			Data:       map[string]string{key: value},
+		}, metav1.CreateOptions{})
+	} else {
+		if value == "" {
+			delete(cm.Data, key)
+		} else {
+			if cm.Data == nil {
+				cm.Data = make(map[string]string, 1)
+			}
+			cm.Data[key] = value
+		}
+		_, err = maps.Update(ctx, cm, metav1.UpdateOptions{})
+	}
+	if err == nil {
+		c.bridgeWriteSeq.Add(1)
+	}
+	return false, err
+}
+
+func commitRetryErr(parent, attempt context.Context, lastErr, err error) error {
+	if lastErr != nil && parent.Err() == nil && attempt.Err() != nil {
+		return lastErr
+	}
+	return err
 }
 
 func (c *Client) probeWorker(ctx context.Context, target *bridgeTarget, leaf *x509.Certificate, dial func(context.Context, string, string) (net.Conn, error)) (bool, error) {
@@ -822,13 +830,28 @@ func (c *Client) confirmBridgePodFresh(ctx context.Context, refs environment.Obj
 // SyncBridgeTarget is called under the per-container lifecycle lock.
 func (c *Client) SyncBridgeTarget(ctx context.Context, spec environment.WorkerSpec, refs environment.ObjectRefs, uid func() string) error {
 	pod, leaf, dns, decision, err := c.prepareBridgePod(ctx, spec, refs)
-	if decision == bridgeSyncPublish && !leaf.NotAfter.After(time.Now().Add(bridgeRenewal)) {
-		// The bridge loads its leaf once. Replace the Pod (including the key)
-		// under Recreate rather than hot-writing credentials to a running UID.
-		if err = c.bridge.canIssue(time.Now()); err == nil {
-			return c.Restart(ctx, refs)
+	if err == nil && leaf != nil {
+		now := time.Now()
+		if !leaf.NotAfter.After(now.Add(bridgeRenewal)) {
+			// The bridge loads its leaf once. Replace the Pod (including the key)
+			// under Recreate even while unready, rather than hot-writing credentials.
+			if issueErr := c.bridge.canIssue(now); issueErr == nil {
+				return c.Restart(ctx, refs)
+			} else {
+				err = issueErr
+				// An already-expired leaf is definitive Worker invalidity and must be
+				// withdrawn even when CP's signing CA cannot issue a replacement.
+				// A still-valid leaf inside its advance renewal window preserves a
+				// healthy published target while returning the CA rotation error.
+				if !leaf.NotAfter.After(now) || now.Before(leaf.NotBefore) {
+					if decision != bridgeSyncWithdrawn {
+						decision = bridgeSyncWithdraw
+					}
+				} else if decision == bridgeSyncPublish {
+					decision = bridgeSyncPreserve
+				}
+			}
 		}
-		decision = bridgeSyncPreserve
 	}
 	if (decision == bridgeSyncPublish || (decision == bridgeSyncPreserve && pod.UID != "")) && uid() != pod.UID {
 		decision = bridgeSyncWithdraw

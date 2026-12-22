@@ -25,10 +25,9 @@ const (
 // Reconciler 周期性把 SQLite 期望态与 Kubernetes 实态重新对齐。
 // 它只做补偿性检查，不使用 informer，也不自动删除孤儿资源。
 type Reconciler struct {
-	creator     *Service
-	logger      *slog.Logger
-	interval    time.Duration
-	concurrency int
+	creator  *Service
+	logger   *slog.Logger
+	interval time.Duration
 
 	cycleMu sync.Mutex
 	running bool
@@ -47,7 +46,6 @@ func NewReconciler(creator *Service, logger *slog.Logger) *Reconciler {
 		creator:       creator,
 		logger:        logger,
 		interval:      DefaultReconcileInterval,
-		concurrency:   defaultReconcileConcurrency,
 		auditedOrphan: make(map[string]struct{}),
 		auditedRetry:  make(map[string]map[string]struct{}),
 	}
@@ -132,120 +130,79 @@ func (r *Reconciler) ReconcileOnce(ctx context.Context) error {
 		return err
 	}
 	ids := make(map[string]struct{}, len(containers))
-	var periodic, lifecycle []string
+	// Order creating/failed candidates before running/released so long-running
+	// periodic checks do not push recovery work to the tail; authoritative
+	// status is checked under tryLock to decide whether to run in-slot or hand off.
+	candidates := make([]string, 0, len(containers))
+	var periodic []string
 	for _, snapshot := range containers {
 		ids[snapshot.ID] = struct{}{}
 		switch snapshot.Status {
-		case StatusRunning, StatusReleased:
-			periodic = append(periodic, snapshot.ID)
 		case "deleting":
 			continue
+		case StatusRunning, StatusReleased:
+			periodic = append(periodic, snapshot.ID)
 		default:
-			lifecycle = append(lifecycle, snapshot.ID)
+			candidates = append(candidates, snapshot.ID)
 		}
 	}
-	limit := r.concurrency
-	if limit <= 0 {
-		limit = defaultReconcileConcurrency
-	}
-	periodicCh := make(chan string, len(containers))
-	for _, id := range periodic {
-		periodicCh <- id
-	}
-	var wg sync.WaitGroup
-	var lifecycleChecked sync.WaitGroup
-	// Run long-lived creating/failed recovery outside the bounded periodic
-	// worker pool so blocked WaitReady/Provision calls cannot starve running
-	// Worker reconciliation and bridge target recovery. Authoritative status
-	// is rechecked under tryLock so post-list transitions (e.g. Wake
-	// released->creating or creating->running) are routed to the right pool.
-	for _, id := range lifecycle {
-		if ctx.Err() != nil {
-			break
+	candidates = append(candidates, periodic...)
+	if len(candidates) > 0 {
+		jobs := make(chan string, len(candidates))
+		for _, id := range candidates {
+			jobs <- id
 		}
-		lifecycleChecked.Add(1)
-		wg.Go(func() {
-			r.reconcileLifecycleCandidate(ctx, id, periodicCh, &lifecycleChecked)
-		})
-	}
-	wg.Go(func() {
-		lifecycleChecked.Wait()
-		close(periodicCh)
-	})
-	workers := min(limit, len(periodic)+len(lifecycle))
-	for range workers {
-		wg.Go(func() {
-			for id := range periodicCh {
-				if ctx.Err() != nil {
-					return
+		close(jobs)
+		var wg sync.WaitGroup
+		for range min(defaultReconcileConcurrency, len(candidates)) {
+			wg.Go(func() {
+				for id := range jobs {
+					if ctx.Err() != nil {
+						return
+					}
+					r.reconcilePeriodicCandidate(ctx, id, &wg)
 				}
-				r.reconcilePeriodicCandidate(ctx, id, &wg)
-			}
-		})
+			})
+		}
+		wg.Wait()
 	}
-	wg.Wait()
 	if ctx.Err() != nil {
 		return nil
 	}
 	return r.reconcileOrphans(ctx, ids)
 }
 
-func (r *Reconciler) reconcileLifecycleCandidate(ctx context.Context, id string, periodicCh chan<- string, checked *sync.WaitGroup) {
-	checkedDone := false
-	markChecked := func() {
-		if !checkedDone {
-			checkedDone = true
-			checked.Done()
-		}
-	}
-	defer markChecked()
+func (r *Reconciler) acquireContainerForReconcile(ctx context.Context, id string) (Container, func(), bool) {
+	// A busy container is either already being reconciled or will be retried
+	// by periodic compensation. Never queue behind a user operation.
 	unlock, ok := r.creator.ops.tryLock(id)
 	if !ok {
 		r.logger.Debug("defer busy container reconcile", "container", id)
-		return
+		return Container{}, nil, false
 	}
 	current, err := r.creator.store.GetContainer(ctx, id)
 	if err != nil {
 		unlock()
 		r.logger.Error("reconcile container lookup failed", "container", id, "err", err)
-		return
+		return Container{}, nil, false
 	}
-	switch current.Status {
-	case StatusRunning, StatusReleased:
-		// Transitioned to a periodic status since ListContainers; route into
-		// the bounded periodic pool before closing periodicCh.
-		unlock()
-		periodicCh <- id
-		return
-	default:
-		markChecked()
-		defer unlock()
-		r.reconcileLocked(ctx, current)
-	}
+	return current, unlock, true
 }
 
 func (r *Reconciler) reconcilePeriodicCandidate(ctx context.Context, id string, wg *sync.WaitGroup) {
-	unlock, ok := r.creator.ops.tryLock(id)
+	current, unlock, ok := r.acquireContainerForReconcile(ctx, id)
 	if !ok {
-		r.logger.Debug("defer busy container reconcile", "container", id)
-		return
-	}
-	current, err := r.creator.store.GetContainer(ctx, id)
-	if err != nil {
-		unlock()
-		r.logger.Error("reconcile container lookup failed", "container", id, "err", err)
 		return
 	}
 	switch current.Status {
 	case "creating", "failed":
-		// Transitioned to a long-lived lifecycle state (e.g. Wake
-		// released->creating) since ListContainers; hand off outside the
-		// bounded pool immediately so Provision/WaitReady cannot occupy a slot.
+		// Hand off long-lived recovery outside the bounded periodic worker pool
+		// while preserving the per-container operation lock so blocked
+		// Provision/WaitReady calls cannot starve running Workers.
 		wg.Go(func() {
 			defer unlock()
 			r.reconcileLocked(ctx, current)
 		})
-		return
 	default:
 		defer unlock()
 		r.reconcileLocked(ctx, current)
@@ -253,19 +210,11 @@ func (r *Reconciler) reconcilePeriodicCandidate(ctx context.Context, id string, 
 }
 
 func (r *Reconciler) reconcileContainer(ctx context.Context, id string, wakeOnly bool) {
-	// A busy container is either already being reconciled or will be retried
-	// by periodic compensation. Never queue behind a user operation.
-	unlock, ok := r.creator.ops.tryLock(id)
+	current, unlock, ok := r.acquireContainerForReconcile(ctx, id)
 	if !ok {
-		r.logger.Debug("defer busy container reconcile", "container", id)
 		return
 	}
 	defer unlock()
-	current, err := r.creator.store.GetContainer(ctx, id)
-	if err != nil {
-		r.logger.Error("reconcile container lookup failed", "container", id, "err", err)
-		return
-	}
 	if wakeOnly && current.Status != "creating" {
 		return
 	}
