@@ -1892,6 +1892,27 @@
     background: color-mix(in srgb, var(--signal-soft) 60%, transparent);
   }
 
+  .runtime-summary-strip {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--space-3);
+    flex-wrap: wrap;
+    padding: 13px 16px;
+  }
+
+  .runtime-summary-strip.is-warn {
+    border-color: color-mix(in srgb, var(--warning) 32%, var(--border-default));
+    background: color-mix(in srgb, var(--warning-bg) 42%, var(--bg-elevated));
+  }
+
+  .runtime-summary-main {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    flex-wrap: wrap;
+  }
+
   .env-creating-card {
     border-color: color-mix(in srgb, var(--info) 30%, var(--border-default));
     background: linear-gradient(

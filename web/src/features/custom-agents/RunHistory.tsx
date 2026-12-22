@@ -108,7 +108,8 @@ function RunList({ workerId, cursor }: { workerId: string; cursor: string | null
       {page.isPending ? <Loading label="正在读取运行历史…" /> : null}
       {page.data?.items.length === 0 ? (
         <EmptyState icon="history" compact>
-          <h3>暂无运行记录</h3>
+          <h3>暂无后台任务记录</h3>
+          <p>这里记录自定义 Agent 的后台运行任务；你在 Paseo Desktop 中的常规对话保存在 Paseo 客户端内。</p>
         </EmptyState>
       ) : null}
       {page.data?.items.length ? (

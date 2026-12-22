@@ -308,14 +308,21 @@ describe('environment Desktop login', () => {
     expect(runtime.textContent).not.toContain('实例尚未完全停止');
     expect(runtime.textContent).not.toContain(pending);
 
+    await click('检查更新与镜像详情', runtime);
+    const diagRuntime = await vi.waitFor(() => {
+      const panel = host.querySelector('[aria-label="运行版本"]');
+      if (!panel || !panel.textContent?.includes('刷新运行结果')) throw new Error('Waiting for diagnostics runtime panel');
+      return panel;
+    });
+
     observed = { state: 'updating', reason: 'bridge_target_pending' };
-    await click('刷新运行结果', runtime);
-    await waitForText(runtime, pending);
+    await click('刷新运行结果', diagRuntime);
+    await waitForText(diagRuntime, pending);
 
     observed = { state: 'complete' };
-    await click('刷新运行结果', runtime);
-    await waitForText(runtime, '已就绪');
-    expect(runtime.textContent).not.toContain(pending);
+    await click('刷新运行结果', diagRuntime);
+    await waitForText(diagRuntime, '已就绪');
+    expect(diagRuntime.textContent).not.toContain(pending);
   });
 });
 

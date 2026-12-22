@@ -77,6 +77,7 @@ export default function CatalogList() {
     <PageShell>
       <PageHeader
         title="原生 Agent 配置"
+        subtitle="管理 Codex 可选模型目录与 OMP 配置文件，新建环境或运行中均可切换生效。"
         actions={
           profiles.length > 0 ? (
             <button type="button" className="btn btn-primary" onClick={() => go(AGENT_CONFIG_PATHS.codexNew)}>

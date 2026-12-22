@@ -76,8 +76,8 @@ export default function LarkCLI({ renderHeader }: { renderHeader: (action: React
                 <thead>
                   <tr>
                     <th>环境</th>
-                    <th>投影交付</th>
-                    <th>原生采用</th>
+                    <th>配置同步</th>
+                    <th>Agent 生效</th>
                   </tr>
                 </thead>
                 <tbody>
@@ -415,8 +415,8 @@ function InjectDialog({ config, onClose }: { config: Schemas['LarkConfig']; onCl
                       ? `${accepted.name} · ${accepted.appId}`
                       : '未注入'}
               </Field>
-              <Field label="投影交付">{deliveryBadge(native.data?.delivery ?? 'unknown')}</Field>
-              <Field label="原生采用">{deliveryBadge(native.data?.adoption ?? 'unknown')}</Field>
+              <Field label="配置同步">{deliveryBadge(native.data?.delivery ?? 'unknown')}</Field>
+              <Field label="Agent 生效">{deliveryBadge(native.data?.adoption ?? 'unknown')}</Field>
             </div>
             {native.data?.supported === false ? (
               <FeedbackBanner tone="danger">当前环境不支持热注入，请先显式更新运行组合。</FeedbackBanner>
@@ -429,7 +429,7 @@ function InjectDialog({ config, onClose }: { config: Schemas['LarkConfig']; onCl
         {busy ? <FeedbackBanner tone="info">正在提交 Lark 配置…</FeedbackBanner> : null}
         {result ? (
           <FeedbackBanner tone="info">
-            本次请求：投影交付{DELIVERY[result.delivery]}；原生采用{DELIVERY[result.adoption]}。
+            本次请求：配置同步{DELIVERY[result.delivery]}；Agent 生效{DELIVERY[result.adoption]}。
           </FeedbackBanner>
         ) : null}
         <div className="dialog-actions">

@@ -25,6 +25,7 @@ export default function Catalog() {
     <PageShell>
       <PageHeader
         title="自定义 Agent"
+        subtitle="将固定模型、系统指令与工具能力打包为专职助手，可分配到常驻环境按需或定时执行。"
         actions={
           <>
             <button

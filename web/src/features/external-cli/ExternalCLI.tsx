@@ -93,7 +93,11 @@ export default function ExternalCLI() {
   const [tab, setTab] = useState<'github' | 'lark'>('github');
   const renderHeader = (action: ReactNode) => (
     <>
-      <PageHeader title="外部 CLI" actions={action} />
+      <PageHeader
+        title="外部 CLI"
+        subtitle="管理常驻环境内可用的 GitHub 与飞书/Lark 账号授权，用于仓库协作和消息工具集成。"
+        actions={action}
+      />
       <nav className="tabs" aria-label="外部 CLI">
         <button
           type="button"

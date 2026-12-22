@@ -112,7 +112,7 @@ it('locks Codex application to the current environment and waits for operation-s
     throw Error(`Unexpected request: ${path}`);
   }));
   await mount(<ContainerDetail id="example" />);
-  await click(button('Agents')); await flush();
+  await click(button('Agent 配置')); await flush();
   expect(document.querySelector('[aria-label="选择目标环境"]')).toBeNull();
   expect(document.querySelector('[role="dialog"]')).toBeNull();
   await click([...host.querySelectorAll<HTMLElement>('button')].find(x => x.textContent?.includes('查看应用详情'))!);

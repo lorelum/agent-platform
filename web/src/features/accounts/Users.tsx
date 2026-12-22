@@ -20,6 +20,7 @@ export function Users() {
     <PageShell>
       <PageHeader
         title="用户管理"
+        subtitle="创建与管理平台账号，重置临时密码或启停用户访问权限。"
         actions={
           <>
             <button

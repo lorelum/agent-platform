@@ -10,6 +10,7 @@ import { Icon } from '@/components/Icon';
 import { Field, SectionCard } from '@/components/Layout';
 import { SelectMenu } from '@/components/SelectMenu';
 import { getContainerLogs } from './api';
+import { RuntimeUpdatePanel } from './RuntimeUpdatePanel';
 
 const TAIL_OPTIONS = [
   { value: '200', label: '最近 200 行' },
@@ -49,8 +50,10 @@ export function DiagnosticsTab({
 
   return (
     <>
+      <RuntimeUpdatePanel key={id} detail={detail} />
+
       <SectionCard
-        title="日志"
+        title="运行日志"
         actions={
           <div className="row" style={{ gap: 6 }}>
             {displayedLogs ? <CopyButton value={displayedLogs} label="复制日志" /> : null}

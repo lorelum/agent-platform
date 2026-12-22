@@ -83,10 +83,10 @@ export function PublicResult({ result }: { result: Schemas['PublicApplyResult'] 
     <div className="card-subtle stack-sm" role="status">
       <div className="row">
         <StatusBadge value={result.status === 'completed' ? 'succeeded' : ['accepted', 'dispatched'].includes(result.status) ? 'applying' : result.status} />
-        {result.file ? <span className="muted small">文件：{result.file}</span> : null}
-        {typeof result.native === 'string' ? <span className="muted small">原生操作：{result.native}</span> : null}
-        {result.persistence ? <span className="muted small">持久化：{result.persistence}</span> : null}
-        {result.reloadStatus ? <span className="muted small">Reload：{result.reloadStatus}</span> : null}
+        {result.file ? <span className="muted small">文件同步：{result.file}</span> : null}
+        {typeof result.native === 'string' ? <span className="muted small">Agent 生效：{result.native}</span> : null}
+        {result.persistence ? <span className="muted small">配置保存：{result.persistence}</span> : null}
+        {result.reloadStatus ? <span className="muted small">热重载：{result.reloadStatus}</span> : null}
       </div>
       {result.reason ? <p className="muted small">{result.reason}</p> : null}
       {result.items?.map((item) => (
@@ -104,6 +104,12 @@ export function PublicResult({ result }: { result: Schemas['PublicApplyResult'] 
 }
 
 const resourceIcons: Record<PublicKind, IconName> = { skill: 'skill', mcp: 'mcp', plugin: 'package', instruction: 'instructions' };
+const resourceSubtitles: Record<PublicKind, string> = {
+  skill: '可复用的工作流与脚本包，安装到环境后 Agent 会按固定步骤协助完成任务。',
+  instruction: '全局工作规范（AGENTS.md），告诉 Agent 你的代码风格、工程约定与注意事项。',
+  mcp: '为 Agent 接入外部工具与数据源（如文档检索、数据库、浏览器等）。',
+  plugin: '为 Codex 或 OMP 安装原生插件与 Hook 扩展能力。',
+};
 type PublicAction = 'view' | 'copy' | 'apply';
 
 export function SharedRecommendations({ kind }: { kind: PublicKind }) {
@@ -210,6 +216,7 @@ export function ResourceWorkspace({ kind, actions, children }: { kind: PublicKin
     <PageShell>
       <PageHeader
         title={publicLabels[kind]}
+        subtitle={resourceSubtitles[kind]}
         actions={
           shared ? (
             canManage ? (

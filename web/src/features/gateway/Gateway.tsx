@@ -49,7 +49,10 @@ export default function Gateway() {
 
   return (
     <PageShell>
-      <PageHeader title="模型网关" />
+      <PageHeader
+        title="模型网关"
+        subtitle="集中配置平台模型供应商与 API 密钥，为全员常驻环境提供统一模型访问入口。"
+      />
       <div className="tabs" role="tablist" aria-label="模型网关">
         {TABS.map((item) => (
           <button
