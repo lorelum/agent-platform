@@ -28,14 +28,14 @@ In addition to Go, npm, and Debian base-image dependencies (each governed by its
 - **License**: MIT License (Bun statically links JavaScriptCore / WebKit under LGPL-2.0 and other libraries documented in upstream `LICENSE.md`)
 - **Upstream**: <https://github.com/oven-sh/bun> · <https://github.com/oven-sh/bun/blob/main/LICENSE.md>
 - **Usage**: The `bun` binary is copied into `omp-assets` (`agents/omp/resident/Dockerfile`) as the runtime for OMP and its custom runner.
-- **In-Image License**: `/opt/agent-assets/omp/licenses/bun/LICENSE` in `omp-assets` (mounted at `/opt/agents/omp/licenses/bun/LICENSE` in the resident Worker; verbatim copy of upstream `oven-sh/bun` tag `bun-v1.4.5` `LICENSE.md` bundled via `agents/omp/resident/licenses/bun/LICENSE`).
+- **In-Image License**: `/opt/agent-assets/omp/licenses/bun/LICENSE` in `omp-assets` (mounted at `/opt/agents/omp/licenses/bun/LICENSE` in the resident Worker; verbatim copy of upstream `oven-sh/bun` tag `bun-v1.5.0` `LICENSE.md` bundled via `agents/omp/resident/licenses/bun/LICENSE`).
 
 ## OpenAI Codex CLI (`@openai/codex`)
 
 - **License**: Apache License 2.0
 - **Upstream**: <https://github.com/openai/codex> · <https://www.npmjs.com/package/@openai/codex>
 - **Usage**: Packaged in `codex-assets` (`agents/codex/resident/Dockerfile`).
-- **In-Image License & Notices**: `/opt/agent-assets/codex/licenses/codex/LICENSE` and `/opt/agent-assets/codex/licenses/codex/NOTICE` in `codex-assets` (exported to `/opt/agents/codex/licenses/codex/{LICENSE,NOTICE}` in the resident Worker; verbatim from upstream `openai/codex` tag `rust-v0.177.4`), alongside installed package metadata under `node_modules/@openai/codex` and bundled voice runtime notices under `node_modules/@openai/codex-linux-x64/vendor/x86_64-unknown-linux-musl/codex-resources/voice/NOTICE.md` and `voice/licenses/`.
+- **In-Image License & Notices**: `/opt/agent-assets/codex/licenses/codex/LICENSE` and `/opt/agent-assets/codex/licenses/codex/NOTICE` in `codex-assets` (exported to `/opt/agents/codex/licenses/codex/{LICENSE,NOTICE}` in the resident Worker; verbatim from upstream `openai/codex` tag `rust-v0.179.0`), alongside installed package metadata under `node_modules/@openai/codex` and bundled voice runtime notices under `node_modules/@openai/codex-linux-x64/vendor/x86_64-unknown-linux-musl/codex-resources/voice/NOTICE.md` and `voice/licenses/`.
 
 ## Pi (`@earendil-works/pi-coding-agent`)
 

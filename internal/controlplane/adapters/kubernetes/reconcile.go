@@ -79,10 +79,10 @@ func (c *Client) reconcile(ctx context.Context, spec environment.WorkerSpec, mod
 		return c.finishReconcile(ctx, bundle, retained.configMap, ownership, result, configOnly, spec.OMPModelsChanged)
 	}
 
-	// The Resume preflight ran after token recovery. Use the exact Deployment
-	// (including resourceVersion) it validated while no writes have intervened.
+	// Reuse the validated Deployment (including resourceVersion) from
+	// validateRetained while no writes have intervened in this pass.
 	dep := retained.deployment
-	reuseDeployment := mode == reconcileResume && dep != nil
+	reuseDeployment := (mode == reconcileResume || mode == reconcileWorker) && dep != nil
 	if !reuseDeployment {
 		dep, err = c.clientset.AppsV1().Deployments(c.namespace).Get(ctx, bundle.Deployment.Name, metav1.GetOptions{})
 	}
@@ -283,7 +283,7 @@ func (c *Client) reconcile(ctx context.Context, spec environment.WorkerSpec, mod
 	var revokeErr error
 	podOrReplicaChanged := templateChanged || strategyChanged || replicasChanged
 	if !configOnly && (oldBridge || bridgeTarget) && (podOrReplicaChanged || released) {
-		revokeErr = c.setBridgeTarget(ctx, spec.ContainerID, nil, nil)
+		revokeErr = c.withdrawBridgeTarget(ctx, spec.ContainerID)
 		if revokeErr != nil && !released {
 			return result, revokeErr
 		}
@@ -300,15 +300,21 @@ func (c *Client) reconcile(ctx context.Context, spec environment.WorkerSpec, mod
 		}
 	}
 
-	svc, err := c.clientset.CoreV1().Services(c.namespace).Get(ctx, bundle.Service.Name, metav1.GetOptions{})
-	if apierrors.IsNotFound(err) {
-		return result, fmt.Errorf("%w: service %s", environment.ErrObjectNotFound, bundle.Service.Name)
+	var svc *corev1.Service
+	if mode == reconcileWorker && !result.Changed {
+		svc = retained.service
 	}
-	if err != nil {
-		return result, fmt.Errorf("get service for reconcile: %w", err)
-	}
-	if err := verifyOwnership("service", svc.Name, svc.Labels, ownership); err != nil {
-		return result, err
+	if svc == nil {
+		svc, err = c.clientset.CoreV1().Services(c.namespace).Get(ctx, bundle.Service.Name, metav1.GetOptions{})
+		if apierrors.IsNotFound(err) {
+			return result, fmt.Errorf("%w: service %s", environment.ErrObjectNotFound, bundle.Service.Name)
+		}
+		if err != nil {
+			return result, fmt.Errorf("get service for reconcile: %w", err)
+		}
+		if err := verifyOwnership("service", svc.Name, svc.Labels, ownership); err != nil {
+			return result, err
+		}
 	}
 	serviceChanged := mergeLabelsInto(&svc.Labels, bundle.Service.Labels)
 	if servicePortsDrift(svc.Spec.Ports, bundle.Service.Spec.Ports) {
@@ -326,7 +332,11 @@ func (c *Client) reconcile(ctx context.Context, spec environment.WorkerSpec, mod
 		result.Changed = true
 	}
 
-	return c.finishReconcile(ctx, bundle, nil, ownership, result, configOnly, spec.OMPModelsChanged)
+	var retainedCM *corev1.ConfigMap
+	if mode == reconcileWorker && !result.Changed {
+		retainedCM = retained.configMap
+	}
+	return c.finishReconcile(ctx, bundle, retainedCM, ownership, result, configOnly, spec.OMPModelsChanged)
 }
 
 func (c *Client) finishReconcile(ctx context.Context, bundle *renderedBundle, cm *corev1.ConfigMap, ownership map[string]string, result environment.ReconcileResult, configOnly, modelsChanged bool) (environment.ReconcileResult, error) {

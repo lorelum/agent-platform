@@ -259,7 +259,7 @@ func (fx *probeWorkerFixture) waitProbeRefresh(t *testing.T) {
 
 func (fx *probeWorkerFixture) assertAllThreeUseCert(t *testing.T, ctx context.Context, want bridgeTestCertificate) {
 	t.Helper()
-	if err := fx.operator.probeWorker(ctx, fx.target, fx.workerLeaf, fx.operator.bridgeDial); err != nil {
+	if _, err := fx.operator.probeWorker(ctx, fx.target, fx.workerLeaf, fx.operator.bridgeDial); err != nil {
 		t.Fatalf("probeWorker failed: %v", err)
 	}
 	if !fx.operator.WorkerTerminalAvailable(ctx, fx.workerID, fx.podUID, fx.dns) {
@@ -305,7 +305,7 @@ func TestWorkerProbeTLSHotReloadFailureKeepOldAndRecovery(t *testing.T) {
 		t.Fatal(err)
 	}
 	fx.clock.Advance(31 * time.Second)
-	if err := fx.operator.probeWorker(ctx, fx.target, fx.workerLeaf, fx.operator.bridgeDial); err != nil {
+	if _, err := fx.operator.probeWorker(ctx, fx.target, fx.workerLeaf, fx.operator.bridgeDial); err != nil {
 		t.Fatalf("triggering probeWorker failed: %v", err)
 	}
 	fx.waitProbeRefresh(t)
@@ -343,7 +343,7 @@ func TestWorkerProbeTLSHotReloadFailureKeepOldAndRecovery(t *testing.T) {
 			t.Fatal(err)
 		}
 		fx.clock.Advance(31 * time.Second)
-		if err := fx.operator.probeWorker(ctx, fx.target, fx.workerLeaf, fx.operator.bridgeDial); err != nil {
+		if _, err := fx.operator.probeWorker(ctx, fx.target, fx.workerLeaf, fx.operator.bridgeDial); err != nil {
 			t.Fatalf("%s: probeWorker should keep valid probe2: %v", tc.name, err)
 		}
 		fx.waitProbeRefresh(t)
@@ -365,8 +365,8 @@ func TestWorkerProbeTLSHotReloadFailureKeepOldAndRecovery(t *testing.T) {
 	getsBeforeFailureStorm := fx.secretGets.Load()
 
 	for range 15 {
-		if err := fx.operator.probeWorker(ctx, fx.target, fx.workerLeaf, fx.operator.bridgeDial); err == nil {
-			t.Fatal("probeWorker must fail when cached probe cert is expired and replacement is invalid")
+		if workerInvalid, err := fx.operator.probeWorker(ctx, fx.target, fx.workerLeaf, fx.operator.bridgeDial); err == nil || workerInvalid {
+			t.Fatalf("probeWorker must fail without marking Worker invalid when CP probe cert is expired: workerInvalid=%v err=%v", workerInvalid, err)
 		}
 		if fx.operator.WorkerTerminalAvailable(ctx, fx.workerID, fx.podUID, fx.dns) {
 			t.Fatal("WorkerTerminalAvailable must return false when no valid probe cert exists")
@@ -405,8 +405,8 @@ func TestWorkerProbeTLSHotReloadFailureKeepOldAndRecovery(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := fx.operator.probeWorker(ctx, fx.target, wrongLeaf, fx.operator.bridgeDial); !errors.Is(err, errBridgePodChanged) {
-		t.Fatalf("probeWorker with mismatched projected leaf = %v, want errBridgePodChanged", err)
+	if workerInvalid, err := fx.operator.probeWorker(ctx, fx.target, wrongLeaf, fx.operator.bridgeDial); !errors.Is(err, errBridgePodChanged) || !workerInvalid {
+		t.Fatalf("probeWorker with mismatched projected leaf = (workerInvalid=%v, err=%v), want (true, errBridgePodChanged)", workerInvalid, err)
 	}
 	if fx.operator.WorkerTerminalAvailable(ctx, fx.workerID, "pod-wrong-uid", fx.dns) {
 		t.Fatal("WorkerTerminalAvailable must still reject mismatched Worker Pod UID")
@@ -509,7 +509,7 @@ func TestWorkerProbeTLSAsyncNonBlockingDuringBlockedGetAndConcurrency(t *testing
 		wg.Go(func() {
 			switch i % 3 {
 			case 0:
-				if err := fx.operator.probeWorker(ctx, fx.target, fx.workerLeaf, fx.operator.bridgeDial); err != nil {
+				if _, err := fx.operator.probeWorker(ctx, fx.target, fx.workerLeaf, fx.operator.bridgeDial); err != nil {
 					errCh <- fmt.Errorf("bridge %d during blocked GET: %w", i, err)
 				}
 			case 1:
@@ -554,7 +554,7 @@ func TestWorkerProbeTLSAsyncNonBlockingDuringBlockedGetAndConcurrency(t *testing
 	for i := range 18 {
 		i := i
 		validFailWG.Go(func() {
-			if err := fx.operator.probeWorker(ctx, fx.target, fx.workerLeaf, fx.operator.bridgeDial); err != nil {
+			if _, err := fx.operator.probeWorker(ctx, fx.target, fx.workerLeaf, fx.operator.bridgeDial); err != nil {
 				validFailErrs <- fmt.Errorf("bridge %d failed while old probe2 still valid: %w", i, err)
 			}
 			if !fx.operator.WorkerTerminalAvailable(ctx, fx.workerID, fx.podUID, fx.dns) {
@@ -588,8 +588,8 @@ func TestWorkerProbeTLSAsyncNonBlockingDuringBlockedGetAndConcurrency(t *testing
 	for i := range 18 {
 		i := i
 		expiredFailWG.Go(func() {
-			if err := fx.operator.probeWorker(ctx, fx.target, fx.workerLeaf, fx.operator.bridgeDial); err == nil {
-				expiredFailErrs <- fmt.Errorf("bridge %d unexpectedly succeeded with expired probe2", i)
+			if workerInvalid, err := fx.operator.probeWorker(ctx, fx.target, fx.workerLeaf, fx.operator.bridgeDial); err == nil || workerInvalid {
+				expiredFailErrs <- fmt.Errorf("bridge %d unexpectedly succeeded or marked worker invalid with expired probe2: workerInvalid=%v err=%v", i, workerInvalid, err)
 			}
 			if fx.operator.WorkerTerminalAvailable(ctx, fx.workerID, fx.podUID, fx.dns) {
 				expiredFailErrs <- fmt.Errorf("terminal %d unexpectedly succeeded with expired probe2", i)
@@ -634,7 +634,7 @@ func TestWorkerProbeTLSAsyncNonBlockingDuringBlockedGetAndConcurrency(t *testing
 		recoverWG.Go(func() {
 			switch i % 3 {
 			case 0:
-				if err := fx.operator.probeWorker(ctx, fx.target, fx.workerLeaf, fx.operator.bridgeDial); err != nil {
+				if _, err := fx.operator.probeWorker(ctx, fx.target, fx.workerLeaf, fx.operator.bridgeDial); err != nil {
 					recoverErrs <- fmt.Errorf("bridge %d recovery: %w", i, err)
 				}
 			case 1:

@@ -18,10 +18,11 @@ import (
 const paseoIdentityVolume = "paseo-identity"
 const paseoServerIDKey = "server-id"
 
-// ReadPaseoServerID reads the stable client identity without returning the relay key.
+// ReadPaseoServerID reads the stable client identity on the foreground admission
+// budget without returning the relay key.
 func (c *Client) ReadPaseoServerID(ctx context.Context, id string) (string, error) {
 	name := environment.PaseoIdentitySecretName(id)
-	secret, err := c.clientset.CoreV1().Secrets(c.namespace).Get(ctx, name, metav1.GetOptions{})
+	secret, err := c.bridgeAdmissionReader().clientset.CoreV1().Secrets(c.namespace).Get(ctx, name, metav1.GetOptions{})
 	if err != nil {
 		return "", workerCheckFailure("server_identity", err)
 	}

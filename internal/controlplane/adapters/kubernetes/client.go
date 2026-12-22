@@ -10,6 +10,8 @@ import (
 	"reflect"
 	"slices"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/lorelum/agent-platform/internal/controlplane/environment"
@@ -31,10 +33,14 @@ type Client struct {
 	clientset       kubernetes.Interface
 	runReads        kubernetes.Interface
 	bridgeReads     kubernetes.Interface
+	bridgeAdmission kubernetes.Interface
 	namespace       string
 	bridge          *bridgeTrust
 	bridgeDial      func(context.Context, string, string) (net.Conn, error)
 	admissionBridge bridgeAdmissionFlights
+	bridgeWriteOnce sync.Once
+	bridgeWriteSem  chan struct{}
+	bridgeWriteSeq  atomic.Uint64
 	manifest        residentagents.Manifest
 }
 
@@ -93,7 +99,11 @@ func NewClient(apiURL string, auth ClientAuth, caFile, namespace string) (*Clien
 	if err != nil {
 		return nil, fmt.Errorf("build kubernetes transport: %w", err)
 	}
-	cs, err := kubernetes.NewForConfigAndClient(cfg, httpClient)
+	// Explicit QPS/Burst gives lifecycle operations a shared Clientset limiter
+	// while keeping watches, mutations and reads bounded on the shared HTTP transport.
+	lifecycleConfig := rest.CopyConfig(cfg)
+	lifecycleConfig.QPS, lifecycleConfig.Burst = 20, 40
+	cs, err := kubernetes.NewForConfigAndClient(lifecycleConfig, httpClient)
 	if err != nil {
 		return nil, fmt.Errorf("build kubernetes clientset: %w", err)
 	}
@@ -106,15 +116,31 @@ func NewClient(apiURL string, auth ClientAuth, caFile, namespace string) (*Clien
 	if err != nil {
 		return nil, fmt.Errorf("build kubernetes Agent Run reader: %w", err)
 	}
-	// A cold admission needs nine live evidence reads and its own publication
-	// read. Leave burst room for two admissions and a concurrent publisher.
+	// Foreground cold admission and reconnects keep their own protected read
+	// budget so lifecycle reconciliation, periodic bridge sync and Custom
+	// long-poll history reads cannot exhaust admission tokens.
+	admissionConfig := rest.CopyConfig(cfg)
+	admissionConfig.QPS, admissionConfig.Burst = 20, 40
+	bridgeAdmission, err := kubernetes.NewForConfigAndClient(admissionConfig, httpClient)
+	if err != nil {
+		return nil, fmt.Errorf("build kubernetes Worker bridge admission reader: %w", err)
+	}
+	// Periodic bridge publication verification and Custom history/long-poll
+	// checks share a dedicated background read budget (30 Workers + 10 active
+	// 4s Custom long-polls draw ~20 QPS steady; 30/60 keeps ~50% headroom).
 	bridgeConfig := rest.CopyConfig(cfg)
-	bridgeConfig.QPS, bridgeConfig.Burst = 10, 30
+	bridgeConfig.QPS, bridgeConfig.Burst = 30, 60
 	bridgeReads, err := kubernetes.NewForConfigAndClient(bridgeConfig, httpClient)
 	if err != nil {
 		return nil, fmt.Errorf("build kubernetes Worker bridge reader: %w", err)
 	}
-	return &Client{clientset: cs, runReads: runReads, bridgeReads: bridgeReads, namespace: namespace}, nil
+	return &Client{
+		clientset:       cs,
+		runReads:        runReads,
+		bridgeReads:     bridgeReads,
+		bridgeAdmission: bridgeAdmission,
+		namespace:       namespace,
+	}, nil
 }
 
 // NewClientWithClientset 以注入的 clientset 构造 Client（官方 fake 测试用；生产装配使用 NewClient）。
@@ -409,7 +435,7 @@ func (c *Client) Scale(ctx context.Context, ref environment.ObjectRefs, replicas
 		if err := verifyOwnership("bridge deployment", dep.Name, dep.Labels, bridgeWorkerLabels(ref)); err != nil {
 			return err
 		}
-		revokeErr = c.setBridgeTarget(ctx, ref.ContainerID, nil, nil)
+		revokeErr = c.withdrawBridgeTarget(ctx, ref.ContainerID)
 	}
 	dep.Spec.Replicas = &replicas
 	if _, err := c.clientset.AppsV1().Deployments(c.namespace).Update(ctx, dep, metav1.UpdateOptions{}); err != nil {
@@ -456,7 +482,7 @@ func (c *Client) Restart(ctx context.Context, ref environment.ObjectRefs) error 
 		if dep.Spec.Strategy.Type != appsv1.RecreateDeploymentStrategyType {
 			return fmt.Errorf("bridge restart requires Recreate: %w", environment.ErrSpecDrift)
 		}
-		if err := c.setBridgeTarget(ctx, ref.ContainerID, nil, nil); err != nil {
+		if err := c.withdrawBridgeTarget(ctx, ref.ContainerID); err != nil {
 			return err
 		}
 	}
@@ -523,7 +549,7 @@ func (c *Client) DeleteWithPVCs(ctx context.Context, ref environment.ObjectRefs)
 		return err
 	}
 	if c.bridge != nil {
-		return c.writeBridgePublication(ctx, containerID, "", nil)
+		return c.deleteBridgeTarget(ctx, containerID)
 	}
 	return nil
 }

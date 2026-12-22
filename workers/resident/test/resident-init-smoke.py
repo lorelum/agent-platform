@@ -58,7 +58,7 @@ def run_full():
     assert run("node", "-p", "process.versions.node.split('.')[0]").strip() == "24"
     assert 'VERSION_ID="13"' in Path("/etc/os-release").read_text(encoding="utf-8")
     run("codex", "--version")
-    assert run("omp", "--version").strip() == "omp/19.6.0"
+    assert run("omp", "--version").strip() == "omp/19.8.9"
     omp_bin = Path("/opt/agents/omp/bin/omp")
     assert omp_bin.is_symlink(), "expected /opt/agents/omp/bin/omp to remain a valid native symlink"
     assert os.access(omp_bin, os.X_OK), "expected /opt/agents/omp/bin/omp symlink to be executable"

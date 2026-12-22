@@ -19,9 +19,9 @@ assert.ok(flags.every(flag => flag === '--core' || flag === '--restore'), 'Usage
 const core = flags.includes('--core');
 const restoring = flags.includes('--restore');
 const fullInstall = !core && !restoring;
-assert.match(execFileSync('codex', ['--version'], { encoding: 'utf8' }), /0\.177\.4/);
-assert.equal(execFileSync('omp', ['--version'], { encoding: 'utf8' }).trim(), 'omp/19.6.0');
-assert.equal(execFileSync('bun', ['--version'], { encoding: 'utf8' }).trim(), '1.4.5');
+assert.match(execFileSync('codex', ['--version'], { encoding: 'utf8' }), /0\.179\.0/);
+assert.equal(execFileSync('omp', ['--version'], { encoding: 'utf8' }).trim(), 'omp/19.8.9');
+assert.equal(execFileSync('bun', ['--version'], { encoding: 'utf8' }).trim(), '1.5.0');
 const requests = [];
 const npmName = 'ap402-native-fixture';
 const npmVersion = '1.0.0';

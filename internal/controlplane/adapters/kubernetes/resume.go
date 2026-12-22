@@ -195,6 +195,7 @@ func samePVCs(a, b []string) bool {
 
 type retainedResources struct {
 	deployment *appsv1.Deployment
+	service    *corev1.Service
 	configMap  *corev1.ConfigMap
 	missingPVC bool
 }
@@ -237,7 +238,7 @@ func (c *Client) validateRetained(ctx context.Context, spec environment.WorkerSp
 	if err := verifyRetainedObject("configmap", bundle.ConfigMap.Name, cm, err, ownership); err != nil {
 		return retainedResources{}, err
 	}
-	retained := retainedResources{deployment: dep, configMap: cm}
+	retained := retainedResources{deployment: dep, service: svc, configMap: cm}
 	defs := selectedPVCsWith(manifest, spec)
 	for i, p := range bundle.PVCs {
 		pvc, err := c.clientset.CoreV1().PersistentVolumeClaims(c.namespace).Get(ctx, p.Name, metav1.GetOptions{})

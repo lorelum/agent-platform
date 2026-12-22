@@ -15,4 +15,4 @@ replaceOnce('env: serverConfig\\.env as Record<string, string> \\| undefined,', 
                 envPolicy: /^(?:mcp|public)-[0-9a-f]{24}$/.test(serverName) && serverConfig.platformLiteral === true ? "literal" : undefined,
                 headerPolicy: /^(?:mcp|public)-[0-9a-f]{24}$/.test(serverName) && serverConfig.platformLiteral === true ? "origin-locked" : undefined,`);
 writeFileSync(file, source);
-writeFileSync(`${root}/platform-mcp-literal`, '19.6.0\n');
+writeFileSync(`${root}/platform-mcp-literal`, '19.8.9\n');

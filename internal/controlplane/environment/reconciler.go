@@ -9,13 +9,17 @@ import (
 	"slices"
 	"sync"
 	"time"
+
+	"github.com/lorelum/agent-platform/internal/controlplane/support/apperr"
+	"github.com/lorelum/agent-platform/internal/controlplane/support/workerimage"
 )
 
 const (
-	DefaultReconcileInterval  = 60 * time.Second
-	reconcileListTimeout      = 10 * time.Second
-	reconcileOperationTimeout = 30 * time.Second
-	retryMinimumAge           = 60 * time.Second
+	DefaultReconcileInterval    = 60 * time.Second
+	defaultReconcileConcurrency = 4
+	reconcileListTimeout        = 10 * time.Second
+	reconcileOperationTimeout   = 30 * time.Second
+	retryMinimumAge             = 60 * time.Second
 )
 
 // Reconciler 周期性把 SQLite 期望态与 Kubernetes 实态重新对齐。
@@ -126,32 +130,95 @@ func (r *Reconciler) ReconcileOnce(ctx context.Context) error {
 		return err
 	}
 	ids := make(map[string]struct{}, len(containers))
-	var wg sync.WaitGroup
+	// Order creating/failed candidates before running/released so long-running
+	// periodic checks do not push recovery work to the tail; authoritative
+	// status is checked under tryLock to decide whether to run in-slot or hand off.
+	jobs := make(chan string, len(containers))
+	queued := 0
 	for _, snapshot := range containers {
 		ids[snapshot.ID] = struct{}{}
-		wg.Go(func() { r.reconcileContainer(ctx, snapshot.ID, false) })
+		if snapshot.Status != "deleting" && snapshot.Status != StatusRunning && snapshot.Status != StatusReleased {
+			jobs <- snapshot.ID
+			queued++
+		}
 	}
-	wg.Wait()
+	for _, snapshot := range containers {
+		if snapshot.Status == StatusRunning || snapshot.Status == StatusReleased {
+			jobs <- snapshot.ID
+			queued++
+		}
+	}
+	close(jobs)
+	if queued > 0 {
+		var wg sync.WaitGroup
+		for range min(defaultReconcileConcurrency, queued) {
+			wg.Go(func() {
+				for id := range jobs {
+					if ctx.Err() != nil {
+						return
+					}
+					r.reconcilePeriodicCandidate(ctx, id, &wg)
+				}
+			})
+		}
+		wg.Wait()
+	}
+	if ctx.Err() != nil {
+		return nil
+	}
 	return r.reconcileOrphans(ctx, ids)
 }
 
-func (r *Reconciler) reconcileContainer(ctx context.Context, id string, wakeOnly bool) {
+func (r *Reconciler) acquireContainerForReconcile(ctx context.Context, id string) (Container, func(), bool) {
 	// A busy container is either already being reconciled or will be retried
 	// by periodic compensation. Never queue behind a user operation.
 	unlock, ok := r.creator.ops.tryLock(id)
 	if !ok {
 		r.logger.Debug("defer busy container reconcile", "container", id)
+		return Container{}, nil, false
+	}
+	current, err := r.creator.store.GetContainer(ctx, id)
+	if err != nil {
+		unlock()
+		r.logger.Error("reconcile container lookup failed", "container", id, "err", err)
+		return Container{}, nil, false
+	}
+	return current, unlock, true
+}
+
+func (r *Reconciler) reconcilePeriodicCandidate(ctx context.Context, id string, wg *sync.WaitGroup) {
+	current, unlock, ok := r.acquireContainerForReconcile(ctx, id)
+	if !ok {
+		return
+	}
+	switch current.Status {
+	case "creating", "failed":
+		// Hand off long-lived recovery outside the bounded periodic worker pool
+		// while preserving the per-container operation lock so blocked
+		// Provision/WaitReady calls cannot starve running Workers.
+		wg.Go(func() {
+			defer unlock()
+			r.reconcileLocked(ctx, current)
+		})
+	default:
+		defer unlock()
+		r.reconcileLocked(ctx, current)
+	}
+}
+
+func (r *Reconciler) reconcileContainer(ctx context.Context, id string, wakeOnly bool) {
+	current, unlock, ok := r.acquireContainerForReconcile(ctx, id)
+	if !ok {
 		return
 	}
 	defer unlock()
-	current, err := r.creator.store.GetContainer(ctx, id)
-	if err != nil {
-		r.logger.Error("reconcile container lookup failed", "container", id, "err", err)
-		return
-	}
 	if wakeOnly && current.Status != "creating" {
 		return
 	}
+	r.reconcileLocked(ctx, current)
+}
+
+func (r *Reconciler) reconcileLocked(ctx context.Context, current Container) {
 	switch current.Status {
 	case "creating":
 		r.creator.provisionLockedWithContext(ctx, current)
@@ -228,13 +295,25 @@ func retryEligible(updatedAt string, now time.Time) bool {
 	return now.Sub(updated) >= retryMinimumAge
 }
 
+func isDefinitiveDesiredSpecError(err error) bool {
+	return errors.Is(err, apperr.ErrConflict) ||
+		errors.Is(err, apperr.ErrInvalid) ||
+		errors.Is(err, apperr.ErrNotFound) ||
+		errors.Is(err, workerimage.ErrInvalid) ||
+		errors.Is(err, ErrInvalidSpec) ||
+		errors.Is(err, ErrSpecDrift) ||
+		errors.Is(err, ErrConflict)
+}
+
 func (r *Reconciler) reconcileRunning(ctx context.Context, current Container) {
 	// 不可渲染的固定期望态（如缺失已受理 catalog）不落 k8s，也不打 failed，
 	// 避免误触发 provision。记录后跳过，等待显式数据修复或迁移；
 	// 不回读可变 profile，也不回退默认配置。
 	spec, err := r.creator.workerSpec(ctx, current)
 	if err != nil {
-		r.creator.clearBridgeOnError(ctx, current)
+		if isDefinitiveDesiredSpecError(err) {
+			r.creator.clearBridgeOnError(ctx, current)
+		}
 		r.logger.Error("render worker spec from desired state failed", "container", current.ID, "err", err)
 		return
 	}
@@ -243,12 +322,16 @@ func (r *Reconciler) reconcileRunning(ctx context.Context, current Container) {
 	result, err := r.creator.operator.Reconcile(opCtx, spec)
 	cancel()
 	if err != nil {
-		r.creator.clearBridgeOnError(ctx, current)
 		switch {
 		case errors.Is(err, ErrObjectNotFound):
+			r.creator.clearBridgeOnError(ctx, current)
 			r.creator.fail(current.ID, "reconcile", err)
 		case errors.Is(err, ErrSpecDrift), errors.Is(err, ErrConflict):
+			r.creator.clearBridgeOnError(ctx, current)
 			r.creator.fail(current.ID, "reconcile", fmt.Errorf("%w: %v", ErrSpecDrift, err))
+		case errors.Is(err, ErrInvalidSpec):
+			r.creator.clearBridgeOnError(ctx, current)
+			r.logger.Error("reconcile running container invalid spec", "container", current.ID, "err", err)
 		default:
 			r.logger.Error("reconcile running container failed", "container", current.ID, "err", err)
 		}
