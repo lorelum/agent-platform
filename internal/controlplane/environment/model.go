@@ -146,10 +146,10 @@ func ParseResourceSpec(raw []byte) (ResourceSpec, error) {
 	dec := json.NewDecoder(strings.NewReader(string(raw)))
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(&spec); err != nil {
-		return ResourceSpec{}, fmt.Errorf("decode resource spec: %w", err)
+		return ResourceSpec{}, fmt.Errorf("%w: decode resource spec: %v", apperr.ErrInvalid, err)
 	}
 	if err := secretpolicy.EnsureJSONEOF(dec); err != nil {
-		return ResourceSpec{}, err
+		return ResourceSpec{}, fmt.Errorf("%w: %v", apperr.ErrInvalid, err)
 	}
 	return spec, nil
 }

@@ -1179,9 +1179,10 @@ func (p *fixtureConversationPods) ReadPaseoPasswordGeneration(_ context.Context,
 	return p.readPasswordGeneration(id)
 }
 
-func (p *fixtureConversationPods) ReadPaseoHistoryPasswordGeneration(_ context.Context, id string) (string, string, error) {
+func (p *fixtureConversationPods) ReadPaseoHistoryPasswordGeneration(_ context.Context, id string) (string, error) {
 	p.historyPassChecks.Add(1)
-	return p.readPasswordGeneration(id)
+	_, uid, err := p.readPasswordGeneration(id)
+	return uid, err
 }
 
 func (p *fixtureConversationPods) readPasswordGeneration(id string) (string, string, error) {

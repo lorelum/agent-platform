@@ -250,7 +250,10 @@ func TestStorageLayoutV2LifecyclePreflightRecoveryAndCleanup(t *testing.T) {
 	// Missing Deployment annotation on a matching v2 worker repairs metadata ONLY
 	// (no PodTemplate change, no Bridge target revocation).
 	target := targetForPod("pod-uid-1", spec.ContainerID+".agents.svc.cluster.local")
-	if err := c.setBridgeTarget(ctx, spec.ContainerID, target, nil); err != nil {
+	if _, err := cs.CoreV1().ConfigMaps("agents").Create(ctx, &corev1.ConfigMap{
+		ObjectMeta: metav1.ObjectMeta{Name: bridgeTargetConfigMap, Labels: targetConfigLabels()},
+		Data:       map[string]string{spec.ContainerID + ".json": bridgeTargetJSON(target)},
+	}, metav1.CreateOptions{}); err != nil {
 		t.Fatal(err)
 	}
 	dep, _ := cs.AppsV1().Deployments("agents").Get(ctx, refs.Deployment, metav1.GetOptions{})

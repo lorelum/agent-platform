@@ -24,6 +24,11 @@ func (s *PaseoAdmission) ConversationChanges() <-chan struct{} {
 	return s.conversations.ConversationChanges()
 }
 
+type paseoHistoryVerifier interface {
+	ReadPaseoHistoryPasswordGeneration(context.Context, string) (uid string, err error)
+	VerifyPaseoHistoryTarget(context.Context, string, environment.K8sRefs, string) error
+}
+
 // AgentConversations derives tenant scope from the current Worker. Only the
 // Central identity reaches this method, after Central authorizes the operation.
 func (s *PaseoAdmission) AgentConversations(ctx context.Context, id, podUID string, readHistory bool) (*agentrun.Service, agentrun.Scope, error) {
@@ -60,27 +65,20 @@ func (s *PaseoAdmission) AgentConversations(ctx context.Context, id, podUID stri
 	var credentialUID string
 	if readHistory {
 		// History is served from SQLite. Revalidate the current credential and
-		// published Pod, without probing the execution endpoint on every page.
-		var credentialErr error
-		if historyCreds, ok := s.credentials.(interface {
-			ReadPaseoHistoryPasswordGeneration(context.Context, string) (string, string, error)
-		}); ok {
-			_, credentialUID, credentialErr = historyCreds.ReadPaseoHistoryPasswordGeneration(ctx, id)
-		} else {
-			_, credentialUID, credentialErr = s.credentials.ReadPaseoPasswordGeneration(ctx, id)
+		// published Pod on the background bridge budget, without probing the
+		// execution endpoint on every page.
+		verifier, ok := s.credentials.(paseoHistoryVerifier)
+		if !ok {
+			return nil, scope, paseoFailure(PaseoTargetUnavailable)
 		}
+		var credentialErr error
+		credentialUID, credentialErr = verifier.ReadPaseoHistoryPasswordGeneration(ctx, id)
 		if errors.Is(credentialErr, environment.ErrObjectNotFound) || errors.Is(credentialErr, environment.ErrSpecDrift) ||
 			errors.Is(credentialErr, environment.ErrConflict) || credentialErr == nil && credentialUID == "" {
 			return nil, scope, paseoFailure(PaseoRevoked)
 		}
 		if credentialErr != nil {
 			return nil, scope, paseoCheckFailure("password_secret", credentialErr)
-		}
-		verifier, ok := s.credentials.(interface {
-			VerifyPaseoHistoryTarget(context.Context, string, environment.K8sRefs, string) error
-		})
-		if !ok {
-			return nil, scope, paseoFailure(PaseoTargetUnavailable)
 		}
 		err = verifier.VerifyPaseoHistoryTarget(ctx, id, *refs, podUID)
 	} else {

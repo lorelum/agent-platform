@@ -20,16 +20,14 @@ func (c *Creator) preparedConfig(ctx context.Context, container environment.Cont
 	_, hasOMP := agents["omp"]
 	var prepared codex.Config
 	if hasCodex {
-		var err error
 		if container.CatalogSnapshotJSON == "" {
 			return environment.ConfigProjection{}, fmt.Errorf("accepted catalog missing; explicit migration required: %w", apperr.ErrConflict)
 		}
-		err = json.Unmarshal([]byte(container.CatalogSnapshotJSON), &prepared)
-		if err == nil && (prepared.ConfigTOML == "" || prepared.ModelCatalogJSON == "") {
-			err = fmt.Errorf("accepted catalog incomplete: %w", apperr.ErrConflict)
+		if err := json.Unmarshal([]byte(container.CatalogSnapshotJSON), &prepared); err != nil {
+			return environment.ConfigProjection{}, fmt.Errorf("accepted catalog malformed: %w: %v", apperr.ErrConflict, err)
 		}
-		if err != nil {
-			return environment.ConfigProjection{}, err
+		if prepared.ConfigTOML == "" || prepared.ModelCatalogJSON == "" {
+			return environment.ConfigProjection{}, fmt.Errorf("accepted catalog incomplete: %w", apperr.ErrConflict)
 		}
 	}
 	var defaults map[string]json.RawMessage

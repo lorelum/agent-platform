@@ -283,7 +283,7 @@ func (c *Client) reconcile(ctx context.Context, spec environment.WorkerSpec, mod
 	var revokeErr error
 	podOrReplicaChanged := templateChanged || strategyChanged || replicasChanged
 	if !configOnly && (oldBridge || bridgeTarget) && (podOrReplicaChanged || released) {
-		revokeErr = c.setBridgeTarget(ctx, spec.ContainerID, nil, nil)
+		revokeErr = c.withdrawBridgeTarget(ctx, spec.ContainerID)
 		if revokeErr != nil && !released {
 			return result, revokeErr
 		}
@@ -300,8 +300,11 @@ func (c *Client) reconcile(ctx context.Context, spec environment.WorkerSpec, mod
 		}
 	}
 
-	svc := retained.service
-	if svc == nil || result.Changed || depChanged {
+	var svc *corev1.Service
+	if mode == reconcileWorker && !result.Changed {
+		svc = retained.service
+	}
+	if svc == nil {
 		svc, err = c.clientset.CoreV1().Services(c.namespace).Get(ctx, bundle.Service.Name, metav1.GetOptions{})
 		if apierrors.IsNotFound(err) {
 			return result, fmt.Errorf("%w: service %s", environment.ErrObjectNotFound, bundle.Service.Name)
@@ -330,7 +333,7 @@ func (c *Client) reconcile(ctx context.Context, spec environment.WorkerSpec, mod
 	}
 
 	var retainedCM *corev1.ConfigMap
-	if !result.Changed {
+	if mode == reconcileWorker && !result.Changed {
 		retainedCM = retained.configMap
 	}
 	return c.finishReconcile(ctx, bundle, retainedCM, ownership, result, configOnly, spec.OMPModelsChanged)

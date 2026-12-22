@@ -27,10 +27,12 @@ func (c *Client) ReadPaseoPasswordGeneration(ctx context.Context, id string) (st
 	return c.bridgeAdmissionReader().readPaseoPasswordGeneration(ctx, id)
 }
 
-// ReadPaseoHistoryPasswordGeneration reads the credential generation for Custom
-// conversation history and long-poll rechecks on the background bridge budget.
-func (c *Client) ReadPaseoHistoryPasswordGeneration(ctx context.Context, id string) (string, string, error) {
-	return c.bridgeReader().readPaseoPasswordGeneration(ctx, id)
+// ReadPaseoHistoryPasswordGeneration validates the password Secret and returns
+// only its immutable UID for Custom conversation history and long-poll rechecks
+// on the background bridge budget.
+func (c *Client) ReadPaseoHistoryPasswordGeneration(ctx context.Context, id string) (string, error) {
+	_, uid, err := c.bridgeReader().readPaseoPasswordGeneration(ctx, id)
+	return uid, err
 }
 
 func (c *Client) readPaseoPasswordGeneration(ctx context.Context, id string) (string, string, error) {

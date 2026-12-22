@@ -433,7 +433,7 @@ func (c *Client) Scale(ctx context.Context, ref environment.ObjectRefs, replicas
 		if err := verifyOwnership("bridge deployment", dep.Name, dep.Labels, bridgeWorkerLabels(ref)); err != nil {
 			return err
 		}
-		revokeErr = c.setBridgeTarget(ctx, ref.ContainerID, nil, nil)
+		revokeErr = c.withdrawBridgeTarget(ctx, ref.ContainerID)
 	}
 	dep.Spec.Replicas = &replicas
 	if _, err := c.clientset.AppsV1().Deployments(c.namespace).Update(ctx, dep, metav1.UpdateOptions{}); err != nil {
@@ -480,7 +480,7 @@ func (c *Client) Restart(ctx context.Context, ref environment.ObjectRefs) error 
 		if dep.Spec.Strategy.Type != appsv1.RecreateDeploymentStrategyType {
 			return fmt.Errorf("bridge restart requires Recreate: %w", environment.ErrSpecDrift)
 		}
-		if err := c.setBridgeTarget(ctx, ref.ContainerID, nil, nil); err != nil {
+		if err := c.withdrawBridgeTarget(ctx, ref.ContainerID); err != nil {
 			return err
 		}
 	}
@@ -547,7 +547,7 @@ func (c *Client) DeleteWithPVCs(ctx context.Context, ref environment.ObjectRefs)
 		return err
 	}
 	if c.bridge != nil {
-		return c.writeBridgePublication(ctx, containerID, "", nil)
+		return c.deleteBridgeTarget(ctx, containerID)
 	}
 	return nil
 }
