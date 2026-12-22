@@ -1,6 +1,7 @@
 package k8s
 
 import (
+	"maps"
 	"testing"
 
 	"github.com/lorelum/agent-platform/internal/controlplane/accounts"
@@ -38,18 +39,11 @@ func (f *BridgeCapacityFixture) ResetCycleRecords()                  { f.c.recor
 func (f *BridgeCapacityFixture) CycleRecordsSnapshot() CycleRecordSnapshot {
 	f.c.recorder.mu.Lock()
 	defer f.c.recorder.mu.Unlock()
-	cp := func(m map[string]int) map[string]int {
-		out := make(map[string]int, len(m))
-		for k, v := range m {
-			out[k] = v
-		}
-		return out
-	}
 	return CycleRecordSnapshot{
-		ReconcileOK:   cp(f.c.recorder.reconcileOK),
-		ReconcileErrs: cp(f.c.recorder.reconcileErrs),
-		SyncOK:        cp(f.c.recorder.syncOK),
-		SyncErrs:      cp(f.c.recorder.syncErrs),
+		ReconcileOK:   maps.Clone(f.c.recorder.reconcileOK),
+		ReconcileErrs: maps.Clone(f.c.recorder.reconcileErrs),
+		SyncOK:        maps.Clone(f.c.recorder.syncOK),
+		SyncErrs:      maps.Clone(f.c.recorder.syncErrs),
 	}
 }
 

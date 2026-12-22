@@ -486,14 +486,19 @@ func targetConfigLabels() map[string]string {
 	return map[string]string{LabelManagedBy: ManagedByValue, "agentplatform.io/paseo-central-worker-targets": "true"}
 }
 
+type bridgePublishCheck struct {
+	recheckPod func(context.Context) (bool, error)
+	checkUID   func() error
+}
+
 func (c *Client) withdrawBridgeTarget(ctx context.Context, id string) error {
-	_, err := c.commitBridgeTargetKey(ctx, id, bridgeTargetJSON(nil), nil, nil)
+	_, err := c.commitBridgeTargetKey(ctx, id, bridgeTargetJSON(nil), nil)
 	return err
 }
 
 // Empty value forgets a permanently purged Worker; Release retains its withdrawn target.
 func (c *Client) deleteBridgeTarget(ctx context.Context, id string) error {
-	_, err := c.commitBridgeTargetKey(ctx, id, "", nil, nil)
+	_, err := c.commitBridgeTargetKey(ctx, id, "", nil)
 	return err
 }
 
@@ -506,37 +511,38 @@ func (c *Client) verifyAndCommitBridgeTarget(ctx context.Context, spec environme
 	if uid() != target.PodUID {
 		return true, workerCheckFailure("pod_after_probe", errBridgePodChanged)
 	}
-	recheckPod := func(recheckCtx context.Context) (bool, error) {
-		return reader.confirmBridgePodFresh(recheckCtx, refs, target.PodUID)
+	check := &bridgePublishCheck{
+		recheckPod: func(recheckCtx context.Context) (bool, error) {
+			return reader.confirmBridgePodFresh(recheckCtx, refs, target.PodUID)
+		},
+		checkUID: func() error {
+			if uid() != target.PodUID {
+				return workerCheckFailure("pod_after_probe", errBridgePodChanged)
+			}
+			return nil
+		},
 	}
-	checkUID := func() error {
-		if uid() != target.PodUID {
-			return workerCheckFailure("pod_after_probe", errBridgePodChanged)
-		}
-		return nil
-	}
-	return c.commitBridgeTargetKey(ctx, refs.ContainerID, bridgeTargetJSON(target), recheckPod, checkUID)
+	return c.commitBridgeTargetKey(ctx, refs.ContainerID, bridgeTargetJSON(target), check)
 }
 
 // Each write changes one key. Process-local serialization avoids internal
 // ConfigMap resourceVersion contention while keeping mTLS probes, Pod freshness
 // rechecks, and conflict retry backoff outside the global write lock. External
 // 409/AlreadyExists conflicts retry within a bounded context-aware window.
-func (c *Client) commitBridgeTargetKey(ctx context.Context, id, value string, recheckPod func(context.Context) (bool, error), checkUID func() error) (bool, error) {
+func (c *Client) commitBridgeTargetKey(ctx context.Context, id, value string, publish *bridgePublishCheck) (bool, error) {
 	if err := ctx.Err(); err != nil {
 		return false, err
 	}
 	maps := c.clientset.CoreV1().ConfigMaps(c.namespace)
 	key := id + ".json"
 	attemptCtx := ctx
-	var retryCancel context.CancelFunc
 	var lastErr error
 	backoff := bridgeWriteInitialBackoff
 	for conflicts := 0; conflicts < bridgeWriteMaxAttempts; {
 		if err := ctx.Err(); err != nil {
 			return false, err
 		}
-		if retryCancel != nil && attemptCtx.Err() != nil {
+		if lastErr != nil && attemptCtx.Err() != nil {
 			return false, lastErr
 		}
 		var (
@@ -544,7 +550,7 @@ func (c *Client) commitBridgeTargetKey(ctx context.Context, id, value string, re
 			notFound bool
 			seq      uint64
 		)
-		if recheckPod != nil {
+		if publish != nil {
 			seq = c.bridgeWriteSeq.Load()
 			var err error
 			cm, err = maps.Get(attemptCtx, bridgeTargetConfigMap, metav1.GetOptions{})
@@ -563,11 +569,11 @@ func (c *Client) commitBridgeTargetKey(ctx context.Context, id, value string, re
 			// Always confirm Pod freshness strictly after ConfigMap GET completes
 			// and outside the global write lock so slow GETs cannot publish a stale
 			// Pod and background Pod LISTs never stall Release/Restart/Purge.
-			if workerInvalid, err := recheckPod(attemptCtx); err != nil {
+			if workerInvalid, err := publish.recheckPod(attemptCtx); err != nil {
 				return workerInvalid, commitRetryErr(ctx, attemptCtx, lastErr, err)
 			}
 		}
-		retryLocal, err := c.tryCommitBridgeTarget(attemptCtx, key, value, cm, notFound, seq, checkUID)
+		retryLocal, err := c.tryCommitBridgeTarget(attemptCtx, key, value, cm, notFound, seq, publish)
 		if retryLocal {
 			continue
 		}
@@ -580,16 +586,15 @@ func (c *Client) commitBridgeTargetKey(ctx context.Context, id, value string, re
 		if !(apierrors.IsConflict(err) || apierrors.IsAlreadyExists(err)) {
 			return false, commitRetryErr(ctx, attemptCtx, lastErr, err)
 		}
+		if lastErr == nil {
+			var cancel context.CancelFunc
+			attemptCtx, cancel = context.WithTimeout(ctx, bridgeWriteRetryWindow)
+			defer cancel()
+		}
 		lastErr = err
 		conflicts++
 		if conflicts >= bridgeWriteMaxAttempts {
 			break
-		}
-		if retryCancel == nil {
-			var cancel context.CancelFunc
-			attemptCtx, cancel = context.WithTimeout(ctx, bridgeWriteRetryWindow)
-			defer cancel()
-			retryCancel = cancel
 		}
 		timer := time.NewTimer(backoff)
 		select {
@@ -606,20 +611,20 @@ func (c *Client) commitBridgeTargetKey(ctx context.Context, id, value string, re
 	return false, lastErr
 }
 
-func (c *Client) tryCommitBridgeTarget(ctx context.Context, key, value string, cm *corev1.ConfigMap, notFound bool, expectSeq uint64, checkUID func() error) (bool, error) {
+func (c *Client) tryCommitBridgeTarget(ctx context.Context, key, value string, cm *corev1.ConfigMap, notFound bool, expectSeq uint64, publish *bridgePublishCheck) (bool, error) {
 	unlock, waited, err := c.lockBridgePublication(ctx)
 	if err != nil {
 		return false, err
 	}
 	defer unlock()
 	maps := c.clientset.CoreV1().ConfigMaps(c.namespace)
-	if checkUID != nil {
+	if publish != nil {
 		// If we waited for the lock or another local writer committed since our
 		// ConfigMap snapshot, discard the old evidence and re-read outside the lock.
 		if waited || c.bridgeWriteSeq.Load() != expectSeq {
 			return true, nil
 		}
-		if err := checkUID(); err != nil {
+		if err := publish.checkUID(); err != nil {
 			return false, err
 		}
 	} else {
@@ -830,31 +835,35 @@ func (c *Client) confirmBridgePodFresh(ctx context.Context, refs environment.Obj
 // SyncBridgeTarget is called under the per-container lifecycle lock.
 func (c *Client) SyncBridgeTarget(ctx context.Context, spec environment.WorkerSpec, refs environment.ObjectRefs, uid func() string) error {
 	pod, leaf, dns, decision, err := c.prepareBridgePod(ctx, spec, refs)
+	if (decision == bridgeSyncPublish || (decision == bridgeSyncPreserve && pod.UID != "")) && uid() != pod.UID {
+		decision = bridgeSyncWithdraw
+	}
 	if err == nil && leaf != nil {
 		now := time.Now()
 		if !leaf.NotAfter.After(now.Add(bridgeRenewal)) {
+			if (!leaf.NotAfter.After(now) || now.Before(leaf.NotBefore)) && decision != bridgeSyncWithdrawn {
+				decision = bridgeSyncWithdraw
+			}
 			// The bridge loads its leaf once. Replace the Pod (including the key)
 			// under Recreate even while unready, rather than hot-writing credentials.
 			if issueErr := c.bridge.canIssue(now); issueErr == nil {
-				return c.Restart(ctx, refs)
+				// If definitive invalidation is already observed (expired leaf,
+				// unready Pod, or WorkerOps UID mismatch), withdraw before Restart
+				// so a transient pre-flight read failure inside Restart cannot
+				// leave a known-invalid target published. Healthy advance renewal
+				// delegates withdrawal to Restart right before Deployment update.
+				var withdrawErr error
+				if decision == bridgeSyncWithdraw && ctx.Err() == nil {
+					withdrawErr = c.withdrawBridgeTarget(ctx, refs.ContainerID)
+				}
+				return errors.Join(withdrawErr, c.Restart(ctx, refs))
 			} else {
 				err = issueErr
-				// An already-expired leaf is definitive Worker invalidity and must be
-				// withdrawn even when CP's signing CA cannot issue a replacement.
-				// A still-valid leaf inside its advance renewal window preserves a
-				// healthy published target while returning the CA rotation error.
-				if !leaf.NotAfter.After(now) || now.Before(leaf.NotBefore) {
-					if decision != bridgeSyncWithdrawn {
-						decision = bridgeSyncWithdraw
-					}
-				} else if decision == bridgeSyncPublish {
+				if decision == bridgeSyncPublish {
 					decision = bridgeSyncPreserve
 				}
 			}
 		}
-	}
-	if (decision == bridgeSyncPublish || (decision == bridgeSyncPreserve && pod.UID != "")) && uid() != pod.UID {
-		decision = bridgeSyncWithdraw
 	}
 	switch decision {
 	case bridgeSyncPublish:

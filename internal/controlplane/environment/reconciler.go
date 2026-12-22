@@ -133,28 +133,25 @@ func (r *Reconciler) ReconcileOnce(ctx context.Context) error {
 	// Order creating/failed candidates before running/released so long-running
 	// periodic checks do not push recovery work to the tail; authoritative
 	// status is checked under tryLock to decide whether to run in-slot or hand off.
-	candidates := make([]string, 0, len(containers))
-	var periodic []string
+	jobs := make(chan string, len(containers))
+	queued := 0
 	for _, snapshot := range containers {
 		ids[snapshot.ID] = struct{}{}
-		switch snapshot.Status {
-		case "deleting":
-			continue
-		case StatusRunning, StatusReleased:
-			periodic = append(periodic, snapshot.ID)
-		default:
-			candidates = append(candidates, snapshot.ID)
+		if snapshot.Status != "deleting" && snapshot.Status != StatusRunning && snapshot.Status != StatusReleased {
+			jobs <- snapshot.ID
+			queued++
 		}
 	}
-	candidates = append(candidates, periodic...)
-	if len(candidates) > 0 {
-		jobs := make(chan string, len(candidates))
-		for _, id := range candidates {
-			jobs <- id
+	for _, snapshot := range containers {
+		if snapshot.Status == StatusRunning || snapshot.Status == StatusReleased {
+			jobs <- snapshot.ID
+			queued++
 		}
-		close(jobs)
+	}
+	close(jobs)
+	if queued > 0 {
 		var wg sync.WaitGroup
-		for range min(defaultReconcileConcurrency, len(candidates)) {
+		for range min(defaultReconcileConcurrency, queued) {
 			wg.Go(func() {
 				for id := range jobs {
 					if ctx.Err() != nil {
