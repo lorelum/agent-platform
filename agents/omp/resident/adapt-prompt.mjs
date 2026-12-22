@@ -25,16 +25,16 @@ adapt('modes/rpc/rpc-mode.ts', [
       let images`],
   ['if (runner?.hasHandlers("input"))', 'if (!literal && runner?.hasHandlers("input"))'],
   ['await session.steer(text, images);', 'await session.steer(text, images, { ...literal });'],
-  ['session.prompt(text, {\n\t\t\t\t\t\timages,', 'session.prompt(text, {\n                        ...literal, images,'],
+  ['session.prompt(text, {\n\t\t\t\t\t\t\t\timages,', 'session.prompt(text, {\n                                ...literal, images,'],
 ]);
 adapt('session/agent-session.ts', [
-  ['const typedText = text;', `const documentText = options && 'apLiteralText' in options && typeof options.apLiteralText === 'string' ? options.apLiteralText : undefined;
-    const typedText = documentText ?? text;`],
+  ['const typedText = options?.typedText ?? text;', `const documentText = options && 'apLiteralText' in options && typeof options.apLiteralText === 'string' ? options.apLiteralText : undefined;
+    const typedText = documentText ?? options?.typedText ?? text;`],
   ['this.#queueUserMessage(expandedText, options?.images, streamingBehavior, {', 'this.#queueUserMessage(documentText ?? expandedText, options?.images, streamingBehavior, { ...options,'],
   ['this.#queueUserMessage(expandedText, imagesWithKeptVideos, streamingBehavior, {', 'this.#queueUserMessage(documentText ?? expandedText, imagesWithKeptVideos, streamingBehavior, { ...options,'],
   ['{ type: "text", text: options?.synthetic ? expandedText : input.display },', '{ type: "text", text: documentText ?? (options?.synthetic ? expandedText : input.display) },'],
-  ['const preparing = this.#queueUserMessage(expanded, images, "steer", {', `const literal = options && 'apLiteralText' in options && typeof options.apLiteralText === 'string' ? options.apLiteralText : undefined;
-    const preparing = this.#queueUserMessage(literal ?? expanded, images, "steer", { ...options,`],
+  ['const preparing = this.#queueUserMessage(expanded.text, images, "steer", {', `const literal = options && 'apLiteralText' in options && typeof options.apLiteralText === 'string' ? options.apLiteralText : undefined;
+    const preparing = this.#queueUserMessage(literal ?? expanded.text, images, "steer", { ...options,`],
   ['const raw = options?.rawText ?? text;\n\t\tconst rawText = this.#providerBoundary.obfuscateText(raw) ?? raw;', `const literal = options && 'apLiteralText' in options && typeof options.apLiteralText === 'string';
     const raw = options?.rawText ?? text;
     const rawText = literal ? text : this.#providerBoundary.obfuscateText(raw) ?? raw;`],
