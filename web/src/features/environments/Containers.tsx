@@ -4,7 +4,8 @@ import { keepPreviousData, useQuery, useQueryClient } from '@tanstack/react-quer
 import type { Schemas } from '@/api/client';
 import { authedFetch, readJson, withNetworkGuard } from '@/api/client';
 import { queryKeys } from '@/api/queryKeys';
-import { listResidentAgents } from '@/features/runtime-assets/api';
+import { listResidentAgents, getResidentCandidateOptional } from '@/features/runtime-assets/api';
+import { listPublicVersions, publicLabels, type PublicKind, type PublicVersionSummary } from '@/features/resources/public-resources-api';
 import { StatusBadge, statusLabel } from '@/components/Badge';
 import { CopyButton } from '@/components/Button';
 import { ErrorBanner, useToast } from '@/components/Feedback';
@@ -89,6 +90,8 @@ export default function Containers() {
   });
   const items = pageQuery.data?.items ?? [];
   const hasFilters = q.trim() !== '' || status !== '' || agent !== '';
+  const showLaunchpad =
+    pageQuery.isSuccess && items.length === 0 && !management && !hasFilters && cursorStack.length === 0;
   const pageNumber = cursorStack.length + 1;
 
   function setFilter(key: 'status' | 'agent', value: string) {
@@ -140,6 +143,7 @@ export default function Containers() {
     <PageShell>
       <PageHeader
         title="常驻环境"
+        subtitle="云端运行你的专属 AI 编程工作空间，通过 Paseo Desktop 随时连接继续开发。"
         badge={
           session.data?.admin ? (
             <SegmentedControl
@@ -171,7 +175,7 @@ export default function Containers() {
             >
               <Icon name="refresh" size={14} className={pageQuery.isFetching ? 'spin' : undefined} />
             </button>
-            {!management && (items.length > 0 || hasFilters || !pageQuery.isSuccess) ? (
+            {!management && (items.length > 0 || hasFilters) ? (
               <Link className="btn btn-primary" to="/environments/new">
                 <Icon name="plus" size={14} /> 新建环境
               </Link>
@@ -180,33 +184,35 @@ export default function Containers() {
         }
       />
 
-      <div className="page-toolbar" role="search">
-        <div className="toolbar-group">
-          <SearchInput
-            value={queryInput}
-            onChange={setQueryInput}
-            placeholder="搜索名称或 ID"
-            ariaLabel="按名称或 ID 搜索环境"
-          />
-          <SelectMenu
-            ariaLabel="按状态筛选"
-            value={status}
-            onChange={(value) => setFilter('status', value)}
-            options={STATUS_OPTIONS}
-          />
-          <SelectMenu
-            ariaLabel="按实际 Agent 筛选"
-            value={agent}
-            onChange={(value) => setFilter('agent', value)}
-            options={agentOptions}
-          />
+      {!showLaunchpad && (items.length > 0 || hasFilters || cursorStack.length > 0 || management) ? (
+        <div className="page-toolbar" role="search">
+          <div className="toolbar-group">
+            <SearchInput
+              value={queryInput}
+              onChange={setQueryInput}
+              placeholder="搜索名称或 ID"
+              ariaLabel="按名称或 ID 搜索环境"
+            />
+            <SelectMenu
+              ariaLabel="按状态筛选"
+              value={status}
+              onChange={(value) => setFilter('status', value)}
+              options={STATUS_OPTIONS}
+            />
+            <SelectMenu
+              ariaLabel="按实际 Agent 筛选"
+              value={agent}
+              onChange={(value) => setFilter('agent', value)}
+              options={agentOptions}
+            />
+          </div>
+          {hasFilters ? (
+            <button type="button" className="btn btn-ghost btn-small" onClick={clearFilters}>
+              <Icon name="x" size={14} /> 清空
+            </button>
+          ) : null}
         </div>
-        {hasFilters ? (
-          <button type="button" className="btn btn-ghost btn-small" onClick={clearFilters}>
-            <Icon name="x" size={14} /> 清空
-          </button>
-        ) : null}
-      </div>
+      ) : null}
 
       <ErrorBanner error={pageQuery.error ?? residentAgentsQuery.error} />
 
@@ -440,6 +446,12 @@ function EnvironmentLaunchpad({ isAdmin }: { isAdmin: boolean }) {
   const [authorizingGitHub, setAuthorizingGitHub] = useState(false);
   const [creatingCatalog, setCreatingCatalog] = useState(false);
 
+  const candidateQuery = useQuery({
+    queryKey: queryKeys.runtimeAssets.resident(),
+    queryFn: getResidentCandidateOptional,
+    enabled: isAdmin,
+    retry: false,
+  });
   const githubQuery = useQuery({ queryKey: ['github-configs'], queryFn: listGitHubConfigs, retry: false });
   const bindingsQuery = useQuery({
     queryKey: queryKeys.agentConfig.providedBindings('responses'),
@@ -456,6 +468,22 @@ function EnvironmentLaunchpad({ isAdmin }: { isAdmin: boolean }) {
     queryFn: async () => (await listOmpConfigs()).items,
     retry: false,
   });
+  const sharedQuery = useQuery({
+    queryKey: ['public-resources', 'launchpad-highlights'],
+    queryFn: async (): Promise<PublicVersionSummary[]> => {
+      const kinds: PublicKind[] = ['skill', 'mcp', 'instruction'];
+      const results = await Promise.allSettled(kinds.map((kind) => listPublicVersions(kind)));
+      const collected: PublicVersionSummary[] = [];
+      for (const result of results) {
+        if (result.status !== 'fulfilled') continue;
+        const active = (result.value.items ?? []).filter((item) => item.current && !item.withdrawn).slice(0, 2);
+        collected.push(...active);
+      }
+      return collected.slice(0, 6);
+    },
+    enabled: !isAdmin,
+    retry: false,
+  });
 
   const authorizedGitHub = (githubQuery.data?.items ?? []).find((item) => item.credentialAvailable);
   const activeAlias = bindingsQuery.data?.activeAlias ?? null;
@@ -467,6 +495,9 @@ function EnvironmentLaunchpad({ isAdmin }: { isAdmin: boolean }) {
   const step2Done = Boolean(matchedCodex || firstOmp);
   const completedSteps = (step1Done ? 1 : 0) + (step2Done ? 1 : 0);
   const readyToCreate = step1Done && step2Done;
+  const adminMissingCandidate = isAdmin && candidateQuery.isSuccess && candidateQuery.data === null;
+  const adminMissingGateway = isAdmin && bindingsQuery.isSuccess && !activeAlias;
+  const sharedHighlights = sharedQuery.data ?? [];
 
   async function onCreateDefaultCatalog() {
     if (!activeAlias || creatingCatalog) return;
@@ -483,153 +514,231 @@ function EnvironmentLaunchpad({ isAdmin }: { isAdmin: boolean }) {
   }
 
   return (
-    <section className="card launchpad-card stack" aria-label="快速开始">
-      <div className="launchpad-hero">
-        <div className="launchpad-hero-copy">
-          <span className="launchpad-eyebrow">
-            <Icon name="server" size={13} />
-            快速开始
-          </span>
-          <h3>3 步启动你的第一个常驻环境</h3>
-          <p className="muted small">完成账号授权与模型配置后，即可创建并连接专属工作空间。</p>
-        </div>
-        <div className="launchpad-progress" aria-label={`前置准备进度 ${completedSteps}/2`}>
-          <div className="launchpad-progress-meta">
-            <span className="muted small">前置准备</span>
-            <strong className="small">{completedSteps} / 2</strong>
-          </div>
-          <div className="launchpad-progress-track">
-            <span className="launchpad-progress-fill" style={{ width: `${(completedSteps / 2) * 100}%` }} />
-          </div>
-        </div>
-      </div>
-
-      <ol className="launchpad-steps">
-        <li className={`launchpad-step${step1Done ? ' is-done' : ' is-active'}`}>
-          <div className="launchpad-step-top">
-            <span className="launchpad-step-index" aria-hidden="true">
-              {step1Done ? <Icon name="check" size={13} /> : '1'}
+    <div className="stack">
+      {adminMissingCandidate || adminMissingGateway ? (
+        <section className="banner banner-warn launchpad-admin-alert" role="status" aria-label="管理员初始化提醒">
+          <Icon name="shield" size={18} />
+          <div className="banner-body">
+            <strong>平台尚未完成基础初始化</strong>
+            <span>
+              {adminMissingCandidate && adminMissingGateway
+                ? '请先在「运行资产」登记常驻运行组合，并在「模型网关」启用 Responses 上游，团队成员才能顺利创建环境。'
+                : adminMissingCandidate
+                  ? '尚未登记常驻运行组合，请先前往「运行资产」登记镜像组合。'
+                  : '尚未在「模型网关」启用 Responses 上游，请先配置模型供应商。'}
             </span>
-            {step1Done ? (
-              <span className="badge badge-ok">已完成</span>
-            ) : (
-              <span className="badge badge-info">待完成</span>
-            )}
           </div>
-          <div className="launchpad-step-body">
-            <strong>授权 GitHub 账号</strong>
-            <p className="muted small">
-              {authorizedGitHub ? (
-                <>已连接 <code className="mono">@{authorizedGitHub.login}</code>，容器内可直接操作仓库与 PR。</>
-              ) : (
-                '用于容器内克隆代码仓库、推送分支与提交 PR。'
-              )}
-            </p>
-          </div>
-          <div className="launchpad-step-foot">
-            {step1Done ? (
-              <Link className="btn btn-ghost btn-small" to="/external-cli">
-                管理授权
+          <div className="row" style={{ gap: 6, flexShrink: 0 }}>
+            {adminMissingCandidate ? (
+              <Link className="btn btn-small" to="/runtime-assets">
+                前往运行资产
               </Link>
-            ) : (
-              <button
-                type="button"
-                className="btn btn-primary btn-small"
-                onClick={() => setAuthorizingGitHub(true)}
-              >
-                立即授权
-              </button>
-            )}
-          </div>
-        </li>
-
-        <li className={`launchpad-step${step2Done ? ' is-done' : step1Done ? ' is-active' : ''}`}>
-          <div className="launchpad-step-top">
-            <span className="launchpad-step-index" aria-hidden="true">
-              {step2Done ? <Icon name="check" size={13} /> : '2'}
-            </span>
-            {step2Done ? (
-              <span className="badge badge-ok">已完成</span>
-            ) : !activeAlias && bindingsQuery.isSuccess ? (
-              <span className="badge badge-warn">{isAdmin ? '未配置上游' : '待管理员配置'}</span>
-            ) : (
-              <span className="badge badge-neutral">待准备</span>
-            )}
-          </div>
-          <div className="launchpad-step-body">
-            <strong>准备 Agent 模型配置</strong>
-            <p className="muted small">
-              {matchedCodex ? (
-                <>Codex 目录已就绪：<strong style={{ color: 'var(--ink-primary)' }}>{matchedCodex.name}</strong></>
-              ) : firstOmp ? (
-                <>OMP 配置已就绪：<strong style={{ color: 'var(--ink-primary)' }}>{firstOmp.name}</strong></>
-              ) : activeAlias ? (
-                <>已检测到网关上游 <code className="mono">{activeAlias}</code>，可直接一键生成默认配置。</>
-              ) : isAdmin ? (
-                '尚未在「模型网关」启用 Responses 上游，配置完成后即可一键生成。'
-              ) : (
-                '当前尚未配置模型网关，请联系管理员在「模型网关」启用上游；也可先导入本地 OMP 配置。'
-              )}
-            </p>
-          </div>
-          <div className="launchpad-step-foot">
-            {step2Done ? (
-              <Link className="btn btn-ghost btn-small" to={matchedCodex ? '/agent-config/codex' : '/agent-config/omp'}>
-                查看配置
-              </Link>
-            ) : activeAlias ? (
-              <button
-                type="button"
-                className={`btn btn-small${step1Done ? ' btn-primary' : ''}`}
-                disabled={creatingCatalog}
-                onClick={() => void onCreateDefaultCatalog()}
-              >
-                {creatingCatalog ? <Icon name="spinner" size={13} className="spin" /> : null}
-                {creatingCatalog ? '生成中…' : '一键生成配置'}
-              </button>
-            ) : isAdmin ? (
-              <Link className="btn btn-primary btn-small" to="/gateway">
+            ) : null}
+            {adminMissingGateway ? (
+              <Link className="btn btn-small" to="/gateway">
                 前往模型网关
               </Link>
-            ) : (
-              <Link className="btn btn-small" to="/agent-config/omp/new">
-                导入 OMP 配置
-              </Link>
-            )}
+            ) : null}
           </div>
-        </li>
-
-        <li className={`launchpad-step${readyToCreate ? ' is-active' : ''}`}>
-          <div className="launchpad-step-top">
-            <span className="launchpad-step-index" aria-hidden="true">3</span>
-            {readyToCreate ? (
-              <span className="badge badge-ok">已就绪</span>
-            ) : (
-              <span className="badge badge-neutral">最后一步</span>
-            )}
-          </div>
-          <div className="launchpad-step-body">
-            <strong>创建并连接环境</strong>
-            <p className="muted small">创建完成后即可在列表一键复制 Paseo 链接，直接进入开发会话。</p>
-          </div>
-          <div className="launchpad-step-foot">
-            <Link className={`btn btn-small${readyToCreate ? ' btn-primary' : ''}`} to="/environments/new">
-              新建常驻环境
-            </Link>
-          </div>
-        </li>
-      </ol>
-
-      {authorizingGitHub ? (
-        <GitHubAuthorizationDialog
-          target="new"
-          defaultName="默认 GitHub"
-          onClose={() => {
-            setAuthorizingGitHub(false);
-            void queryClient.invalidateQueries({ queryKey: ['github-configs'] });
-          }}
-        />
+        </section>
       ) : null}
-    </section>
+
+      <section className="card launchpad-card stack" aria-label="快速开始">
+        <div className="launchpad-hero">
+          <div className="launchpad-hero-copy">
+            <span className="launchpad-eyebrow">
+              <Icon name="server" size={13} />
+              快速开始
+            </span>
+            <h3>3 步启动你的第一个常驻环境</h3>
+            <p className="muted small">
+              完成 GitHub 授权与模型配置后，即可创建云端工作空间，并用本地 Paseo Desktop 一键连入开发会话。
+            </p>
+          </div>
+          <div className="launchpad-progress" aria-label={`前置准备进度 ${completedSteps}/2`}>
+            <div className="launchpad-progress-meta">
+              <span className="muted small">前置准备</span>
+              <strong className="small">{completedSteps} / 2</strong>
+            </div>
+            <div className="launchpad-progress-track">
+              <span className="launchpad-progress-fill" style={{ width: `${(completedSteps / 2) * 100}%` }} />
+            </div>
+          </div>
+        </div>
+
+        <ol className="launchpad-steps">
+          <li className={`launchpad-step${step1Done ? ' is-done' : ' is-active'}`}>
+            <div className="launchpad-step-top">
+              <span className="launchpad-step-index" aria-hidden="true">
+                {step1Done ? <Icon name="check" size={13} /> : '1'}
+              </span>
+              {step1Done ? (
+                <span className="badge badge-ok">已完成</span>
+              ) : (
+                <span className="badge badge-info">待完成</span>
+              )}
+            </div>
+            <div className="launchpad-step-body">
+              <strong>授权 GitHub 账号</strong>
+              <p className="muted small">
+                {authorizedGitHub ? (
+                  <>已连接 <code className="mono">@{authorizedGitHub.login}</code>，容器内可直接操作仓库与 PR。</>
+                ) : (
+                  '用于云端环境内克隆代码仓库、推送分支与提交 PR，支持网页扫码/验证码一键授权。'
+                )}
+              </p>
+            </div>
+            <div className="launchpad-step-foot">
+              {step1Done ? (
+                <Link className="btn btn-ghost btn-small" to="/external-cli">
+                  管理授权
+                </Link>
+              ) : (
+                <button
+                  type="button"
+                  className="btn btn-primary btn-small"
+                  onClick={() => setAuthorizingGitHub(true)}
+                >
+                  立即授权
+                </button>
+              )}
+            </div>
+          </li>
+
+          <li className={`launchpad-step${step2Done ? ' is-done' : step1Done ? ' is-active' : ''}`}>
+            <div className="launchpad-step-top">
+              <span className="launchpad-step-index" aria-hidden="true">
+                {step2Done ? <Icon name="check" size={13} /> : '2'}
+              </span>
+              {step2Done ? (
+                <span className="badge badge-ok">已完成</span>
+              ) : !activeAlias && bindingsQuery.isSuccess ? (
+                <span className="badge badge-warn">{isAdmin ? '未配置上游' : '待管理员配置'}</span>
+              ) : (
+                <span className="badge badge-neutral">待准备</span>
+              )}
+            </div>
+            <div className="launchpad-step-body">
+              <strong>准备 Agent 模型配置</strong>
+              <p className="muted small">
+                {matchedCodex ? (
+                  <>Codex 目录已就绪：<strong style={{ color: 'var(--ink-primary)' }}>{matchedCodex.name}</strong></>
+                ) : firstOmp ? (
+                  <>OMP 配置已就绪：<strong style={{ color: 'var(--ink-primary)' }}>{firstOmp.name}</strong></>
+                ) : activeAlias ? (
+                  <>已检测到网关上游 <code className="mono">{activeAlias}</code>，可直接一键生成默认配置。</>
+                ) : isAdmin ? (
+                  '尚未在「模型网关」启用 Responses 上游，配置完成后即可一键生成。'
+                ) : (
+                  '当前尚未配置模型网关，请联系管理员在「模型网关」启用上游；也可先导入本地 OMP 配置。'
+                )}
+              </p>
+            </div>
+            <div className="launchpad-step-foot">
+              {step2Done ? (
+                <Link className="btn btn-ghost btn-small" to={matchedCodex ? '/agent-config/codex' : '/agent-config/omp'}>
+                  查看配置
+                </Link>
+              ) : activeAlias ? (
+                <button
+                  type="button"
+                  className={`btn btn-small${step1Done ? ' btn-primary' : ''}`}
+                  disabled={creatingCatalog}
+                  onClick={() => void onCreateDefaultCatalog()}
+                >
+                  {creatingCatalog ? <Icon name="spinner" size={13} className="spin" /> : null}
+                  {creatingCatalog ? '生成中…' : '一键生成配置'}
+                </button>
+              ) : isAdmin ? (
+                <Link className="btn btn-primary btn-small" to="/gateway">
+                  前往模型网关
+                </Link>
+              ) : (
+                <Link className="btn btn-small" to="/agent-config/omp/new">
+                  导入 OMP 配置
+                </Link>
+              )}
+            </div>
+          </li>
+
+          <li className={`launchpad-step${readyToCreate ? ' is-active' : ''}`}>
+            <div className="launchpad-step-top">
+              <span className="launchpad-step-index" aria-hidden="true">3</span>
+              {readyToCreate ? (
+                <span className="badge badge-ok">已就绪</span>
+              ) : (
+                <span className="badge badge-neutral">最后一步</span>
+              )}
+            </div>
+            <div className="launchpad-step-body">
+              <strong>创建并连接环境</strong>
+              <p className="muted small">
+                创建完成后即可一键复制 Paseo 链接，在本地 Paseo Desktop 中粘贴进入云端开发会话。
+              </p>
+            </div>
+            <div className="launchpad-step-foot">
+              <Link className={`btn btn-small${readyToCreate ? ' btn-primary' : ''}`} to="/environments/new">
+                新建常驻环境
+              </Link>
+            </div>
+          </li>
+        </ol>
+
+        <div className="launchpad-paseo-tip">
+          <Icon name="desktop" size={15} />
+          <span className="muted small">
+            <strong style={{ color: 'var(--ink-primary)' }}>怎么开始对话？</strong>
+            {' '}控制台负责创建环境与装配能力；日常写代码与和 Agent 对话在本地 <strong style={{ color: 'var(--ink-primary)' }}>Paseo Desktop</strong> 客户端中进行，环境就绪后点击「连接 Paseo」即可拿到链接。
+          </span>
+        </div>
+
+        {authorizingGitHub ? (
+          <GitHubAuthorizationDialog
+            target="new"
+            defaultName="默认 GitHub"
+            onClose={() => {
+              setAuthorizingGitHub(false);
+              void queryClient.invalidateQueries({ queryKey: ['github-configs'] });
+            }}
+          />
+        ) : null}
+      </section>
+
+      {!isAdmin && sharedHighlights.length > 0 ? (
+        <section className="card stack-sm launchpad-shared-section" aria-label="团队共享能力精选">
+          <div className="stack-sm" style={{ gap: 2 }}>
+            <h3 className="card-title">团队共享精选 · 建好环境就能直接用</h3>
+            <p className="muted small" style={{ margin: 0 }}>
+              团队已沉淀的 Skill、MCP 工具和用户指令，无需从零配置，可一键保存到你的资源库或安装到环境。
+            </p>
+          </div>
+          <div className="launchpad-shared-grid">
+            {sharedHighlights.map((item) => {
+              const basePath =
+                item.kind === 'skill' ? '/skills' : item.kind === 'mcp' ? '/mcp' : '/instructions';
+              const targetPath = `${basePath}?view=shared&highlight=${encodeURIComponent(item.id)}`;
+              const iconName = item.kind === 'skill' ? 'skill' : item.kind === 'mcp' ? 'mcp' : 'instructions';
+              return (
+                <Link key={item.id} to={targetPath} className="launchpad-shared-card">
+                  <span className="skill-icon-badge" style={{ width: 32, height: 32 }}>
+                    <Icon name={iconName} size={15} />
+                  </span>
+                  <span className="stack-sm" style={{ gap: 2, minWidth: 0, flex: 1 }}>
+                    <span className="row" style={{ gap: 6, flexWrap: 'nowrap' }}>
+                      <strong className="truncate">{item.name}</strong>
+                      <span className="chip">{publicLabels[item.kind]}</span>
+                    </span>
+                    <span className="muted small truncate">
+                      {item.author} · v{item.version}
+                    </span>
+                  </span>
+                  <Icon name="chevron-right" size={14} className="muted" />
+                </Link>
+              );
+            })}
+          </div>
+        </section>
+      ) : null}
+    </div>
   );
 }

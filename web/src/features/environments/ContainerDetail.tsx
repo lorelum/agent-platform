@@ -19,7 +19,7 @@ import { MCPPanel } from '@/features/resources/mcp/MCPPanel';
 import { SkillsPanel } from '@/features/resources/skills/SkillsPanel';
 import { purgeContainer, releaseContainer, restartContainer, wakeContainer } from './api';
 import { CodexApplyPanel } from './CodexApplyPanel';
-import { ConnectionInfo } from './ConnectionInfo';
+import { ConnectionInfo, PaseoQuickConnectCard } from './ConnectionInfo';
 import { OwnerBadge } from './OwnerBadge';
 import { RuntimeUpdatePanel } from './RuntimeUpdatePanel';
 
@@ -252,7 +252,7 @@ export default function ContainerDetail({ id }: { id: string }) {
           </div>
         </div>
         <div className="row env-identity-actions">
-          {detail ? <ConnectionInfo id={detail.id} primary={detail.status === 'running'} /> : null}
+          {detail ? <ConnectionInfo id={detail.id} name={detail.name} primary={detail.status === 'running'} /> : null}
           <button
             type="button"
             className="btn btn-ghost"
@@ -281,8 +281,10 @@ export default function ContainerDetail({ id }: { id: string }) {
           <Icon name="refresh" size={14} className="spin" /> {pendingLifecycle}
         </p>
       ) : null}
-      {accepted && (accepted.note || !detail || detail.status === 'creating') ? (
-        <InfoBanner title={accepted.title}>{accepted.note || '正在准备环境。'}</InfoBanner>
+      {status === 'creating' ? (
+        <CreatingProgressCard title={accepted?.title || '环境正在启动'} detailLoaded={detail !== undefined} />
+      ) : accepted && accepted.note ? (
+        <InfoBanner title={accepted.title}>{accepted.note}</InfoBanner>
       ) : null}
       {detail?.status === 'failed' && detail.failureReason !== null && detail.failureReason !== undefined ? (
         <div className="banner banner-warn" role="alert">
@@ -328,6 +330,7 @@ export default function ContainerDetail({ id }: { id: string }) {
           {tab === 'overview' ? (
             <Overview
               detail={detail}
+              management={management}
               busy={busy}
               onRestart={() => {
                 setConfirmError(null);
@@ -443,14 +446,53 @@ function AgentsInline({ detail }: { detail: Schemas['ContainerDetail'] }) {
   );
 }
 
+function CreatingProgressCard({ title, detailLoaded }: { title: string; detailLoaded: boolean }) {
+  const activeStep = detailLoaded ? 2 : 1;
+  const steps = [
+    '已受理创建请求',
+    '准备云端实例与工作区',
+    '启动 Agent 运行时',
+    '就绪，可连接 Paseo',
+  ];
+  return (
+    <section className="card env-creating-card stack-sm" role="status" aria-label="环境启动进度">
+      <div className="row-between">
+        <div className="row" style={{ gap: 8 }}>
+          <Icon name="spinner" size={16} className="spin activity-icon-info" />
+          <strong>{title}</strong>
+        </div>
+        <span className="muted small">通常需要 20–40 秒，页面会自动刷新</span>
+      </div>
+      <ol className="env-creating-steps">
+        {steps.map((label, index) => {
+          const state = index < activeStep ? 'done' : index === activeStep ? 'active' : 'pending';
+          return (
+            <li key={label} className={`env-creating-step is-${state}`}>
+              <span className="env-creating-dot" aria-hidden="true">
+                {state === 'done' ? <Icon name="check" size={11} /> : index + 1}
+              </span>
+              <span>{label}</span>
+            </li>
+          );
+        })}
+      </ol>
+      <p className="muted small" style={{ margin: 0 }}>
+        等待期间可先打开本地 Paseo Desktop；就绪后页面顶部会立即出现一键连接链接。
+      </p>
+    </section>
+  );
+}
+
 function Overview({
   detail,
+  management,
   busy,
   onRestart,
   onRelease,
   onPurge,
 }: {
   detail: Schemas['ContainerDetail'];
+  management: boolean;
   busy: 'wake' | 'release' | 'restart' | 'purge' | null;
   onRestart: () => void;
   onRelease: () => void;
@@ -462,6 +504,9 @@ function Overview({
   const canPurge = detail.status === 'released';
   return (
     <div className="stack">
+      {!management && detail.status === 'running' ? (
+        <PaseoQuickConnectCard id={detail.id} name={detail.name} />
+      ) : null}
       <div className="env-overview-grid">
         <SectionCard title="外部授权">
           <div className="kv-grid">

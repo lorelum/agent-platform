@@ -2,29 +2,147 @@ import { useEffect, useState } from 'react';
 import type { Schemas } from '@/api/client';
 import { apiGet } from '@/api/client';
 import { CopyButton } from '@/components/Button';
-import { ErrorBanner } from '@/components/Feedback';
+import { ErrorBanner, useToast } from '@/components/Feedback';
 import { Icon } from '@/components/Icon';
+import { Disclosure } from '@/components/Layout';
 import { Dialog } from '@/components/Overlay';
-import { formatNativeLogin } from './native-login';
+import { formatNativeLogin, formatPaseoConnectionUrl } from './native-login';
 
-export function ConnectionInfo({ id, primary = false }: { id: string; primary?: boolean }) {
+const GUIDE_DISMISSED_KEY = 'ap-paseo-connect-guide-dismissed';
+
+export function ConnectionInfo({
+  id,
+  name,
+  primary = false,
+}: {
+  id: string;
+  name?: string;
+  primary?: boolean;
+}) {
   const [open, setOpen] = useState(false);
   return (
     <>
       <button type="button" className={primary ? 'btn btn-primary' : 'btn'} onClick={() => setOpen(true)}>
-        <Icon name="external" size={14} /> 连接信息
+        <Icon name="external" size={14} /> 连接 Paseo
       </button>
-      {open ? <ConnectionDialog key={id} id={id} close={() => setOpen(false)} /> : null}
+      {open ? <ConnectionDialog key={id} id={id} name={name} close={() => setOpen(false)} /> : null}
     </>
   );
 }
 
-function ConnectionDialog({ id, close }: { id: string; close: () => void }) {
+export function PaseoQuickConnectCard({ id, name }: { id: string; name: string }) {
+  const toast = useToast();
+  const [dismissed, setDismissed] = useState(() => {
+    try {
+      return window.localStorage.getItem(GUIDE_DISMISSED_KEY) === '1';
+    } catch {
+      return false;
+    }
+  });
+  const [copying, setCopying] = useState(false);
+  const [dialogOpen, setDialogOpen] = useState(false);
+
+  if (dismissed) return null;
+
+  async function onCopyUrl() {
+    if (copying) return;
+    setCopying(true);
+    try {
+      const conn = await apiGet<Schemas['ContainerConnection']>(
+        `/v1/containers/${encodeURIComponent(id)}/connection`,
+      );
+      const tcpUrl = formatPaseoConnectionUrl(conn.url, conn.password);
+      if (!tcpUrl) {
+        toast.warning('该环境暂未配置外部连接入口');
+        setDialogOpen(true);
+        return;
+      }
+      await navigator.clipboard.writeText(tcpUrl);
+      toast.success(`已复制「${name}」的 Paseo 连接链接`);
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : '复制 Paseo 链接失败');
+    } finally {
+      setCopying(false);
+    }
+  }
+
+  function dismiss() {
+    setDismissed(true);
+    try {
+      window.localStorage.setItem(GUIDE_DISMISSED_KEY, '1');
+    } catch {
+      // ignore storage errors
+    }
+  }
+
+  return (
+    <section className="card paseo-connect-card" aria-label="连接 Paseo Desktop">
+      <div className="paseo-connect-head">
+        <div className="row" style={{ gap: 10 }}>
+          <span className="paseo-connect-icon" aria-hidden="true">
+            <Icon name="desktop" size={18} weight="duotone" />
+          </span>
+          <div className="stack-sm" style={{ gap: 2 }}>
+            <strong>环境已就绪，连接 Paseo Desktop 开始开发</strong>
+            <span className="muted small">
+              复制下方链接并在本地 Paseo Desktop 中添加远程 Host，即可直接进入云端工作空间与 Agent 对话。
+            </span>
+          </div>
+        </div>
+        <button
+          type="button"
+          className="btn btn-ghost btn-small"
+          onClick={dismiss}
+          title="后续仍可随时点击右上角「连接 Paseo」查看"
+        >
+          我已熟悉，收起
+        </button>
+      </div>
+
+      <ol className="paseo-guide-steps">
+        <li>
+          <span className="paseo-guide-num" aria-hidden="true">1</span>
+          <span>点击下方「一键复制 Paseo 链接」</span>
+        </li>
+        <li>
+          <span className="paseo-guide-num" aria-hidden="true">2</span>
+          <span>打开本地 Paseo Desktop → 添加远程 Host</span>
+        </li>
+        <li>
+          <span className="paseo-guide-num" aria-hidden="true">3</span>
+          <span>粘贴链接即可自动填入地址与密码并进入会话</span>
+        </li>
+      </ol>
+
+      <div className="row" style={{ gap: 8 }}>
+        <button
+          type="button"
+          className="btn btn-primary btn-small"
+          disabled={copying}
+          onClick={() => void onCopyUrl()}
+        >
+          <Icon name={copying ? 'spinner' : 'copy'} size={14} className={copying ? 'spin' : undefined} />
+          {copying ? '复制中…' : '一键复制 Paseo 链接'}
+        </button>
+        <button type="button" className="btn btn-small" onClick={() => setDialogOpen(true)}>
+          查看手动连接参数
+        </button>
+      </div>
+
+      {dialogOpen ? <ConnectionDialog key={id} id={id} name={name} close={() => setDialogOpen(false)} /> : null}
+    </section>
+  );
+}
+
+function ConnectionDialog({ id, name, close }: { id: string; name?: string; close: () => void }) {
+  const toast = useToast();
   const [value, setValue] = useState<Schemas['ContainerConnection'] | null>(null);
   const [busy, setBusy] = useState(true);
   const [error, setError] = useState<unknown>(null);
   const [visible, setVisible] = useState(false);
+  const [copiedUrl, setCopiedUrl] = useState(false);
   const login = formatNativeLogin(value?.url);
+  const tcpUrl = formatPaseoConnectionUrl(value?.url, value?.password);
 
   useEffect(() => {
     const request = new AbortController();
@@ -45,67 +163,112 @@ function ConnectionDialog({ id, close }: { id: string; close: () => void }) {
     return () => request.abort();
   }, [id]);
 
+  useEffect(() => {
+    if (!copiedUrl) return undefined;
+    const timer = window.setTimeout(() => setCopiedUrl(false), 1800);
+    return () => window.clearTimeout(timer);
+  }, [copiedUrl]);
+
+  async function copyTcpUrl() {
+    if (!tcpUrl) return;
+    try {
+      await navigator.clipboard.writeText(tcpUrl);
+      setCopiedUrl(true);
+      toast.success(name ? `已复制「${name}」的 Paseo 链接` : '已复制 Paseo 连接链接');
+    } catch {
+      toast.error('复制失败，请检查浏览器剪贴板权限');
+    }
+  }
+
   return (
-    <Dialog title="Paseo 连接信息" size="compact" onDismiss={close}>
+    <Dialog title="连接 Paseo Desktop" onDismiss={close}>
       <ErrorBanner error={error} />
       {busy ? (
         <p className="muted small" role="status">
-          读取中…
+          正在读取连接信息…
         </p>
       ) : null}
       {value ? (
         <div className="stack">
-          <div className="form-field">
-            <div className="form-label-row">
-              <span>连接地址</span>
-              {login ? (
-                <span className="chip">
-                  Paseo Desktop：{login.ssl ? '开启 SSL' : '关闭 SSL'}
-                </span>
-              ) : null}
-            </div>
-            <div className="copy-field">
-              <code className="copy-field-value" title={login?.authority ?? '未配置外部入口'}>
-                {login?.authority ?? '未配置外部入口'}
-              </code>
-              {login ? (
-                <div className="copy-field-actions">
-                  <CopyButton value={login.authority} label="复制连接地址" />
-                </div>
-              ) : null}
-            </div>
-          </div>
-
-          <div className="form-field">
-            <label htmlFor="connection-password">连接密码</label>
-            <div
-              className="copy-field"
-              onBlur={(event) => {
-                if (!event.currentTarget.contains(event.relatedTarget)) setVisible(false);
-              }}
-            >
-              <input
-                id="connection-password"
-                readOnly
-                autoComplete="off"
-                type={visible ? 'text' : 'password'}
-                value={value.password}
-              />
-              <div className="copy-field-actions">
-                <button
-                  type="button"
-                  className="btn btn-ghost btn-icon-only btn-small"
-                  aria-label={visible ? '隐藏密码' : '显示密码'}
-                  title={visible ? '隐藏密码' : '显示密码'}
-                  aria-pressed={visible}
-                  onClick={() => setVisible((shown) => !shown)}
-                >
-                  <Icon name={visible ? 'eye-slash' : 'eye'} size={14} />
+          {tcpUrl ? (
+            <div className="card-subtle stack-sm">
+              <div className="row-between">
+                <strong className="small">推荐：一键粘贴连接链接</strong>
+                <span className="chip">含地址与密码</span>
+              </div>
+              <p className="muted small" style={{ margin: 0 }}>
+                在 Paseo Desktop 添加远程 Host 时直接粘贴该链接，会自动解析地址、SSL 设置与密码。
+              </p>
+              <div className="row" style={{ gap: 8 }}>
+                <button type="button" className="btn btn-primary btn-small" onClick={() => void copyTcpUrl()}>
+                  <Icon name={copiedUrl ? 'check' : 'copy'} size={14} />
+                  {copiedUrl ? '已复制链接' : '一键复制 Paseo 链接'}
                 </button>
-                <CopyButton value={value.password} label="复制连接密码" />
               </div>
             </div>
-          </div>
+          ) : null}
+
+          <ol className="paseo-guide-list">
+            <li>打开本地 <strong>Paseo Desktop</strong> 客户端</li>
+            <li>在侧边栏选择「添加远程 Host / Connect」</li>
+            <li>{tcpUrl ? '粘贴刚才复制的链接，或展开下方手动填入地址与密码' : '按下方连接地址与密码手动填入并连接'}</li>
+          </ol>
+
+          <Disclosure title="手动填写连接参数（地址、SSL 与密码）" variant="inline" defaultOpen={!tcpUrl}>
+            <div className="stack">
+              <div className="form-field">
+                <div className="form-label-row">
+                  <span>连接地址</span>
+                  {login ? (
+                    <span className="chip">
+                      Paseo Desktop：{login.ssl ? '开启 SSL' : '关闭 SSL'}
+                    </span>
+                  ) : null}
+                </div>
+                <div className="copy-field">
+                  <code className="copy-field-value" title={login?.authority ?? '未配置外部入口'}>
+                    {login?.authority ?? '未配置外部入口'}
+                  </code>
+                  {login ? (
+                    <div className="copy-field-actions">
+                      <CopyButton value={login.authority} label="复制连接地址" />
+                    </div>
+                  ) : null}
+                </div>
+              </div>
+
+              <div className="form-field">
+                <label htmlFor="connection-password">连接密码</label>
+                <div
+                  className="copy-field"
+                  onBlur={(event) => {
+                    if (!event.currentTarget.contains(event.relatedTarget)) setVisible(false);
+                  }}
+                >
+                  <input
+                    id="connection-password"
+                    readOnly
+                    autoComplete="off"
+                    type={visible ? 'text' : 'password'}
+                    value={value.password}
+                  />
+                  <div className="copy-field-actions">
+                    <button
+                      type="button"
+                      className="btn btn-ghost btn-icon-only btn-small"
+                      aria-label={visible ? '隐藏密码' : '显示密码'}
+                      title={visible ? '隐藏密码' : '显示密码'}
+                      aria-pressed={visible}
+                      onClick={() => setVisible((shown) => !shown)}
+                    >
+                      <Icon name={visible ? 'eye-slash' : 'eye'} size={14} />
+                    </button>
+                    <CopyButton value={value.password} label="复制连接密码" />
+                  </div>
+                </div>
+              </div>
+            </div>
+          </Disclosure>
         </div>
       ) : null}
       <div className="dialog-actions">

@@ -14,7 +14,7 @@ import { ActionButton, CopyButton } from '@/components/Button';
 import { ErrorBanner, useToast } from '@/components/Feedback';
 import { FormField } from '@/components/Form';
 import { Icon } from '@/components/Icon';
-import { EmptyState, Field, Loading, PageHeader, PageShell } from '@/components/Layout';
+import { Disclosure, EmptyState, Field, Loading, PageHeader, PageShell } from '@/components/Layout';
 import { ConfirmDialog, Dialog } from '@/components/Overlay';
 import LarkCLI from './LarkCLI';
 
@@ -353,6 +353,10 @@ export function GitHubAuthorizationDialog({
       onDismiss={() => void close()}
     >
       <div className="stack">
+        <ol className="paseo-guide-list">
+          <li>{target === 'new' ? '确认配置名称后，点击下方「网页授权」获取 8 位验证码' : '点击下方「网页授权」生成 8 位临时验证码'}</li>
+          <li>打开 GitHub 验证链接，输入验证码并点击确认，系统会自动完成保存</li>
+        </ol>
         {target === 'new' ? (
           <FormField label="名称" htmlFor="github-config-name">
             <input
@@ -366,7 +370,7 @@ export function GitHubAuthorizationDialog({
             />
           </FormField>
         ) : null}
-        <div className="card-subtle">
+        <Disclosure title="查看请求权限与绑定说明" variant="inline" defaultOpen={target !== 'new' || Boolean(result?.grantedScopes)}>
           <div className="kv-grid">
             <Field label="应用">GitHub CLI</Field>
             <Field label="仓库范围">OAuth repo</Field>
@@ -390,7 +394,7 @@ export function GitHubAuthorizationDialog({
               </div>
             ) : null}
           </div>
-        </div>
+        </Disclosure>
         {started ? (
           <div>
             <span className={authBadgeClass(result?.state)} role="status">

@@ -118,6 +118,26 @@ it('renders the 3-step launchpad when user has no environments and creates defau
       if (path.startsWith('/v1/provided-models')) {
         return Response.json({ models: [{ id: 'gpt-5.3-codex' }] });
       }
+      if (path.startsWith('/v1/public-resources?kind=skill')) {
+        return Response.json({
+          items: [
+            {
+              id: 'pub-skill-1',
+              resourceId: 'res-1',
+              kind: 'skill',
+              name: '代码审查流',
+              author: 'platform',
+              version: 2,
+              current: true,
+              withdrawn: false,
+              publishedAt: '2026-12-01T00:00:00Z',
+            },
+          ],
+        });
+      }
+      if (path.startsWith('/v1/public-resources')) {
+        return Response.json({ items: [] });
+      }
       throw new Error(`Unexpected request: ${path}`);
     }),
   );
@@ -128,7 +148,13 @@ it('renders the 3-step launchpad when user has no environments and creates defau
   await vi.waitFor(() => {
     expect(app.host.textContent).toContain('3 步启动你的第一个常驻环境');
     expect(app.host.textContent).toContain('@newdev');
+    expect(app.host.textContent).toContain('代码审查流');
   });
+  // Empty toolbar must stay hidden while Launchpad is shown
+  expect(app.host.querySelector('[role="search"]')).toBeNull();
+  // Clicking a shared highlight card must navigate to the shared list with highlight param (not detail page)
+  const sharedLink = app.host.querySelector<HTMLAnchorElement>('a.launchpad-shared-card');
+  expect(sharedLink?.getAttribute('href')).toBe('/skills?view=shared&highlight=pub-skill-1');
 
   await clickElement(findButton('一键生成配置', app.host));
   await vi.waitFor(() => {
@@ -148,6 +174,7 @@ it('shows admin guidance in launchpad step 2 when no gateway upstream is configu
       if (path.startsWith('/v1/model-bindings')) return Response.json({ activeAlias: null, groups: [] });
       if (path.startsWith('/v1/catalog/profiles')) return Response.json({ items: [] });
       if (path === '/v1/omp-configs') return Response.json({ items: [] });
+      if (path.startsWith('/v1/public-resources')) return Response.json({ items: [] });
       throw new Error(`Unexpected request: ${path}`);
     }),
   );
@@ -159,4 +186,31 @@ it('shows admin guidance in launchpad step 2 when no gateway upstream is configu
     expect(app.host.textContent).toContain('待管理员配置');
     expect(app.host.textContent).toContain('请联系管理员');
   });
+});
+
+it('shows admin initialization alert on launchpad when candidate or gateway is missing', async () => {
+  const client = createTestQueryClient();
+  client.setQueryData(['session'], { id: 'admin-1', username: 'admin', admin: true });
+  vi.stubGlobal(
+    'fetch',
+    vi.fn(async (path: string) => {
+      if (path.startsWith('/v1/containers?')) return Response.json({ items: [], next_page_token: '' });
+      if (path === '/v1/resident-candidate') return new Response(null, { status: 404 });
+      if (path === '/v1/github-configs') return Response.json({ items: [] });
+      if (path.startsWith('/v1/model-bindings')) return Response.json({ activeAlias: null, groups: [] });
+      if (path.startsWith('/v1/catalog/profiles')) return Response.json({ items: [] });
+      if (path === '/v1/omp-configs') return Response.json({ items: [] });
+      throw new Error(`Unexpected request: ${path}`);
+    }),
+  );
+
+  const app = await mountRoute(<Containers />, { client, withToast: true });
+  cleanup = app.unmount;
+
+  await vi.waitFor(() => {
+    expect(app.host.textContent).toContain('平台尚未完成基础初始化');
+    expect(app.host.textContent).toContain('前往运行资产');
+    expect(app.host.textContent).toContain('前往模型网关');
+  });
+  expect(app.host.querySelector('[aria-label="团队共享能力精选"]')).toBeNull();
 });

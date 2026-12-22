@@ -257,6 +257,77 @@ export function ResourceWorkspace({ kind, actions, children }: { kind: PublicKin
   );
 }
 
+const SHARED_GUIDE_DISMISSED_KEY = 'ap-shared-guide-dismissed';
+
+function SharedUsageGuide({
+  kind,
+  highlightedName,
+  onClearHighlight,
+}: {
+  kind: PublicKind;
+  highlightedName: string | null;
+  onClearHighlight: () => void;
+}) {
+  const [dismissed, setDismissed] = useState(() => {
+    try {
+      return window.localStorage.getItem(SHARED_GUIDE_DISMISSED_KEY) === '1';
+    } catch {
+      return false;
+    }
+  });
+
+  if (dismissed && !highlightedName) return null;
+
+  function dismiss() {
+    setDismissed(true);
+    try {
+      window.localStorage.setItem(SHARED_GUIDE_DISMISSED_KEY, '1');
+    } catch {
+      // ignore storage unavailability
+    }
+    if (highlightedName) onClearHighlight();
+  }
+
+  return (
+    <section className="shared-usage-guide" aria-label="团队共享操作指引">
+      <div className="shared-usage-guide-head">
+        <div className="row" style={{ gap: 8 }}>
+          <Icon name="info" size={15} className="shared-usage-guide-icon" />
+          <strong className="small">
+            {highlightedName
+              ? `已为你定位「${highlightedName}」— 试试下面这些操作`
+              : `如何使用团队共享${publicLabels[kind]}`}
+          </strong>
+        </div>
+        <button type="button" className="btn btn-ghost btn-small" onClick={dismiss}>
+          {highlightedName ? '知道了' : '收起提示'}
+        </button>
+      </div>
+      <div className="shared-usage-guide-items">
+        <span className="shared-usage-guide-item">
+          <span className="chip">点击名称</span>
+          <span className="muted small">查看完整内容与配置说明</span>
+        </span>
+        <span className="shared-usage-guide-item">
+          <span className="chip">复制</span>
+          <span className="muted small">保存到「我的{publicLabels[kind]}」，便于后续编辑或复用</span>
+        </span>
+        {kind === 'skill' ? (
+          <span className="shared-usage-guide-item">
+            <span className="chip">注入环境</span>
+            <span className="muted small">先点「复制」保存到个人库，再在「组合模板」中一键注入环境</span>
+          </span>
+        ) : (
+          <span className="shared-usage-guide-item">
+            <span className="chip">选用</span>
+            <span className="muted small">直接配置到正在运行的常驻环境中</span>
+          </span>
+        )}
+      </div>
+    </section>
+  );
+}
+
 function SharedResources({ kind, canManage }: { kind: PublicKind; canManage: boolean }) {
   const toast = useToast();
   const client = useQueryClient();
@@ -267,11 +338,30 @@ function SharedResources({ kind, canManage }: { kind: PublicKind; canManage: boo
   const [confirmWithdraw, setConfirmWithdraw] = useState<PublicVersionSummary | null>(null);
   const [withdrawError, setWithdrawError] = useState<unknown>(null);
   const id = params.get('version');
+  const highlightId = params.get('highlight');
   const action = params.get('action');
   const mode: PublicAction = action === 'copy' || (action === 'apply' && kind !== 'skill') ? action : 'view';
   const needle = keyword.trim().toLowerCase();
   const published = (versions.data?.items ?? []).filter((version) => !version.withdrawn);
   const items = published.filter((version) => version.name.toLowerCase().includes(needle));
+  const highlightedItem = highlightId ? published.find((version) => version.id === highlightId) ?? null : null;
+
+  useEffect(() => {
+    if (!highlightId || !highlightedItem) return;
+    const node = document.getElementById(`shared-entry-${highlightId}`);
+    node?.scrollIntoView?.({ behavior: 'smooth', block: 'center' });
+  }, [highlightId, highlightedItem]);
+
+  function clearHighlight() {
+    setParams(
+      (current) => {
+        const next = new URLSearchParams(current);
+        next.delete('highlight');
+        return next;
+      },
+      { replace: true },
+    );
+  }
 
   function show(version: PublicVersionSummary, nextAction: PublicAction) {
     setParams((current) => {
@@ -310,6 +400,7 @@ function SharedResources({ kind, canManage }: { kind: PublicKind; canManage: boo
       <SharedResourceEntry
         key={version.resourceId}
         version={version}
+        highlighted={Boolean(highlightId && version.id === highlightId)}
         maintain={canManage}
         withdrawingId={withdrawingId}
         onAction={show}
@@ -323,6 +414,13 @@ function SharedResources({ kind, canManage }: { kind: PublicKind; canManage: boo
 
   return (
     <div className="stack">
+      {published.length > 0 ? (
+        <SharedUsageGuide
+          kind={kind}
+          highlightedName={highlightedItem?.name ?? null}
+          onClearHighlight={clearHighlight}
+        />
+      ) : null}
       <div className="page-toolbar">
         <div className="toolbar-group">
           <SearchInput
@@ -419,12 +517,14 @@ function SharedResources({ kind, canManage }: { kind: PublicKind; canManage: boo
 
 function SharedResourceEntry({
   version,
+  highlighted = false,
   maintain,
   withdrawingId,
   onAction,
   onWithdraw,
 }: {
   version: PublicVersionSummary;
+  highlighted?: boolean;
   maintain: boolean;
   withdrawingId: string | null;
   onAction: (version: PublicVersionSummary, action: PublicAction) => void;
@@ -434,11 +534,21 @@ function SharedResourceEntry({
   const published = new Date(version.publishedAt);
   const actions = (
     <div className="table-actions">
-      <button type="button" className="btn btn-ghost btn-small" onClick={() => onAction(version, 'copy')}>
+      <button
+        type="button"
+        className="btn btn-ghost btn-small"
+        title="保存到我的资源库，便于后续编辑或复用"
+        onClick={() => onAction(version, 'copy')}
+      >
         <Icon name="copy" size={14} />复制
       </button>
       {version.kind !== 'skill' ? (
-        <button type="button" className="btn btn-ghost btn-small" onClick={() => onAction(version, 'apply')}>
+        <button
+          type="button"
+          className="btn btn-ghost btn-small"
+          title="直接配置到运行中的常驻环境"
+          onClick={() => onAction(version, 'apply')}
+        >
           <Icon name="upload" size={14} />选用
         </button>
       ) : null}
@@ -458,17 +568,27 @@ function SharedResourceEntry({
 
   if (version.kind === 'skill') {
     return (
-      <article className="card card-compact stack-sm">
+      <article
+        id={`shared-entry-${version.id}`}
+        className={`card card-compact stack-sm${highlighted ? ' shared-entry-highlighted' : ''}`}
+      >
         <div className="skill-card-head">
           <Link
             className="skill-card-title"
+            title="点击查看 Skill 详情与文件"
             to={`/skills/${encodeURIComponent(version.id)}?view=shared${params.get('scope') === 'management' ? '&scope=management' : ''}`}
           >
             <SkillIcon name={version.name} />
             <strong style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{version.name}</strong>
+            {highlighted ? <span className="chip chip-signal">已定位</span> : null}
           </Link>
           <div className="skill-card-actions">
-            <button type="button" className="btn btn-ghost btn-small" onClick={() => onAction(version, 'copy')}>
+            <button
+              type="button"
+              className="btn btn-ghost btn-small"
+              title="保存到我的 Skill 库，便于后续在组合模板中注入环境"
+              onClick={() => onAction(version, 'copy')}
+            >
               <Icon name="copy" size={14} />复制
             </button>
             {maintain ? (
@@ -515,16 +635,23 @@ function SharedResourceEntry({
   const name = (
     <button
       type="button"
+      title="点击查看资源详情"
       onClick={() => onAction(version, 'view')}
       style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-start', gap: 2, padding: 0, border: 0, background: 'transparent', textAlign: 'left' }}
     >
-      <strong>{version.name}</strong>
+      <span className="row" style={{ gap: 6 }}>
+        <strong>{version.name}</strong>
+        {highlighted ? <span className="chip chip-signal">已定位</span> : null}
+      </span>
       <span className="muted small">{version.author}</span>
     </button>
   );
 
   return (
-    <tr>
+    <tr
+      id={`shared-entry-${version.id}`}
+      className={highlighted ? 'shared-row-highlighted' : undefined}
+    >
       <td>
         {version.kind === 'plugin' ? (
           <div className="row" style={{ gap: 10 }}>

@@ -253,17 +253,18 @@ describe('environment Desktop login', () => {
     await mount(<ContainerDetail id="example" />);
     expect(connectionRequests).toEqual([]);
 
-    await click('连接信息', host);
+    await click('连接 Paseo', host);
     const dialog = document.querySelector('[role="dialog"]')!;
+    expect(connectionRequests).toEqual([expect.objectContaining({ credentials: 'same-origin', cache: 'no-store' })]);
+    await click('手动填写连接参数（地址、SSL 与密码）', dialog);
     expect(dialog.textContent).toContain(`Paseo Desktop：${sslChoice}`);
     expect(dialog.querySelector<HTMLInputElement>('input[type="password"]')?.value).toBe(password);
-    expect(connectionRequests).toEqual([expect.objectContaining({ credentials: 'same-origin', cache: 'no-store' })]);
     await act(async () => dialog.querySelector<HTMLButtonElement>('[aria-label="复制连接地址"]')!.click());
     expect(writeText.mock.calls).toEqual([[authority]]);
 
     await click('关闭', dialog);
     expect(document.querySelector('#connection-password')).toBeNull();
-    await click('连接信息', host);
+    await click('连接 Paseo', host);
     expect(connectionRequests).toHaveLength(2);
   });
 
