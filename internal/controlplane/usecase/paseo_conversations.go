@@ -62,7 +62,13 @@ func (s *PaseoAdmission) AgentConversations(ctx context.Context, id, podUID stri
 		// History is served from SQLite. Revalidate the current credential and
 		// published Pod, without probing the execution endpoint on every page.
 		var credentialErr error
-		_, credentialUID, credentialErr = s.credentials.ReadPaseoPasswordGeneration(ctx, id)
+		if historyCreds, ok := s.credentials.(interface {
+			ReadPaseoHistoryPasswordGeneration(context.Context, string) (string, string, error)
+		}); ok {
+			_, credentialUID, credentialErr = historyCreds.ReadPaseoHistoryPasswordGeneration(ctx, id)
+		} else {
+			_, credentialUID, credentialErr = s.credentials.ReadPaseoPasswordGeneration(ctx, id)
+		}
 		if errors.Is(credentialErr, environment.ErrObjectNotFound) || errors.Is(credentialErr, environment.ErrSpecDrift) ||
 			errors.Is(credentialErr, environment.ErrConflict) || credentialErr == nil && credentialUID == "" {
 			return nil, scope, paseoFailure(PaseoRevoked)

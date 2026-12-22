@@ -760,6 +760,8 @@ func TestPaseoConversationEventsLongPollAndPostParkRevocation(t *testing.T) {
 	}
 
 	// 4. Fast wakeup (well below waitMs=4000 and old 750ms polling) when an event commits while parked, preserving delta=1.
+	beforeHistPass := pods.historyPassChecks.Load()
+	beforeAdmitPass := pods.admissionPassChecks.Load()
 	resCh, _ := startParkedLongPoll(t, ctx, workerID, "pod-88", receipt.ConversationID, "after="+strconv.FormatInt(high, 10)+"&waitMs=4000&delta=1")
 	followReceipt, err := runs.StartConversation(ctx, agentrun.Scope{Owner: owner.ID, WorkerID: workerID, PodUID: "pod-88",
 		RunCapabilities: agentrun.RunCapabilities{CustomRuntimeVersion: customruntime.Version}}, receipt.ConversationID, agentrun.ConversationInput{
@@ -772,6 +774,9 @@ func TestPaseoConversationEventsLongPollAndPostParkRevocation(t *testing.T) {
 	woken := <-resCh
 	if woken.w.Code != http.StatusOK {
 		t.Fatalf("woken status=%d body=%s", woken.w.Code, woken.w.Body.String())
+	}
+	if histDelta, admitDelta := pods.historyPassChecks.Load()-beforeHistPass, pods.admissionPassChecks.Load()-beforeAdmitPass; histDelta != 2 || admitDelta != 0 {
+		t.Fatalf("parked long-poll credential routing: history=%d admission=%d, want 2 and 0", histDelta, admitDelta)
 	}
 	if latency := woken.at.Sub(commitAt); latency >= 500*time.Millisecond {
 		t.Fatalf("HTTP long-poll wakeup too slow: %v", latency)
@@ -1059,8 +1064,10 @@ type fixtureConversationPods struct {
 	configuredMCP   []wire.MCPToolRef
 	publishedMCP    []wire.MCPToolRef
 	discoveries     [][]wire.MCPToolRef
-	historyChecks   atomic.Int32
-	historyHook     func(workerID string)
+	historyChecks       atomic.Int32
+	historyPassChecks   atomic.Int32
+	admissionPassChecks atomic.Int32
+	historyHook         func(workerID string)
 }
 
 func seedHTTPFixtureProfile(t *testing.T, dbPath, owner, id string, revision int64, name, model, instructions, thinking string, caps agentrun.ProfileCapabilities) {
@@ -1168,6 +1175,16 @@ func (p *fixtureConversationPods) DiscoverManagedMCP(ctx context.Context, scope 
 }
 
 func (p *fixtureConversationPods) ReadPaseoPasswordGeneration(_ context.Context, id string) (string, string, error) {
+	p.admissionPassChecks.Add(1)
+	return p.readPasswordGeneration(id)
+}
+
+func (p *fixtureConversationPods) ReadPaseoHistoryPasswordGeneration(_ context.Context, id string) (string, string, error) {
+	p.historyPassChecks.Add(1)
+	return p.readPasswordGeneration(id)
+}
+
+func (p *fixtureConversationPods) readPasswordGeneration(id string) (string, string, error) {
 	p.mu.Lock()
 	uid := p.uids[id]
 	passwordUID := p.passwordUIDs[id]

@@ -16,13 +16,24 @@ import (
 func passwordSecretName(id string) string { return id + "-paseo-password" }
 
 func (c *Client) ReadPaseoPassword(ctx context.Context, id string) (string, error) {
-	password, _, err := c.ReadPaseoPasswordGeneration(ctx, id)
+	password, _, err := c.readPaseoPasswordGeneration(ctx, id)
 	return password, err
 }
 
 // ReadPaseoPasswordGeneration reads the credential and its immutable Secret UID
-// from one API result so a replacement cannot renew a previous authorization.
+// from one API result on the foreground admission budget so a replacement cannot
+// renew a previous authorization.
 func (c *Client) ReadPaseoPasswordGeneration(ctx context.Context, id string) (string, string, error) {
+	return c.bridgeAdmissionReader().readPaseoPasswordGeneration(ctx, id)
+}
+
+// ReadPaseoHistoryPasswordGeneration reads the credential generation for Custom
+// conversation history and long-poll rechecks on the background bridge budget.
+func (c *Client) ReadPaseoHistoryPasswordGeneration(ctx context.Context, id string) (string, string, error) {
+	return c.bridgeReader().readPaseoPasswordGeneration(ctx, id)
+}
+
+func (c *Client) readPaseoPasswordGeneration(ctx context.Context, id string) (string, string, error) {
 	name := passwordSecretName(id)
 	secret, err := c.clientset.CoreV1().Secrets(c.namespace).Get(ctx, name, metav1.GetOptions{})
 	if apierrors.IsNotFound(err) {

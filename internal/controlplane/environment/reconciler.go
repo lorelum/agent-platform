@@ -9,21 +9,26 @@ import (
 	"slices"
 	"sync"
 	"time"
+
+	"github.com/lorelum/agent-platform/internal/controlplane/support/apperr"
+	"github.com/lorelum/agent-platform/internal/controlplane/support/workerimage"
 )
 
 const (
-	DefaultReconcileInterval  = 60 * time.Second
-	reconcileListTimeout      = 10 * time.Second
-	reconcileOperationTimeout = 30 * time.Second
-	retryMinimumAge           = 60 * time.Second
+	DefaultReconcileInterval    = 60 * time.Second
+	defaultReconcileConcurrency = 4
+	reconcileListTimeout        = 10 * time.Second
+	reconcileOperationTimeout   = 30 * time.Second
+	retryMinimumAge             = 60 * time.Second
 )
 
 // Reconciler 周期性把 SQLite 期望态与 Kubernetes 实态重新对齐。
 // 它只做补偿性检查，不使用 informer，也不自动删除孤儿资源。
 type Reconciler struct {
-	creator  *Service
-	logger   *slog.Logger
-	interval time.Duration
+	creator     *Service
+	logger      *slog.Logger
+	interval    time.Duration
+	concurrency int
 
 	cycleMu sync.Mutex
 	running bool
@@ -42,6 +47,7 @@ func NewReconciler(creator *Service, logger *slog.Logger) *Reconciler {
 		creator:       creator,
 		logger:        logger,
 		interval:      DefaultReconcileInterval,
+		concurrency:   defaultReconcileConcurrency,
 		auditedOrphan: make(map[string]struct{}),
 		auditedRetry:  make(map[string]map[string]struct{}),
 	}
@@ -126,12 +132,59 @@ func (r *Reconciler) ReconcileOnce(ctx context.Context) error {
 		return err
 	}
 	ids := make(map[string]struct{}, len(containers))
-	var wg sync.WaitGroup
+	var periodic, lifecycle []string
 	for _, snapshot := range containers {
 		ids[snapshot.ID] = struct{}{}
-		wg.Go(func() { r.reconcileContainer(ctx, snapshot.ID, false) })
+		switch snapshot.Status {
+		case StatusRunning, StatusReleased:
+			periodic = append(periodic, snapshot.ID)
+		case "deleting":
+			continue
+		default:
+			lifecycle = append(lifecycle, snapshot.ID)
+		}
+	}
+	var wg sync.WaitGroup
+	// Run long-lived creating/failed recovery outside the bounded periodic
+	// worker pool so blocked WaitReady/Provision calls cannot starve running
+	// Worker reconciliation and bridge target recovery.
+	for _, id := range lifecycle {
+		if ctx.Err() != nil {
+			break
+		}
+		wg.Go(func() { r.reconcileContainer(ctx, id, false) })
+	}
+	if len(periodic) > 0 {
+		limit := r.concurrency
+		if limit <= 0 {
+			limit = defaultReconcileConcurrency
+		}
+		workers := min(limit, len(periodic))
+		jobs := make(chan string)
+		for range workers {
+			wg.Go(func() {
+				for id := range jobs {
+					if ctx.Err() != nil {
+						return
+					}
+					r.reconcileContainer(ctx, id, false)
+				}
+			})
+		}
+	dispatchPeriodic:
+		for _, id := range periodic {
+			select {
+			case <-ctx.Done():
+				break dispatchPeriodic
+			case jobs <- id:
+			}
+		}
+		close(jobs)
 	}
 	wg.Wait()
+	if ctx.Err() != nil {
+		return nil
+	}
 	return r.reconcileOrphans(ctx, ids)
 }
 
@@ -228,13 +281,25 @@ func retryEligible(updatedAt string, now time.Time) bool {
 	return now.Sub(updated) >= retryMinimumAge
 }
 
+func isDefinitiveDesiredSpecError(err error) bool {
+	return errors.Is(err, apperr.ErrConflict) ||
+		errors.Is(err, apperr.ErrInvalid) ||
+		errors.Is(err, apperr.ErrNotFound) ||
+		errors.Is(err, workerimage.ErrInvalid) ||
+		errors.Is(err, ErrInvalidSpec) ||
+		errors.Is(err, ErrSpecDrift) ||
+		errors.Is(err, ErrConflict)
+}
+
 func (r *Reconciler) reconcileRunning(ctx context.Context, current Container) {
 	// 不可渲染的固定期望态（如缺失已受理 catalog）不落 k8s，也不打 failed，
 	// 避免误触发 provision。记录后跳过，等待显式数据修复或迁移；
 	// 不回读可变 profile，也不回退默认配置。
 	spec, err := r.creator.workerSpec(ctx, current)
 	if err != nil {
-		r.creator.clearBridgeOnError(ctx, current)
+		if isDefinitiveDesiredSpecError(err) {
+			r.creator.clearBridgeOnError(ctx, current)
+		}
 		r.logger.Error("render worker spec from desired state failed", "container", current.ID, "err", err)
 		return
 	}
@@ -243,11 +308,12 @@ func (r *Reconciler) reconcileRunning(ctx context.Context, current Container) {
 	result, err := r.creator.operator.Reconcile(opCtx, spec)
 	cancel()
 	if err != nil {
-		r.creator.clearBridgeOnError(ctx, current)
 		switch {
 		case errors.Is(err, ErrObjectNotFound):
+			r.creator.clearBridgeOnError(ctx, current)
 			r.creator.fail(current.ID, "reconcile", err)
 		case errors.Is(err, ErrSpecDrift), errors.Is(err, ErrConflict):
+			r.creator.clearBridgeOnError(ctx, current)
 			r.creator.fail(current.ID, "reconcile", fmt.Errorf("%w: %v", ErrSpecDrift, err))
 		default:
 			r.logger.Error("reconcile running container failed", "container", current.ID, "err", err)

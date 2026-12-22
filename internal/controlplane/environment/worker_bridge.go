@@ -86,7 +86,7 @@ func (c *Service) syncWorkerBridge(ctx context.Context, spec WorkerSpec, refs Ob
 }
 
 func (c *Service) clearBridgeOnError(ctx context.Context, container Container) {
-	if c.bridge == nil {
+	if c.bridge == nil || ctx.Err() != nil {
 		return
 	}
 	ctx, cancel := context.WithTimeout(ctx, writeTimeout)
