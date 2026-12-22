@@ -1316,7 +1316,11 @@ func TestBridgeSyncTransientErrorsCombinedPriorityAndDefinitiveWithdrawal(t *tes
 
 			// B. Cancel while durably blocked inside the 409 conflict backoff timer (strictly before next retry).
 			var putAttempts int
+			injectConflict := true
 			cs.PrependReactor("update", "configmaps", func(action k8stesting.Action) (bool, runtime.Object, error) {
+				if !injectConflict {
+					return false, nil, nil
+				}
 				putAttempts++
 				return true, nil, apierrors.NewConflict(corev1.Resource("configmaps"), bridgeTargetConfigMap, errors.New("external writer"))
 			})
@@ -1338,15 +1342,17 @@ func TestBridgeSyncTransientErrorsCombinedPriorityAndDefinitiveWithdrawal(t *tes
 			if putAttempts != 1 {
 				t.Fatalf("backoff cancel allowed extra retry: putAttempts=%d, want 1", putAttempts)
 			}
-		})
 
-		// Confirm real cluster still publishes and admits cleanly with a fresh context.
-		if err := c.client.SyncBridgeTarget(c.ctx, c.specs[workerA], c.refs[workerA], c.uidFunc(workerA)); err != nil {
-			t.Fatalf("sync workerA: %v", err)
-		}
-		if _, err := c.admission.Admit(c.ctx, workerA+".example.internal", c.passwords[workerA], false); err != nil {
-			t.Fatalf("Admit workerA with fresh ctx: %v", err)
-		}
+			// Verify the SAME Client recovers cleanly after conflict clears with a fresh context.
+			injectConflict = false
+			if workerInvalid, err := fc.commitBridgeTargetKey(context.Background(), workerA, wantA, publish); err != nil || workerInvalid {
+				t.Fatalf("same-Client recovery after backoff cancel: workerInvalid=%v err=%v", workerInvalid, err)
+			}
+			cm = bridgeMust(cs.CoreV1().ConfigMaps("agents").Get(context.Background(), bridgeTargetConfigMap, metav1.GetOptions{}))
+			if cm.Data[workerA+".json"] != wantA || cm.Data[workerB+".json"] != wantB {
+				t.Fatalf("same-Client recovery ConfigMap = %v, want A=%s B=%s", cm.Data, wantA, wantB)
+			}
+		})
 	})
 
 	t.Run("combined error priority: unready Pod plus Service 503 still withdraws", func(t *testing.T) {
