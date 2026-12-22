@@ -42,7 +42,7 @@ export function AccountSettings() {
 
   return (
     <PageShell>
-      <PageHeader title="个人账号" subtitle="查看当前登录账号信息，修改用户名或登录密码。" />
+      <PageHeader title="个人账号" />
       <ErrorBanner error={logoutError} />
       {user.mustChangePassword ? (
         <FeedbackBanner tone="warning">首次登录请先修改临时密码，保存后即可直接进入工作环境。</FeedbackBanner>

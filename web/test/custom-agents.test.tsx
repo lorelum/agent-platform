@@ -177,7 +177,7 @@ it('derives an official preset with an automatically allocated personal identity
     }
   };
   await mount('/custom-agents/new?from=summary');
-  await fill('名称', '个人摘要'); await click('创建并启用');
+  await fill('名称', '个人摘要'); await click('创建配置');
   expect(created).toEqual({ id: expect.stringMatching(/^agent-[a-f0-9-]+$/), name: '个人摘要', model: initial.model, systemInstructions: initial.systemInstructions, fromPresetId: 'summary', ...inherited });
   expect(router.state.location.pathname).toBe(`/custom-agents/p/${profile.id}`);
 });
@@ -221,8 +221,10 @@ it.each([undefined, 'read', 'lookup'])('creates a new profile with auto ID and c
     await act(async () => option().click());
     await click('应用选择', document);
   } else { await click('取消', document); }
-  await fill('名称', '个人摘要'); await fill('模型', initial.model); await fill('系统指令', initial.systemInstructions); await click('创建并启用');
-  expect(created).toEqual({ id: expect.stringMatching(/^agent-[a-f0-9-]+$/), name: '个人摘要', model: initial.model, systemInstructions: initial.systemInstructions, ...expected });
+  await fill('名称', '个人摘要'); await fill('模型', initial.model); await fill('系统指令', initial.systemInstructions);
+  expect(host.textContent).not.toContain('从网关挑选');
+  await click('创建配置');
+  expect(created).toEqual({ id: expect.stringMatching(/^agent-[a-f0-9-]+$/), name: '个人摘要', model: expect.stringMatching(/^[^/\s]+\/[^/\s]+$/), systemInstructions: initial.systemInstructions, ...expected });
   await vi.waitFor(async () => {
     await flush();
     expect(router.state.location.pathname).toBe(`/custom-agents/p/${saved.id}`);

@@ -95,16 +95,28 @@ export default function CatalogList() {
         title="原生 Agent 配置"
         subtitle="管理 Codex 可选模型目录与 OMP 配置文件，新建环境或运行中均可切换生效。"
         actions={
-          profiles.length > 0 ? (
-            <button type="button" className="btn btn-primary" onClick={() => go(AGENT_CONFIG_PATHS.codexNew)}>
-              <Icon name="plus" size={15} /> 新建目录
+          <>
+            <button
+              type="button"
+              className="btn btn-ghost btn-icon-only btn-refresh"
+              aria-label="刷新模型目录"
+              title="刷新模型目录"
+              onClick={() => void profilesQuery.refetch()}
+              disabled={profilesQuery.isFetching}
+            >
+              <Icon name="refresh" size={14} className={profilesQuery.isFetching ? 'spin' : undefined} />
             </button>
-          ) : null
+            {profiles.length > 0 ? (
+              <button type="button" className="btn btn-primary" onClick={() => go(AGENT_CONFIG_PATHS.codexNew)}>
+                <Icon name="plus" size={15} /> 新建目录
+              </button>
+            ) : null}
+          </>
         }
       />
       <AgentConfigTabs active="codex" />
 
-      {profiles.length > 0 || keyword.trim() !== '' || Boolean(profilesQuery.error) ? (
+      {profiles.length > 0 || keyword.trim() !== '' ? (
         <div className="page-toolbar">
           <SearchInput
             value={keyword}
@@ -112,16 +124,6 @@ export default function CatalogList() {
             placeholder="搜索名称或 ID"
             ariaLabel="搜索模型目录"
           />
-          <button
-            type="button"
-            className="btn btn-ghost btn-icon-only btn-refresh"
-            aria-label="刷新模型目录"
-            title="刷新模型目录"
-            onClick={() => void profilesQuery.refetch()}
-            disabled={profilesQuery.isFetching}
-          >
-            <Icon name="refresh" size={14} className={profilesQuery.isFetching ? 'spin' : undefined} />
-          </button>
         </div>
       ) : null}
 

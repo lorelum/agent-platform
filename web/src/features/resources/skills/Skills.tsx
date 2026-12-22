@@ -42,7 +42,8 @@ export default function Skills() {
   const visibleTemplates = (templates.data?.items ?? []).filter((item) => item.name.toLowerCase().includes(needle));
   const visibleSkills = allSkills.filter((item) => item.name.toLowerCase().includes(needle));
   const activeQuery = tab === 'templates' ? templates : skills;
-  const isEmpty = activeQuery.isSuccess && activeQuery.data.items.length === 0;
+  const activeItems = tab === 'templates' ? (templates.data?.items ?? []) : allSkills;
+  const isEmpty = activeQuery.isSuccess && activeItems.length === 0;
   const createAction = (
     <button
       type="button"
@@ -104,10 +105,21 @@ export default function Skills() {
     }
   }
 
-  const showToolbar = !isEmpty || keyword.trim() !== '' || Boolean(activeQuery.error);
+  const showToolbar = activeItems.length > 0 || keyword.trim() !== '';
 
   return (
-    <ResourceWorkspace kind="skill" actions={activeQuery.data?.items.length ? createAction : null}>
+    <ResourceWorkspace
+      kind="skill"
+      actions={activeItems.length ? createAction : null}
+      refresh={{
+        label: '刷新 skill',
+        refreshing: skills.isFetching || templates.isFetching,
+        onRefresh: () => {
+          void skills.refetch();
+          void templates.refetch();
+        },
+      }}
+    >
       {showToolbar ? (
         <div className="page-toolbar">
           <SearchInput
@@ -116,18 +128,6 @@ export default function Skills() {
             ariaLabel="搜索 skill"
             placeholder={tab === 'templates' ? '搜索模板' : '搜索 skill'}
           />
-          <button
-            type="button"
-            className="btn btn-ghost btn-icon-only btn-refresh"
-            aria-label="刷新 skill"
-            onClick={() => {
-              void skills.refetch();
-              void templates.refetch();
-            }}
-            disabled={skills.isFetching || templates.isFetching}
-          >
-            <Icon name="refresh" size={14} className={skills.isFetching || templates.isFetching ? 'spin' : undefined} />
-          </button>
         </div>
       ) : null}
       {tab === 'content' && allSkills.length > 0 && templates.isSuccess && templates.data.items.length === 0 ? (

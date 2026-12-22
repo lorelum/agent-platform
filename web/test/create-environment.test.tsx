@@ -308,3 +308,63 @@ it('supports inline Codex catalog generation and lists missing requirements when
   expect(createdProfile).not.toBeNull();
   expect(host.textContent).not.toContain('选择或生成 Codex 模型目录');
 });
+
+it('reuses existing pending GitHub configId during inline authorization instead of creating a duplicate', async () => {
+  const pendingConfig = {
+    id: 'github-pending-01',
+    name: '默认 GitHub',
+    login: '',
+    accountId: 0,
+    secretName: 'github-pending-01-oauth',
+    credentialAvailable: false,
+    workers: [],
+  };
+  client.setQueryData(['github-configs'], { items: [pendingConfig], ghVersion: '2.97.0' });
+  let authPayload: Record<string, unknown> | null = null;
+  vi.stubGlobal('fetch', vi.fn(async (path: string, init?: RequestInit) => {
+    if (path.startsWith('/v1/github-authorizations/') && init?.method === 'PUT') {
+      authPayload = JSON.parse(String(init.body));
+      return Response.json({
+        id: 'attempt-1',
+        configId: pendingConfig.id,
+        state: 'waiting',
+        user_code: 'ABCD-1234',
+        verification_uri: 'https://github.com/login/device',
+      });
+    }
+    if (path.startsWith('/v1/github-authorizations/') && (!init?.method || init.method === 'GET')) {
+      return Response.json({
+        id: 'attempt-1',
+        configId: pendingConfig.id,
+        state: 'waiting',
+        user_code: 'ABCD-1234',
+        verification_uri: 'https://github.com/login/device',
+      });
+    }
+    if (path.startsWith('/v1/github-authorizations/') && init?.method === 'DELETE') {
+      return Response.json({ id: 'attempt-1', configId: pendingConfig.id, state: 'cancelled' });
+    }
+    throw Error(`Unexpected request: ${init?.method ?? 'GET'} ${path}`);
+  }));
+
+  await act(async () => {
+    root.render(<QueryClientProvider client={client}><RouterProvider router={router} /></QueryClientProvider>);
+  });
+  await flush();
+
+  const authBtn = [...host.querySelectorAll<HTMLButtonElement>('button')].find((b) =>
+    b.textContent?.includes('立即授权 GitHub'),
+  );
+  expect(authBtn).toBeDefined();
+  await act(async () => authBtn!.click());
+  await flush();
+
+  const startBtn = [...document.querySelectorAll<HTMLButtonElement>('button')].find((b) =>
+    b.textContent?.trim() === '网页授权',
+  );
+  expect(startBtn).toBeDefined();
+  await act(async () => startBtn!.click());
+  await flush();
+
+  expect(authPayload).toEqual({ configId: pendingConfig.id });
+});

@@ -21,7 +21,7 @@ import { purgeContainer, releaseContainer, restartContainer, wakeContainer } fro
 import { CodexApplyPanel } from './CodexApplyPanel';
 import { ConnectionInfo, PaseoQuickConnectCard } from './ConnectionInfo';
 import { OwnerBadge } from './OwnerBadge';
-import { RuntimeSummaryStrip } from './RuntimeUpdatePanel';
+import { RuntimeSummaryStrip, RUNTIME_OBSERVATION_REASONS, useRuntimeObservation } from './RuntimeUpdatePanel';
 
 const WorkerAgents = lazy(() =>
   import('@/features/custom-agents/Assignments').then((module) => ({ default: module.WorkerAgents })),
@@ -282,7 +282,11 @@ export default function ContainerDetail({ id }: { id: string }) {
         </p>
       ) : null}
       {status === 'creating' ? (
-        <CreatingProgressCard title={accepted?.title || '环境正在启动'} detailLoaded={detail !== undefined} />
+        <StartingStatusCard
+          title={accepted?.title || '环境正在启动'}
+          note={accepted?.note || ''}
+          detail={detail}
+        />
       ) : accepted && accepted.note ? (
         <InfoBanner title={accepted.title}>{accepted.note}</InfoBanner>
       ) : null}
@@ -453,40 +457,48 @@ function AgentsInline({ detail }: { detail: Schemas['ContainerDetail'] }) {
   );
 }
 
-function CreatingProgressCard({ title, detailLoaded }: { title: string; detailLoaded: boolean }) {
-  const activeStep = detailLoaded ? 2 : 1;
-  const steps = [
-    '已受理创建请求',
-    '准备云端实例与工作区',
-    '启动 Agent 运行时',
-    '就绪，可连接 Paseo',
-  ];
+function StartingStatusCard({
+  title,
+  note,
+  detail,
+}: {
+  title: string;
+  note: string;
+  detail?: Schemas['ContainerDetail'];
+}) {
   return (
-    <section className="card env-creating-card stack-sm" role="status" aria-label="环境启动进度">
+    <section className="card env-creating-card stack-sm" role="status" aria-label="环境启动状态">
       <div className="row-between">
         <div className="row" style={{ gap: 8 }}>
           <Icon name="spinner" size={16} className="spin activity-icon-info" />
           <strong>{title}</strong>
+          {detail ? <StartingObservationBadge detail={detail} /> : null}
         </div>
-        <span className="muted small">通常需要 20–40 秒，页面会自动刷新</span>
+        <span className="muted small">页面会自动刷新</span>
       </div>
-      <ol className="env-creating-steps">
-        {steps.map((label, index) => {
-          const state = index < activeStep ? 'done' : index === activeStep ? 'active' : 'pending';
-          return (
-            <li key={label} className={`env-creating-step is-${state}`}>
-              <span className="env-creating-dot" aria-hidden="true">
-                {state === 'done' ? <Icon name="check" size={11} /> : index + 1}
-              </span>
-              <span>{label}</span>
-            </li>
-          );
-        })}
-      </ol>
+      {note ? <p className="small" style={{ margin: 0 }}>{note}</p> : null}
       <p className="muted small" style={{ margin: 0 }}>
-        等待期间可先打开本地 Paseo Desktop；就绪后页面顶部会立即出现一键连接链接。
+        已受理操作，正在等待云端实例与运行通道就绪；实际进度以运行观测状态为准。等待期间可先打开本地 Paseo Desktop，就绪后页面顶部会出现连接入口。
       </p>
     </section>
+  );
+}
+
+function StartingObservationBadge({ detail }: { detail: Schemas['ContainerDetail'] }) {
+  const { actual, observationLabel, stateBadgeTone } = useRuntimeObservation(detail);
+  if (!actual || !observationLabel) return null;
+  const reasonText =
+    actual.reason && RUNTIME_OBSERVATION_REASONS[actual.reason]
+      ? `：${RUNTIME_OBSERVATION_REASONS[actual.reason]}`
+      : actual.state === 'failed' && actual.reason
+        ? `：${actual.reason}`
+        : '';
+  return (
+    <span className={`badge ${stateBadgeTone}`}>
+      <span className="badge-dot" aria-hidden="true" />
+      {observationLabel}
+      {reasonText}
+    </span>
   );
 }
 

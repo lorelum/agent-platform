@@ -107,8 +107,23 @@ export default function Plugins() {
   );
 
   return (
-    <ResourceWorkspace kind="plugin" actions={rows.length ? addAction : null}>
-      {rows.length > 0 || keyword.trim() !== '' || agent !== '' || Boolean(sourceError) ? (
+    <ResourceWorkspace
+      kind="plugin"
+      actions={rows.length ? addAction : null}
+      refresh={{
+        label: '刷新 Plugin 列表',
+        refreshing: fetching,
+        disabled: fetching || busy,
+        onRefresh: () => {
+          if (residentAgentsQuery.isError || !residentAgentsQuery.data) {
+            void residentAgentsQuery.refetch();
+            return;
+          }
+          sources.forEach((query) => { void query.refetch(); });
+        },
+      }}
+    >
+      {rows.length > 0 || keyword.trim() !== '' || agent !== '' ? (
         <div className="page-toolbar">
           <div className="toolbar-group">
             <SearchInput value={keyword} onChange={setKeyword} placeholder="搜索名称或 ID" ariaLabel="搜索 Plugin" />
@@ -130,22 +145,6 @@ export default function Plugins() {
               }
             />
           </div>
-          <button
-            type="button"
-            className="btn btn-ghost btn-icon-only btn-refresh"
-            aria-label="刷新 Plugin 列表"
-            title="刷新 Plugin 列表"
-            disabled={fetching || busy}
-            onClick={() => {
-              if (residentAgentsQuery.isError || !residentAgentsQuery.data) {
-                void residentAgentsQuery.refetch();
-                return;
-              }
-              sources.forEach((query) => { void query.refetch(); });
-            }}
-          >
-            <Icon name="refresh" size={14} className={fetching ? 'spin' : undefined} />
-          </button>
         </div>
       ) : null}
       <ErrorBanner error={sourceError ?? (!adding && !detail ? error : null)} />

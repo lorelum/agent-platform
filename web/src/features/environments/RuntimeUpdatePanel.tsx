@@ -18,7 +18,7 @@ const STATE_LABELS: Record<Schemas['ResidentObservation']['state'], string> = {
   maintenance_required: '旧版布局，需维护',
   released: '目标版本已保存',
 };
-const REASONS: Record<string, string> = {
+export const RUNTIME_OBSERVATION_REASONS: Record<string, string> = {
   scale_down_not_observed: '实例尚未完全停止',
   bridge_target_pending: '正在同步运行通道',
   image_pull_failed: '镜像拉取失败',
@@ -28,8 +28,12 @@ const REASONS: Record<string, string> = {
   pod_failed: '运行实例失败',
   progress_deadline_exceeded: '启动等待超时',
 };
+const REASONS = RUNTIME_OBSERVATION_REASONS;
 
-function useRuntimeObservation(detail: Pick<Schemas['ContainerDetail'], 'id' | 'status' | 'version'>) {
+export function useRuntimeObservation(
+  detail: Pick<Schemas['ContainerDetail'], 'id' | 'status' | 'version'>,
+  enabled = true,
+) {
   const client = useQueryClient();
   const observation = useQuery({
     queryKey: ['resident-observation', detail.id, detail.version, detail.status],
@@ -40,6 +44,7 @@ function useRuntimeObservation(detail: Pick<Schemas['ContainerDetail'], 'id' | '
       }
       return result;
     },
+    enabled,
     retry: false,
     refetchOnWindowFocus: false,
     refetchInterval: ({ state }) => {

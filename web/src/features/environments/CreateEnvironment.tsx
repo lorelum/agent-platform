@@ -135,7 +135,9 @@ export default function CreateEnvironment() {
     (profile) => profile.framework === 'codex' && !!activeAlias && profile.upstreamAlias === activeAlias,
   );
   const validProfile = profiles.some((profile) => profile.id === profileId);
-  const githubOptions = (githubConfigs.data?.items ?? []).filter((config) => config.credentialAvailable);
+  const githubItems = githubConfigs.data?.items ?? [];
+  const githubOptions = githubItems.filter((config) => config.credentialAvailable);
+  const pendingGitHub = githubItems.find((config) => !config.credentialAvailable);
   const githubConfigId = githubOptions[0]?.id ?? '';
   const validGitHub = githubOptions.length === 1;
   const larkOptions = (larkConfigs.data?.items ?? []).filter((config) => config.secretSaved);
@@ -811,7 +813,7 @@ export default function CreateEnvironment() {
       </section>
       {authorizingGitHub ? (
         <GitHubAuthorizationDialog
-          target="new"
+          target={pendingGitHub ?? 'new'}
           defaultName="默认 GitHub"
           onClose={() => {
             setAuthorizingGitHub(false);

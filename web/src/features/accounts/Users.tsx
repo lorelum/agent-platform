@@ -20,17 +20,17 @@ export function Users() {
     <PageShell>
       <PageHeader
         title="用户管理"
-        subtitle="创建与管理平台账号，重置临时密码或启停用户访问权限。"
         actions={
           <>
             <button
               type="button"
-              className="btn"
+              className="btn btn-ghost btn-icon-only btn-refresh"
+              aria-label="刷新用户"
+              title="刷新用户"
               disabled={users.isFetching}
               onClick={() => void users.refetch()}
             >
               <Icon name="refresh" size={14} className={users.isFetching ? 'spin' : undefined} />
-              刷新
             </button>
             {users.data?.items.length ? (
               <button type="button" className="btn btn-primary" onClick={() => setAction({ mode: 'create' })}>

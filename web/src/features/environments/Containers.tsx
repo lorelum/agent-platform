@@ -1,8 +1,8 @@
 import { useEffect, useState } from 'react';
 import { Link, useNavigate, useSearchParams } from 'react-router-dom';
-import { keepPreviousData, useQuery, useQueryClient } from '@tanstack/react-query';
+import { keepPreviousData, useQueries, useQuery, useQueryClient } from '@tanstack/react-query';
 import type { Schemas } from '@/api/client';
-import { authedFetch, readJson, withNetworkGuard } from '@/api/client';
+import { withNetworkGuard } from '@/api/client';
 import { queryKeys } from '@/api/queryKeys';
 import { listResidentAgents, getResidentCandidateOptional } from '@/features/runtime-assets/api';
 import { listPublicVersions, publicLabels, type PublicKind, type PublicVersionSummary } from '@/features/resources/public-resources-api';
@@ -21,7 +21,7 @@ import { providedBindings } from '@/features/agent-config/provided-models';
 import { listGitHubConfigs } from '@/features/external-cli/api';
 import { GitHubAuthorizationDialog } from '@/features/external-cli/ExternalCLI';
 import { wakeContainer } from './api';
-import { formatPaseoConnectionUrl } from './native-login';
+import { ConnectionDialog, copyPaseoConnectionUrl } from './ConnectionInfo';
 import { OwnerBadge } from './OwnerBadge';
 
 const STATUS_OPTIONS = [
@@ -175,7 +175,7 @@ export default function Containers() {
             >
               <Icon name="refresh" size={14} className={pageQuery.isFetching ? 'spin' : undefined} />
             </button>
-            {!management && (items.length > 0 || hasFilters) ? (
+            {!management && !showLaunchpad ? (
               <Link className="btn btn-primary" to="/environments/new">
                 <Icon name="plus" size={14} /> 新建环境
               </Link>
@@ -310,6 +310,10 @@ function EnvironmentRow({
   const queryClient = useQueryClient();
   const toast = useToast();
   const [copying, setCopying] = useState(false);
+  const [fallbackConn, setFallbackConn] = useState<{
+    connection: Schemas['ContainerConnection'];
+    defaultShowManual: boolean;
+  } | null>(null);
   const [waking, setWaking] = useState(false);
   const agents = environment.agents ?? [];
   const lifecycleNote = environment.failureReason ? statusLabel(environment.failureReason) : null;
@@ -320,18 +324,20 @@ function EnvironmentRow({
     if (copying) return;
     setCopying(true);
     try {
-      const conn = await readJson<Schemas['ContainerConnection']>(
-        await authedFetch(`/v1/containers/${encodeURIComponent(environment.id)}/connection`),
-      );
-      const tcpUrl = formatPaseoConnectionUrl(conn.url, conn.password);
-      if (!tcpUrl) {
-        toast.warning('该环境暂未配置外部连接入口');
+      const result = await copyPaseoConnectionUrl(environment.id);
+      if (result.status === 'copied') {
+        toast.success(`已复制「${environment.name}」的 Paseo 链接`);
         return;
       }
-      await navigator.clipboard.writeText(tcpUrl);
-      toast.success(`已复制「${environment.name}」的 Paseo 链接`);
+      if (result.status === 'missing_endpoint') {
+        toast.warning('该环境暂未配置外部连接入口');
+        setFallbackConn({ connection: result.connection, defaultShowManual: true });
+        return;
+      }
+      toast.warning('自动复制受限，已打开连接参数弹窗供手动复制');
+      setFallbackConn({ connection: result.connection, defaultShowManual: false });
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : '复制 Paseo 链接失败');
+      toast.error(err instanceof Error ? err.message : '获取 Paseo 链接失败');
     } finally {
       setCopying(false);
     }
@@ -435,6 +441,16 @@ function EnvironmentRow({
             </button>
           ) : null}
         </div>
+        {fallbackConn ? (
+          <ConnectionDialog
+            key={`${environment.id}:fallback`}
+            id={environment.id}
+            name={environment.name}
+            defaultShowManual={fallbackConn.defaultShowManual}
+            initialValue={fallbackConn.connection}
+            close={() => setFallbackConn(null)}
+          />
+        ) : null}
       </td>
     </tr>
   );
@@ -468,24 +484,22 @@ function EnvironmentLaunchpad({ isAdmin }: { isAdmin: boolean }) {
     queryFn: async () => (await listOmpConfigs()).items,
     retry: false,
   });
-  const sharedQuery = useQuery({
-    queryKey: ['public-resources', 'launchpad-highlights'],
-    queryFn: async (): Promise<PublicVersionSummary[]> => {
-      const kinds: PublicKind[] = ['skill', 'mcp', 'instruction'];
-      const results = await Promise.allSettled(kinds.map((kind) => listPublicVersions(kind)));
-      const collected: PublicVersionSummary[] = [];
-      for (const result of results) {
-        if (result.status !== 'fulfilled') continue;
-        const active = (result.value.items ?? []).filter((item) => item.current && !item.withdrawn).slice(0, 2);
-        collected.push(...active);
-      }
-      return collected.slice(0, 6);
-    },
-    enabled: !isAdmin,
-    retry: false,
+  const sharedKinds: PublicKind[] = ['skill', 'mcp', 'instruction'];
+  const sharedQueries = useQueries({
+    queries: sharedKinds.map((kind) => ({
+      queryKey: ['public-resources', kind] as const,
+      queryFn: () => listPublicVersions(kind),
+      enabled: !isAdmin,
+      retry: false,
+    })),
   });
+  const sharedHighlights: PublicVersionSummary[] = sharedQueries
+    .flatMap((query) => (query.data?.items ?? []).filter((item) => item.current && !item.withdrawn).slice(0, 2))
+    .slice(0, 6);
 
-  const authorizedGitHub = (githubQuery.data?.items ?? []).find((item) => item.credentialAvailable);
+  const githubItems = githubQuery.data?.items ?? [];
+  const authorizedGitHub = githubItems.find((item) => item.credentialAvailable);
+  const pendingGitHub = githubItems.find((item) => !item.credentialAvailable);
   const activeAlias = bindingsQuery.data?.activeAlias ?? null;
   const matchedCodex = (profilesQuery.data ?? []).find(
     (item) => item.framework === 'codex' && activeAlias && item.upstreamAlias === activeAlias,
@@ -497,7 +511,6 @@ function EnvironmentLaunchpad({ isAdmin }: { isAdmin: boolean }) {
   const readyToCreate = step1Done && step2Done;
   const adminMissingCandidate = isAdmin && candidateQuery.isSuccess && candidateQuery.data === null;
   const adminMissingGateway = isAdmin && bindingsQuery.isSuccess && !activeAlias;
-  const sharedHighlights = sharedQuery.data ?? [];
 
   async function onCreateDefaultCatalog() {
     if (!activeAlias || creatingCatalog) return;
@@ -673,7 +686,7 @@ function EnvironmentLaunchpad({ isAdmin }: { isAdmin: boolean }) {
             <div className="launchpad-step-body">
               <strong>创建并连接环境</strong>
               <p className="muted small">
-                创建完成后即可一键复制 Paseo 链接，在本地 Paseo Desktop 中粘贴进入云端开发会话。
+                控制台负责创建环境与装配能力；就绪后复制链接，在本地 Paseo Desktop 中连接即可开始写代码与对话。
               </p>
             </div>
             <div className="launchpad-step-foot">
@@ -684,17 +697,9 @@ function EnvironmentLaunchpad({ isAdmin }: { isAdmin: boolean }) {
           </li>
         </ol>
 
-        <div className="launchpad-paseo-tip">
-          <Icon name="desktop" size={15} />
-          <span className="muted small">
-            <strong style={{ color: 'var(--ink-primary)' }}>怎么开始对话？</strong>
-            {' '}控制台负责创建环境与装配能力；日常写代码与和 Agent 对话在本地 <strong style={{ color: 'var(--ink-primary)' }}>Paseo Desktop</strong> 客户端中进行，环境就绪后点击「连接 Paseo」即可拿到链接。
-          </span>
-        </div>
-
         {authorizingGitHub ? (
           <GitHubAuthorizationDialog
-            target="new"
+            target={pendingGitHub ?? 'new'}
             defaultName="默认 GitHub"
             onClose={() => {
               setAuthorizingGitHub(false);

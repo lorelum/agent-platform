@@ -8,7 +8,6 @@ import { Dialog } from '@/components/Overlay';
 import { SelectMenu } from '@/components/SelectMenu';
 import { getSession } from '@/api/auth';
 import { ApiError } from '@/api/client';
-import { providedModels } from '@/features/agent-config/provided-models';
 import { adoptVersion, canDeleteProfile, createProfile, profileDetail, profileRoute, publishVersion, revisionLabel, sourceLabel, versions, type Profile } from './api';
 import { CapabilityPicker, SelectionSummary, type Selections } from './CapabilityPicker';
 import { ProfileWorkers } from './Assignments';
@@ -165,13 +164,6 @@ function ProfileForm({
   const go = useNavigate();
   const [draft, setDraft] = useState<Draft | null>(null);
   const [newId] = useState(() => creating ? `agent-${crypto.randomUUID()}` : '');
-  const [showGatewayModels, setShowGatewayModels] = useState(false);
-  const gatewayModels = useQuery({
-    queryKey: ['provided', 'models', 'custom-agent-picker'],
-    queryFn: async () => [...new Set((await providedModels(undefined, 'responses')).models.map((item) => item.id))],
-    enabled: showGatewayModels,
-    retry: false,
-  });
   const original: Draft = {
     id: creating ? newId : profile!.id,
     name: creating && profile ? `${profile.name}（个人副本）` : profile?.name ?? '',
@@ -307,45 +299,7 @@ function ProfileForm({
                       <span>模型</span>
                       <input required placeholder="例如 openai/gpt-5.3-codex" value={values.model} disabled={save.isPending} onChange={(e) => change('model', e.target.value)} />
                     </label>
-                    <div className="row-between">
-                      <span className="muted small">支持手动填写或从网关挑选</span>
-                      <button
-                        type="button"
-                        className="btn btn-ghost btn-small"
-                        disabled={save.isPending}
-                        onClick={() => setShowGatewayModels((open) => !open)}
-                      >
-                        <Icon name="download" size={13} />
-                        {showGatewayModels ? '收起候选模型' : '从网关挑选'}
-                      </button>
-                    </div>
-                    {showGatewayModels ? (
-                      <div className="card-subtle stack-sm" style={{ padding: '10px 12px' }}>
-                        {gatewayModels.isPending ? (
-                          <span className="muted small">正在读取网关模型…</span>
-                        ) : gatewayModels.isError ? (
-                          <span className="muted small">暂无法读取网关模型，请直接手动输入。</span>
-                        ) : gatewayModels.data.length === 0 ? (
-                          <span className="muted small">当前网关未返回可用模型，请手动输入。</span>
-                        ) : (
-                          <div className="cap-chip-grid" style={{ maxHeight: 120, overflowY: 'auto' }}>
-                            {gatewayModels.data.map((modelId) => (
-                              <button
-                                key={modelId}
-                                type="button"
-                                className="btn btn-small mono"
-                                onClick={() => {
-                                  change('model', modelId);
-                                  setShowGatewayModels(false);
-                                }}
-                              >
-                                {modelId}
-                              </button>
-                            ))}
-                          </div>
-                        )}
-                      </div>
-                    ) : null}
+                    <span className="muted small">格式为 provider/model，需与环境中 OMP 配置的 models.yml 一致</span>
                   </div>
                   <div className="form-field">
                     <span className="field-label">思考强度</span>
@@ -437,7 +391,7 @@ function ProfileForm({
                 </button>
               ) : null}
               <button className="btn btn-primary" type="submit" disabled={!canPublish}>
-                {save.isPending ? '发布中…' : creating ? '创建并启用' : '发布新版本'}
+                {save.isPending ? '发布中…' : creating ? '创建配置' : '发布新版本'}
               </button>
             </div>
           </div>

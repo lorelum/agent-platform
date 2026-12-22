@@ -190,11 +190,29 @@ export function SharedRecommendations({ kind }: { kind: PublicKind }) {
   );
 }
 
-export function ResourceWorkspace({ kind, actions, children }: { kind: PublicKind; actions: ReactNode; children: ReactNode }) {
+export interface WorkspaceRefresh {
+  onRefresh: () => void;
+  refreshing?: boolean;
+  disabled?: boolean;
+  label: string;
+}
+
+export function ResourceWorkspace({
+  kind,
+  actions,
+  refresh,
+  children,
+}: {
+  kind: PublicKind;
+  actions: ReactNode;
+  refresh?: WorkspaceRefresh;
+  children: ReactNode;
+}) {
   const [params, setParams] = useSearchParams();
   const shared = params.get('view') === 'shared';
   const templates = kind === 'skill' && !shared && params.get('tab') === 'templates';
   const [publishing, setPublishing] = useState(false);
+  const [refreshingShared, setRefreshingShared] = useState(false);
   const client = useQueryClient();
   const session = useQuery({ queryKey: ['session'], queryFn: getSession, staleTime: Infinity });
   const canManage = session.data?.admin === true;
@@ -205,11 +223,22 @@ export function ResourceWorkspace({ kind, actions, children }: { kind: PublicKin
       next.delete('version');
       next.delete('action');
       next.delete('tab');
+      next.delete('highlight');
       if (view === 'shared') next.set('view', 'shared'); else next.delete('view');
       if (view === 'templates') next.set('tab', 'templates');
       if (view === 'mine' && kind === 'skill') next.set('tab', 'content');
       return next;
     });
+  }
+
+  async function refreshShared() {
+    if (refreshingShared) return;
+    setRefreshingShared(true);
+    try {
+      await client.refetchQueries({ queryKey: ['public-resources', kind] });
+    } finally {
+      setRefreshingShared(false);
+    }
   }
 
   return (
@@ -219,12 +248,40 @@ export function ResourceWorkspace({ kind, actions, children }: { kind: PublicKin
         subtitle={resourceSubtitles[kind]}
         actions={
           shared ? (
-            canManage ? (
-              <button type="button" className="btn btn-primary" onClick={() => setPublishing(true)}>
-                <Icon name="upload" size={15} />发布 / 更新资源
+            <>
+              <button
+                type="button"
+                className="btn btn-ghost btn-icon-only btn-refresh"
+                aria-label="刷新共享资源"
+                title="刷新共享资源"
+                disabled={refreshingShared}
+                onClick={() => void refreshShared()}
+              >
+                <Icon name="refresh" size={14} className={refreshingShared ? 'spin' : undefined} />
               </button>
-            ) : null
-          ) : actions
+              {canManage ? (
+                <button type="button" className="btn btn-primary" onClick={() => setPublishing(true)}>
+                  <Icon name="upload" size={15} />发布 / 更新资源
+                </button>
+              ) : null}
+            </>
+          ) : (
+            <>
+              {refresh ? (
+                <button
+                  type="button"
+                  className="btn btn-ghost btn-icon-only btn-refresh"
+                  aria-label={refresh.label}
+                  title={refresh.label}
+                  disabled={refresh.disabled ?? refresh.refreshing}
+                  onClick={refresh.onRefresh}
+                >
+                  <Icon name="refresh" size={14} className={refresh.refreshing ? 'spin' : undefined} />
+                </button>
+              ) : null}
+              {actions}
+            </>
+          )
         }
       />
       <nav className="tabs" aria-label={`${publicLabels[kind]}资源视图`}>
@@ -240,7 +297,7 @@ export function ResourceWorkspace({ kind, actions, children }: { kind: PublicKin
           团队共享
         </button>
       </nav>
-      {shared ? <SharedResources kind={kind} canManage={canManage} /> : <div className="stack">{children}</div>}
+      {shared ? <SharedResources kind={kind} canManage={canManage} userId={session.data?.id ?? null} /> : <div className="stack">{children}</div>}
       {canManage && publishing ? (
         <PublishDialog
           kind={kind}
@@ -264,35 +321,45 @@ export function ResourceWorkspace({ kind, actions, children }: { kind: PublicKin
   );
 }
 
-const SHARED_GUIDE_DISMISSED_KEY = 'ap-shared-guide-dismissed';
+const SHARED_GUIDE_DISMISSED_PREFIX = 'ap-shared-guide-dismissed';
+
+function readSharedGuideDismissed(storageKey: string | null): boolean {
+  if (!storageKey) return false;
+  try {
+    return window.localStorage.getItem(storageKey) === '1';
+  } catch {
+    return false;
+  }
+}
 
 function SharedUsageGuide({
   kind,
+  userId,
   highlightedName,
   onClearHighlight,
 }: {
   kind: PublicKind;
+  userId: string | null;
   highlightedName: string | null;
   onClearHighlight: () => void;
 }) {
-  const [dismissed, setDismissed] = useState(() => {
-    try {
-      return window.localStorage.getItem(SHARED_GUIDE_DISMISSED_KEY) === '1';
-    } catch {
-      return false;
-    }
-  });
+  const storageKey = userId ? `${SHARED_GUIDE_DISMISSED_PREFIX}:${userId}` : null;
+  const [dismissed, setDismissed] = useState(() => readSharedGuideDismissed(storageKey));
+
+  useEffect(() => {
+    setDismissed(readSharedGuideDismissed(storageKey));
+  }, [storageKey]);
 
   if (dismissed && !highlightedName) return null;
 
-  function dismiss() {
+  function dismissGuide() {
     setDismissed(true);
+    if (!storageKey) return;
     try {
-      window.localStorage.setItem(SHARED_GUIDE_DISMISSED_KEY, '1');
+      window.localStorage.setItem(storageKey, '1');
     } catch {
       // ignore storage unavailability
     }
-    if (highlightedName) onClearHighlight();
   }
 
   return (
@@ -306,9 +373,17 @@ function SharedUsageGuide({
               : `如何使用团队共享${publicLabels[kind]}`}
           </strong>
         </div>
-        <button type="button" className="btn btn-ghost btn-small" onClick={dismiss}>
-          {highlightedName ? '知道了' : '收起提示'}
-        </button>
+        <div className="row" style={{ gap: 4 }}>
+          {highlightedName ? (
+            <button type="button" className="btn btn-ghost btn-small" onClick={onClearHighlight}>
+              清除定位
+            </button>
+          ) : (
+            <button type="button" className="btn btn-ghost btn-small" onClick={dismissGuide}>
+              收起提示
+            </button>
+          )}
+        </div>
       </div>
       <div className="shared-usage-guide-items">
         <span className="shared-usage-guide-item">
@@ -335,7 +410,7 @@ function SharedUsageGuide({
   );
 }
 
-function SharedResources({ kind, canManage }: { kind: PublicKind; canManage: boolean }) {
+function SharedResources({ kind, canManage, userId }: { kind: PublicKind; canManage: boolean; userId: string | null }) {
   const toast = useToast();
   const client = useQueryClient();
   const versions = useQuery({ queryKey: ['public-resources', kind], queryFn: () => listPublicVersions(kind) });
@@ -424,30 +499,23 @@ function SharedResources({ kind, canManage }: { kind: PublicKind; canManage: boo
       {published.length > 0 ? (
         <SharedUsageGuide
           kind={kind}
+          userId={userId}
           highlightedName={highlightedItem?.name ?? null}
           onClearHighlight={clearHighlight}
         />
       ) : null}
-      <div className="page-toolbar">
-        <div className="toolbar-group">
-          <SearchInput
-            value={keyword}
-            onChange={setKeyword}
-            placeholder="搜索名称"
-            ariaLabel={`搜索共享${publicLabels[kind]}`}
-          />
+      {published.length > 0 || keyword.trim() !== '' ? (
+        <div className="page-toolbar">
+          <div className="toolbar-group">
+            <SearchInput
+              value={keyword}
+              onChange={setKeyword}
+              placeholder="搜索名称"
+              ariaLabel={`搜索共享${publicLabels[kind]}`}
+            />
+          </div>
         </div>
-        <button
-          type="button"
-          className="btn btn-ghost btn-icon-only btn-refresh"
-          aria-label="刷新共享资源"
-          title="刷新共享资源"
-          disabled={versions.isFetching}
-          onClick={() => void versions.refetch()}
-        >
-          <Icon name="refresh" size={14} className={versions.isFetching ? 'spin' : undefined} />
-        </button>
-      </div>
+      ) : null}
       <ErrorBanner error={versions.error ?? (!confirmWithdraw ? withdrawError : null)} />
       {versions.isPending ? (
         <Loading />
