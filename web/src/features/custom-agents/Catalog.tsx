@@ -14,7 +14,7 @@ export default function Catalog() {
   const [params, setParams] = useSearchParams();
   const official = params.get('source') === 'official';
   const [search, setSearch] = useState('');
-  const [railOpen, setRailOpen] = useState(true);
+  const [railOpen, setRailOpen] = useState(false);
   const [deleting, setDeleting] = useState<Pick<Profile, 'id' | 'name'> | null>(null);
   const list = useQuery(profileList(official ? 'official' : 'all'));
   const session = useQuery({ queryKey: ['session'], queryFn: getSession, staleTime: Infinity });
@@ -108,8 +108,15 @@ export default function Catalog() {
                 })}
               </ul>
             ) : list.isSuccess ? (
-              <EmptyState icon={needle ? 'search' : 'agent'} compact>
+              <EmptyState icon={needle ? 'search' : 'agent'}>
                 <h3>{needle ? '无匹配配置' : official ? '暂无官方预设' : '暂无配置'}</h3>
+                {!needle ? (
+                  <p>
+                    {official
+                      ? '当前尚未发布官方预设配置，你可以切换查看全部配置或自行新建个人配置。'
+                      : '将模型、系统指令和工具组合为专职助手，可分配到常驻环境中按需或定时执行。'}
+                  </p>
+                ) : null}
                 {needle ? (
                   <button type="button" className="btn btn-small" onClick={() => setSearch('')}>清空搜索</button>
                 ) : official ? (

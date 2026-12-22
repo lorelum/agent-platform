@@ -12,7 +12,7 @@ import { EmptyState, Loading, PageHeader, PageShell } from '@/components/Layout'
 import { ConfirmDialog } from '@/components/Overlay';
 import { AGENT_CONFIG_PATHS, AgentConfigTabs } from '@/features/agent-config/AgentConfigTabs';
 import { providedBindings as gatewayUpstreams } from '@/features/agent-config/provided-models';
-import { deleteProfile, listProfiles } from './api';
+import { createDefaultCodexCatalog, deleteProfile, listProfiles } from './api';
 import { ActivateDialog } from './CatalogActivateDialog';
 import { entriesOf } from './catalog-model';
 
@@ -36,6 +36,7 @@ export default function CatalogList() {
   const [deletingId, setDeletingId] = useState<string | null>(null);
   const [deleteError, setDeleteError] = useState<unknown>(null);
   const [activating, setActivating] = useState<CatalogProfile | null>(null);
+  const [creatingDefault, setCreatingDefault] = useState(false);
 
   async function handleDeleteProfile(profile: CatalogProfile) {
     setDeletingId(profile.id);
@@ -62,7 +63,8 @@ export default function CatalogList() {
     queryKey: UPSTREAMS_KEY,
     queryFn: () => withNetworkGuard(gatewayUpstreams),
     staleTime: 15_000,
-    enabled: activating !== null,
+    enabled: activating !== null || (profilesQuery.isSuccess && (profilesQuery.data?.length ?? 0) === 0),
+    retry: false,
   });
 
   const profiles = profilesQuery.data ?? [];
@@ -72,6 +74,20 @@ export default function CatalogList() {
       ? profiles
       : profiles.filter((profile) => `${profile.name} ${profile.id}`.toLowerCase().includes(needle));
   const activeAlias = upstreamsQuery.data?.activeAlias ?? null;
+
+  async function handleCreateDefault() {
+    if (!activeAlias || creatingDefault) return;
+    setCreatingDefault(true);
+    try {
+      const created = await createDefaultCodexCatalog(activeAlias);
+      await queryClient.invalidateQueries({ queryKey: PROFILES_KEY });
+      toast.success(`已生成默认模型目录「${created.name}」`);
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : '生成默认目录失败');
+    } finally {
+      setCreatingDefault(false);
+    }
+  }
 
   return (
     <PageShell>
@@ -88,24 +104,26 @@ export default function CatalogList() {
       />
       <AgentConfigTabs active="codex" />
 
-      <div className="page-toolbar">
-        <SearchInput
-          value={keyword}
-          onChange={setKeyword}
-          placeholder="搜索名称或 ID"
-          ariaLabel="搜索模型目录"
-        />
-        <button
-          type="button"
-          className="btn btn-ghost btn-icon-only btn-refresh"
-          aria-label="刷新模型目录"
-          title="刷新模型目录"
-          onClick={() => void profilesQuery.refetch()}
-          disabled={profilesQuery.isFetching}
-        >
-          <Icon name="refresh" size={14} className={profilesQuery.isFetching ? 'spin' : undefined} />
-        </button>
-      </div>
+      {profiles.length > 0 || keyword.trim() !== '' || Boolean(profilesQuery.error) ? (
+        <div className="page-toolbar">
+          <SearchInput
+            value={keyword}
+            onChange={setKeyword}
+            placeholder="搜索名称或 ID"
+            ariaLabel="搜索模型目录"
+          />
+          <button
+            type="button"
+            className="btn btn-ghost btn-icon-only btn-refresh"
+            aria-label="刷新模型目录"
+            title="刷新模型目录"
+            onClick={() => void profilesQuery.refetch()}
+            disabled={profilesQuery.isFetching}
+          >
+            <Icon name="refresh" size={14} className={profilesQuery.isFetching ? 'spin' : undefined} />
+          </button>
+        </div>
+      ) : null}
 
       <ErrorBanner error={profilesQuery.error} />
 
@@ -116,10 +134,31 @@ export default function CatalogList() {
           <h3>{profiles.length === 0 ? '暂无模型目录' : '没有匹配的目录'}</h3>
           {profiles.length === 0 ? (
             <>
-              <p>为 Codex 配置可选模型、上下文窗口与思考强度。</p>
-              <button type="button" className="btn btn-primary" onClick={() => go(AGENT_CONFIG_PATHS.codexNew)}>
-                <Icon name="plus" size={14} /> 新建目录
-              </button>
+              <p>
+                {activeAlias
+                  ? `已检测到平台网关上游「${activeAlias}」，可直接一键拉取可用模型生成目录，无需手动逐条填写。`
+                  : '为 Codex 配置可选模型、上下文窗口与思考强度。'}
+              </p>
+              <div className="row" style={{ gap: 8 }}>
+                {activeAlias ? (
+                  <button
+                    type="button"
+                    className="btn btn-primary"
+                    disabled={creatingDefault}
+                    onClick={() => void handleCreateDefault()}
+                  >
+                    <Icon name={creatingDefault ? 'spinner' : 'plus'} size={14} className={creatingDefault ? 'spin' : undefined} />
+                    {creatingDefault ? '生成中…' : '一键生成默认目录'}
+                  </button>
+                ) : null}
+                <button
+                  type="button"
+                  className={activeAlias ? 'btn' : 'btn btn-primary'}
+                  onClick={() => go(AGENT_CONFIG_PATHS.codexNew)}
+                >
+                  <Icon name="plus" size={14} /> {activeAlias ? '手动新建目录' : '新建目录'}
+                </button>
+              </div>
             </>
           ) : (
             <button type="button" className="btn" onClick={() => setKeyword('')}>

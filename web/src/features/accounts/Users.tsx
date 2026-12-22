@@ -116,6 +116,7 @@ export function Users() {
       ) : !users.error ? (
         <EmptyState icon="users">
           <h3>暂无普通用户</h3>
+          <p>创建团队成员账号并生成初始临时密码，随后可在列表中管理启停与重置密码。</p>
           <button type="button" className="btn btn-primary" onClick={() => setAction({ mode: 'create' })}>
             <Icon name="plus" size={14} />
             创建用户

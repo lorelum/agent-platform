@@ -93,6 +93,7 @@ export function CatalogProfileEditor({ id }: { id: string }) {
           isNew={isNew}
           profile={profile}
           aliasOptions={aliasOptions}
+          activeAlias={upstreamsQuery.data?.activeAlias ?? null}
           onApply={() => setInjecting(true)}
           onSaved={async (saved, message) => {
             queryClient.setQueryData(KEY.profile(saved.id), saved);
@@ -118,6 +119,7 @@ function ProfileForm({
   isNew,
   profile,
   aliasOptions,
+  activeAlias,
   onSaved,
   onApply,
 }: {
@@ -125,12 +127,25 @@ function ProfileForm({
   profile: CatalogProfile | null;
   /** 预置上游组别名；undefined = 读取中，null = 读取失败。 */
   aliasOptions: string[] | null | undefined;
+  activeAlias: string | null;
   onSaved: (saved: CatalogProfile, message: string) => Promise<void>;
   onApply: () => void;
 }) {
   const [id, setId] = useState(profile?.id ?? '');
   const [name, setName] = useState(profile?.name ?? '');
   const [alias, setAlias] = useState(profile?.upstreamAlias ?? '');
+  const aliasManuallyChanged = useRef(false);
+  useEffect(() => {
+    if (
+      isNew &&
+      !aliasManuallyChanged.current &&
+      activeAlias &&
+      alias === '' &&
+      (aliasOptions ?? []).includes(activeAlias)
+    ) {
+      setAlias(activeAlias);
+    }
+  }, [isNew, activeAlias, alias, aliasOptions]);
   const [rows, setRows] = useState<ModelEntryRow[]>(
     () => modelRowsFromData(profile?.data ?? null) ?? [newModelEntryRow()],
   );
@@ -343,6 +358,7 @@ function ProfileForm({
                 ariaLabel="关联上游"
                 value={alias}
                 onChange={(value) => {
+                  aliasManuallyChanged.current = true;
                   setAlias(value);
                   setDirty(true);
                 }}
@@ -364,6 +380,7 @@ function ProfileForm({
           rows={rows}
           disabled={busy}
           alias={alias.trim() === '' ? null : alias.trim()}
+          autoOpenImport={isNew && Boolean(activeAlias)}
           onUpdate={updateRow}
           onAdd={addRow}
           onRemove={removeRow}
@@ -500,6 +517,7 @@ function ReasoningInput({
 function ModelRowsEditor({
   rows,
   alias,
+  autoOpenImport = false,
   disabled,
   onUpdate,
   onAdd,
@@ -508,6 +526,7 @@ function ModelRowsEditor({
   rows: ModelEntryRow[];
   /** profile 关联的预置上游组：导入名单默认取它，null = 协议默认槽。 */
   alias: string | null;
+  autoOpenImport?: boolean;
   disabled: boolean;
   onUpdate: (index: number, patch: Partial<ModelEntryRow>) => void;
   onAdd: (seed?: Partial<Omit<ModelEntryRow, 'key'>>) => void;
@@ -516,7 +535,14 @@ function ModelRowsEditor({
   const [protocol, setProtocol] = useState<GatewayProtocol>('responses');
   const [group, setGroup] = useState(alias ?? '');
   const [source, setSource] = useState<{ alias: string; protocol: GatewayProtocol } | null>(null);
-  const [importOpen, setImportOpen] = useState(false);
+  const [importOpen, setImportOpen] = useState(autoOpenImport);
+  const autoOpenedRef = useRef(autoOpenImport);
+  useEffect(() => {
+    if (autoOpenImport && !autoOpenedRef.current) {
+      autoOpenedRef.current = true;
+      setImportOpen(true);
+    }
+  }, [autoOpenImport]);
   useEffect(() => {
     setGroup(alias ?? '');
     setSource(null);
@@ -701,7 +727,7 @@ function ModelRowsEditor({
                     <input
                       className="input mono"
                       aria-label="实际请求模型"
-                      placeholder="provider/model"
+                      placeholder="例如 gpt-5.3-codex"
                       value={row.model}
                       onChange={(event) => onUpdate(index, { model: event.target.value })}
                     />

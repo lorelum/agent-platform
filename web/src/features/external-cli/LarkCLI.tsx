@@ -102,6 +102,7 @@ export default function LarkCLI({ renderHeader }: { renderHeader: (action: React
         ) : empty ? (
           <EmptyState icon="code">
             <h3>暂无 Lark 配置</h3>
+            <p>接入飞书或 Lark 开放平台企业自建应用，让常驻环境内的 Agent 可直接调用飞书文档、消息与日历。</p>
             <button type="button" className="btn btn-primary" disabled={busy} onClick={() => setEditing('new')}>
               <Icon name="plus" size={15} />
               新建 Lark 配置
@@ -149,6 +150,7 @@ export default function LarkCLI({ renderHeader }: { renderHeader: (action: React
                           type="button"
                           className="btn btn-ghost btn-small"
                           disabled={busy || !config.workers.length}
+                          title={!config.workers.length ? '请先点击左侧「注入」，将该应用配置到至少一个运行中的环境后再进行用户授权' : undefined}
                           onClick={() => setAuthorizing(config.id)}
                         >
                           <Icon name="external" size={14} />
@@ -254,6 +256,11 @@ function ConfigDialog({
             }
           }}
         >
+          {!current ? (
+            <p className="muted small" style={{ margin: 0 }}>
+              前往飞书/Lark 开放平台 → 选择或新建企业自建应用 → 在「凭证与基础信息」中复制 App ID 与 App Secret。
+            </p>
+          ) : null}
           <div className="kv-grid">
             <FormField label="名称" htmlFor="lark-config-name">
               <input

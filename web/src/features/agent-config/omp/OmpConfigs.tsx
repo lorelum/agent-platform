@@ -71,24 +71,26 @@ export default function OmpConfigs() {
       />
       <AgentConfigTabs active="omp" />
 
-      <div className="page-toolbar">
-        <SearchInput
-          value={keyword}
-          onChange={setKeyword}
-          placeholder="搜索名称或 ID"
-          ariaLabel="搜索 OMP 配置"
-        />
-        <button
-          type="button"
-          className="btn btn-ghost btn-icon-only btn-refresh"
-          aria-label="刷新 OMP 配置"
-          title="刷新 OMP 配置"
-          onClick={() => void configsQuery.refetch()}
-          disabled={configsQuery.isFetching}
-        >
-          <Icon name="refresh" size={14} className={configsQuery.isFetching ? 'spin' : undefined} />
-        </button>
-      </div>
+      {configs.length > 0 || keyword.trim() !== '' || Boolean(configsQuery.error) ? (
+        <div className="page-toolbar">
+          <SearchInput
+            value={keyword}
+            onChange={setKeyword}
+            placeholder="搜索名称或 ID"
+            ariaLabel="搜索 OMP 配置"
+          />
+          <button
+            type="button"
+            className="btn btn-ghost btn-icon-only btn-refresh"
+            aria-label="刷新 OMP 配置"
+            title="刷新 OMP 配置"
+            onClick={() => void configsQuery.refetch()}
+            disabled={configsQuery.isFetching}
+          >
+            <Icon name="refresh" size={14} className={configsQuery.isFetching ? 'spin' : undefined} />
+          </button>
+        </div>
+      ) : null}
 
       <ErrorBanner error={configsQuery.error} />
 

@@ -193,7 +193,7 @@ export function SharedRecommendations({ kind }: { kind: PublicKind }) {
 export function ResourceWorkspace({ kind, actions, children }: { kind: PublicKind; actions: ReactNode; children: ReactNode }) {
   const [params, setParams] = useSearchParams();
   const shared = params.get('view') === 'shared';
-  const templates = kind === 'skill' && !shared && params.get('tab') !== 'content';
+  const templates = kind === 'skill' && !shared && params.get('tab') === 'templates';
   const [publishing, setPublishing] = useState(false);
   const client = useQueryClient();
   const session = useQuery({ queryKey: ['session'], queryFn: getSession, staleTime: Infinity });
@@ -228,14 +228,14 @@ export function ResourceWorkspace({ kind, actions, children }: { kind: PublicKin
         }
       />
       <nav className="tabs" aria-label={`${publicLabels[kind]}资源视图`}>
+        <button type="button" className={`tab${!shared && !templates ? ' active' : ''}`} aria-current={!shared && !templates ? 'page' : undefined} onClick={() => change('mine')}>
+          我的{publicLabels[kind]}
+        </button>
         {kind === 'skill' ? (
           <button type="button" className={`tab${templates ? ' active' : ''}`} aria-current={templates ? 'page' : undefined} onClick={() => change('templates')}>
             组合模板
           </button>
         ) : null}
-        <button type="button" className={`tab${!shared && !templates ? ' active' : ''}`} aria-current={!shared && !templates ? 'page' : undefined} onClick={() => change('mine')}>
-          我的{publicLabels[kind]}
-        </button>
         <button type="button" className={`tab${shared ? ' active' : ''}`} aria-current={shared ? 'page' : undefined} onClick={() => change('shared')}>
           团队共享
         </button>
@@ -454,6 +454,9 @@ function SharedResources({ kind, canManage }: { kind: PublicKind; canManage: boo
       ) : versions.isError && !versions.data ? null : !items.length ? (
         <EmptyState icon={published.length ? 'search' : resourceIcons[kind]}>
           <h3>{published.length ? '没有匹配的资源' : `暂无共享${publicLabels[kind]}`}</h3>
+          {!published.length ? (
+            <p>管理员发布团队共享资源后，成员可在此一键保存到个人库或配置到常驻环境。</p>
+          ) : null}
         </EmptyState>
       ) : kind === 'skill' ? (
         <div className="card-grid">{items.map(entry)}</div>

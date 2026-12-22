@@ -22,9 +22,9 @@ type Template = Schemas['SkillTemplate'];
 
 export default function Skills() {
   const client = useQueryClient();
-  const [params] = useSearchParams();
+  const [params, setParams] = useSearchParams();
   const view = params.get('view');
-  const tab = params.get('tab') === 'content' ? 'content' : 'templates';
+  const tab = params.get('tab') === 'templates' ? 'templates' : 'content';
   const skills = useQuery({ queryKey: ['skills'], queryFn: listSkills, enabled: view !== 'shared' });
   const templates = useQuery({ queryKey: ['skill-templates'], queryFn: listSkillTemplates, enabled: view !== 'shared' });
   const [keyword, setKeyword] = useState('');
@@ -75,7 +75,7 @@ export default function Skills() {
     }
   }
 
-  async function packAllSkillsToTemplate() {
+  async function packAllSkillsToTemplate(openTemplatesTab = false) {
     if (packingTemplate || allSkills.length === 0) return;
     setPackingTemplate(true);
     setError(null);
@@ -89,6 +89,14 @@ export default function Skills() {
       );
       refresh();
       toast.success(`已将 ${allSkills.length} 个 Skill 打包为「默认 Skill 模板」`);
+      if (openTemplatesTab) {
+        setParams((current) => {
+          const next = new URLSearchParams(current);
+          next.set('tab', 'templates');
+          next.delete('view');
+          return next;
+        });
+      }
     } catch (err) {
       setError(err);
     } finally {
@@ -96,28 +104,48 @@ export default function Skills() {
     }
   }
 
+  const showToolbar = !isEmpty || keyword.trim() !== '' || Boolean(activeQuery.error);
+
   return (
     <ResourceWorkspace kind="skill" actions={activeQuery.data?.items.length ? createAction : null}>
-      <div className="page-toolbar">
-        <SearchInput
-          value={keyword}
-          onChange={setKeyword}
-          ariaLabel="搜索 skill"
-          placeholder={tab === 'templates' ? '搜索模板' : '搜索 skill'}
-        />
-        <button
-          type="button"
-          className="btn btn-ghost btn-icon-only btn-refresh"
-          aria-label="刷新 skill"
-          onClick={() => {
-            void skills.refetch();
-            void templates.refetch();
-          }}
-          disabled={skills.isFetching || templates.isFetching}
-        >
-          <Icon name="refresh" size={14} className={skills.isFetching || templates.isFetching ? 'spin' : undefined} />
-        </button>
-      </div>
+      {showToolbar ? (
+        <div className="page-toolbar">
+          <SearchInput
+            value={keyword}
+            onChange={setKeyword}
+            ariaLabel="搜索 skill"
+            placeholder={tab === 'templates' ? '搜索模板' : '搜索 skill'}
+          />
+          <button
+            type="button"
+            className="btn btn-ghost btn-icon-only btn-refresh"
+            aria-label="刷新 skill"
+            onClick={() => {
+              void skills.refetch();
+              void templates.refetch();
+            }}
+            disabled={skills.isFetching || templates.isFetching}
+          >
+            <Icon name="refresh" size={14} className={skills.isFetching || templates.isFetching ? 'spin' : undefined} />
+          </button>
+        </div>
+      ) : null}
+      {tab === 'content' && allSkills.length > 0 && templates.isSuccess && templates.data.items.length === 0 ? (
+        <div className="env-inline-helper">
+          <span className="small">
+            已有 {allSkills.length} 个 Skill，打包成组合模板后即可一键注入到常驻环境。
+          </span>
+          <button
+            type="button"
+            className="btn btn-small"
+            disabled={packingTemplate}
+            onClick={() => void packAllSkillsToTemplate(true)}
+          >
+            <Icon name={packingTemplate ? 'spinner' : 'plus'} size={13} className={packingTemplate ? 'spin' : undefined} />
+            {packingTemplate ? '打包中…' : '一键打包为默认模板'}
+          </button>
+        </div>
+      ) : null}
       <ErrorBanner
         error={error ?? activeQuery.error ?? (tab === 'templates' && templates.data?.items.length ? skills.error : null)}
       />
