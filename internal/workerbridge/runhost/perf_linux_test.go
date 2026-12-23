@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -91,6 +92,9 @@ func TestAppendEventTextDeltaValidationAndBounds(t *testing.T) {
 		}
 		storedBytes += info.Size()
 	}
+	if int64(run.eventBytes) != storedBytes {
+		t.Fatalf("event budget charged %d, stored %d", run.eventBytes, storedBytes)
+	}
 	if storedBytes >= 2*totalBytes {
 		t.Fatalf("stored event bytes = %d (>= 2x of %d)", storedBytes, totalBytes)
 	}
@@ -126,6 +130,77 @@ func TestAppendEventTextDeltaValidationAndBounds(t *testing.T) {
 	}
 	if err := h.appendEvent(dir, run, wire.Event{Type: "assistant", ID: "a1", TextDelta: strPtr("-ok")}); err != nil {
 		t.Fatalf("delta after full text reset: %v", err)
+	}
+}
+
+func TestRunEventBudgetStopsWithoutAnotherEvent(t *testing.T) {
+	const rid = "00000000-0000-0000-0000-000000000002"
+	for _, limit := range []string{"count", "bytes"} {
+		t.Run(limit, func(t *testing.T) {
+			h := &Host{ctx: t.Context(), uid: "pod", root: t.TempDir(), active: make(map[string]*activeRun)}
+			h.command = func(ctx context.Context, _, _ string) *exec.Cmd {
+				// Simulate a nearly full Run without writing thousands of files.
+				h.mu.Lock()
+				run := h.active[rid]
+				if limit == "count" {
+					run.EventCursor = maxRunEvents - 1
+				} else {
+					run.eventBytes = maxRunEventBytes - 200
+				}
+				h.mu.Unlock()
+				return exec.CommandContext(ctx, "/bin/sh", "-ec", `
+					read -r bootstrap
+					echo '{"type":"ready"}'
+					read -r prompt
+					echo '{"type":"event","event":{"type":"assistant","id":"first","text":"x"}}'
+					echo '{"type":"event","event":{"type":"assistant","id":"second","text":"more than the remaining space"}}'
+					echo '{"type":"succeeded","result":"wrong"}'`)
+			}
+			m := wire.Manifest{RunID: rid, ConversationID: "00000000-0000-0000-0000-000000000001", Input: "test", Revision: 1, ContentID: "bound", Tools: []string{}}
+			if _, status := h.start(m); status != http.StatusAccepted {
+				t.Fatalf("start: %d", status)
+			}
+			h.Wait()
+			var after int64
+			if limit == "count" {
+				after = maxRunEvents - 1
+			}
+			obs, status := h.observe(rid, after)
+			if status != http.StatusOK || obs.Status != wire.Unknown || obs.EventCursor != after+1 || len(obs.Events) != 1 || obs.Events[0].ID != "first" {
+				t.Fatalf("terminal observation: %d %+v", status, obs)
+			}
+			if _, err := os.Stat(eventPath(filepath.Join(h.root, rid), after+2)); !os.IsNotExist(err) {
+				t.Fatalf("over-limit event file: %v", err)
+			}
+		})
+	}
+}
+
+func TestApprovalEventExhaustionStopsRunner(t *testing.T) {
+	for _, tool := range []string{"mcp", "result"} {
+		t.Run(tool, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			h := &Host{root: t.TempDir()}
+			run := &activeRun{cancel: cancel, eventBytes: maxRunEventBytes}
+			run.RunID = "run"
+			if err := os.Mkdir(filepath.Join(h.root, run.RunID), 0700); err != nil {
+				t.Fatal(err)
+			}
+			var err error
+			if tool == "mcp" {
+				run.mcp = &mcpApproval{CallID: "call", done: make(chan struct{})}
+				err = h.decideMCP(run, "deny", "expired")
+			} else {
+				call := &toolCall{ExpiresAt: time.Now()}
+				call.ID, call.CallID = "result", "call"
+				run.reserved = 1
+				err = h.decideResult(run, call, "deny", "expired")
+			}
+			if err == nil || ctx.Err() != context.Canceled || run.EventCursor != 0 {
+				t.Fatalf("approval overflow: err=%v cancellation=%v cursor=%d", err, ctx.Err(), run.EventCursor)
+			}
+		})
 	}
 }
 

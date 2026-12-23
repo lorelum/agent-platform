@@ -21,6 +21,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/lorelum/agent-platform/internal/workerbridge/pgreap"
 	"golang.org/x/sys/unix"
 )
 
@@ -271,13 +272,14 @@ func (b *terminalBroker) startTerminalProcess() (*terminalProcess, error) {
 	cmd.Env = append(childEnv(), "AP_TERMINAL_RUNTIME_HOME="+home)
 	cmd.Dir, cmd.Stderr = "/", os.Stderr
 	cmd.SysProcAttr = &syscall.SysProcAttr{Pdeathsig: syscall.SIGTERM}
-	if err := cmd.Start(); err != nil {
+	wait, err := pgreap.StartDirect(cmd)
+	if err != nil {
 		_ = os.RemoveAll(home)
 		return nil, fmt.Errorf("start terminal runtime: %w", err)
 	}
 	p := &terminalProcess{cmd: cmd, done: make(chan struct{}), home: home}
 	go func() {
-		_ = cmd.Wait()
+		_ = wait()
 		_ = os.RemoveAll(home)
 		close(p.done)
 	}()

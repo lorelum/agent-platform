@@ -20,6 +20,7 @@ import (
 
 	"github.com/coder/websocket"
 	wire "github.com/lorelum/agent-platform/contracts/agent-run/v1"
+	"github.com/lorelum/agent-platform/internal/workerbridge/pgreap"
 	"github.com/lorelum/agent-platform/internal/workerbridge/runhost"
 	"github.com/lorelum/agent-platform/internal/workercontract"
 	"golang.org/x/sys/unix"
@@ -90,6 +91,8 @@ func Run(ctx context.Context) error {
 		if err != nil {
 			return fmt.Errorf("listen for Worker terminal TLS: %w", err)
 		}
+		stopReaping := pgreap.WatchOrphans()
+		defer stopReaping()
 		terminalDone := make(chan struct{})
 		go func() {
 			defer close(terminalDone)

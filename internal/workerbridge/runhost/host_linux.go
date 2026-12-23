@@ -34,6 +34,7 @@ const (
 	customRunnerDir     = "/opt/agents/omp-custom/runner"
 	runnerEntryFilename = "run.ts"
 	capacity            = 8
+	maxRunnerRequests   = 128
 )
 
 // SkillMount describes one read-only repository skill directory bound into a
@@ -470,6 +471,11 @@ func (h *Host) run(ctx context.Context, dir string, m wire.Manifest, run *active
 		log.Printf("agent-run runId=%s status=%s failure=%s control_status=%d", m.RunID, run.Status, run.Failure, receipt)
 		return
 	}
+	// An asynchronous approval can exhaust the budget even when a final
+	// runner frame is already buffered. Preserve stronger MCP uncertainty.
+	if run.eventLimitHit && run.promptAttempted && failure != wire.MCPResultUnknown && failure != wire.MCPSummaryUnavailable {
+		status, result, failure = wire.Unknown, "", "runner_result_invalid_after_prompt"
+	}
 	run.Status, run.Result, run.Failure = status, result, failure
 	if run.releasing && ctx.Err() == context.Canceled && status == wire.Unknown && failure == "runner_result_missing_after_prompt" {
 		run.Status, run.Failure = wire.Cancelled, "release"
@@ -594,7 +600,6 @@ func (h *Host) execute(ctx context.Context, dir string, m wire.Manifest, run *ac
 		_ = stdout.Close()
 		return wire.Failed, "", "runner_start_failed"
 	}
-	const maxRunnerRequests = 128
 	var modelCalls chan runnerFrame
 	var modelReplies chan runnerToolReply
 	var modelDone chan struct{}

@@ -15,8 +15,17 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"time"
 
 	wire "github.com/lorelum/agent-platform/contracts/agent-run/v1"
+)
+
+const (
+	// A ten-minute turn at 250 ms/update uses 2400 events before tool
+	// transitions. Bound inode use and encoded bytes independently.
+	maxRunEvents     = 4096
+	maxRunEventBytes = 32 << 20
+	controlWait      = 6 * time.Second
 )
 
 type pendingControl struct {
@@ -34,6 +43,8 @@ type activeRun struct {
 	done              chan struct{}
 	notify            chan struct{} // closed and replaced on event/status updates; guarded by Host.mu
 	assistantBytes    map[string]int
+	eventBytes        int
+	eventLimitHit     bool
 	policy, mode      string
 	mcp               *mcpApproval
 	mcpDispatched     bool
@@ -166,7 +177,19 @@ func (h *Host) appendEvent(dir string, run *activeRun, event wire.Event) error {
 	return h.appendEventLocked(dir, run, event)
 }
 
+// Approval and tool callbacks can fail outside the runner's read loop.
+// Stop that loop as well; run() saves the terminal record without an event.
+func (run *activeRun) exhaustEvents() error {
+	run.eventLimitHit = true
+	run.stopping = true
+	run.cancel()
+	return fmt.Errorf("%w: Run event budget exhausted", errInvalidRunnerFrame)
+}
+
 func (h *Host) appendEventLocked(dir string, run *activeRun, event wire.Event) error {
+	if run.eventLimitHit || run.EventCursor >= maxRunEvents {
+		return run.exhaustEvents()
+	}
 	var nextAssistantBytes int
 	trackAssistant := event.Type == "assistant"
 	if trackAssistant {
@@ -192,9 +215,13 @@ func (h *Host) appendEventLocked(dir string, run *activeRun, event wire.Event) e
 	if len(data) > wire.MaxEventBytes {
 		return fmt.Errorf("%w: event too large", errInvalidRunnerFrame)
 	}
+	if len(data) > maxRunEventBytes-run.eventBytes {
+		return run.exhaustEvents()
+	}
 	if err := writeAtomic(eventPath(dir, event.Seq), data); err != nil {
 		return err
 	}
+	run.eventBytes += len(data)
 	if trackAssistant {
 		if run.assistantBytes == nil {
 			run.assistantBytes = make(map[string]int)
@@ -313,9 +340,20 @@ func (h *Host) serveControl(w http.ResponseWriter, r *http.Request, id string) {
 	contentID := r.Header.Get(wire.ControlContentHeader)
 	pending, status := h.control(id, req, revision, contentID)
 	if pending != nil {
+		// CP shares an 8s admission context across lookup, control and receipt.
+		// Bound only this waiter, not the operation or its durable receipt.
+		deadline := time.Now().Add(controlWait)
+		if err := http.NewResponseController(w).SetWriteDeadline(deadline.Add(time.Second)); err != nil && !errors.Is(err, http.ErrNotSupported) {
+			w.WriteHeader(http.StatusConflict)
+			return
+		}
+		timer := time.NewTimer(time.Until(deadline))
+		defer timer.Stop()
 		select {
 		case <-r.Context().Done():
 			return // the owning process can still prove the result
+		case <-timer.C:
+			status = http.StatusConflict
 		case <-pending.done:
 			status = pending.status
 		}
