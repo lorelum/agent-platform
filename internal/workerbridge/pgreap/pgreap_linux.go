@@ -3,12 +3,12 @@ package pgreap
 import (
 	"errors"
 	"fmt"
+	"io"
 	"log"
 	"os"
 	"os/exec"
 	"os/signal"
 	"strconv"
-	"strings"
 	"sync"
 	"syscall"
 	"time"
@@ -46,7 +46,7 @@ func StartDirect(cmd *exec.Cmd) (func() error, error) {
 }
 
 // WatchOrphans collects adopted PTY descendants, including jobs which changed
-// sessions. SIGCHLD coalesces, so inspect all threads' children on each wake.
+// sessions. SIGCHLD coalesces, so drain all eligible PIDs on each wake.
 // A wildcard wait could consume a leader already observed with WNOWAIT.
 func WatchOrphans() func() {
 	exits := make(chan os.Signal, 1)
@@ -68,40 +68,58 @@ func WatchOrphans() func() {
 }
 
 func reapOrphans() error {
-	threads, err := os.ReadDir("/proc/self/task")
+	// /proc/<tid>/children is optional and can miss siblings during exits.
+	// Stream the PID directory instead. Wait4 only accepts our own children.
+	proc, err := os.Open("/proc")
 	if err != nil {
 		return err
 	}
-	for _, thread := range threads {
-		data, err := os.ReadFile("/proc/self/task/" + thread.Name() + "/children")
-		if errors.Is(err, os.ErrNotExist) { // thread exited
-			continue
+	defer proc.Close()
+	for {
+		names, err := proc.Readdirnames(128)
+		if err == io.EOF {
+			return nil
 		}
 		if err != nil {
 			return err
 		}
-		for _, field := range strings.Fields(string(data)) {
-			pid, err := strconv.Atoi(field)
-			if err != nil || pid <= 0 {
-				return fmt.Errorf("invalid child PID %q", field)
+		for _, name := range names {
+			if name[0] < '1' || name[0] > '9' {
+				continue
 			}
-			mu.Lock()
-			pgid, err := unix.Getpgid(pid)
-			if err == nil && direct[pid] == nil && !groups[pid] && !groups[pgid] {
-				for {
-					_, err = unix.Wait4(pid, nil, unix.WNOHANG, nil)
-					if err != unix.EINTR {
-						break
-					}
-				}
+			pid, err := strconv.Atoi(name)
+			if err != nil {
+				continue
 			}
-			mu.Unlock()
-			if err != nil && err != unix.ESRCH && err != unix.ECHILD {
+			if err := reapUnowned(pid); err != nil {
 				return fmt.Errorf("collect child %d: %w", pid, err)
 			}
 		}
 	}
-	return nil
+}
+
+func reapUnowned(pid int) error {
+	mu.Lock()
+	defer mu.Unlock()
+	if direct[pid] != nil || groups[pid] {
+		return nil
+	}
+	pgid, err := unix.Getpgid(pid)
+	if err == unix.ESRCH || groups[pgid] {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	for {
+		_, err := unix.Wait4(pid, nil, unix.WNOHANG, nil)
+		if err == unix.ECHILD {
+			return nil
+		}
+		if err != unix.EINTR {
+			return err
+		}
+	}
 }
 
 // Handle owns the process-group lifecycle and subreaper cleanup for one

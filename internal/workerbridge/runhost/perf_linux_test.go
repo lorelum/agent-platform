@@ -135,9 +135,12 @@ func TestAppendEventTextDeltaValidationAndBounds(t *testing.T) {
 
 func TestRunEventBudgetStopsWithoutAnotherEvent(t *testing.T) {
 	const rid = "00000000-0000-0000-0000-000000000002"
-	for _, limit := range []string{"count", "bytes"} {
+	for _, limit := range []string{"count", "bytes", "mcp", "result"} {
 		t.Run(limit, func(t *testing.T) {
-			h := &Host{ctx: t.Context(), uid: "pod", root: t.TempDir(), active: make(map[string]*activeRun)}
+			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+			defer cancel()
+			h := &Host{ctx: ctx, uid: "pod", root: t.TempDir(), active: make(map[string]*activeRun)}
+			approval := limit == "mcp" || limit == "result"
 			h.command = func(ctx context.Context, _, _ string) *exec.Cmd {
 				// Simulate a nearly full Run without writing thousands of files.
 				h.mu.Lock()
@@ -148,57 +151,69 @@ func TestRunEventBudgetStopsWithoutAnotherEvent(t *testing.T) {
 					run.eventBytes = maxRunEventBytes - 200
 				}
 				h.mu.Unlock()
-				return exec.CommandContext(ctx, "/bin/sh", "-ec", `
+				script := `
 					read -r bootstrap
 					echo '{"type":"ready"}'
 					read -r prompt
-					echo '{"type":"event","event":{"type":"assistant","id":"first","text":"x"}}'
+					echo '{"type":"event","event":{"type":"assistant","id":"first","text":"x"}}'`
+				if approval {
+					script += "\nread -r decision"
+				} else {
+					script += `
 					echo '{"type":"event","event":{"type":"assistant","id":"second","text":"more than the remaining space"}}'
-					echo '{"type":"succeeded","result":"wrong"}'`)
+					echo '{"type":"succeeded","result":"wrong"}'`
+				}
+				return exec.CommandContext(ctx, "/bin/sh", "-ec", script)
 			}
 			m := wire.Manifest{RunID: rid, ConversationID: "00000000-0000-0000-0000-000000000001", Input: "test", Revision: 1, ContentID: "bound", Tools: []string{}}
 			if _, status := h.start(m); status != http.StatusAccepted {
 				t.Fatalf("start: %d", status)
 			}
-			h.Wait()
 			var after int64
 			if limit == "count" {
 				after = maxRunEvents - 1
 			}
+			if approval {
+				// Resolve from outside the read loop while the runner waits.
+				for {
+					obs, status := h.observeWait(ctx, rid, 0, time.Second, true)
+					if status != http.StatusOK || ctx.Err() != nil || obs.Status == wire.Unknown {
+						t.Fatalf("waiting for first event: %d %+v", status, obs)
+					}
+					if obs.EventCursor == 1 {
+						break
+					}
+				}
+				h.mu.Lock()
+				run := h.active[rid]
+				var err error
+				if limit == "mcp" {
+					run.mcp = &mcpApproval{CallID: "call", done: make(chan struct{})}
+					err = h.decideMCP(run, "deny", "expired")
+				} else {
+					call := &toolCall{ExpiresAt: time.Now()}
+					call.ID, call.CallID = "result", "call"
+					run.reserved = 1
+					err = h.decideResult(run, call, "deny", "expired")
+				}
+				h.mu.Unlock()
+				if !errors.Is(err, errInvalidRunnerFrame) {
+					t.Fatalf("approval overflow: %v", err)
+				}
+			}
+			h.Wait()
+			// load() also maps stale running records to unknown after restart.
+			// Check the durable terminal record before that recovery path.
+			rec, err := readRecord(filepath.Join(h.root, rid))
+			if err != nil || rec.Status != wire.Unknown || rec.Failure != "runner_result_invalid_after_prompt" || rec.EventCursor != after+1 || ctx.Err() != nil {
+				t.Fatalf("persisted terminal record: %+v err=%v context=%v", rec, err, ctx.Err())
+			}
 			obs, status := h.observe(rid, after)
-			if status != http.StatusOK || obs.Status != wire.Unknown || obs.EventCursor != after+1 || len(obs.Events) != 1 || obs.Events[0].ID != "first" {
+			if status != http.StatusOK || obs.Status != rec.Status || obs.Failure != rec.Failure || obs.EventCursor != after+1 || len(obs.Events) != 1 || obs.Events[0].ID != "first" {
 				t.Fatalf("terminal observation: %d %+v", status, obs)
 			}
 			if _, err := os.Stat(eventPath(filepath.Join(h.root, rid), after+2)); !os.IsNotExist(err) {
 				t.Fatalf("over-limit event file: %v", err)
-			}
-		})
-	}
-}
-
-func TestApprovalEventExhaustionStopsRunner(t *testing.T) {
-	for _, tool := range []string{"mcp", "result"} {
-		t.Run(tool, func(t *testing.T) {
-			ctx, cancel := context.WithCancel(t.Context())
-			defer cancel()
-			h := &Host{root: t.TempDir()}
-			run := &activeRun{cancel: cancel, eventBytes: maxRunEventBytes}
-			run.RunID = "run"
-			if err := os.Mkdir(filepath.Join(h.root, run.RunID), 0700); err != nil {
-				t.Fatal(err)
-			}
-			var err error
-			if tool == "mcp" {
-				run.mcp = &mcpApproval{CallID: "call", done: make(chan struct{})}
-				err = h.decideMCP(run, "deny", "expired")
-			} else {
-				call := &toolCall{ExpiresAt: time.Now()}
-				call.ID, call.CallID = "result", "call"
-				run.reserved = 1
-				err = h.decideResult(run, call, "deny", "expired")
-			}
-			if err == nil || ctx.Err() != context.Canceled || run.EventCursor != 0 {
-				t.Fatalf("approval overflow: err=%v cancellation=%v cursor=%d", err, ctx.Err(), run.EventCursor)
 			}
 		})
 	}

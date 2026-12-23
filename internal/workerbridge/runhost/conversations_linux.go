@@ -180,9 +180,11 @@ func (h *Host) appendEvent(dir string, run *activeRun, event wire.Event) error {
 // Approval and tool callbacks can fail outside the runner's read loop.
 // Stop that loop as well; run() saves the terminal record without an event.
 func (run *activeRun) exhaustEvents() error {
-	run.eventLimitHit = true
-	run.stopping = true
-	run.cancel()
+	if !run.eventLimitHit {
+		run.eventLimitHit = true
+		run.stopping = true
+		run.cancel()
+	}
 	return fmt.Errorf("%w: Run event budget exhausted", errInvalidRunnerFrame)
 }
 

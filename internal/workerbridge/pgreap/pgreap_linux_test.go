@@ -33,18 +33,24 @@ func testTerminalOrphans(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, kill := range []bool{false, true} {
-		path := filepath.Join(t.TempDir(), "pid")
+		path := filepath.Join(t.TempDir(), "pids")
 		cmd := exec.Command("python3", "-c", `
-import os, pty, sys, time
+import os, pty, sys
 master, slave = pty.openpty()
 assert os.isatty(slave)
 if os.fork() == 0:
     os.setsid()
     os.dup2(slave, 1)
-    if os.fork() == 0:
-        with open(sys.argv[1], "w") as f:
-            f.write(str(os.getpid()))
-        time.sleep(0.1)
+    # Release a burst of adopted jobs together after their parent exits.
+    r, w = os.pipe()
+    with open(sys.argv[1], "w") as f:
+        for _ in range(12):
+            pid = os.fork()
+            if not pid:
+                os.close(w)
+                os.read(r, 1)
+                os._exit(0)
+            print(pid, file=f)
     os._exit(0)
 os.wait()
 if sys.argv[2] == "true":
@@ -58,11 +64,17 @@ sys.exit(19)
 		deadline := time.Now().Add(3 * time.Second)
 		for {
 			b, _ := os.ReadFile(path)
-			if pid, err := strconv.Atoi(string(b)); err == nil && unix.Kill(pid, 0) == unix.ESRCH {
+			reaped := 0
+			for _, field := range strings.Fields(string(b)) {
+				if pid, err := strconv.Atoi(field); err == nil && unix.Kill(pid, 0) == unix.ESRCH {
+					reaped++
+				}
+			}
+			if reaped == 12 {
 				break
 			}
 			if time.Now().After(deadline) {
-				t.Fatalf("terminal orphan %s not reaped (kill=%t)", b, kill)
+				t.Fatalf("reaped %d/12 terminal orphans (kill=%t)", reaped, kill)
 			}
 			time.Sleep(10 * time.Millisecond)
 		}

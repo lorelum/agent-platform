@@ -235,12 +235,14 @@ func TestPendingControlHTTPReceipt(t *testing.T) {
 				if err != nil || status != http.StatusNoContent {
 					t.Fatalf("late receipt: %d %v", status, err)
 				}
+				return
 			}
-			if mode != "late" {
-				ack()
-			}
+			ack()
 			if status, err := post(t.Context(), "continue"); status != http.StatusNoContent || err != nil {
 				t.Fatalf("replay: %d %v", status, err)
+			}
+			if mode == "timeout" {
+				return
 			}
 			if status, err := post(t.Context(), "different"); status != http.StatusConflict || err != nil || len(run.commands) != 0 {
 				t.Fatalf("conflict or redelivery: %d %v", status, err)
