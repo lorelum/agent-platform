@@ -59,6 +59,7 @@ var (
 type workspaceGitRequest struct {
 	PodUID           string   `json:"podUid"`
 	Operation        string   `json:"operation"`
+	URL              string   `json:"url,omitempty"`
 	Project          string   `json:"project"`
 	Cwd              string   `json:"cwd"`
 	WorkspaceID      string   `json:"workspaceId,omitempty"`
@@ -167,10 +168,6 @@ func listWorkspaceGitWorktrees(root, cwd, output string) ([]workspaceGitWorktree
 
 func (b *bridge) serveWorkspaceGit(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
-	ctx, cancel := context.WithTimeout(r.Context(), startLimit)
-	defer cancel()
-	stop := context.AfterFunc(b.ctx, cancel)
-	defer stop()
 	response := http.NewResponseController(w)
 	_ = response.SetReadDeadline(time.Now().Add(startLimit))
 	decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, 8<<10))
@@ -192,6 +189,7 @@ func (b *bridge) serveWorkspaceGit(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("X-AP-Workspace-Worktrees", "1")
 		w.Header().Set("X-AP-Workspace-Git-Diff", "1")
 		w.Header().Set("X-AP-Workspace-Git-Switch-Branch", "1")
+		w.Header().Set("X-AP-Workspace-Git-Clone", "1")
 		w.WriteHeader(http.StatusNoContent)
 		return
 	}
@@ -202,9 +200,30 @@ func (b *bridge) serveWorkspaceGit(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "workspace requests at capacity", http.StatusServiceUnavailable)
 		return
 	}
-	result, err := runWorkspaceGit(ctx, b.workspace, req, func(ctx context.Context, cwd string, writable []string, args ...string) (string, error) {
-		return workspaceGitExec(ctx, b.workspace, cwd, writable, args...)
-	})
+	limit := startLimit
+	if req.Operation == "clone" {
+		// Leave time for Central to register the project within Desktop's five minutes.
+		limit = 285 * time.Second
+		_ = response.SetWriteDeadline(time.Now().Add(limit + startLimit))
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), limit)
+	defer cancel()
+	stop := context.AfterFunc(b.ctx, cancel)
+	defer stop()
+
+	var result workspaceGitResult
+	var err error
+	if req.Operation == "clone" {
+		result, err = cloneWorkspaceGit(ctx, b.workspace, req, readWorkspaceGitOutput)
+		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+			http.Error(w, "workspace clone timed out", http.StatusGatewayTimeout)
+			return
+		}
+	} else {
+		result, err = runWorkspaceGit(ctx, b.workspace, req, func(ctx context.Context, cwd string, writable []string, args ...string) (string, error) {
+			return workspaceGitExec(ctx, b.workspace, cwd, writable, args...)
+		})
+	}
 	if b.ctx.Err() != nil {
 		err = context.Canceled
 	} else if ctx.Err() != nil {
@@ -236,6 +255,79 @@ func (b *bridge) serveWorkspaceGit(w http.ResponseWriter, r *http.Request) {
 	if err := json.NewEncoder(w).Encode(result); err != nil {
 		panic(http.ErrAbortHandler)
 	}
+}
+
+var githubCloneURL = regexp.MustCompile(`^https://github\.com/[a-zA-Z0-9-]+/([a-zA-Z0-9._-]+)\.git$`)
+
+func cloneWorkspaceGit(ctx context.Context, root string, req workspaceGitRequest, run func(*exec.Cmd) (string, error)) (workspaceGitResult, error) {
+	var result workspaceGitResult
+	match := githubCloneURL.FindStringSubmatch(req.URL)
+	rel, err := workspaceTarget(req.Cwd, "", false)
+	if err != nil || path.Clean(req.Cwd) != req.Cwd || match == nil {
+		return result, errWorkspacePath
+	}
+	name := match[1]
+	if name == "." || name == ".." || strings.EqualFold(name, ".git") ||
+		strings.Contains("/"+rel+"/"+name+"/", "/.git/") {
+		return result, errWorkspacePath
+	}
+	target := path.Join(req.Cwd, name)
+	if _, managed := workerGitRelative(workspaceGitManagedRoot, target); managed {
+		return result, errWorkspacePath
+	}
+	parent, err := openWorkspacePath(root, rel, unix.O_PATH|unix.O_DIRECTORY)
+	if err != nil {
+		return result, err
+	}
+	defer parent.Close()
+	fd := int(parent.Fd())
+	exists := &workspaceGitError{code: "destination_exists"}
+	if err := unix.Fstatat(fd, name, &unix.Stat_t{}, unix.AT_SYMLINK_NOFOLLOW); err == nil {
+		return result, exists
+	} else if !errors.Is(err, unix.ENOENT) {
+		return result, err
+	}
+
+	// Keep the temporary checkout on the destination filesystem. Never replace
+	// an entry created by another request while the network operation ran.
+	stage, err := os.MkdirTemp(procFD(parent), ".paseo-clone-")
+	if err != nil {
+		return result, err
+	}
+	defer func() {
+		if err := os.RemoveAll(stage); err != nil {
+			logWorkspaceGitCleanup("worker-bridge clone cleanup failed: %v", err)
+		}
+	}()
+	stageFD, err := unix.Openat(fd, path.Base(stage), unix.O_PATH|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
+	if err != nil {
+		return result, err
+	}
+	dir := os.NewFile(uintptr(stageFD), stage)
+	defer dir.Close()
+	args := workspaceGitArgs([]string{
+		"-c", "protocol.https.allow=always", "-c", "http.followRedirects=false",
+		"-c", "credential.https://github.com.helper=/usr/local/bin/git-credential-platform-github",
+		"clone", "--quiet", "--no-recurse-submodules", "--", req.URL, "checkout",
+	})
+	cmd := exec.CommandContext(ctx, "/usr/bin/git", args...)
+	cmd.Dir = procFD(dir)
+	cmd.Env = []string{"PATH=/usr/bin:/bin", "HOME=/nonexistent", "GIT_CONFIG_NOSYSTEM=1",
+		"GIT_CONFIG_GLOBAL=/dev/null", "GIT_TERMINAL_PROMPT=0", "GIT_ATTR_NOSYSTEM=1",
+		"GIT_CEILING_DIRECTORIES=" + path.Join(root, rel)}
+	if _, err := run(cmd); err != nil {
+		return result, &workspaceGitError{code: "clone_failed", err: err}
+	}
+	if err := ctx.Err(); err != nil {
+		return result, err
+	}
+	if err := unix.Renameat2(stageFD, "checkout", fd, name, unix.RENAME_NOREPLACE); err != nil {
+		if errors.Is(err, unix.EEXIST) {
+			return result, exists
+		}
+		return result, err
+	}
+	return workspaceGitResult{IsGit: true, RepoRoot: target, HasRemote: true}, nil
 }
 
 type workspaceGitCommand func(context.Context, string, []string, ...string) (string, error)

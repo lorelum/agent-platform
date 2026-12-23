@@ -218,6 +218,82 @@ func testWorkspaceGitWorktree(t *testing.T, bwrap string) {
 	}
 }
 
+func TestWorkspaceGitClone(t *testing.T) {
+	root := t.TempDir()
+	src := t.TempDir()
+	git := workspaceGitHostRunner(src)
+	for _, args := range [][]string{
+		{"init", "-b", "main"},
+		{"-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "commit", "--allow-empty", "-m", "base"},
+	} {
+		if _, err := git(t.Context(), workspace, nil, args...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Symlink(src, filepath.Join(root, "link")); err != nil {
+		t.Fatal(err)
+	}
+	const remote = "https://github.com/example/demo.git"
+	b := &bridge{ctx: t.Context(), uid: "pod", workspace: root, workspaceSlots: make(chan struct{}, 2)}
+	for _, tc := range []struct{ cwd, url string }{
+		{"/workspace/link", remote}, {"/workspace/../elsewhere", remote},
+		{"/workspace/.paseo-worktrees", remote}, {"/workspace", "file:///repo"},
+		{"/workspace", "https://example.invalid/owner/demo.git"},
+		{"/workspace", "https://github.com/example/..git"},
+	} {
+		r := httptest.NewRecorder()
+		body := fmt.Sprintf(`{"podUid":"pod","operation":"clone","cwd":%q,"url":%q}`, tc.cwd, tc.url)
+		b.serve(r, httptest.NewRequest(http.MethodPost, workspaceGitEndpoint, strings.NewReader(body)))
+		if r.Code != http.StatusBadRequest {
+			t.Fatalf("%+v: status %d", tc, r.Code)
+		}
+	}
+
+	// Exercise real Git offline: substitute only the transport with a local fixture.
+	local := func(cmd *exec.Cmd) (string, error) {
+		cmd.Args = append([]string{cmd.Path, "-c", "protocol.file.allow=always",
+			"-c", "url.file://" + src + ".insteadOf=" + remote}, cmd.Args[1:]...)
+		return readWorkspaceGitOutput(cmd)
+	}
+	req := workspaceGitRequest{Cwd: workspace, URL: remote}
+	got, err := cloneWorkspaceGit(t.Context(), root, req, local)
+	if err != nil || !got.IsGit || got.RepoRoot != "/workspace/demo" {
+		t.Fatalf("clone = %+v: %v", got, err)
+	}
+	if head, err := workspaceGitHostRunner(root)(t.Context(), got.RepoRoot, nil, "log", "-1", "--format=%s"); err != nil || head != "base" {
+		t.Fatalf("cloned HEAD = %q: %v", head, err)
+	}
+	r := httptest.NewRecorder()
+	b.serve(r, httptest.NewRequest(http.MethodPost, workspaceGitEndpoint, strings.NewReader(
+		`{"podUid":"pod","operation":"clone","cwd":"/workspace","url":"`+remote+`"}`)))
+	if r.Code != 422 || r.Header().Get("X-AP-Workspace-Git-Error") != "destination_exists" {
+		t.Fatalf("existing checkout: %d %v", r.Code, r.Header())
+	}
+
+	req.Cwd = "/workspace/demo"
+	_, err = cloneWorkspaceGit(t.Context(), root, req, func(cmd *exec.Cmd) (string, error) {
+		if err := os.Mkdir(filepath.Join(root, "demo", "demo"), 0700); err != nil {
+			t.Fatal(err)
+		}
+		return local(cmd)
+	})
+	var gitErr *workspaceGitError
+	if !errors.As(err, &gitErr) || gitErr.code != "destination_exists" {
+		t.Fatalf("concurrent destination: %v", err)
+	}
+	if err := os.Remove(src + "/.git/HEAD"); err != nil {
+		t.Fatal(err)
+	}
+	req.Cwd = "/workspace/demo/demo"
+	_, err = cloneWorkspaceGit(t.Context(), root, req, local)
+	if !errors.As(err, &gitErr) || gitErr.code != "clone_failed" {
+		t.Fatalf("missing source: %v", err)
+	}
+	if files, err := os.ReadDir(filepath.Join(root, "demo", "demo")); err != nil || len(files) != 0 {
+		t.Fatalf("destination not empty after failure: %v %v", files, err)
+	}
+}
+
 func TestWorkspaceGitRejectsWrongPodAndUnknownFields(t *testing.T) {
 	b := &bridge{ctx: t.Context(), uid: "pod-a"}
 	for _, tc := range []struct {
@@ -977,7 +1053,7 @@ func TestWorkspaceGitCapabilitiesAndErrorHeaders(t *testing.T) {
 		workspaceSlots: make(chan struct{}, maxWorkspaceRequests),
 	}
 
-	// 1. Capability probe advertises worktrees, diff, and switch-branch.
+	// 1. Capability probe advertises supported operations.
 	capRec := httptest.NewRecorder()
 	b.serve(capRec, httptest.NewRequest(http.MethodPost, workspaceGitEndpoint,
 		strings.NewReader(`{"podUid":"pod-cap","operation":"worktrees-capability"}`)))
@@ -988,6 +1064,7 @@ func TestWorkspaceGitCapabilitiesAndErrorHeaders(t *testing.T) {
 		"X-AP-Workspace-Worktrees",
 		"X-AP-Workspace-Git-Diff",
 		"X-AP-Workspace-Git-Switch-Branch",
+		"X-AP-Workspace-Git-Clone",
 	} {
 		if got := capRec.Header().Get(header); got != "1" {
 			t.Fatalf("header %s = %q, want \"1\"", header, got)
@@ -1278,7 +1355,6 @@ func TestWorkspaceGitDiffPlumbing(t *testing.T) {
 		}
 	})
 }
-
 
 func TestWorkspaceGitSwitchBranch(t *testing.T) {
 	mustGit := func(t *testing.T, dir string, args ...string) string {
