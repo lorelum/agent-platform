@@ -10,10 +10,10 @@ In addition to Go, npm, and Debian base-image dependencies (each governed by its
 - **Copyright**: Copyright (c) 2025-present Mohamed Boudra
 - **Upstream**: <https://www.npmjs.com/package/@getpaseo/server> · <https://github.com/OutsrYingq/paseo>
 - **Usage & Modification Notice**:
-  - `resident-worker` (`workers/resident/Dockerfile`) extracts the terminal worker, stock Codex hooks, and six native skill bundles from the pinned `@getpaseo/server` release tarball, and builds `paseo-background-work.mjs` from `packages/server/src/server/agent/providers/omp/background-work-extension.ts` at the commit pinned in `deploy/paseo/source.env`.
+  - `resident-worker` (`workers/resident/Dockerfile`) extracts the terminal worker, stock Codex hooks, and six native skill bundles from the pinned `@getpaseo/server` release tarball, and builds `paseo-background-work.mjs` from `packages/server/src/server/agent/providers/omp/integration-extension.ts` at the commit pinned in `deploy/paseo/source.env`.
   - `paseo-central` is built and redistributed from the AgentPlatform-adapted Paseo fork (`OutsrYingq/paseo`, pinned in `deploy/paseo/source.env`), which modifies upstream Paseo to add AgentPlatform control-plane admission, mTLS worker-bridge routing, and AP conversation integration.
 - **In-Image License**:
-  - `resident-worker`: `/usr/share/doc/agent-platform/licenses/paseo/LICENSE` (extracted from the verified `@getpaseo/server` release tarball; covers both the extracted `@getpaseo/server` assets and `background-work-extension.ts` from `OutsrYingq/paseo`).
+  - `resident-worker`: `/usr/share/doc/agent-platform/licenses/paseo/LICENSE` (extracted from the verified `@getpaseo/server` release tarball; covers both the extracted `@getpaseo/server` assets and `integration-extension.ts` from `OutsrYingq/paseo`).
   - `paseo-central`: built directly from the pinned `OutsrYingq/paseo` source tree, which includes upstream `LICENSE`.
 
 ## OMP (`@oh-my-pi/pi-coding-agent`)

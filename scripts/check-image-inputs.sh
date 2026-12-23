@@ -163,12 +163,12 @@ paseo_env = dict(
 )
 expected_ext_url = (
     f"https://raw.githubusercontent.com/{paseo_env['PASEO_REPO']}/{paseo_env['PASEO_COMMIT']}/"
-    "packages/server/src/server/agent/providers/omp/background-work-extension.ts"
+    "packages/server/src/server/agent/providers/omp/integration-extension.ts"
 )
 resident_dockerfile = Path("workers/resident/Dockerfile").read_text(encoding="utf-8")
 if expected_ext_url not in resident_dockerfile:
     raise SystemExit(
-        "workers/resident/Dockerfile background-work-extension.ts pin does not match deploy/paseo/source.env"
+        "workers/resident/Dockerfile integration-extension.ts pin does not match deploy/paseo/source.env"
     )
 PY
 

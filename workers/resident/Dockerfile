@@ -80,15 +80,15 @@ RUN CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o /worker-bridge ./cmd/wo
 
 FROM ops-dependencies AS omp-extension-builder
 WORKDIR /src/agent-runtime
-ADD https://raw.githubusercontent.com/OutsrYingq/paseo/d5b2cc1157454b314384fc8dcb7b7b5b6e7126a0/packages/server/src/server/agent/providers/omp/background-work-extension.ts ./background-work-extension.ts
+ADD https://raw.githubusercontent.com/OutsrYingq/paseo/f2dac8ad69836204076431a8b458d92d45328a08/packages/server/src/server/agent/providers/omp/integration-extension.ts ./integration-extension.ts
 RUN mkdir /extension \
     && node --input-type=module -e ' \
       import { copyFile } from "node:fs/promises"; \
-      import { createOmpBackgroundWorkExtensionFile } from "./background-work-extension.ts"; \
-      const asset = await createOmpBackgroundWorkExtensionFile(); \
+      import { createOmpIntegrationExtensionFile } from "./integration-extension.ts"; \
+      const asset = await createOmpIntegrationExtensionFile(); \
       try { await copyFile(asset.path, "/extension/paseo-background-work.mjs"); } \
       finally { await asset.cleanup(); }' \
-    && echo '49084960a54de6bd4f49231b0c724392020949f0ee620f18076bcf27c293c0b7  /extension/paseo-background-work.mjs' | sha256sum -c -
+    && echo 'cd0231af7c73107621d92575baab367e2e6f327ec0e4c01ced9a2ffcc0aa39c5  /extension/paseo-background-work.mjs' | sha256sum -c -
 
 FROM node-builder AS terminal-builder
 ARG NPM_REGISTRY=https://registry.npmjs.org
