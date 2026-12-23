@@ -34,24 +34,33 @@ func workspaceGitHostRunner(root string) workspaceGitCommand {
 	return func(ctx context.Context, cwd string, _ []string, args ...string) (string, error) {
 		args = append([]string(nil), args...)
 		for i, arg := range args {
-			if relative, ok := strings.CutPrefix(arg, "/workspace/"); ok {
+			if arg == workspace {
+				args[i] = root
+			} else if relative, ok := strings.CutPrefix(arg, "/workspace/"); ok {
 				args[i] = filepath.Join(root, relative)
 			}
 		}
 		cmd := exec.CommandContext(ctx, "git", workspaceGitArgs(args)...)
-		cmd.Dir = filepath.Join(root, strings.TrimPrefix(cwd, "/workspace/"))
-		cmd.Env = append(os.Environ(), "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null")
+		if cwd == workspace {
+			cmd.Dir = root
+		} else {
+			cmd.Dir = filepath.Join(root, strings.TrimPrefix(cwd, "/workspace/"))
+		}
+		cmd.Env = append(os.Environ(), "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null", "GIT_ATTR_NOSYSTEM=1")
 		out, err := readWorkspaceGitOutput(cmd)
 		if out != "" {
 			lines := strings.Split(out, "\n")
 			for i, line := range lines {
-				if strings.HasPrefix(line, root+"/") {
+				if line == root {
+					lines[i] = workspace
+				} else if strings.HasPrefix(line, root+"/") {
 					lines[i] = workspace + strings.TrimPrefix(line, root)
 				}
 			}
 			out = strings.Join(lines, "\n")
 		}
 		if len(args) >= 2 && args[0] == "worktree" && args[1] == "list" {
+			out = strings.ReplaceAll(out, "worktree "+root+"\x00", "worktree /workspace\x00")
 			out = strings.ReplaceAll(out, "worktree "+root+"/", "worktree /workspace/")
 		}
 		return out, err
@@ -931,4 +940,607 @@ func TestWorkspaceGitOutputReapSubreaperHelper(t *testing.T) {
 		}
 		mu.Unlock()
 	}
+}
+
+func TestWorkspaceGitCapabilitiesAndErrorHeaders(t *testing.T) {
+	root := t.TempDir()
+	repo := filepath.Join(root, "repo")
+	if err := os.MkdirAll(repo, 0700); err != nil {
+		t.Fatal(err)
+	}
+	mustGit := func(args ...string) {
+		t.Helper()
+		cmd := exec.CommandContext(t.Context(), "git", append([]string{"-C", repo}, args...)...)
+		cmd.Env = append(os.Environ(), "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null")
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v: %s", args, err, out)
+		}
+	}
+	mustGit("init", "-b", "main")
+	if err := os.WriteFile(filepath.Join(repo, "a.txt"), []byte("hello\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	mustGit("add", "a.txt")
+	mustGit("-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "commit", "-m", "init")
+	mustGit("branch", "other")
+
+	origExec := workspaceGitExec
+	workspaceGitExec = func(ctx context.Context, r, cwd string, writable []string, args ...string) (string, error) {
+		return workspaceGitHostRunner(r)(ctx, cwd, writable, args...)
+	}
+	defer func() { workspaceGitExec = origExec }()
+
+	b := &bridge{
+		ctx:            t.Context(),
+		uid:            "pod-cap",
+		workspace:      root,
+		workspaceSlots: make(chan struct{}, maxWorkspaceRequests),
+	}
+
+	// 1. Capability probe advertises worktrees, diff, and switch-branch.
+	capRec := httptest.NewRecorder()
+	b.serve(capRec, httptest.NewRequest(http.MethodPost, workspaceGitEndpoint,
+		strings.NewReader(`{"podUid":"pod-cap","operation":"worktrees-capability"}`)))
+	if capRec.Code != http.StatusNoContent {
+		t.Fatalf("worktrees-capability status = %d, want 204", capRec.Code)
+	}
+	for _, header := range []string{
+		"X-AP-Workspace-Worktrees",
+		"X-AP-Workspace-Git-Diff",
+		"X-AP-Workspace-Git-Switch-Branch",
+	} {
+		if got := capRec.Header().Get(header); got != "1" {
+			t.Fatalf("header %s = %q, want \"1\"", header, got)
+		}
+	}
+
+	// 2. Missing branch returns 422 with X-AP-Workspace-Git-Error: branch_not_found and generic body.
+	for _, body := range []string{
+		`{"podUid":"pod-cap","operation":"switch-branch","project":"/workspace/repo","cwd":"/workspace/repo","branch":"secret-missing-ref"}`,
+		`{"podUid":"pod-cap","operation":"diff-meta","project":"/workspace/repo","cwd":"/workspace/repo","mode":"base","base":"secret-missing-base"}`,
+		`{"podUid":"pod-cap","operation":"diff-patch","project":"/workspace/repo","cwd":"/workspace/repo","mode":"base","base":"secret-missing-base","paths":["a.txt"]}`,
+	} {
+		rec := httptest.NewRecorder()
+		b.serve(rec, httptest.NewRequest(http.MethodPost, workspaceGitEndpoint, strings.NewReader(body)))
+		if rec.Code != http.StatusUnprocessableEntity {
+			t.Fatalf("body=%s status = %d, want 422", body, rec.Code)
+		}
+		if got := rec.Header().Get("X-AP-Workspace-Git-Error"); got != workspaceGitErrBranchNotFound {
+			t.Fatalf("X-AP-Workspace-Git-Error = %q, want %q", got, workspaceGitErrBranchNotFound)
+		}
+		if rec.Body.String() != "workspace Git operation rejected\n" {
+			t.Fatalf("unexpected body %q", rec.Body.String())
+		}
+	}
+
+	// 3. Dirty working tree returns 422 with X-AP-Workspace-Git-Error: dirty_working_tree and generic body.
+	if err := os.WriteFile(filepath.Join(repo, "dirty-secret-name.txt"), []byte("dirty\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	dirtyRec := httptest.NewRecorder()
+	b.serve(dirtyRec, httptest.NewRequest(http.MethodPost, workspaceGitEndpoint,
+		strings.NewReader(`{"podUid":"pod-cap","operation":"switch-branch","project":"/workspace/repo","cwd":"/workspace/repo","branch":"other"}`)))
+	if dirtyRec.Code != http.StatusUnprocessableEntity {
+		t.Fatalf("dirty switch status = %d, want 422", dirtyRec.Code)
+	}
+	if got := dirtyRec.Header().Get("X-AP-Workspace-Git-Error"); got != workspaceGitErrDirtyWorkingTree {
+		t.Fatalf("X-AP-Workspace-Git-Error = %q, want %q", got, workspaceGitErrDirtyWorkingTree)
+	}
+	if dirtyRec.Body.String() != "workspace Git operation rejected\n" {
+		t.Fatalf("unexpected dirty body %q", dirtyRec.Body.String())
+	}
+
+	// 4. Invalid diff mode, invalid diff-patch paths, and flag-like switch-branch ref return 400.
+	for _, body := range []string{
+		`{"podUid":"pod-cap","operation":"diff-meta","project":"/workspace/repo","cwd":"/workspace/repo","mode":"bogus"}`,
+		`{"podUid":"pod-cap","operation":"diff-patch","project":"/workspace/repo","cwd":"/workspace/repo","mode":"uncommitted","paths":[]}`,
+		`{"podUid":"pod-cap","operation":"diff-patch","project":"/workspace/repo","cwd":"/workspace/repo","mode":"uncommitted","paths":["a\u0000b"]}`,
+		`{"podUid":"pod-cap","operation":"switch-branch","project":"/workspace/repo","cwd":"/workspace/repo","branch":"--force"}`,
+	} {
+		rec := httptest.NewRecorder()
+		b.serve(rec, httptest.NewRequest(http.MethodPost, workspaceGitEndpoint, strings.NewReader(body)))
+		if rec.Code != http.StatusBadRequest {
+			t.Fatalf("body=%s status = %d, want 400", body, rec.Code)
+		}
+	}
+
+	// 5. Shutting-down bridge rejects worktrees-capability and git ops with 503.
+	shutCtx, shutCancel := context.WithCancel(t.Context())
+	shutCancel()
+	shutBridge := &bridge{ctx: shutCtx, uid: "pod-cap", workspace: root, workspaceSlots: make(chan struct{}, maxWorkspaceRequests)}
+	for _, body := range []string{
+		`{"podUid":"pod-cap","operation":"worktrees-capability"}`,
+		`{"podUid":"pod-cap","operation":"diff-meta","project":"/workspace/repo","cwd":"/workspace/repo","mode":"uncommitted"}`,
+	} {
+		rec := httptest.NewRecorder()
+		shutBridge.serve(rec, httptest.NewRequest(http.MethodPost, workspaceGitEndpoint, strings.NewReader(body)))
+		if rec.Code != http.StatusServiceUnavailable {
+			t.Fatalf("shutdown body=%s status = %d, want 503", body, rec.Code)
+		}
+	}
+}
+
+func TestWorkspaceGitDiffPlumbing(t *testing.T) {
+	mustGit := func(t *testing.T, dir string, args ...string) string {
+		t.Helper()
+		cmd := exec.CommandContext(t.Context(), "git", append([]string{"-C", dir}, args...)...)
+		cmd.Env = append(os.Environ(), "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null")
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			t.Fatalf("git %v failed: %v: %s", args, err, out)
+		}
+		return strings.TrimSuffix(string(out), "\n")
+	}
+	commitFile := func(t *testing.T, dir, rel, content, msg string) string {
+		t.Helper()
+		full := filepath.Join(dir, rel)
+		if err := os.MkdirAll(filepath.Dir(full), 0700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(full, []byte(content), 0600); err != nil {
+			t.Fatal(err)
+		}
+		mustGit(t, dir, "add", rel)
+		mustGit(t, dir, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "commit", "-m", msg)
+		return mustGit(t, dir, "rev-parse", "HEAD")
+	}
+
+	t.Run("diff-meta-modes-unborn-and-errors", func(t *testing.T) {
+		root := t.TempDir()
+		repo := filepath.Join(root, "repo")
+		plain := filepath.Join(root, "plain")
+		if err := os.MkdirAll(repo, 0700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.MkdirAll(plain, 0700); err != nil {
+			t.Fatal(err)
+		}
+		mustGit(t, repo, "init", "-b", "main")
+		git := workspaceGitHostRunner(root)
+
+		// Unborn HEAD: uncommitted returns staged in raw/numstat and untracked in ls-files; base returns empty.
+		if err := os.WriteFile(filepath.Join(repo, "staged.txt"), []byte("line1\n"), 0600); err != nil {
+			t.Fatal(err)
+		}
+		mustGit(t, repo, "add", "staged.txt")
+		if err := os.WriteFile(filepath.Join(repo, "untracked.txt"), []byte("ut\n"), 0600); err != nil {
+			t.Fatal(err)
+		}
+		unbornMeta, err := runWorkspaceGit(t.Context(), root, workspaceGitRequest{
+			Operation: "diff-meta", Project: "/workspace/repo", Cwd: "/workspace/repo", Mode: "uncommitted",
+		}, git)
+		if err != nil || unbornMeta.DiffMeta == nil || unbornMeta.DiffMeta.HeadSHA != "" || unbornMeta.DiffMeta.BaseSHA != "" {
+			t.Fatalf("unexpected unborn diff-meta: %+v, %v", unbornMeta, err)
+		}
+		if !strings.Contains(unbornMeta.DiffMeta.Raw, "\x00staged.txt\x00") ||
+			!strings.Contains(unbornMeta.DiffMeta.Numstat, "1\t0\tstaged.txt\x00") ||
+			unbornMeta.DiffMeta.Untracked != "untracked.txt\x00" {
+			t.Fatalf("unexpected unborn diff-meta payloads: %+v", unbornMeta.DiffMeta)
+		}
+		unbornBase, err := runWorkspaceGit(t.Context(), root, workspaceGitRequest{
+			Operation: "diff-meta", Project: "/workspace/repo", Cwd: "/workspace/repo", Mode: "base",
+		}, git)
+		if err != nil || unbornBase.DiffMeta == nil || unbornBase.DiffMeta.Raw != "" || unbornBase.DiffMeta.Untracked != "" {
+			t.Fatalf("unborn base diff-meta should be empty: %+v, %v", unbornBase, err)
+		}
+		_ = os.Remove(filepath.Join(repo, "untracked.txt"))
+
+		// Diverged main & feat branches + working tree + untracked edits.
+		mergeBase := commitFile(t, repo, "shared.txt", "hello world\n", "base")
+		mustGit(t, repo, "switch", "-c", "feat")
+		commitFile(t, repo, "feat.txt", "from feat\n", "feat1")
+		featHead := commitFile(t, repo, "shared.txt", "hello   world\n", "feat-ws")
+		mustGit(t, repo, "switch", "main")
+		mainHead := commitFile(t, repo, "main-only.txt", "main only\n", "main2")
+		mustGit(t, repo, "switch", "feat")
+		if err := os.WriteFile(filepath.Join(repo, "feat.txt"), []byte("from feat\nworking\n"), 0600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(repo, "ut.txt"), []byte("u\n"), 0600); err != nil {
+			t.Fatal(err)
+		}
+
+		// Mode "base": commit-only merge-base..HEAD, no untracked, excludes main-only.txt.
+		baseMeta, err := runWorkspaceGit(t.Context(), root, workspaceGitRequest{
+			Operation: "diff-meta", Project: "/workspace/repo", Cwd: "/workspace/repo", Mode: "base", Base: "main",
+		}, git)
+		if err != nil || baseMeta.DiffMeta.BaseSHA != mainHead || baseMeta.DiffMeta.HeadSHA != featHead || baseMeta.DiffMeta.MergeBaseSHA != mergeBase {
+			t.Fatalf("unexpected base diff-meta SHAs: %+v, %v", baseMeta.DiffMeta, err)
+		}
+		if !strings.Contains(baseMeta.DiffMeta.Raw, "\x00feat.txt\x00") ||
+			strings.Contains(baseMeta.DiffMeta.Raw, "main-only.txt") ||
+			baseMeta.DiffMeta.Untracked != "" {
+			t.Fatalf("unexpected base diff-meta content: %+v", baseMeta.DiffMeta)
+		}
+
+		// IgnoreWhitespace drops whitespace-only shared.txt from numstat.
+		wsMeta, err := runWorkspaceGit(t.Context(), root, workspaceGitRequest{
+			Operation: "diff-meta", Project: "/workspace/repo", Cwd: "/workspace/repo", Mode: "base", Base: "main", IgnoreWhitespace: true,
+		}, git)
+		if err != nil || strings.Contains(wsMeta.DiffMeta.Numstat, "shared.txt") {
+			t.Fatalf("ignoreWhitespace numstat should omit shared.txt: %+v, %v", wsMeta.DiffMeta, err)
+		}
+
+		// Mode "all": merge-base vs working tree + untracked.
+		allMeta, err := runWorkspaceGit(t.Context(), root, workspaceGitRequest{
+			Operation: "diff-meta", Project: "/workspace/repo", Cwd: "/workspace/repo", Mode: "all", Base: "main",
+		}, git)
+		if err != nil || allMeta.DiffMeta.MergeBaseSHA != mergeBase || allMeta.DiffMeta.Untracked != "ut.txt\x00" ||
+			!strings.Contains(allMeta.DiffMeta.Numstat, "2\t0\tfeat.txt\x00") {
+			t.Fatalf("unexpected all diff-meta: %+v, %v", allMeta.DiffMeta, err)
+		}
+
+		// Non-git directory returns isGit: false.
+		nonGit, err := runWorkspaceGit(t.Context(), root, workspaceGitRequest{
+			Operation: "diff-meta", Project: "/workspace/plain", Cwd: "/workspace/plain", Mode: "uncommitted",
+		}, git)
+		if err != nil || nonGit.IsGit || nonGit.DiffMeta != nil {
+			t.Fatalf("non-git diff-meta = %+v, %v", nonGit, err)
+		}
+
+		// Missing explicit base -> errWorkspaceGitBranchNotFound; unrelated histories -> errWorkspaceGit.
+		if _, err := runWorkspaceGit(t.Context(), root, workspaceGitRequest{
+			Operation: "diff-meta", Project: "/workspace/repo", Cwd: "/workspace/repo", Mode: "base", Base: "no-such-branch",
+		}, git); !errors.Is(err, errWorkspaceGitBranchNotFound) {
+			t.Fatalf("missing base err = %v, want errWorkspaceGitBranchNotFound", err)
+		}
+		mustGit(t, repo, "checkout", "--orphan", "orphan")
+		mustGit(t, repo, "rm", "-rf", "--quiet", ".")
+		commitFile(t, repo, "o.txt", "o\n", "orphan")
+		if _, err := runWorkspaceGit(t.Context(), root, workspaceGitRequest{
+			Operation: "diff-meta", Project: "/workspace/repo", Cwd: "/workspace/repo", Mode: "base", Base: "main",
+		}, git); !errors.Is(err, errWorkspaceGit) {
+			t.Fatalf("unrelated histories err = %v, want errWorkspaceGit", err)
+		}
+	})
+
+	t.Run("diff-patch-hardening-literal-pathspecs-typechange-and-413", func(t *testing.T) {
+		root := t.TempDir()
+		repo := filepath.Join(root, "repo")
+		if err := os.MkdirAll(repo, 0700); err != nil {
+			t.Fatal(err)
+		}
+		mustGit(t, repo, "init", "-b", "main")
+		// Hostile repo-local diff config must be overridden by diff-patch flags + workspaceGitArgs.
+		mustGit(t, repo, "config", "diff.external", "/bin/false")
+		mustGit(t, repo, "config", "diff.mnemonicPrefix", "true")
+		mustGit(t, repo, "config", "diff.noprefix", "true")
+		mustGit(t, repo, "config", "diff.relative", "true")
+		mustGit(t, repo, "config", "diff.submodule", "diff")
+
+		commitFile(t, repo, "src/app/users/[id]/page.tsx", "export const a = 1;\n", "bracket")
+		if err := os.WriteFile(filepath.Join(repo, ":(bogus)foo"), []byte("before\n"), 0600); err != nil {
+			t.Fatal(err)
+		}
+		mustGit(t, repo, "--literal-pathspecs", "add", "--", ":(bogus)foo")
+		mustGit(t, repo, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "commit", "-m", "magic")
+		commitFile(t, repo, "kind.txt", "regular\n", "regular")
+		commitFile(t, repo, "huge.txt", "seed\n", "huge")
+
+		if err := os.WriteFile(filepath.Join(repo, "src/app/users/[id]/page.tsx"), []byte("export const a = 2;\n"), 0600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(repo, ":(bogus)foo"), []byte("after\n"), 0600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Remove(filepath.Join(repo, "kind.txt")); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink("src/app/users/[id]/page.tsx", filepath.Join(repo, "kind.txt")); err != nil {
+			t.Fatal(err)
+		}
+
+		git := workspaceGitHostRunner(root)
+		patchRes, err := runWorkspaceGit(t.Context(), root, workspaceGitRequest{
+			Operation: "diff-patch", Project: "/workspace/repo", Cwd: "/workspace/repo/src", Mode: "uncommitted",
+			Paths: []string{"src/app/users/[id]/page.tsx", ":(bogus)foo", "kind.txt"},
+		}, git)
+		if err != nil {
+			t.Fatalf("diff-patch failed: %v", err)
+		}
+		if !strings.HasSuffix(patchRes.Patch, "\n") {
+			t.Fatalf("diff-patch must preserve trailing newline: %q", patchRes.Patch)
+		}
+		for _, want := range []string{
+			"diff --git a/src/app/users/[id]/page.tsx b/src/app/users/[id]/page.tsx\n",
+			"+export const a = 2;\n",
+			"diff --git a/:(bogus)foo b/:(bogus)foo\n",
+			"+after\n",
+			"deleted file mode 100644\n",
+			"new file mode 120000\n",
+		} {
+			if !strings.Contains(patchRes.Patch, want) {
+				t.Fatalf("diff-patch missing %q in:\n%s", want, patchRes.Patch)
+			}
+		}
+
+		// Oversized patch (> 1 MiB) returns errWorkspaceLimit (HTTP 413) so Central can bisect.
+		hugeLine := strings.Repeat("x", 1024) + "\n"
+		if err := os.WriteFile(filepath.Join(repo, "huge.txt"), []byte(strings.Repeat(hugeLine, 1200)), 0600); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := runWorkspaceGit(t.Context(), root, workspaceGitRequest{
+			Operation: "diff-patch", Project: "/workspace/repo", Cwd: "/workspace/repo", Mode: "uncommitted",
+			Paths: []string{"huge.txt"},
+		}, git); !errors.Is(err, errWorkspaceLimit) {
+			t.Fatalf("oversized diff-patch err = %v, want errWorkspaceLimit", err)
+		}
+
+		// > 128 paths rejected with errWorkspacePath.
+		tooMany := make([]string, workspaceGitDiffMaxPaths+1)
+		for i := range tooMany {
+			tooMany[i] = fmt.Sprintf("f-%d.txt", i)
+		}
+		if _, err := runWorkspaceGit(t.Context(), root, workspaceGitRequest{
+			Operation: "diff-patch", Project: "/workspace/repo", Cwd: "/workspace/repo", Mode: "uncommitted", Paths: tooMany,
+		}, git); !errors.Is(err, errWorkspacePath) {
+			t.Fatalf("too many paths err = %v, want errWorkspacePath", err)
+		}
+	})
+}
+
+
+func TestWorkspaceGitSwitchBranch(t *testing.T) {
+	mustGit := func(t *testing.T, dir string, args ...string) string {
+		t.Helper()
+		cmd := exec.CommandContext(t.Context(), "git", append([]string{"-C", dir}, args...)...)
+		cmd.Env = append(os.Environ(), "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null")
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			t.Fatalf("git %v failed: %v: %s", args, err, out)
+		}
+		return strings.TrimSuffix(string(out), "\n")
+	}
+	commitFile := func(t *testing.T, dir, rel, content, msg string) string {
+		t.Helper()
+		full := filepath.Join(dir, rel)
+		if err := os.MkdirAll(filepath.Dir(full), 0700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(full, []byte(content), 0600); err != nil {
+			t.Fatal(err)
+		}
+		mustGit(t, dir, "add", rel)
+		mustGit(t, dir, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "commit", "-m", msg)
+		return mustGit(t, dir, "rev-parse", "HEAD")
+	}
+
+	t.Run("primary-linked-remote-and-errors", func(t *testing.T) {
+		root := t.TempDir()
+		repo := filepath.Join(root, "repo")
+		if err := os.MkdirAll(repo, 0700); err != nil {
+			t.Fatal(err)
+		}
+		mustGit(t, repo, "init", "-b", "main")
+		mainOID := commitFile(t, repo, "a.txt", "main\n", "main")
+		mustGit(t, repo, "switch", "-c", "feat")
+		featOID := commitFile(t, repo, "feat.txt", "feat\n", "feat")
+		mustGit(t, repo, "switch", "-c", "remote-src", mainOID)
+		remoteOID := commitFile(t, repo, "remote.txt", "remote\n", "remote")
+		mustGit(t, repo, "remote", "add", "origin", "https://example.invalid/repo.git")
+		mustGit(t, repo, "update-ref", "refs/remotes/origin/remote-only", remoteOID)
+		mustGit(t, repo, "update-ref", "refs/remotes/origin/wt-remote", remoteOID)
+		mustGit(t, repo, "switch", "main")
+		mustGit(t, repo, "branch", "-D", "remote-src")
+
+		baseRunner := workspaceGitHostRunner(root)
+		var lastWritable []string
+		trackingRunner := func(ctx context.Context, cwd string, writable []string, args ...string) (string, error) {
+			if len(writable) > 0 {
+				lastWritable = append([]string(nil), writable...)
+			}
+			return baseRunner(ctx, cwd, writable, args...)
+		}
+
+		// 1. Idempotent switch when already on main skips writable mounts.
+		lastWritable = nil
+		sameRes, err := runWorkspaceGit(t.Context(), root, workspaceGitRequest{
+			Operation: "switch-branch", Project: "/workspace/repo", Cwd: "/workspace/repo", Branch: "main",
+		}, trackingRunner)
+		if err != nil || sameRes.Branch != "main" || sameRes.Head != mainOID || sameRes.Source != "local" {
+			t.Fatalf("idempotent switch = %+v, %v", sameRes, err)
+		}
+		if len(lastWritable) != 0 {
+			t.Fatalf("idempotent switch must not use writable mounts, got %v", lastWritable)
+		}
+
+		// 2. Local switch on primary checkout mounts only [checkout].
+		lastWritable = nil
+		swRes, err := runWorkspaceGit(t.Context(), root, workspaceGitRequest{
+			Operation: "switch-branch", Project: "/workspace/repo", Cwd: "/workspace/repo", Branch: "feat",
+		}, trackingRunner)
+		if err != nil || swRes.Branch != "feat" || swRes.Head != featOID || swRes.Source != "local" {
+			t.Fatalf("primary local switch = %+v, %v", swRes, err)
+		}
+		if len(lastWritable) != 1 || lastWritable[0] != "/workspace/repo" {
+			t.Fatalf("primary writable mounts = %v, want [/workspace/repo]", lastWritable)
+		}
+
+		// 3. Remote-tracking local checkout creates tracking branch without network.
+		remRes, err := runWorkspaceGit(t.Context(), root, workspaceGitRequest{
+			Operation: "switch-branch", Project: "/workspace/repo", Cwd: "/workspace/repo", Branch: "origin/remote-only",
+		}, trackingRunner)
+		if err != nil || remRes.Branch != "remote-only" || remRes.Head != remoteOID || remRes.Source != "remote" {
+			t.Fatalf("remote-tracking switch = %+v, %v", remRes, err)
+		}
+		if upstream := mustGit(t, repo, "rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{u}"); upstream != "origin/remote-only" {
+			t.Fatalf("remote-tracking upstream = %q, want origin/remote-only", upstream)
+		}
+
+		// 4. Linked managed worktree: local switch uses [gitDir, checkout], remote switch uses [common, checkout].
+		created, err := runWorkspaceGit(t.Context(), root, workspaceGitRequest{
+			Operation: "create", Project: "/workspace/repo", Cwd: "/workspace/repo",
+			WorkspaceID: "wks_sw", Slug: "wt1", Ref: "refs/heads/main",
+		}, trackingRunner)
+		if err != nil {
+			t.Fatal(err)
+		}
+		lastWritable = nil
+		wtLocal, err := runWorkspaceGit(t.Context(), root, workspaceGitRequest{
+			Operation: "switch-branch", Project: "/workspace/repo", Cwd: created.Cwd,
+			WorkspaceID: "wks_sw", Branch: "feat",
+		}, trackingRunner)
+		if err != nil || wtLocal.Branch != "feat" || wtLocal.Head != featOID || wtLocal.Source != "local" {
+			t.Fatalf("linked worktree local switch = %+v, %v", wtLocal, err)
+		}
+		if len(lastWritable) != 2 || !strings.HasPrefix(lastWritable[0], "/workspace/repo/.git/worktrees/") || lastWritable[1] != created.WorktreeRoot {
+			t.Fatalf("linked local writable mounts = %v, want [gitDir, worktreeRoot]", lastWritable)
+		}
+
+		lastWritable = nil
+		wtRemote, err := runWorkspaceGit(t.Context(), root, workspaceGitRequest{
+			Operation: "switch-branch", Project: "/workspace/repo", Cwd: created.Cwd,
+			WorkspaceID: "wks_sw", Branch: "refs/remotes/origin/wt-remote",
+		}, trackingRunner)
+		if err != nil || wtRemote.Branch != "wt-remote" || wtRemote.Head != remoteOID || wtRemote.Source != "remote" {
+			t.Fatalf("linked worktree remote switch = %+v, %v", wtRemote, err)
+		}
+		if len(lastWritable) != 2 || lastWritable[0] != "/workspace/repo/.git" || lastWritable[1] != created.WorktreeRoot {
+			t.Fatalf("linked remote writable mounts = %v, want [common, worktreeRoot]", lastWritable)
+		}
+
+		// 5. Branch already checked out in another worktree -> errWorkspaceGit (422).
+		if _, err := runWorkspaceGit(t.Context(), root, workspaceGitRequest{
+			Operation: "switch-branch", Project: "/workspace/repo", Cwd: "/workspace/repo", Branch: "wt-remote",
+		}, trackingRunner); !errors.Is(err, errWorkspaceGit) {
+			t.Fatalf("branch checked out in another worktree err = %v, want errWorkspaceGit", err)
+		}
+
+		// 6. Dirty working tree -> errWorkspaceGitDirty (dirty_working_tree).
+		if err := os.WriteFile(filepath.Join(repo, "untracked.txt"), []byte("dirty\n"), 0600); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := runWorkspaceGit(t.Context(), root, workspaceGitRequest{
+			Operation: "switch-branch", Project: "/workspace/repo", Cwd: "/workspace/repo", Branch: "main",
+		}, trackingRunner); !errors.Is(err, errWorkspaceGitDirty) {
+			t.Fatalf("dirty switch err = %v, want errWorkspaceGitDirty", err)
+		}
+		_ = os.Remove(filepath.Join(repo, "untracked.txt"))
+
+		// 7. Missing branch -> errWorkspaceGitBranchNotFound; flag-like ref -> errWorkspacePath.
+		if _, err := runWorkspaceGit(t.Context(), root, workspaceGitRequest{
+			Operation: "switch-branch", Project: "/workspace/repo", Cwd: "/workspace/repo", Branch: "no-such-branch",
+		}, trackingRunner); !errors.Is(err, errWorkspaceGitBranchNotFound) {
+			t.Fatalf("missing branch err = %v, want errWorkspaceGitBranchNotFound", err)
+		}
+		if _, err := runWorkspaceGit(t.Context(), root, workspaceGitRequest{
+			Operation: "switch-branch", Project: "/workspace/repo", Cwd: "/workspace/repo", Branch: "--force",
+		}, trackingRunner); !errors.Is(err, errWorkspacePath) {
+			t.Fatalf("flag-like ref err = %v, want errWorkspacePath", err)
+		}
+
+		// 8. Slash-containing remote name uses configured remote prefix (not naive first '/'); unconfigured remote fails closed.
+		mustGit(t, repo, "remote", "add", "team/upstream", "https://example.invalid/team-upstream.git")
+		mustGit(t, repo, "update-ref", "refs/remotes/team/upstream/login/oauth", remoteOID)
+		mustGit(t, repo, "update-ref", "refs/remotes/ghost/orphan", remoteOID)
+		slashRes, err := runWorkspaceGit(t.Context(), root, workspaceGitRequest{
+			Operation: "switch-branch", Project: "/workspace/repo", Cwd: "/workspace/repo", Branch: "refs/remotes/team/upstream/login/oauth",
+		}, trackingRunner)
+		if err != nil || slashRes.Branch != "login/oauth" || slashRes.Head != remoteOID || slashRes.Source != "remote" {
+			t.Fatalf("slash-remote switch = %+v, %v", slashRes, err)
+		}
+		if upstream := mustGit(t, repo, "rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{u}"); upstream != "team/upstream/login/oauth" {
+			t.Fatalf("slash-remote upstream = %q, want team/upstream/login/oauth", upstream)
+		}
+		if _, err := runWorkspaceGit(t.Context(), root, workspaceGitRequest{
+			Operation: "switch-branch", Project: "/workspace/repo", Cwd: "/workspace/repo", Branch: "refs/remotes/ghost/orphan",
+		}, trackingRunner); !errors.Is(err, errWorkspaceGit) {
+			t.Fatalf("unconfigured remote switch err = %v, want errWorkspaceGit", err)
+		}
+
+		// 9. Forged .git pointer inside project or managed root is rejected by live worktree membership check.
+		realGitFile, err := os.ReadFile(filepath.Join(root, strings.TrimPrefix(created.WorktreeRoot, "/workspace/"), ".git"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, forged := range []struct {
+			diskPath, wsPath, wsID string
+		}{
+			{filepath.Join(repo, "forged-wt"), "/workspace/repo/forged-wt", ""},
+			{filepath.Join(root, ".paseo-worktrees", "wks_sw", "forged-wt"), "/workspace/.paseo-worktrees/wks_sw/forged-wt", "wks_sw"},
+		} {
+			if err := os.MkdirAll(forged.diskPath, 0700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(forged.diskPath, ".git"), realGitFile, 0600); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := runWorkspaceGit(t.Context(), root, workspaceGitRequest{
+				Operation: "switch-branch", Project: "/workspace/repo", Cwd: forged.wsPath, WorkspaceID: forged.wsID, Branch: "main",
+			}, trackingRunner); !errors.Is(err, errWorkspacePath) {
+				t.Fatalf("forged worktree %s switch-branch err = %v, want errWorkspacePath", forged.wsPath, err)
+			}
+			if _, err := runWorkspaceGit(t.Context(), root, workspaceGitRequest{
+				Operation: "diff-meta", Project: "/workspace/repo", Cwd: forged.wsPath, WorkspaceID: forged.wsID, Mode: "uncommitted",
+			}, trackingRunner); !errors.Is(err, errWorkspacePath) {
+				t.Fatalf("forged worktree %s diff-meta err = %v, want errWorkspacePath", forged.wsPath, err)
+			}
+			if _, err := runWorkspaceGit(t.Context(), root, workspaceGitRequest{
+				Operation: "diff-patch", Project: "/workspace/repo", Cwd: forged.wsPath, WorkspaceID: forged.wsID, Mode: "uncommitted", Paths: []string{"a.txt"},
+			}, trackingRunner); !errors.Is(err, errWorkspacePath) {
+				t.Fatalf("forged worktree %s diff-patch err = %v, want errWorkspacePath", forged.wsPath, err)
+			}
+		}
+	})
+
+	t.Run("workspace-root-repo-and-paseo-worktrees-shield", func(t *testing.T) {
+		root := t.TempDir()
+		mustGit(t, root, "init", "-b", "main")
+		commitFile(t, root, "root.txt", "main\n", "main")
+		mustGit(t, root, "switch", "-c", "other")
+		otherOID := commitFile(t, root, "root.txt", "other\n", "other")
+		// Branch that tries to create and overwrite files under .paseo-worktrees/.
+		mustGit(t, root, "switch", "-c", "poison", "main")
+		commitFile(t, root, ".paseo-worktrees/sentinel.txt", "overwrite\n", "poison-create")
+		commitFile(t, root, ".paseo-worktrees/keep.txt", "corrupted\n", "poison-overwrite")
+		mustGit(t, root, "switch", "main")
+
+		// Exclude .paseo-worktrees/ so managed worktree dir does not mark /workspace dirty.
+		if err := os.WriteFile(filepath.Join(root, ".git", "info", "exclude"), []byte(".paseo-worktrees/\n"), 0600); err != nil {
+			t.Fatal(err)
+		}
+		managedDir := filepath.Join(root, ".paseo-worktrees", "wks_shield", "wt")
+		if err := os.MkdirAll(managedDir, 0700); err != nil {
+			t.Fatal(err)
+		}
+		sentinel := filepath.Join(root, ".paseo-worktrees", "keep.txt")
+		if err := os.WriteFile(sentinel, []byte("precious"), 0600); err != nil {
+			t.Fatal(err)
+		}
+
+		// Test with host runner first (always runs), and real bwrap when available.
+		bwrap := proctest.FindBwrap(t, "--unshare-net")
+		git := workspaceGitHostRunner(root)
+		if bwrap != "" {
+			git = func(ctx context.Context, cwd string, writable []string, args ...string) (string, error) {
+				return namespaceWorkspaceGit(ctx, bwrap, root, cwd, writable, args...)
+			}
+		}
+
+		res, err := runWorkspaceGit(t.Context(), root, workspaceGitRequest{
+			Operation: "switch-branch", Project: "/workspace", Cwd: "/workspace", Branch: "other",
+		}, git)
+		if err != nil || res.Branch != "other" || res.Head != otherOID || res.WorktreeRoot != "/workspace" {
+			t.Fatalf("switch at /workspace root = %+v, %v", res, err)
+		}
+		gotSentinel, err := os.ReadFile(sentinel)
+		if err != nil || string(gotSentinel) != "precious" {
+			t.Fatalf("managed worktree sentinel altered: %q, %v", gotSentinel, err)
+		}
+
+		if bwrap != "" {
+			// Under real bwrap, --ro-bind-try shields /workspace/.paseo-worktrees from writes during git switch.
+			// Note: git switch may exit 0 with checkout warnings on EROFS, so verify the kernel prevented any mutation.
+			_, _ = runWorkspaceGit(t.Context(), root, workspaceGitRequest{
+				Operation: "switch-branch", Project: "/workspace", Cwd: "/workspace", Branch: "poison",
+			}, git)
+			if _, statErr := os.Stat(filepath.Join(root, ".paseo-worktrees", "sentinel.txt")); !errors.Is(statErr, os.ErrNotExist) {
+				t.Fatalf("poison file should not exist inside shielded .paseo-worktrees, statErr = %v", statErr)
+			}
+			gotSentinel, err = os.ReadFile(sentinel)
+			if err != nil || string(gotSentinel) != "precious" {
+				t.Fatalf("shielded file inside .paseo-worktrees was modified: %q, %v", gotSentinel, err)
+			}
+		}
+	})
 }
