@@ -46,6 +46,7 @@
 | 禁止网关注入 | `422` | `SANDBOX_INJECT_GATEWAY_DISALLOWED` | 在 `network: "none"` 沙箱请求 `injectGateway: true` |
 | 永久超配额 | `422` | `SANDBOX_QUOTA_EXCEEDED` | 单请求永久超全局或该 Caller 有效上限，入队即拒 |
 | 校验失败 | `422` | `SANDBOX_DIGEST_MISMATCH` / `SANDBOX_ARCHIVE_INVALID` / `SANDBOX_EXEC_CWD_MISSING` | 上传摘要不符、归档含越界链接或特殊文件、Exec `cwd` 缺失 |
+| 上传超截止（已确认未发布） | `408` | `SANDBOX_UPLOAD_DEADLINE_EXCEEDED` | 对应 daemon 已确认未发布的 `408 UPLOAD_DEADLINE_EXCEEDED`；CP 落 `failed`（可查）、释放派发围栏、重试须换新键；未收到 daemon 确认回执仍走 `unknown` 不误判 |
 | 单沙箱 Exec 达上限 | `422` | `SANDBOX_EXEC_LIMIT_REACHED` | 对应 daemon `EXEC_LIMIT_REACHED`（单沙箱已达 256 次 Exec 上限）；不保留 `opKey`，须新建沙箱 |
 | 队列已满 | `429` | `SANDBOX_QUEUE_FULL` | 全局或该 Caller 排队槽已满；附 `Retry-After` 头（活跃满但队列有位时正常入队 `queued`） |
 | 子系统未启用 | `503` | `SANDBOX_UNAVAILABLE` | CP 未启用 Sandbox 独立开关 |
@@ -270,7 +271,7 @@
 | 派发前拒（非 `ready`、`writeFenced`、已有在途派发、`400`/`415`）或 daemon 明确拒 `409 BUSY` | **回滚占位与派发围栏、不保留该键、不置 `writeFenced`** | 返对应 `409`（`SANDBOX_BUSY`/`SANDBOX_WRITE_FENCED`/`SANDBOX_INVALID_STATE`）/`400`/`415`；调用方可**保留原 `uploadKey` 重试** |
 | 新上传进入派发 | 短事务先原子抢占沙箱派发围栏（`!writeFenced` 且无在途派发）、写入 `status: "starting"` 并冻结 `uploadDeadlineAt = min(startedAt + 传输上限, sandbox.deadlineAt)`（`300s`/`120s`），**先于任何流式 I/O** | 携带必填头 `X-AP-Upload-Deadline` 流式转发至 K8s 核验后的原 Pod UID |
 | daemon 确认原子提交（`201`） | CP 写入 `committed` 与回执元数据并释放派发围栏 | `201 Created` `UploadReceipt` |
-| daemon 返回确定发布前失败（目标已存在、摘要不符、归档非法、超限） | CP 写入 `status: "failed"` + `errorCode` 并释放派发围栏 | 返对应 `409`/`413`/`422`；GET 可查 `failed`，重试**须换新键** |
+| daemon 返回确定发布前失败（目标已存在、上传超截止 `408 UPLOAD_DEADLINE_EXCEEDED`、摘要不符、归档非法、超限） | CP 保留该键并写入 `status: "failed"` + 公开 `errorCode`（`408` 映射为 `SANDBOX_UPLOAD_DEADLINE_EXCEEDED`），释放派发围栏 | 返对应 `408`/`409`/`413`/`422`；GET 可查 `failed`，重试**须换新键**；未收到 daemon 确认回执绝不按此分支误判，仍走下行 `unknown` |
 | 传输断连、超时、或 CP 落 `committed` 回执写库失败/崩溃 | 保留未清派发记录为 `starting`/`unknown` 并置 `sandbox.writeFenced = true` | 返 `503`/`504 SANDBOX_OPERATION_UNKNOWN`；**由 CP 后台独立收敛**，不阻塞 `DELETE` |
 
 **上传后台收敛规则（最迟 `min(sandbox.deadlineAt, uploadDeadlineAt + 30s)`，`sandbox.deadlineAt` 优先）**：

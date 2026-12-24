@@ -335,6 +335,42 @@ CP 同步受理超时 `10s`。请求体（`application/json`，最大 `2 MiB`）
 3. **异步泵与立即 ACK**：
    - 后台独立协程分别异步泵入 `stdin`（写毕即关闭 stdin 管道，容忍子进程提前退出产生的 `EPIPE`）、异步排空/落盘 `stdout` 与 `stderr`、以及等待子进程退出并执行 `pgreap` 进程组/孤儿清场。
    - **不等子进程消费完 `stdin` 即返回 `202 Accepted`（携带当前 `ExecState`）**。若极快命令在返回前已结束，返回其真实终态（仍允许 `202`/`200`）；CP 写入 SQLite 必须做单调条件更新，防止迟到 `202` 覆盖已落库的终态。
+- **`ExecState` 响应结构（`POST /v1/execs`、`GET /v1/execs/{execId}`、`POST .../kill` 及 `fence-absent` 命中复用同一结构）**：
+  ```json
+  {
+    "execId": "33333333-3333-4333-8333-333333333333",
+    "opKey": "run-01:step-1",
+    "requestFingerprint": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+    "status": "running",
+    "source": "sandbox",
+    "exitCode": null,
+    "signal": null,
+    "timedOut": false,
+    "terminatedBy": null,
+    "stdoutBytes": 0,
+    "stdoutRetainedBytes": 0,
+    "stdoutTruncated": false,
+    "stderrBytes": 0,
+    "stderrRetainedBytes": 0,
+    "stderrTruncated": false,
+    "reapClean": null,
+    "startedAt": "2026-12-24T12:02:00Z",
+    "finishedAt": null,
+    "errorCode": null
+  }
+  ```
+  - **字段可空性与枚举**：
+    - `status`：`starting` / `running` / `succeeded` / `failed` / `timed_out` / `cancelled` / `not_started`（daemon 不发射 `unknown` 或 `lost`，两者由 CP 在失联收敛超时或 K8s 确认原 Pod 终止/消失后合成）。
+    - `source`：恒为 `"sandbox"`。
+    - `exitCode`：`integer | null`（正常退出为非负整数；在途、被信号终止、`EXEC_SPAWN_FAILED` 或 `not_started` 时为 `null`）。
+    - `signal`：`integer | null`（被信号终止时为正 Linux 信号编号，其余为 `null`）。
+    - `timedOut`：`boolean`（仅当 `status == "timed_out"` 时为 `true`）。
+    - `terminatedBy`：`null` / `"caller_kill"` / `"exec_timeout"` / `"sandbox_deadline"` / `"sandbox_stop"`。
+    - `stdoutBytes` / `stderrBytes`：总产出字节数；`stdoutRetainedBytes` / `stderrRetainedBytes`：实际落盘留存字节数（`<=` 总产出）；`stdoutTruncated` / `stderrTruncated`：任一上限耗尽截断时为 `true`。
+    - `reapClean`：`boolean | null`（`starting`/`running` 时为 `null`；清场干净或未 spawn 失败时为 `true`；清场超时置 `unhealthy` 时为 `false`）。
+    - `startedAt`：`RFC3339 | null`（`execve` 成功后写入，`starting`/`not_started`/启动前取消或 `execve` 失败为 `null`）；`finishedAt`：`RFC3339 | null`（终态写入，在途为 `null`）。
+    - `errorCode`：`string | null`（正常或普通非零退出为 `null`；异常终态含 `"EXEC_CWD_MISSING"`、`"EXEC_SPAWN_FAILED"`、`"REAP_FAILED"` 等稳定错误码）。
+  - **与 CP 公开 `ExecView` 的映射**：CP 原样透传上述 daemon 字段，额外补充 CP 自有字段（`sandboxId`、`cwd`、`timeoutSeconds`、`injectGateway`、`createdAt`、`contentAvailable`、`waitTimedOut`）及 CP 侧终态枚举（`unknown`、`lost`）。
 - **日志总预算与截断**：
   - `/run/ap-daemon` 卷容量 `256 MiB`：预留 `64 MiB` 运行余量，全沙箱跨所有 Exec 的持久化日志总量上限为 **`192 MiB`**；单条 Exec 的 `stdout`、`stderr` 各自独立上限 **`16 MiB`**（同时受全沙箱剩余 `192 MiB` 预算约束）。
   - 任一上限耗尽时，置对应 `Truncated = true`，停止继续写盘但**持续排空管道直至 EOF**（防止子进程阻塞），准确累加 `stdoutBytes`/`stderrBytes`（总产出）与 `RetainedBytes`（已留存）。
