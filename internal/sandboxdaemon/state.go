@@ -10,11 +10,12 @@ import (
 	daemonv1 "github.com/lorelum/agent-platform/contracts/sandbox/daemon/v1"
 )
 
-// ShutdownEvent describes an authoritative request to terminate the daemon process.
+// ShutdownEvent describes the single irreversible request to terminate the daemon process.
 type ShutdownEvent struct {
-	Reason   string
-	ExitCode int
-	Grace    time.Duration
+	Reason    string
+	ExitCode  int
+	Grace     time.Duration
+	StoppedAt time.Time
 }
 
 // StateConfig configures the pure in-memory daemon state machine.
@@ -25,8 +26,8 @@ type StateConfig struct {
 	WorkRoot      string
 	DeadlineAt    time.Time
 	IdleTimeout   time.Duration
-	// Now overrides wall/monotonic clock for deterministic tests; nil uses real clocks
-	// (pure monotonic elapsed for idle, wall + monotonic cap for deadlineAt).
+	// Now overrides the clock for deterministic tests; nil uses time.Now (which
+	// preserves Go's monotonic reading for jump-proof idle and deadline bounds).
 	Now func() time.Time
 }
 
@@ -38,18 +39,15 @@ type StateMachine struct {
 	podUID        string
 	daemonVersion string
 	workRoot      string
-	deadlineAt    time.Time
+	deadlineAt    time.Time // UTC wall-clock deadline
+	deadlineMono  time.Time // monotonic upper bound derived from startup time.Now()
 	idleTimeout   time.Duration
-
-	nowFn          func() time.Time // nil in production (uses real monotonic + wall clock)
-	startMono      time.Time        // retains Go monotonic reading in production
-	deadlineRemain time.Duration    // monotonic cap from startMono to deadlineAt
+	nowFn         func() time.Time
 
 	mu          sync.Mutex
 	lifecycle   string
 	activeOp    *activeRecord
-	idleSince   time.Time // wall timestamp for wire reporting
-	idleMono    time.Time // monotonic anchor (production only) for jump-proof idle elapsed
+	idleSince   time.Time // raw nowFn() value (retains monotonic reading in production)
 	fencedAt    *time.Time
 	fenceReason *string
 	shutdown    *ShutdownEvent
@@ -82,15 +80,13 @@ func NewStateMachine(cfg StateConfig) (*StateMachine, error) {
 		return nil, errors.New("sandboxdaemon: idleTimeout out of range")
 	}
 
-	var startMono, nowWall time.Time
-	if cfg.Now == nil {
-		startMono = time.Now() // keeps monotonic clock reading
-		nowWall = startMono.UTC()
-	} else {
-		nowWall = cfg.Now().UTC()
+	nowFn := cfg.Now
+	if nowFn == nil {
+		nowFn = time.Now
 	}
+	now := nowFn() // keep monotonic reading when using time.Now
 	deadlineAt := cfg.DeadlineAt.UTC()
-	remain := deadlineAt.Sub(nowWall)
+	remain := deadlineAt.Sub(now)
 	if remain <= 0 {
 		return nil, errors.New("sandboxdaemon: deadlineAt is already in the past")
 	}
@@ -104,43 +100,37 @@ func NewStateMachine(cfg StateConfig) (*StateMachine, error) {
 		workRoot = daemonv1.MountWorkRoot
 	}
 	return &StateMachine{
-		sandboxID:      cfg.SandboxID,
-		podUID:         cfg.PodUID,
-		daemonVersion:  version,
-		workRoot:       workRoot,
-		deadlineAt:     deadlineAt,
-		idleTimeout:    cfg.IdleTimeout,
-		nowFn:          cfg.Now,
-		startMono:      startMono,
-		deadlineRemain: remain,
-		lifecycle:      daemonv1.LifecycleRunning,
-		idleSince:      nowWall,
-		idleMono:       startMono,
-		shutdownCh:     make(chan ShutdownEvent, 1),
-		timerWakeCh:    make(chan struct{}, 1),
+		sandboxID:     cfg.SandboxID,
+		podUID:        cfg.PodUID,
+		daemonVersion: version,
+		workRoot:      workRoot,
+		deadlineAt:    deadlineAt,
+		deadlineMono:  now.Add(remain),
+		idleTimeout:   cfg.IdleTimeout,
+		nowFn:         nowFn,
+		lifecycle:     daemonv1.LifecycleRunning,
+		idleSince:     now,
+		shutdownCh:    make(chan ShutdownEvent, 1),
+		timerWakeCh:   make(chan struct{}, 1),
 	}, nil
 }
 
-func (s *StateMachine) wallNow() time.Time {
-	if s.nowFn != nil {
-		return s.nowFn().UTC()
+// withLock runs fn under s.mu with a single clock reading and invokes any returned
+// cancel callback strictly AFTER releasing s.mu.
+func (s *StateMachine) withLock(fn func(now time.Time) context.CancelFunc) {
+	s.mu.Lock()
+	cancel := fn(s.nowFn())
+	s.mu.Unlock()
+	if cancel != nil {
+		cancel()
 	}
-	return time.Now().UTC()
 }
 
-func (s *StateMachine) idleElapsedLocked(nowWall time.Time) time.Duration {
-	if s.nowFn != nil {
-		return nowWall.Sub(s.idleSince)
-	}
-	return time.Since(s.idleMono)
-}
-
-func (s *StateMachine) deadlineRemainingLocked(nowWall time.Time) time.Duration {
-	wallRem := s.deadlineAt.Sub(nowWall)
-	if s.nowFn != nil {
-		return wallRem
-	}
-	monoRem := s.deadlineRemain - time.Since(s.startMono)
+// deadlineRemainingLocked enforces both wall-clock deadlineAt (catches forward jumps)
+// and monotonic deadlineMono (prevents backward clock jumps from extending lifetime).
+func (s *StateMachine) deadlineRemainingLocked(now time.Time) time.Duration {
+	wallRem := s.deadlineAt.Sub(now)
+	monoRem := s.deadlineMono.Sub(now)
 	if monoRem < wallRem {
 		return monoRem
 	}
@@ -167,10 +157,10 @@ func (s *StateMachine) NextTimerDelay() (time.Duration, bool) {
 	if s.shutdown != nil {
 		return 0, false
 	}
-	now := s.wallNow()
+	now := s.nowFn()
 	d := s.deadlineRemainingLocked(now)
 	if s.lifecycle == daemonv1.LifecycleRunning && s.activeOp == nil {
-		idleRem := s.idleTimeout - s.idleElapsedLocked(now)
+		idleRem := s.idleTimeout - now.Sub(s.idleSince)
 		if idleRem < d {
 			d = idleRem
 		}
@@ -208,19 +198,26 @@ func (s *StateMachine) activeOpWireLocked() *daemonv1.ActiveOp {
 	}
 }
 
-// beginShutdownLocked applies the single terminal transition and returns any active
-// cancel callback to invoke AFTER releasing mu.
+// beginShutdownLocked applies the single irreversible terminal shutdown transition.
+// It checks s.shutdown FIRST so a subsequent stop/deadline never overwrites the
+// initial lifecycle, fenceReason, fencedAt, stopReason, stoppedAt, or exitCode.
+// Because idle_fenced does not set s.shutdown, reaching deadlineAt while idle_fenced
+// still transitions cleanly to deadline_expired.
 func (s *StateMachine) beginShutdownLocked(now time.Time, nextLifecycle, fenceReason, stopReason string, exitCode int, grace time.Duration) context.CancelFunc {
-	s.lifecycle = nextLifecycle
-	t := now
-	r := fenceReason
-	s.fencedAt = &t
-	s.fenceReason = &r
-
 	if s.shutdown != nil {
 		return nil
 	}
-	ev := ShutdownEvent{Reason: stopReason, ExitCode: exitCode, Grace: grace}
+	t := now
+	r := fenceReason
+	s.lifecycle = nextLifecycle
+	s.fencedAt = &t
+	s.fenceReason = &r
+	ev := ShutdownEvent{
+		Reason:    stopReason,
+		ExitCode:  exitCode,
+		Grace:     grace,
+		StoppedAt: t,
+	}
 	s.shutdown = &ev
 	select {
 	case s.shutdownCh <- ev:
@@ -233,14 +230,11 @@ func (s *StateMachine) beginShutdownLocked(now time.Time, nextLifecycle, fenceRe
 	return nil
 }
 
-func (s *StateMachine) checkDeadlineLocked(now time.Time) (bool, context.CancelFunc) {
-	if s.deadlineRemainingLocked(now) > 0 {
-		return false, nil
+func (s *StateMachine) checkDeadlineLocked(now time.Time) context.CancelFunc {
+	if s.shutdown != nil || s.deadlineRemainingLocked(now) > 0 {
+		return nil
 	}
-	if s.lifecycle == daemonv1.LifecycleDeadlineExpired {
-		return true, nil
-	}
-	cancel := s.beginShutdownLocked(
+	return s.beginShutdownLocked(
 		now,
 		daemonv1.LifecycleDeadlineExpired,
 		daemonv1.FenceReasonDeadlineExceeded,
@@ -248,7 +242,6 @@ func (s *StateMachine) checkDeadlineLocked(now time.Time) (bool, context.CancelF
 		daemonv1.ExitCodeDeadlineExceeded,
 		time.Duration(daemonv1.DefaultGraceSeconds)*time.Second,
 	)
-	return true, cancel
 }
 
 func (s *StateMachine) lifecycleRejectionLocked() (*daemonv1.ErrorResponse, int) {
@@ -282,63 +275,60 @@ func (s *StateMachine) busyErrorLocked() *daemonv1.ErrorResponse {
 
 // Status returns an atomic read-only snapshot. Never resets idleSince.
 func (s *StateMachine) Status() daemonv1.StatusResponse {
-	s.mu.Lock()
-	now := s.wallNow()
-	_, cancel := s.checkDeadlineLocked(now)
-	var fencedAtStr, fenceReasonStr *string
-	if s.fencedAt != nil {
-		v := daemonv1.FormatTimestamp(*s.fencedAt)
-		fencedAtStr = &v
-	}
-	if s.fenceReason != nil {
-		v := *s.fenceReason
-		fenceReasonStr = &v
-	}
-	resp := daemonv1.StatusResponse{
-		Lifecycle:   s.lifecycle,
-		ActiveOp:    s.activeOpWireLocked(),
-		IdleSince:   daemonv1.FormatTimestamp(s.idleSince),
-		FencedAt:    fencedAtStr,
-		FenceReason: fenceReasonStr,
-		DeadlineAt:  daemonv1.FormatTimestamp(s.deadlineAt),
-		ServerTime:  daemonv1.FormatTimestamp(now),
-	}
-	s.mu.Unlock()
-	if cancel != nil {
-		cancel()
-	}
+	var resp daemonv1.StatusResponse
+	s.withLock(func(now time.Time) context.CancelFunc {
+		cancel := s.checkDeadlineLocked(now)
+		var fencedAtStr, fenceReasonStr *string
+		if s.fencedAt != nil {
+			v := daemonv1.FormatTimestamp(*s.fencedAt)
+			fencedAtStr = &v
+		}
+		if s.fenceReason != nil {
+			v := *s.fenceReason
+			fenceReasonStr = &v
+		}
+		resp = daemonv1.StatusResponse{
+			Lifecycle:   s.lifecycle,
+			ActiveOp:    s.activeOpWireLocked(),
+			IdleSince:   daemonv1.FormatTimestamp(s.idleSince),
+			FencedAt:    fencedAtStr,
+			FenceReason: fenceReasonStr,
+			DeadlineAt:  daemonv1.FormatTimestamp(s.deadlineAt),
+			ServerTime:  daemonv1.FormatTimestamp(now),
+		}
+		return cancel
+	})
 	return resp
 }
 
 // ReadySnapshot returns GET /v1/ready when lifecycle == running, else 409. Never resets idleSince.
 func (s *StateMachine) ReadySnapshot() (daemonv1.ReadyResponse, *daemonv1.ErrorResponse, int) {
-	s.mu.Lock()
-	now := s.wallNow()
-	_, cancel := s.checkDeadlineLocked(now)
-	if s.lifecycle != daemonv1.LifecycleRunning {
-		errResp, code := s.lifecycleRejectionLocked()
-		s.mu.Unlock()
-		if cancel != nil {
-			cancel()
+	var resp daemonv1.ReadyResponse
+	var errResp *daemonv1.ErrorResponse
+	code := http.StatusOK
+	s.withLock(func(now time.Time) context.CancelFunc {
+		cancel := s.checkDeadlineLocked(now)
+		if s.lifecycle != daemonv1.LifecycleRunning {
+			errResp, code = s.lifecycleRejectionLocked()
+			return cancel
 		}
-		return daemonv1.ReadyResponse{}, errResp, code
-	}
-	resp := daemonv1.ReadyResponse{
-		ProtocolVersion:      daemonv1.ProtocolVersion,
-		SandboxID:            s.sandboxID,
-		PodUID:               s.podUID,
-		DaemonVersion:        s.daemonVersion,
-		Lifecycle:            s.lifecycle,
-		DeadlineAt:           daemonv1.FormatTimestamp(s.deadlineAt),
-		IdleTimeoutSeconds:   int(s.idleTimeout / time.Second),
-		IdleSince:            daemonv1.FormatTimestamp(s.idleSince),
-		ServerTime:           daemonv1.FormatTimestamp(now),
-		WorkRoot:             s.workRoot,
-		WorkspacePreexisting: false,
-		ActiveOp:             s.activeOpWireLocked(),
-	}
-	s.mu.Unlock()
-	return resp, nil, http.StatusOK
+		resp = daemonv1.ReadyResponse{
+			ProtocolVersion:      daemonv1.ProtocolVersion,
+			SandboxID:            s.sandboxID,
+			PodUID:               s.podUID,
+			DaemonVersion:        s.daemonVersion,
+			Lifecycle:            s.lifecycle,
+			DeadlineAt:           daemonv1.FormatTimestamp(s.deadlineAt),
+			IdleTimeoutSeconds:   int(s.idleTimeout / time.Second),
+			IdleSince:            daemonv1.FormatTimestamp(s.idleSince),
+			ServerTime:           daemonv1.FormatTimestamp(now),
+			WorkRoot:             s.workRoot,
+			WorkspacePreexisting: false,
+			ActiveOp:             s.activeOpWireLocked(),
+		}
+		return cancel
+	})
+	return resp, errResp, code
 }
 
 // TryAcquireActivity atomically claims the single active operation slot in memory.
@@ -346,94 +336,77 @@ func (s *StateMachine) TryAcquireActivity(parent context.Context, kind, id strin
 	if parent == nil {
 		parent = context.Background()
 	}
-	s.mu.Lock()
-	now := s.wallNow()
-	expired, cancelPending := s.checkDeadlineLocked(now)
-	if expired || s.lifecycle != daemonv1.LifecycleRunning {
-		errResp, code := s.lifecycleRejectionLocked()
-		s.mu.Unlock()
-		if cancelPending != nil {
-			cancelPending()
+	var (
+		opCtx   context.Context
+		release func()
+		errResp *daemonv1.ErrorResponse
+		code    = http.StatusOK
+	)
+	s.withLock(func(now time.Time) context.CancelFunc {
+		cancelPending := s.checkDeadlineLocked(now)
+		if s.lifecycle != daemonv1.LifecycleRunning {
+			errResp, code = s.lifecycleRejectionLocked()
+			return cancelPending
 		}
-		return nil, nil, errResp, code
-	}
-	if s.activeOp != nil {
-		errResp := s.busyErrorLocked()
-		s.mu.Unlock()
-		return nil, nil, errResp, http.StatusConflict
-	}
-	opCtx, cancel := context.WithCancel(parent)
-	doneCh := make(chan struct{})
-	rec := &activeRecord{kind: kind, id: id, startedAt: now, cancel: cancel}
-	s.activeOp = rec
-	s.activeDone = doneCh
-	s.notifyTimerLocked()
-	s.mu.Unlock()
+		if s.activeOp != nil {
+			errResp, code = s.busyErrorLocked(), http.StatusConflict
+			return nil
+		}
+		var cancel context.CancelFunc
+		opCtx, cancel = context.WithCancel(parent)
+		doneCh := make(chan struct{})
+		rec := &activeRecord{kind: kind, id: id, startedAt: now, cancel: cancel}
+		s.activeOp = rec
+		s.activeDone = doneCh
+		s.notifyTimerLocked()
 
-	var once sync.Once
-	release := func() {
-		once.Do(func() {
-			cancel()
-			s.mu.Lock()
-			if s.activeOp == rec {
-				s.activeOp = nil
-				if s.nowFn == nil {
-					t := time.Now()
-					s.idleMono = t
-					s.idleSince = t.UTC()
-				} else {
-					s.idleSince = s.nowFn().UTC()
-				}
-				close(doneCh)
-				s.activeDone = nil
-				s.notifyTimerLocked()
-			}
-			s.mu.Unlock()
-		})
-	}
-	return opCtx, release, nil, http.StatusOK
+		var once sync.Once
+		release = func() {
+			once.Do(func() {
+				cancel()
+				s.withLock(func(relNow time.Time) context.CancelFunc {
+					if s.activeOp == rec {
+						s.activeOp = nil
+						s.idleSince = relNow
+						close(doneCh)
+						s.activeDone = nil
+						s.notifyTimerLocked()
+					}
+					return nil
+				})
+			})
+		}
+		return nil
+	})
+	return opCtx, release, errResp, code
 }
 
-// IdleFence runs the atomic conditional idle-fence rule shared by HTTP idle-fence
-// and the local daemon timer. Entering idle_fenced keeps the daemon alive and queryable.
-func (s *StateMachine) IdleFence() (daemonv1.IdleFenceResponse, *daemonv1.ErrorResponse, int) {
-	s.mu.Lock()
-	now := s.wallNow()
-	_, cancel := s.checkDeadlineLocked(now)
+func (s *StateMachine) tryIdleFenceLocked(now time.Time) (daemonv1.IdleFenceResponse, *daemonv1.ErrorResponse, int) {
 	if s.lifecycle != daemonv1.LifecycleRunning {
-		resp := daemonv1.IdleFenceResponse{
+		return daemonv1.IdleFenceResponse{
 			Fenced:    true,
 			Reason:    *s.fenceReason,
 			FencedAt:  daemonv1.FormatTimestamp(*s.fencedAt),
 			IdleSince: daemonv1.FormatTimestamp(s.idleSince),
-		}
-		s.mu.Unlock()
-		if cancel != nil {
-			cancel()
-		}
-		return resp, nil, http.StatusOK
+		}, nil, http.StatusOK
 	}
 	if s.activeOp != nil {
-		errResp := s.busyErrorLocked()
-		s.mu.Unlock()
-		return daemonv1.IdleFenceResponse{}, errResp, http.StatusConflict
+		return daemonv1.IdleFenceResponse{}, s.busyErrorLocked(), http.StatusConflict
 	}
-	elapsed := s.idleElapsedLocked(now)
+	elapsed := now.Sub(s.idleSince)
 	if elapsed < s.idleTimeout {
 		remMs := (s.idleTimeout - elapsed).Milliseconds()
 		if remMs < 1 {
 			remMs = 1
 		}
-		errResp := &daemonv1.ErrorResponse{
+		return daemonv1.IdleFenceResponse{}, &daemonv1.ErrorResponse{
 			Code:    daemonv1.ErrCodeNotIdle,
 			Message: "idle timeout has not elapsed",
 			Details: map[string]any{
 				"idleSince":       daemonv1.FormatTimestamp(s.idleSince),
 				"idleRemainingMs": remMs,
 			},
-		}
-		s.mu.Unlock()
-		return daemonv1.IdleFenceResponse{}, errResp, http.StatusConflict
+		}, http.StatusConflict
 	}
 	t := now
 	reason := daemonv1.FenceReasonIdleTimeout
@@ -441,14 +414,26 @@ func (s *StateMachine) IdleFence() (daemonv1.IdleFenceResponse, *daemonv1.ErrorR
 	s.fencedAt = &t
 	s.fenceReason = &reason
 	s.notifyTimerLocked()
-	resp := daemonv1.IdleFenceResponse{
+	return daemonv1.IdleFenceResponse{
 		Fenced:    true,
 		Reason:    reason,
 		FencedAt:  daemonv1.FormatTimestamp(t),
 		IdleSince: daemonv1.FormatTimestamp(s.idleSince),
-	}
-	s.mu.Unlock()
-	return resp, nil, http.StatusOK
+	}, nil, http.StatusOK
+}
+
+// IdleFence runs the atomic conditional idle-fence rule shared by HTTP idle-fence
+// and the local daemon timer. Entering idle_fenced keeps the daemon alive and queryable.
+func (s *StateMachine) IdleFence() (daemonv1.IdleFenceResponse, *daemonv1.ErrorResponse, int) {
+	var resp daemonv1.IdleFenceResponse
+	var errResp *daemonv1.ErrorResponse
+	code := http.StatusOK
+	s.withLock(func(now time.Time) context.CancelFunc {
+		cancel := s.checkDeadlineLocked(now)
+		resp, errResp, code = s.tryIdleFenceLocked(now)
+		return cancel
+	})
+	return resp, errResp, code
 }
 
 // Stop handles POST /v1/lifecycle/stop (and OS signals via TriggerSignalStop).
@@ -459,39 +444,37 @@ func (s *StateMachine) Stop(reason string, grace time.Duration) (daemonv1.StopRe
 			Message: "unsupported stop reason",
 		}, http.StatusBadRequest
 	}
-	s.mu.Lock()
-	now := s.wallNow()
-	expired, cancel := s.checkDeadlineLocked(now)
-	if reason == daemonv1.StopReasonReclaimIdleFenced && s.lifecycle != daemonv1.LifecycleIdleFenced {
-		errResp := &daemonv1.ErrorResponse{
-			Code:    daemonv1.ErrCodeNotIdleFenced,
-			Message: "sandbox is not in idle_fenced state",
-			Details: map[string]any{"lifecycle": s.lifecycle},
+	var resp daemonv1.StopResponse
+	var errResp *daemonv1.ErrorResponse
+	code := http.StatusOK
+	s.withLock(func(now time.Time) context.CancelFunc {
+		cancel := s.checkDeadlineLocked(now)
+		alreadyReclaiming := s.shutdown != nil && s.shutdown.Reason == daemonv1.StopReasonReclaimIdleFenced
+		if reason == daemonv1.StopReasonReclaimIdleFenced && s.lifecycle != daemonv1.LifecycleIdleFenced && !alreadyReclaiming {
+			errResp = &daemonv1.ErrorResponse{
+				Code:    daemonv1.ErrCodeNotIdleFenced,
+				Message: "sandbox is not in idle_fenced state",
+				Details: map[string]any{"lifecycle": s.lifecycle},
+			}
+			code = http.StatusConflict
+			return cancel
 		}
-		s.mu.Unlock()
-		if cancel != nil {
-			cancel()
+		if s.shutdown == nil {
+			fenceReason := daemonv1.FenceReasonExplicitStop
+			if s.lifecycle == daemonv1.LifecycleIdleFenced {
+				fenceReason = daemonv1.FenceReasonIdleTimeout
+			}
+			cancel = s.beginShutdownLocked(now, daemonv1.LifecycleStopping, fenceReason, reason, daemonv1.ExitCodeGracefulStop, grace)
 		}
-		return daemonv1.StopResponse{}, errResp, http.StatusConflict
-	}
-	if !expired {
-		fenceReason := daemonv1.FenceReasonExplicitStop
-		if s.lifecycle == daemonv1.LifecycleIdleFenced {
-			fenceReason = daemonv1.FenceReasonIdleTimeout
+		resp = daemonv1.StopResponse{
+			Accepted:  true,
+			Lifecycle: s.lifecycle,
+			Reason:    s.shutdown.Reason,
+			StoppedAt: daemonv1.FormatTimestamp(s.shutdown.StoppedAt),
 		}
-		cancel = s.beginShutdownLocked(now, daemonv1.LifecycleStopping, fenceReason, reason, daemonv1.ExitCodeGracefulStop, grace)
-	}
-	resp := daemonv1.StopResponse{
-		Accepted:  true,
-		Lifecycle: s.lifecycle,
-		Reason:    reason,
-		StoppedAt: daemonv1.FormatTimestamp(now),
-	}
-	s.mu.Unlock()
-	if cancel != nil {
-		cancel()
-	}
-	return resp, nil, http.StatusOK
+		return cancel
+	})
+	return resp, errResp, code
 }
 
 // TriggerSignalStop initiates graceful shutdown on SIGTERM/SIGINT (exit 0 unless already expired).
@@ -499,17 +482,15 @@ func (s *StateMachine) TriggerSignalStop() {
 	_, _, _ = s.Stop(daemonv1.StopReasonDeletedByCaller, time.Duration(daemonv1.DefaultGraceSeconds)*time.Second)
 }
 
-// CheckLocalTimers evaluates deadlineAt (exit 124) and local idle fence (stays alive).
+// CheckLocalTimers evaluates deadlineAt (exit 124) and local idle fence (stays alive) atomically.
 func (s *StateMachine) CheckLocalTimers() {
-	s.mu.Lock()
-	now := s.wallNow()
-	expired, cancel := s.checkDeadlineLocked(now)
-	shouldFence := !expired && s.lifecycle == daemonv1.LifecycleRunning && s.activeOp == nil && s.idleElapsedLocked(now) >= s.idleTimeout
-	s.mu.Unlock()
-	if cancel != nil {
-		cancel()
-	}
-	if shouldFence {
-		_, _, _ = s.IdleFence()
-	}
+	s.withLock(func(now time.Time) context.CancelFunc {
+		if cancel := s.checkDeadlineLocked(now); cancel != nil {
+			return cancel
+		}
+		if s.shutdown == nil && s.lifecycle == daemonv1.LifecycleRunning && s.activeOp == nil && now.Sub(s.idleSince) >= s.idleTimeout {
+			_, _, _ = s.tryIdleFenceLocked(now)
+		}
+		return nil
+	})
 }

@@ -95,6 +95,8 @@ func run() int {
 	}
 	tlsLn := tls.NewListener(rawLn, srv.HTTPServer().TLSConfig)
 
+	// A2-only PID 1 orphan reaper (no managed child processes in A2; A5 MUST NOT
+	// reuse unconditional Wait4(-1) alongside active Exec cmd.Wait paths).
 	reaperDone := make(chan struct{})
 	defer close(reaperDone)
 	sandboxdaemon.StartZombieReaper(reaperDone)

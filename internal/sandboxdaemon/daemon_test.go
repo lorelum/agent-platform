@@ -567,3 +567,124 @@ func TestConcurrentActivityVsIdleFenceMutualExclusion(t *testing.T) {
 		}
 	}
 }
+
+func TestShutdownTransitionIrreversibleAndInterleavings(t *testing.T) {
+	newClockSM := func(t *testing.T, deadlineOffset, idleTimeout time.Duration) (*StateMachine, func(time.Duration)) {
+		t.Helper()
+		var mu sync.Mutex
+		cur := time.Date(2026, 12, 24, 12, 0, 0, 0, time.UTC)
+		sm, err := NewStateMachine(StateConfig{
+			SandboxID:   "11111111-1111-4111-8111-111111111111",
+			PodUID:      "22222222-2222-4222-8222-222222222222",
+			DeadlineAt:  cur.Add(deadlineOffset),
+			IdleTimeout: idleTimeout,
+			Now: func() time.Time {
+				mu.Lock()
+				defer mu.Unlock()
+				return cur
+			},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return sm, func(d time.Duration) {
+			mu.Lock()
+			cur = cur.Add(d)
+			mu.Unlock()
+		}
+	}
+
+	// Case 1: Stop(deleted_by_caller) at 12:02, then deadline passes at 12:10 ->
+	// CheckLocalTimers, Status, and re-entrant Stop must preserve initial stopping attribution and exit 0.
+	t.Run("stop-before-deadline-preserves-initial-attribution", func(t *testing.T) {
+		sm, advance := newClockSM(t, 10*time.Minute, 5*time.Minute)
+		advance(2 * time.Minute) // 12:02
+		resp1, errResp, code := sm.Stop(daemonv1.StopReasonDeletedByCaller, 2*time.Second)
+		if code != http.StatusOK || errResp != nil || resp1.Lifecycle != daemonv1.LifecycleStopping || resp1.Reason != daemonv1.StopReasonDeletedByCaller || resp1.StoppedAt != "2026-12-24T12:02:00Z" {
+			t.Fatalf("unexpected initial stop: code=%d resp=%+v err=%+v", code, resp1, errResp)
+		}
+
+		advance(9 * time.Minute) // 12:11 (past 12:10 deadline)
+		sm.CheckLocalTimers()
+		st := sm.Status()
+		if st.Lifecycle != daemonv1.LifecycleStopping || st.FenceReason == nil || *st.FenceReason != daemonv1.FenceReasonExplicitStop || st.FencedAt == nil || *st.FencedAt != "2026-12-24T12:02:00Z" {
+			t.Fatalf("deadline overwrote initial stop attribution: %+v", st)
+		}
+		resp2, errResp2, code2 := sm.Stop(daemonv1.StopReasonDeadlineExceeded, 2*time.Second)
+		if code2 != http.StatusOK || errResp2 != nil || resp2.Lifecycle != daemonv1.LifecycleStopping || resp2.Reason != daemonv1.StopReasonDeletedByCaller || resp2.StoppedAt != "2026-12-24T12:02:00Z" {
+			t.Fatalf("re-entrant stop did not preserve initial attribution: code=%d resp=%+v err=%+v", code2, resp2, errResp2)
+		}
+		ev := <-sm.ShutdownChan()
+		if ev.ExitCode != daemonv1.ExitCodeGracefulStop || ev.Reason != daemonv1.StopReasonDeletedByCaller {
+			t.Fatalf("unexpected shutdown event: %+v", ev)
+		}
+	})
+
+	// Case 2: Deadline expires at 12:10, then Stop(deleted_by_caller) at 12:11 ->
+	// must preserve deadline_expired, deadline_exceeded, 12:10 timestamp, and exit 124.
+	t.Run("deadline-before-stop-preserves-deadline-attribution", func(t *testing.T) {
+		sm, advance := newClockSM(t, 10*time.Minute, 5*time.Minute)
+		advance(10 * time.Minute) // 12:10
+		sm.CheckLocalTimers()
+
+		advance(1 * time.Minute) // 12:11
+		resp, errResp, code := sm.Stop(daemonv1.StopReasonDeletedByCaller, 2*time.Second)
+		if code != http.StatusOK || errResp != nil || resp.Lifecycle != daemonv1.LifecycleDeadlineExpired || resp.Reason != daemonv1.StopReasonDeadlineExceeded || resp.StoppedAt != "2026-12-24T12:10:00Z" {
+			t.Fatalf("stop overwrote deadline attribution: code=%d resp=%+v err=%+v", code, resp, errResp)
+		}
+		st := sm.Status()
+		if st.Lifecycle != daemonv1.LifecycleDeadlineExpired || st.FenceReason == nil || *st.FenceReason != daemonv1.FenceReasonDeadlineExceeded || st.FencedAt == nil || *st.FencedAt != "2026-12-24T12:10:00Z" {
+			t.Fatalf("status lost deadline attribution: %+v", st)
+		}
+		ev := <-sm.ShutdownChan()
+		if ev.ExitCode != daemonv1.ExitCodeDeadlineExceeded || ev.Reason != daemonv1.StopReasonDeadlineExceeded {
+			t.Fatalf("unexpected shutdown event: %+v", ev)
+		}
+	})
+
+	// Case 3: idle_fenced (not yet shutdown) -> reaching deadlineAt MUST still transition to deadline_expired (exit 124).
+	t.Run("idle-fenced-still-overridden-by-deadline", func(t *testing.T) {
+		sm, advance := newClockSM(t, 10*time.Minute, 5*time.Minute)
+		advance(5 * time.Minute) // 12:05
+		sm.CheckLocalTimers()
+		if st := sm.Status(); st.Lifecycle != daemonv1.LifecycleIdleFenced {
+			t.Fatalf("expected idle_fenced, got %+v", st)
+		}
+
+		advance(5 * time.Minute) // 12:10 (deadline)
+		sm.CheckLocalTimers()
+		st := sm.Status()
+		if st.Lifecycle != daemonv1.LifecycleDeadlineExpired || st.FenceReason == nil || *st.FenceReason != daemonv1.FenceReasonDeadlineExceeded || st.FencedAt == nil || *st.FencedAt != "2026-12-24T12:10:00Z" {
+			t.Fatalf("deadline did not override idle_fenced: %+v", st)
+		}
+		if _, errResp, code := sm.Stop(daemonv1.StopReasonReclaimIdleFenced, 2*time.Second); code != http.StatusConflict || errResp == nil || errResp.Code != daemonv1.ErrCodeNotIdleFenced {
+			t.Fatalf("expected 409 NOT_IDLE_FENCED after deadline, got %d %+v", code, errResp)
+		}
+		ev := <-sm.ShutdownChan()
+		if ev.ExitCode != daemonv1.ExitCodeDeadlineExceeded {
+			t.Fatalf("expected exit 124, got %+v", ev)
+		}
+	})
+
+	// Case 4: idle_fenced -> Stop(reclaim_idle_fenced) -> re-entrant Stop(reclaim_idle_fenced) is idempotent.
+	t.Run("reclaim-idle-fenced-reentrant-idempotent", func(t *testing.T) {
+		sm, advance := newClockSM(t, 10*time.Minute, 5*time.Minute)
+		advance(5 * time.Minute) // 12:05
+		sm.CheckLocalTimers()
+
+		advance(1 * time.Minute) // 12:06
+		r1, e1, c1 := sm.Stop(daemonv1.StopReasonReclaimIdleFenced, 2*time.Second)
+		if c1 != http.StatusOK || e1 != nil || r1.StoppedAt != "2026-12-24T12:06:00Z" {
+			t.Fatalf("first reclaim stop failed: %d %+v %+v", c1, r1, e1)
+		}
+		advance(1 * time.Minute) // 12:07
+		r2, e2, c2 := sm.Stop(daemonv1.StopReasonReclaimIdleFenced, 2*time.Second)
+		if c2 != http.StatusOK || e2 != nil || r2.StoppedAt != "2026-12-24T12:06:00Z" || r2.Reason != daemonv1.StopReasonReclaimIdleFenced {
+			t.Fatalf("re-entrant reclaim stop did not preserve initial state: %d %+v %+v", c2, r2, e2)
+		}
+		ev := <-sm.ShutdownChan()
+		if ev.ExitCode != daemonv1.ExitCodeGracefulStop {
+			t.Fatalf("expected exit 0, got %+v", ev)
+		}
+	})
+}

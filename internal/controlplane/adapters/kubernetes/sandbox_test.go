@@ -353,8 +353,8 @@ func TestSandboxAdapterOutcomesUIDDeleteAndUnifiedCleanup(t *testing.T) {
 		t.Fatalf("unexpected delete result: %+v precond=%q", okDel, deletePrecondUID)
 	}
 
-	// Test unified smoke cleanup helper:
-	// Case A: Pod stays stuck (never disappears) -> Secret MUST NOT be deleted!
+	// Test unified smoke cleanup helper against actual fake K8s state (not report flags):
+	// Case A: Pod stays stuck (timeout waiting for disappearance) -> Secret MUST still exist in K8s!
 	stuckFake := fake.NewSimpleClientset()
 	_ = stuckFake.Tracker().Add(&corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: SandboxPodName(testSandboxID), Namespace: "ap-sandbox", UID: testPodUID, Labels: SandboxOwnershipLabels(testSandboxID)}})
 	_ = stuckFake.Tracker().Add(&corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: SandboxSecretName(testSandboxID), Namespace: "ap-sandbox", UID: "sec-1", Labels: SandboxOwnershipLabels(testSandboxID)}})
@@ -362,39 +362,83 @@ func TestSandboxAdapterOutcomesUIDDeleteAndUnifiedCleanup(t *testing.T) {
 		return true, nil, nil // accepted, but Pod stays in tracker (simulates terminating finalizer)
 	})
 	stuckAdapter, _ := newSandboxAdapter(stuckFake, stuckFake, "agent-platform", "ap-sandbox")
-	repStuck := reclaimSandboxTrial(stuckAdapter, 60*time.Millisecond, trialCleanupState{
+	if err := reclaimSandboxTrial(stuckAdapter, 60*time.Millisecond, sandboxReclaimTarget{
 		sandboxID: testSandboxID, podUID: testPodUID, secretUID: "sec-1", pollInterval: 10 * time.Millisecond,
-	})
-	if repStuck.err == nil || repStuck.secretDeleted {
-		t.Fatalf("Secret must NOT be deleted when Pod fails to vanish: %+v", repStuck)
+	}); err == nil {
+		t.Fatal("expected error when Pod fails to vanish before deadline")
+	}
+	if _, err := stuckFake.CoreV1().Secrets("ap-sandbox").Get(context.Background(), SandboxSecretName(testSandboxID), metav1.GetOptions{}); err != nil {
+		t.Fatalf("Secret MUST NOT be deleted while Pod has not vanished: %v", err)
 	}
 
-	// Case B: Unknown Pod create with late-appearing Pod + Secret -> both inspected by ownership & cleaned in Pod->Secret order!
+	// Case B: Unknown Pod+Secret creates with late-appearing owned objects -> both actually deleted in K8s!
 	lateFake := fake.NewSimpleClientset()
 	_ = lateFake.Tracker().Add(&corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: SandboxPodName(testSandboxID), Namespace: "ap-sandbox", UID: testPodUID, Labels: SandboxOwnershipLabels(testSandboxID)}})
 	_ = lateFake.Tracker().Add(&corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: SandboxSecretName(testSandboxID), Namespace: "ap-sandbox", UID: "sec-late", Labels: SandboxOwnershipLabels(testSandboxID)}})
 	lateAdapter, _ := newSandboxAdapter(lateFake, lateFake, "agent-platform", "ap-sandbox")
-	repLate := reclaimSandboxTrial(lateAdapter, 2*time.Second, trialCleanupState{
-		sandboxID: testSandboxID, podUncertain: true, secretUncertain: true, pollInterval: 5 * time.Millisecond,
-	})
-	if repLate.err != nil || !repLate.podConfirmedGone || !repLate.secretGone {
-		t.Fatalf("expected late uncertain objects to be recovered & cleaned: %+v", repLate)
+	if err := reclaimSandboxTrial(lateAdapter, 2*time.Second, sandboxReclaimTarget{
+		sandboxID: testSandboxID, podUnknown: true, secretUnknown: true, pollInterval: 5 * time.Millisecond,
+	}); err != nil {
+		t.Fatalf("expected late owned objects to be cleaned: %v", err)
+	}
+	if _, err := lateFake.CoreV1().Pods("ap-sandbox").Get(context.Background(), SandboxPodName(testSandboxID), metav1.GetOptions{}); !apierrors.IsNotFound(err) {
+		t.Fatalf("expected Pod actually deleted, got err=%v", err)
+	}
+	if _, err := lateFake.CoreV1().Secrets("ap-sandbox").Get(context.Background(), SandboxSecretName(testSandboxID), metav1.GetOptions{}); !apierrors.IsNotFound(err) {
+		t.Fatalf("expected Secret actually deleted, got err=%v", err)
 	}
 
-	// Case C: Unknown Pod create + single NotFound MUST report error (cannot declare clean!).
+	// Case C: Unknown Pod create + single NotFound MUST fail AND MUST NOT delete Secret!
 	missFake := fake.NewSimpleClientset()
 	_ = missFake.Tracker().Add(&corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: SandboxSecretName(testSandboxID), Namespace: "ap-sandbox", UID: "sec-only", Labels: SandboxOwnershipLabels(testSandboxID)}})
 	missAdapter, _ := newSandboxAdapter(missFake, missFake, "agent-platform", "ap-sandbox")
-	repMiss := reclaimSandboxTrial(missAdapter, time.Second, trialCleanupState{
-		sandboxID: testSandboxID, podUncertain: true, secretUID: "sec-only",
-	})
-	if repMiss.err == nil || repMiss.secretDeleted {
-		t.Fatalf("single NotFound after Unknown Pod create must not silently clear or delete Secret: %+v", repMiss)
+	if err := reclaimSandboxTrial(missAdapter, time.Second, sandboxReclaimTarget{
+		sandboxID: testSandboxID, podUnknown: true, secretUID: "sec-only",
+	}); err == nil {
+		t.Fatal("single NotFound after Unknown Pod create must return error")
+	}
+	if _, err := missFake.CoreV1().Secrets("ap-sandbox").Get(context.Background(), SandboxSecretName(testSandboxID), metav1.GetOptions{}); err != nil {
+		t.Fatalf("Secret must remain intact when unknown Pod absence is unconfirmed: %v", err)
 	}
 
-	// Case D: Repeated Get errors fail fast instead of infinite swallow-error polling.
+	// Case D: Unowned Pod discovered during unknown create -> refuses deletion and leaves both objects intact!
+	unownedFake := fake.NewSimpleClientset()
+	_ = unownedFake.Tracker().Add(&corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: SandboxPodName(testSandboxID), Namespace: "ap-sandbox", UID: testOtherPodUID, Labels: map[string]string{"owner": "other"}}})
+	_ = unownedFake.Tracker().Add(&corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: SandboxSecretName(testSandboxID), Namespace: "ap-sandbox", UID: "sec-1", Labels: SandboxOwnershipLabels(testSandboxID)}})
+	unownedAdapter, _ := newSandboxAdapter(unownedFake, unownedFake, "agent-platform", "ap-sandbox")
+	if err := reclaimSandboxTrial(unownedAdapter, time.Second, sandboxReclaimTarget{
+		sandboxID: testSandboxID, podUnknown: true, secretUID: "sec-1",
+	}); err == nil {
+		t.Fatal("expected error refusing to delete unowned Pod")
+	}
+	if _, err := unownedFake.CoreV1().Pods("ap-sandbox").Get(context.Background(), SandboxPodName(testSandboxID), metav1.GetOptions{}); err != nil {
+		t.Fatalf("unowned Pod must not be deleted: %v", err)
+	}
+	if _, err := unownedFake.CoreV1().Secrets("ap-sandbox").Get(context.Background(), SandboxSecretName(testSandboxID), metav1.GetOptions{}); err != nil {
+		t.Fatalf("Secret must not be deleted when unowned Pod check fails: %v", err)
+	}
+
+	// Case E: Pre-existing AlreadyExists Pod (never claimed as podUID or podUnknown) is NEVER deleted.
+	preexistFake := fake.NewSimpleClientset()
+	_ = preexistFake.Tracker().Add(&corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: SandboxPodName(testSandboxID), Namespace: "ap-sandbox", UID: testOtherPodUID, Labels: SandboxOwnershipLabels(testSandboxID)}})
+	_ = preexistFake.Tracker().Add(&corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: SandboxSecretName(testSandboxID), Namespace: "ap-sandbox", UID: "sec-ours", Labels: SandboxOwnershipLabels(testSandboxID)}})
+	preexistAdapter, _ := newSandboxAdapter(preexistFake, preexistFake, "agent-platform", "ap-sandbox")
+	if err := reclaimSandboxTrial(preexistAdapter, time.Second, sandboxReclaimTarget{
+		sandboxID: testSandboxID, secretUID: "sec-ours", pollInterval: 5 * time.Millisecond,
+	}); err != nil {
+		t.Fatalf("reclaim of our own Secret when pre-existing Pod was not claimed failed: %v", err)
+	}
+	if _, err := preexistFake.CoreV1().Pods("ap-sandbox").Get(context.Background(), SandboxPodName(testSandboxID), metav1.GetOptions{}); err != nil {
+		t.Fatalf("pre-existing AlreadyExists Pod must NEVER be deleted: %v", err)
+	}
+	if _, err := preexistFake.CoreV1().Secrets("ap-sandbox").Get(context.Background(), SandboxSecretName(testSandboxID), metav1.GetOptions{}); !apierrors.IsNotFound(err) {
+		t.Fatalf("our own Secret should be deleted, got err=%v", err)
+	}
+
+	// Case F: Repeated Get errors fail fast instead of infinite swallow-error polling, leaving Secret untouched.
 	errFake := fake.NewSimpleClientset()
 	_ = errFake.Tracker().Add(&corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: SandboxPodName(testSandboxID), Namespace: "ap-sandbox", UID: testPodUID, Labels: SandboxOwnershipLabels(testSandboxID)}})
+	_ = errFake.Tracker().Add(&corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: SandboxSecretName(testSandboxID), Namespace: "ap-sandbox", UID: "sec-err", Labels: SandboxOwnershipLabels(testSandboxID)}})
 	errFake.PrependReactor("delete", "pods", func(_ k8stesting.Action) (bool, runtime.Object, error) {
 		return true, nil, nil
 	})
@@ -406,11 +450,13 @@ func TestSandboxAdapterOutcomesUIDDeleteAndUnifiedCleanup(t *testing.T) {
 		return true, nil, apierrors.NewInternalError(errors.New("transient"))
 	})
 	errAdapter, _ := newSandboxAdapter(errFake, errFake, "agent-platform", "ap-sandbox")
-	repErr := reclaimSandboxTrial(errAdapter, 10*time.Second, trialCleanupState{
-		sandboxID: testSandboxID, podUID: testPodUID, pollInterval: 5 * time.Millisecond, maxConsecErrors: 2,
-	})
-	if repErr.err == nil || !strings.Contains(repErr.err.Error(), "consecutive lookup errors") {
-		t.Fatalf("expected fast fail on consecutive Get errors, got %+v", repErr)
+	if err := reclaimSandboxTrial(errAdapter, 10*time.Second, sandboxReclaimTarget{
+		sandboxID: testSandboxID, podUID: testPodUID, secretUID: "sec-err", pollInterval: 5 * time.Millisecond,
+	}); err == nil || !strings.Contains(err.Error(), "consecutive lookup errors") {
+		t.Fatalf("expected fast fail on consecutive Get errors, got %v", err)
+	}
+	if _, err := errFake.CoreV1().Secrets("ap-sandbox").Get(context.Background(), SandboxSecretName(testSandboxID), metav1.GetOptions{}); err != nil {
+		t.Fatalf("Secret must remain intact when Pod disappearance check aborts: %v", err)
 	}
 	_ = schema.GroupResource{}
 }

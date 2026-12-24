@@ -22,14 +22,24 @@
 下列探针直接执行 `/opt/ap/ap-sandbox-daemon --version`（**不依赖模板自带 `/bin/sh`，也不以 `test -x` 代替内核真实 `execve`**），并声明完整 CPU/内存/临时盘 requests 与 limits 以满足 `ap-sandbox-quota`：
 
 ```bash
-DAEMON_IMAGE="ghcr.io/lorelum/agent-platform/ap-sandbox-daemon@sha256:<PINNED_DIGEST>"
-TEMPLATE_IMAGE="registry.example.internal/sandbox/template@sha256:<PINNED_DIGEST>"
+(
+  set -eu
+  DAEMON_IMAGE="ghcr.io/lorelum/agent-platform/ap-sandbox-daemon@sha256:<PINNED_DIGEST>"
+  TEMPLATE_IMAGE="registry.example.internal/sandbox/template@sha256:<PINNED_DIGEST>"
+  POD_NAME="ap-sandbox-preflight-$(date -u +%Y%m%d%H%M%S)-$$"
+  CREATED=0
+  cleanup() {
+    if [ "$CREATED" -eq 1 ]; then
+      kubectl -n ap-sandbox delete pod "$POD_NAME" --ignore-not-found
+    fi
+  }
+  trap cleanup EXIT
 
-kubectl -n ap-sandbox apply -f - <<EOF
+  kubectl -n ap-sandbox create -f - <<EOF
 apiVersion: v1
 kind: Pod
 metadata:
-  name: ap-sandbox-layout-preflight
+  name: ${POD_NAME}
 spec:
   restartPolicy: Never
   automountServiceAccountToken: false
@@ -72,32 +82,37 @@ spec:
         reference: ${DAEMON_IMAGE}
         pullPolicy: IfNotPresent
 EOF
-
-kubectl -n ap-sandbox wait --for=jsonpath='{.status.phase}'=Succeeded pod/ap-sandbox-layout-preflight --timeout=120s
-kubectl -n ap-sandbox logs pod/ap-sandbox-layout-preflight
-kubectl -n ap-sandbox delete pod ap-sandbox-layout-preflight --ignore-not-found
+  CREATED=1
+  kubectl -n ap-sandbox wait --for=jsonpath='{.status.phase}'=Succeeded "pod/${POD_NAME}" --timeout=120s
+  kubectl -n ap-sandbox logs "pod/${POD_NAME}"
+)
 ```
 
 ## 3. 独立 Sandbox 证书引导、恢复与轮换
 
-独立于常驻 Worker Bridge 的 `paseo-*` 证书；仅在 CP 命名空间落 `sandbox-server-ca` 与 `sandbox-cp-client`。**首次落集群务必使用 `kubectl create -f`（严禁用 `kubectl apply -f` 无意覆盖已有 CA）**，并在入库/落集群后立即清理本机私钥目录：
+独立于常驻 Worker Bridge 的 `paseo-*` 证书；仅在 CP 命名空间落 `sandbox-server-ca` 与 `sandbox-cp-client`。**首次落集群务必在 `set -eu` 子 shell 中使用私有 `mktemp -d` 与 `kubectl create -f`（严禁用 `kubectl apply -f` 覆盖已有 CA，也禁止在脚本拒绝已有目录后继续执行旧目录清理或创建）**：
 
 ```bash
-bash deploy/self-hosted/sandbox/bootstrap-sandbox-certs.sh \
-  --cp-namespace agent-platform \
-  /tmp/ap-sandbox-certs
-kubectl create -f /tmp/ap-sandbox-certs/sandbox-secrets.yaml
-rm -rf /tmp/ap-sandbox-certs
+(
+  set -eu
+  umask 077
+  WORKDIR="$(mktemp -d)"
+  trap 'rm -rf -- "$WORKDIR"' EXIT
+  bash deploy/self-hosted/sandbox/bootstrap-sandbox-certs.sh \
+    --cp-namespace agent-platform \
+    "$WORKDIR/certs"
+  kubectl create -f "$WORKDIR/certs/sandbox-secrets.yaml"
+)
 ```
 
-- **防覆盖**：输出目录已存在时脚本直接失败退出；`kubectl create -f` 在 Secret 已存在时亦 fail-closed 拒绝覆盖。
+- **防覆盖**：输出目录已存在时脚本直接失败退出；`set -eu` 阻断后续 `kubectl create -f`，`trap` 仅清理本次创建的私有 `$WORKDIR`；`kubectl create -f` 在 Secret 已存在时亦 fail-closed 拒绝覆盖。
 - **冷启恢复**：CP 重启后从上述两个 CP Secret 重载信任材料（`serverCA` 剩余不足 24h 时仍允许加载以接回既有在途沙箱，同时拒绝签发新沙箱），经 K8s 核验原 Pod UID 与当前 IP 后接回在线沙箱。
 - **轮换与排空**：轮换任一根 CA 前先停止 Sandbox 新建并排空现有 `ap-sandbox` 实例（确认 Pod 与 `sbx-*-tls` Secret 清零），再替换 CP 命名空间两个 Secret 并重启 CP。
 
 ## 4. 真实 CNI 正反验证与受限 Live Smoke（待目标集群联验）
 
-1. **反向阻断（必须面向已确认监听的数值 IP，不能因 DNS 被阻或对端无监听而误判隔离生效）**：
-   - 先在集群外/CP 侧取得真实监听目标的数值 IP：`DNS_IP`（`kube-dns` ClusterIP `:53`）、`API_IP`（`kubernetes` ClusterIP `:443`）、`CP_IP`（`control-plane` ClusterIP `:8080`）、`GW_IP`（`gateway` ClusterIP `:8080`）及外部已确认可达公网 IP `:443`。
+1. **反向阻断（必须面向已确认监听的数值 IP，不能因 DNS 被阻或对端缺席/无监听而误判隔离生效）**：
+   - 先在集群外/CP 侧取得真实监听目标的数值 IP 并**逐项核实其 Endpoint 就绪且实际可连**：`DNS_IP`（`kube-dns` ClusterIP `:53`）、`API_IP`（`kubernetes` ClusterIP `:443`）、`CP_IP`（`control-plane` ClusterIP `:8080`）、`GW_IP`（`llm-gateway` ClusterIP `:8080`）及外部已确认可达公网 IP `:443`。若某目标服务在当前集群尚未部署（例如网关缺席或无就绪 Endpoint），**不得**将其连接失败当作 CNI 隔离通过，须先就绪对端监听或用集群内已确认监听的目标补足实测。
    - 在 `ap-sandbox` 内拉起受限临时 Pod，直接向上述**数值 IP:端口**发起 TCP 连接，必须全部被 Egress 默认拒绝阻断（超时/拒绝），验证后立即删除测试 Pod。
    - 从非 CP 命名空间或 CP 命名空间内**不带 `app.kubernetes.io/name=control-plane` 标签**的 Pod 访问正在运行并监听 `:4701` 的沙箱 Pod IP，必须被 Ingress 策略阻断。
 2. **受限 Live Smoke（不修改生产 distroless CP，也不向 `control-plane` Service 暴露未授权端点）**：

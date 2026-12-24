@@ -9,6 +9,11 @@ import (
 )
 
 // StartZombieReaper installs a non-blocking SIGCHLD reaper when running as container PID 1.
+//
+// A2-ONLY BOUNDARY: unconditional Wait4(-1) is safe ONLY while ap-sandbox-daemon
+// spawns zero managed child processes. In Slice A5 (POST /v1/execs), Wait4(-1) would
+// race with exec.Cmd.Wait / Wait4(childPid) and steal active child exit statuses; A5
+// MUST replace or gate this reaper so active Exec children are never reaped here.
 func StartZombieReaper(done <-chan struct{}) {
 	if os.Getpid() != 1 {
 		return
