@@ -36,6 +36,7 @@ import (
 	execservice "github.com/lorelum/agent-platform/internal/controlplane/execution/service"
 	"github.com/lorelum/agent-platform/internal/controlplane/native/codex"
 	"github.com/lorelum/agent-platform/internal/controlplane/native/omp"
+	"github.com/lorelum/agent-platform/internal/controlplane/sandbox"
 	"github.com/lorelum/agent-platform/internal/controlplane/usecase"
 )
 
@@ -152,6 +153,14 @@ func main() {
 			runLifecycleBackground(ctx, app.lifecycle, logger)
 		}()
 	}
+	var sandboxDone chan struct{}
+	if app.sandboxSvc != nil {
+		sandboxDone = make(chan struct{})
+		go func() {
+			defer close(sandboxDone)
+			app.sandboxSvc.Run(ctx)
+		}()
+	}
 	runsDone := make(chan struct{})
 	go func() {
 		defer close(runsDone)
@@ -181,18 +190,71 @@ func main() {
 	<-shutdownDone
 	<-runsDone
 	<-schedulesDone
+	if sandboxDone != nil {
+		<-sandboxDone
+	}
 	if lifecycleDone != nil {
 		<-lifecycleDone
 	}
 }
 
 type assembledControlPlane struct {
-	server    *httpsrv.Server
-	lifecycle *residentenv.Service
-	agentRuns *agentrun.Service
-	execSvc   *execservice.Service
-	k8sClient *k8s.Client
-	cleanup   func()
+	server     *httpsrv.Server
+	lifecycle  *residentenv.Service
+	agentRuns  *agentrun.Service
+	execSvc    *execservice.Service
+	sandboxSvc *sandbox.Service
+	k8sClient  *k8s.Client
+	cleanup    func()
+}
+
+// assembleSandboxService wires the independent Slice A offline Sandbox service
+// using fixed execution namespace ap-sandbox, reusing k8sClient, SQLite, and
+// Sandbox TLS trust without touching gateway, registry, or legacy admission.
+func assembleSandboxService(ctx context.Context, cfg *config.Config, store *sqlite.Store, k8sClient *k8s.Client, logger *slog.Logger) (*sandbox.Service, error) {
+	if !cfg.SandboxEnabled {
+		return nil, nil
+	}
+	if k8sClient == nil {
+		return nil, fmt.Errorf("sandbox requires Kubernetes configuration")
+	}
+	sandboxAdapter, err := k8sClient.NewSandboxAdapter(config.SandboxExecutionNamespace)
+	if err != nil {
+		return nil, fmt.Errorf("sandbox adapter: %w", err)
+	}
+	serverCASecret := cfg.SandboxServerCASecret
+	if serverCASecret == "" {
+		serverCASecret = config.DefaultSandboxServerCASecret
+	}
+	clientSecret := cfg.SandboxClientSecret
+	if clientSecret == "" {
+		clientSecret = config.DefaultSandboxClientSecret
+	}
+	if err := sandboxAdapter.ConfigureSandboxTLS(ctx, k8s.SandboxTLSRefs{
+		ServerCASecret: serverCASecret,
+		ClientSecret:   clientSecret,
+	}); err != nil {
+		return nil, fmt.Errorf("sandbox TLS: %w", err)
+	}
+	sandboxRuntime, err := k8s.NewSandboxRuntime(sandboxAdapter)
+	if err != nil {
+		return nil, fmt.Errorf("sandbox runtime: %w", err)
+	}
+	callers := make([]sandbox.CallerPolicy, 0, len(cfg.SandboxCallers))
+	for _, c := range cfg.SandboxCallers {
+		callers = append(callers, c.CallerPolicy)
+	}
+	svc, err := sandbox.New(store, sandboxRuntime, sandbox.Options{
+		GlobalMaxActive: cfg.SandboxGlobalMaxActive,
+		GlobalMaxQueued: cfg.SandboxGlobalMaxQueued,
+		Callers:         callers,
+		Templates:       cfg.SandboxTemplates,
+		Logger:          logger,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("sandbox service: %w", err)
+	}
+	return svc, nil
 }
 
 func assembleControlPlane(ctx context.Context, cfg *config.Config, store *sqlite.Store, logger *slog.Logger) (*assembledControlPlane, error) {
@@ -394,6 +456,12 @@ func assembleControlPlane(ctx context.Context, cfg *config.Config, store *sqlite
 		}
 	}
 
+	sandboxSvc, err := assembleSandboxService(ctx, cfg, store, k8sClient, logger)
+	if err != nil {
+		logger.Error("sandbox initialization failed", "err", err)
+		return nil, err
+	}
+
 	var runtimeSnap func(containerID string) (workerops.Snapshot, bool)
 	if ipcManager != nil {
 		mgr := ipcManager
@@ -430,17 +498,19 @@ func assembleControlPlane(ctx context.Context, cfg *config.Config, store *sqlite
 		PublicLibrary:   store,
 		Environments:    envService,
 		Executions:      execSvc,
+		Sandboxes:       sandboxSvc,
 		RuntimeSnapshot: runtimeSnap,
 	})
 
 	ok = true
 	return &assembledControlPlane{
-		server:    srv,
-		lifecycle: lifecycle,
-		agentRuns: agentRuns,
-		execSvc:   execSvc,
-		k8sClient: k8sClient,
-		cleanup:   closeAll,
+		server:     srv,
+		lifecycle:  lifecycle,
+		agentRuns:  agentRuns,
+		execSvc:    execSvc,
+		sandboxSvc: sandboxSvc,
+		k8sClient:  k8sClient,
+		cleanup:    closeAll,
 	}, nil
 }
 

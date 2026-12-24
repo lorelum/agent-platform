@@ -19,6 +19,7 @@ import (
 
 const (
 	LabelSandboxID           = "ap.sandbox/id"
+	LabelSandboxCreationID   = "ap.sandbox/creation-id"
 	SandboxAppName           = "ap-sandbox"
 	sandboxActiveDeadlinePad = 60 // seconds backstop above deadlineAt
 	sandboxTLSSecretMode     = int32(0440)
@@ -28,6 +29,7 @@ const (
 // Slice A offline Sandbox Pod using the single frozen ImageVolume layout.
 type SandboxPodSpec struct {
 	SandboxID                  string
+	CreationID                 string
 	TemplateImage              string
 	DaemonImage                string
 	UID                        int64
@@ -86,10 +88,28 @@ func IsPinnedDigestImage(ref string) bool {
 	return true
 }
 
+// IsValidSandboxCreationID verifies a persisted per-attempt creation token
+// attached to Secret/Pod labels for ownership proof when UID is unknown.
+func IsValidSandboxCreationID(v string) bool {
+	if len(v) < 16 || len(v) > 64 {
+		return false
+	}
+	for i := 0; i < len(v); i++ {
+		c := v[i]
+		if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f')) {
+			return false
+		}
+	}
+	return true
+}
+
 // Validate checks all A2 security, pinned-digest, budget, and env invariants (fail-closed).
 func (s SandboxPodSpec) Validate(now time.Time) error {
 	if !daemonv1.IsValidSandboxID(s.SandboxID) {
 		return errors.New("invalid sandboxId")
+	}
+	if s.CreationID != "" && !IsValidSandboxCreationID(s.CreationID) {
+		return errors.New("invalid sandbox creationId")
 	}
 	if !IsPinnedDigestImage(s.TemplateImage) {
 		return errors.New("templateImage must be pinned by @sha256 digest")
@@ -174,11 +194,16 @@ func renderSandboxPod(execNamespace string, spec SandboxPodSpec, now time.Time) 
 	uid := spec.UID
 	gid := spec.GID
 
+	labels := SandboxOwnershipLabels(spec.SandboxID)
+	if spec.CreationID != "" {
+		labels[LabelSandboxCreationID] = spec.CreationID
+	}
+
 	return &corev1.Pod{
 		ObjectMeta: metav1.ObjectMeta{
 			Name:      SandboxPodName(spec.SandboxID),
 			Namespace: execNamespace,
-			Labels:    SandboxOwnershipLabels(spec.SandboxID),
+			Labels:    labels,
 		},
 		Spec: corev1.PodSpec{
 			RestartPolicy:                corev1.RestartPolicyNever,

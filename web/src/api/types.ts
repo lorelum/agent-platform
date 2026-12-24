@@ -1754,6 +1754,138 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/sandbox/capabilities": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * 查询当前 Sandbox Caller 的能力、固定资源档、配额与限额
+         * @description 仅接受专用 sandboxBearer；未启用 Sandbox 子系统时返 503 SANDBOX_UNAVAILABLE。切片 A 仅开放 network=none，零外部 Registry 或网关访问。
+         */
+        get: operations["getSandboxCapabilities"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/sandbox/templates": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * 列出当前已钉死的离线 Sandbox 模板
+         * @description 来自 CP 启动配置，零外部 Registry 访问。
+         */
+        get: operations["listSandboxTemplates"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/sandbox/templates/{name}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                name: string;
+            };
+            cookie?: never;
+        };
+        /**
+         * 查询单个已钉死的离线 Sandbox 模板
+         * @description 零外部 Registry 访问；不存在或未授权统一返回 404 SANDBOX_NOT_FOUND。
+         */
+        get: operations["getSandboxTemplate"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/sandbox/create-keys/{createKey}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description 创建键（格式 ^[A-Za-z0-9._:-]{1,128}$，禁 "." / ".."；未命中或跨 Caller 统一返 404 SANDBOX_NOT_FOUND）。 */
+                createKey: string;
+            };
+            cookie?: never;
+        };
+        /**
+         * 凭客户端预留 createKey 即时只读查回原 Sandbox
+         * @description 纯只读查询，不重放 POST、不续期 idleTimeout、不接受 waitMs、不访问外部集群或 Registry；跨 Caller、不存在与过 24h 清理同返 404 SANDBOX_NOT_FOUND（先于参数校验）。
+         */
+        get: operations["getSandboxByCreateKey"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/sandboxes": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** 列出当前 Caller 归属的 Sandbox（先过滤再稳定游标分页） */
+        get: operations["listSandboxes"];
+        put?: never;
+        /**
+         * 幂等排队创建隔离沙箱现场
+         * @description 必须携带单个 Idempotency-Key 头（^[A-Za-z0-9._:-]{1,128}$，禁 "." / ".."）。 先在当前 callerId 作用域查找已有 createKey（按旧记录原始默认值补齐后比较规范 SHA-256 指纹）： 同键同参返 200 原记录，异参返 409 SANDBOX_IDEMPOTENCY_CONFLICT；新请求核验当前模板、策略与配额后入队 queued 返 202 与 Location。
+         */
+        post: operations["createSandbox"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/sandboxes/{sandboxId}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                sandboxId: string;
+            };
+            cookie?: never;
+        };
+        /**
+         * 即时只读查询单个 Sandbox 状态
+         * @description 纯只读查询，不接受 waitMs、不续期 idleTimeout、不访问外部集群或 daemon；跨 Caller、不存在与过 24h 清理同返 404 SANDBOX_NOT_FOUND（先于参数校验）。
+         */
+        get: operations["getSandbox"];
+        put?: never;
+        post?: never;
+        /**
+         * 幂等取消或请求销毁 Sandbox
+         * @description 不受 writeFenced 阻塞；先验归属（跨 Caller 返 404 SANDBOX_NOT_FOUND）。 queued 立即终结为 cancelled 返 200；provisioning/ready/terminating 落停止意图返 202； 已 terminated/cancelled 返 200 且保留首次 terminationReason。
+         */
+        delete: operations["deleteSandbox"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/framework-images": {
         parameters: {
             query?: never;
@@ -3188,7 +3320,7 @@ export interface components {
              * @description control-plane 当前实际发射的错误码；不声明未来能力占位。
              * @enum {string}
              */
-            code: "INVALID_ARGUMENT" | "UNAUTHORIZED" | "RATE_LIMITED" | "FORBIDDEN" | "NOT_FOUND" | "CONFLICT" | "INVALID_STATE" | "MODEL_UNAVAILABLE" | "ENVIRONMENT_REGISTRY_DENIED" | "ENVIRONMENT_PLATFORM_UNSUPPORTED" | "ENVIRONMENT_RUNTIME_INCOMPATIBLE" | "ENVIRONMENT_PI_UNAVAILABLE" | "ENVIRONMENT_BASH_UNAVAILABLE" | "ENVIRONMENT_ADMISSION_FAILED" | "ENVIRONMENT_REGISTRY_UNAVAILABLE" | "ENVIRONMENT_ADMISSION_UNAVAILABLE" | "ENVIRONMENT_ADMISSION_TIMEOUT" | "ENVIRONMENT_NOT_ADMITTED" | "EXECUTION_UNAVAILABLE" | "EXECUTION_IDEMPOTENCY_CONFLICT" | "EXECUTION_CONCURRENCY_FULL" | "EXECUTION_STORAGE_FULL" | "EXECUTION_PROTOCOL_NOT_ALLOWED" | "EXECUTION_MODEL_NOT_ALLOWED" | "EXECUTION_REQUEST_LIMIT_EXCEEDED" | "EXECUTION_CONCURRENCY_LIMIT_EXCEEDED" | "EXECUTION_INPUT_INVALID" | "EXECUTION_INPUT_PATH_INVALID" | "EXECUTION_INPUT_TOO_MANY_ENTRIES" | "EXECUTION_INPUT_TOO_LARGE" | "EXECUTION_ARTIFACT_NOT_READY" | "EXECUTION_ARTIFACT_UNAVAILABLE" | "EXECUTION_ARTIFACT_EXPIRED" | "SKILLS_LIMIT_EXCEEDED" | "CONFIG_INVALID" | "CONFIG_IN_USE" | "CREDENTIALS_UNAVAILABLE" | "RUNTIME_OBSERVATION_UNAVAILABLE" | "INTERNAL" | "CONFIRM_REQUIRED" | "UPSTREAM_ALIAS_NOT_FOUND" | "UPSTREAM_NOT_CONFIGURED" | "UPSTREAM_AUTH_FAILED" | "UPSTREAM_ENDPOINT_UNSUPPORTED" | "UPSTREAM_TIMEOUT" | "UPSTREAM_UNREACHABLE" | "GATEWAY_CONFIG_WRITE_REJECTED" | "GATEWAY_CONFIG_WRITE_UNKNOWN" | "GATEWAY_CONFIG_PUBLISH_FAILED" | "GATEWAY_CONFIG_APPLY_TIMEOUT" | "INVALID" | "UNAVAILABLE" | "PUBLIC_RESOURCE_UNCHANGED" | "WORKER_UNAVAILABLE" | "ARTIFACT_UNAVAILABLE" | "WEBHOOK_UNAVAILABLE" | "worker_tool_policy_overrides_unavailable";
+            code: "INVALID_ARGUMENT" | "UNAUTHORIZED" | "RATE_LIMITED" | "FORBIDDEN" | "NOT_FOUND" | "CONFLICT" | "INVALID_STATE" | "MODEL_UNAVAILABLE" | "ENVIRONMENT_REGISTRY_DENIED" | "ENVIRONMENT_PLATFORM_UNSUPPORTED" | "ENVIRONMENT_RUNTIME_INCOMPATIBLE" | "ENVIRONMENT_PI_UNAVAILABLE" | "ENVIRONMENT_BASH_UNAVAILABLE" | "ENVIRONMENT_ADMISSION_FAILED" | "ENVIRONMENT_REGISTRY_UNAVAILABLE" | "ENVIRONMENT_ADMISSION_UNAVAILABLE" | "ENVIRONMENT_ADMISSION_TIMEOUT" | "ENVIRONMENT_NOT_ADMITTED" | "EXECUTION_UNAVAILABLE" | "EXECUTION_IDEMPOTENCY_CONFLICT" | "EXECUTION_CONCURRENCY_FULL" | "EXECUTION_STORAGE_FULL" | "EXECUTION_PROTOCOL_NOT_ALLOWED" | "EXECUTION_MODEL_NOT_ALLOWED" | "EXECUTION_REQUEST_LIMIT_EXCEEDED" | "EXECUTION_CONCURRENCY_LIMIT_EXCEEDED" | "EXECUTION_INPUT_INVALID" | "EXECUTION_INPUT_PATH_INVALID" | "EXECUTION_INPUT_TOO_MANY_ENTRIES" | "EXECUTION_INPUT_TOO_LARGE" | "EXECUTION_ARTIFACT_NOT_READY" | "EXECUTION_ARTIFACT_UNAVAILABLE" | "EXECUTION_ARTIFACT_EXPIRED" | "SANDBOX_UNAVAILABLE" | "SANDBOX_NOT_FOUND" | "SANDBOX_CAPABILITY_FORBIDDEN" | "SANDBOX_IDEMPOTENCY_CONFLICT" | "SANDBOX_MODEL_CAPABILITY_DISABLED" | "SANDBOX_QUOTA_EXCEEDED" | "SANDBOX_QUEUE_FULL" | "SKILLS_LIMIT_EXCEEDED" | "CONFIG_INVALID" | "CONFIG_IN_USE" | "CREDENTIALS_UNAVAILABLE" | "RUNTIME_OBSERVATION_UNAVAILABLE" | "INTERNAL" | "CONFIRM_REQUIRED" | "UPSTREAM_ALIAS_NOT_FOUND" | "UPSTREAM_NOT_CONFIGURED" | "UPSTREAM_AUTH_FAILED" | "UPSTREAM_ENDPOINT_UNSUPPORTED" | "UPSTREAM_TIMEOUT" | "UPSTREAM_UNREACHABLE" | "GATEWAY_CONFIG_WRITE_REJECTED" | "GATEWAY_CONFIG_WRITE_UNKNOWN" | "GATEWAY_CONFIG_PUBLISH_FAILED" | "GATEWAY_CONFIG_APPLY_TIMEOUT" | "INVALID" | "UNAVAILABLE" | "PUBLIC_RESOURCE_UNCHANGED" | "WORKER_UNAVAILABLE" | "ARTIFACT_UNAVAILABLE" | "WEBHOOK_UNAVAILABLE" | "worker_tool_policy_overrides_unavailable";
             message: string;
             status: number;
             traceId: string;
@@ -3870,6 +4002,166 @@ export interface components {
             /** @description 失败或未知摘要（脱敏） */
             failedReason?: string;
         };
+        /** @enum {string} */
+        SandboxState: "queued" | "provisioning" | "ready" | "terminating" | "terminated" | "cancelled";
+        /** @enum {string} */
+        SandboxTerminationReason: "cancelled_in_queue" | "queue_timeout" | "provisioning_failed" | "provisioning_timeout" | "cancelled_during_provisioning" | "deleted_by_caller" | "idle_timeout" | "deadline_exceeded" | "pod_lost" | "oom_killed" | "daemon_unhealthy" | "write_fence_timeout";
+        SandboxResourceProfile: {
+            name: string;
+            /** Format: int64 */
+            cpuMillis: number;
+            /** Format: int64 */
+            memoryMiB: number;
+            /** Format: int64 */
+            ephemeralStorageMiB: number;
+            /** Format: int64 */
+            workVolumeMiB: number;
+            /** Format: int64 */
+            daemonStateMiB: number;
+        };
+        SandboxRangeLimit: {
+            default: number;
+            min: number;
+            max: number;
+        };
+        SandboxQuotas: {
+            callerMaxActive: number;
+            callerMaxQueued: number;
+            globalMaxActive: number;
+            globalMaxQueued: number;
+        };
+        SandboxLimits: {
+            queueTimeoutSeconds: components["schemas"]["SandboxRangeLimit"];
+            provisioningTimeoutSeconds: components["schemas"]["SandboxRangeLimit"];
+            idleTimeoutSeconds: components["schemas"]["SandboxRangeLimit"];
+            ttlSeconds: components["schemas"]["SandboxRangeLimit"];
+            retentionHours: number;
+            /** Format: int64 */
+            uploadDirCompressedMaxBytes: number;
+            /** Format: int64 */
+            uploadDirUncompressedMaxBytes: number;
+            /** Format: int64 */
+            uploadFileMaxBytes: number;
+            /** Format: int64 */
+            exportUncompressedMaxBytes: number;
+            /** Format: int64 */
+            execStdinMaxBytes: number;
+            execWaitMaxMs: number;
+            /** Format: int64 */
+            logTotalRetainedMaxBytes: number;
+            /** Format: int64 */
+            logStreamRetainedMaxBytes: number;
+            /** Format: int64 */
+            logSliceMaxBytes: number;
+        };
+        SandboxCapabilities: {
+            /** @enum {string} */
+            contractVersion: "v1";
+            callerId: string;
+            modelCapabilityEnabled: boolean;
+            allowedNetworks: "none"[];
+            resourceProfiles: components["schemas"]["SandboxResourceProfile"][];
+            quotas: components["schemas"]["SandboxQuotas"];
+            limits: components["schemas"]["SandboxLimits"];
+        };
+        SandboxTemplate: {
+            name: string;
+            /** @enum {string} */
+            platform: "linux/amd64";
+            imageDigest: string;
+            daemonImageDigest: string;
+            /** Format: int64 */
+            uid: number;
+            /** Format: int64 */
+            gid: number;
+            defaultWorkdir: string;
+            /** @enum {string} */
+            defaultNetwork: "none";
+            /** @enum {string} */
+            resourceProfile: "standard";
+            defaultEnv: {
+                [key: string]: string;
+            };
+        };
+        SandboxTemplateList: {
+            items: components["schemas"]["SandboxTemplate"][];
+        };
+        SandboxTemplateSnapshot: {
+            name: string;
+            platform: string;
+            imageDigest: string;
+            daemonImageDigest: string;
+            /** Format: int64 */
+            uid: number;
+            /** Format: int64 */
+            gid: number;
+            defaultWorkdir: string;
+            /** Format: int64 */
+            cpuMillis: number;
+            /** Format: int64 */
+            memoryMiB: number;
+            /** Format: int64 */
+            ephemeralStorageMiB: number;
+            /** Format: int64 */
+            workVolumeMiB: number;
+        };
+        SandboxCreateRequest: {
+            template: string;
+            resourceProfile?: string;
+            /** @enum {string} */
+            network?: "none" | "gateway-only";
+            queueTimeoutSeconds?: number;
+            provisioningTimeoutSeconds?: number;
+            idleTimeoutSeconds?: number;
+            ttlSeconds?: number;
+            /** @description 最多 8 项；键须匹配 ^[a-z0-9._-]{1,32}$，值须为合法 UTF-8 字符串、不含 NUL 且编码长度 ≤ 64 UTF-8 字节（非 Unicode 字符数）。 */
+            labels?: {
+                [key: string]: string;
+            };
+        };
+        Sandbox: {
+            /** Format: uuid */
+            id: string;
+            createKey: string;
+            state: components["schemas"]["SandboxState"];
+            terminationReason: components["schemas"]["SandboxTerminationReason"] | null;
+            writeFenced: boolean;
+            /** @enum {string} */
+            network: "none";
+            resourceProfile: string;
+            templateSnapshot: components["schemas"]["SandboxTemplateSnapshot"];
+            labels: {
+                [key: string]: string;
+            };
+            podUid: string | null;
+            /** Format: date-time */
+            createdAt: string;
+            /** Format: date-time */
+            queueDeadlineAt: string;
+            /** Format: date-time */
+            dequeuedAt: string | null;
+            /** Format: date-time */
+            readyAt: string | null;
+            /** Format: date-time */
+            deadlineAt: string | null;
+            idleTimeoutSeconds: number;
+            /** Format: date-time */
+            cancelRequestedAt: string | null;
+            /** Format: date-time */
+            terminatedAt: string | null;
+            /** Format: date-time */
+            retentionExpiresAt: string | null;
+            contentAvailable: boolean;
+        };
+        SandboxCreateKeyLookup: {
+            createKey: string;
+            requestFingerprint: string;
+            sandbox: components["schemas"]["Sandbox"];
+        };
+        SandboxList: {
+            items: components["schemas"]["Sandbox"][];
+            nextCursor: string | null;
+        };
     };
     responses: {
         /** @description The original Worker was deleted, the bound volume was replaced, or the file is missing or damaged. */
@@ -4033,6 +4325,8 @@ export interface components {
         /** @description 可选：只查询该次受理的审计链；未知或属于其他容器的 ID 返回 404， 不回退到最近一次操作。 */
         OperationId: string;
         IdempotencyKey: string;
+        /** @description Sandbox 创建幂等键（createKey）：须恰好携带单个请求头，合法 UTF-8， 格式 ^[A-Za-z0-9._:-]{1,128}$，且明确禁止单独的 "." 与 ".."。 */
+        SandboxIdempotencyKey: string;
         GatewayProtocol: "responses" | "chat" | "messages";
     };
     requestBodies: never;
@@ -7759,6 +8053,395 @@ export interface operations {
             };
             500: components["responses"]["Internal"];
             /** @description EXECUTION_UNAVAILABLE */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
+    getSandboxCapabilities: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Caller 作用域的能力与配额视图 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SandboxCapabilities"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            /** @description SANDBOX_CAPABILITY_FORBIDDEN */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            405: components["responses"]["MethodNotAllowed"];
+            /** @description SANDBOX_UNAVAILABLE */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
+    listSandboxTemplates: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 固定模板列表 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SandboxTemplateList"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            405: components["responses"]["MethodNotAllowed"];
+            /** @description SANDBOX_UNAVAILABLE */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
+    getSandboxTemplate: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                name: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 固定模板详情 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SandboxTemplate"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            /** @description SANDBOX_NOT_FOUND */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            405: components["responses"]["MethodNotAllowed"];
+            /** @description SANDBOX_UNAVAILABLE */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
+    getSandboxByCreateKey: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description 创建键（格式 ^[A-Za-z0-9._:-]{1,128}$，禁 "." / ".."；未命中或跨 Caller 统一返 404 SANDBOX_NOT_FOUND）。 */
+                createKey: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 对应 createKey 的原始请求指纹与 Sandbox 视图 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SandboxCreateKeyLookup"];
+                };
+            };
+            400: components["responses"]["InvalidArgument"];
+            401: components["responses"]["Unauthorized"];
+            /** @description SANDBOX_NOT_FOUND */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            405: components["responses"]["MethodNotAllowed"];
+            500: components["responses"]["Internal"];
+            /** @description SANDBOX_UNAVAILABLE */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
+    listSandboxes: {
+        parameters: {
+            query?: {
+                state?: components["schemas"]["SandboxState"];
+                limit?: number;
+                cursor?: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 当前页 Sandbox 列表 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SandboxList"];
+                };
+            };
+            400: components["responses"]["InvalidArgument"];
+            401: components["responses"]["Unauthorized"];
+            405: components["responses"]["MethodNotAllowed"];
+            500: components["responses"]["Internal"];
+            /** @description SANDBOX_UNAVAILABLE */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
+    createSandbox: {
+        parameters: {
+            query?: never;
+            header: {
+                /** @description Sandbox 创建幂等键（createKey）：须恰好携带单个请求头，合法 UTF-8， 格式 ^[A-Za-z0-9._:-]{1,128}$，且明确禁止单独的 "." 与 ".."。 */
+                "Idempotency-Key": components["parameters"]["SandboxIdempotencyKey"];
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SandboxCreateRequest"];
+            };
+        };
+        responses: {
+            /** @description 同键同规范指纹幂等重放，返回原 Sandbox */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Sandbox"];
+                };
+            };
+            /** @description 首次入队受理 */
+            202: {
+                headers: {
+                    /** @description 新建沙箱的查询路径（/v1/sandboxes/{sandboxId}） */
+                    Location?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Sandbox"];
+                };
+            };
+            400: components["responses"]["InvalidArgument"];
+            401: components["responses"]["Unauthorized"];
+            /** @description SANDBOX_CAPABILITY_FORBIDDEN */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description SANDBOX_NOT_FOUND（请求模板不存在） */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            405: components["responses"]["MethodNotAllowed"];
+            /** @description SANDBOX_IDEMPOTENCY_CONFLICT */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description SANDBOX_MODEL_CAPABILITY_DISABLED 或 SANDBOX_QUOTA_EXCEEDED */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description SANDBOX_QUEUE_FULL（全局或 Caller 队列已满） */
+            429: {
+                headers: {
+                    /** @description 建议重试间隔（秒） */
+                    "Retry-After"?: number;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            500: components["responses"]["Internal"];
+            /** @description SANDBOX_UNAVAILABLE */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
+    getSandbox: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                sandboxId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Sandbox 当前持久视图 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Sandbox"];
+                };
+            };
+            400: components["responses"]["InvalidArgument"];
+            401: components["responses"]["Unauthorized"];
+            /** @description SANDBOX_NOT_FOUND */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            405: components["responses"]["MethodNotAllowed"];
+            500: components["responses"]["Internal"];
+            /** @description SANDBOX_UNAVAILABLE */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
+    deleteSandbox: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                sandboxId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 已取消或已处于终态（保留原 terminationReason） */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Sandbox"];
+                };
+            };
+            /** @description 停止意图已持久化，正在后台按 UID 回收 */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Sandbox"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            /** @description SANDBOX_NOT_FOUND */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            405: components["responses"]["MethodNotAllowed"];
+            500: components["responses"]["Internal"];
+            /** @description SANDBOX_UNAVAILABLE */
             503: {
                 headers: {
                     [name: string]: unknown;

@@ -1,6 +1,6 @@
 # AP Sandbox 切片 A 正反例与故障收敛样例
 
-本文件配套 [公开 HTTP 暂存合同](./slice-a-staging.md) 与 [CP ↔ daemon 协议 v1](../daemon/v1/protocol.md)，逐条对照 [总体设计 #576](https://github.com/lorelum/agent-platform/issues/576) §4.3 的 **`1A`、`2`、`3`、`4`、`5A`、`8A`** 及 [#577](https://github.com/lorelum/agent-platform/issues/577) 验收边界。所有地址、凭据与摘要均为占位符；完整资源字段见暂存合同，此处仅给可互通样例与精确判据。
+本文件配套正式 [CP OpenAPI（A3 生命周期）](../../http/control-plane.yaml)、[公开 HTTP 暂存合同（A4/A5）](./slice-a-staging.md) 与 [CP ↔ daemon 协议 v1](../daemon/v1/protocol.md)，逐条对照 [总体设计 #576](https://github.com/lorelum/agent-platform/issues/576) §4.3 的 **`1A`、`2`、`3`、`4`、`5A`、`8A`** 及 [#577](https://github.com/lorelum/agent-platform/issues/577) 验收边界。所有地址、凭据与摘要均为占位符；A3 正式字段定义见 OpenAPI，A4/A5 暂存字段见暂存合同，此处仅给可互通样例与精确判据。
 
 ---
 
@@ -35,7 +35,7 @@ Content-Type: application/json
 
 {
   "createKey": "run-01:case-a",
-  "requestFingerprint": "sha256:9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08",
+  "requestFingerprint": "sha256:2e6035c7277bfbaa17f2fdf6fd6e3b44ce1d149f31d63f71c935dc5cc8f44048",
   "sandbox": {
     "id": "11111111-1111-4111-8111-111111111111",
     "createKey": "run-01:case-a",

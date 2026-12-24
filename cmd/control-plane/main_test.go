@@ -2,24 +2,38 @@ package main
 
 import (
 	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
 	"crypto/rand"
+	"crypto/x509"
+	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
+	"encoding/pem"
 	"fmt"
 	"io"
 	"log/slog"
+	"math/big"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
+	daemonv1 "github.com/lorelum/agent-platform/contracts/sandbox/daemon/v1"
 	"github.com/lorelum/agent-platform/internal/controlplane/accounts"
+	httpsrv "github.com/lorelum/agent-platform/internal/controlplane/adapters/httpapi"
+	"github.com/lorelum/agent-platform/internal/controlplane/adapters/kubernetes"
 	"github.com/lorelum/agent-platform/internal/controlplane/adapters/sqlite/sqlitetest"
 	"github.com/lorelum/agent-platform/internal/controlplane/assembly/agentconfig"
 	"github.com/lorelum/agent-platform/internal/controlplane/config"
 	"github.com/lorelum/agent-platform/internal/controlplane/environment"
 	"github.com/lorelum/agent-platform/internal/controlplane/native/codex"
+	"github.com/lorelum/agent-platform/internal/controlplane/sandbox"
 	"github.com/lorelum/agent-platform/internal/controlplane/usecase"
 )
 
@@ -262,6 +276,10 @@ func TestAssembleControlPlaneOptionalModes(t *testing.T) {
 		if rec := req(http.MethodPost, "/v1/executions", ""); rec.Code != http.StatusUnauthorized {
 			t.Fatalf("POST /v1/executions without Execution = %d %s, want 401", rec.Code, rec.Body.String())
 		}
+		// Without SandboxEnabled, Sandbox endpoints return uniform 503 SANDBOX_UNAVAILABLE.
+		if rec := req(http.MethodGet, "/v1/sandbox/capabilities", ""); rec.Code != http.StatusServiceUnavailable || !strings.Contains(rec.Body.String(), "SANDBOX_UNAVAILABLE") {
+			t.Fatalf("GET /v1/sandbox/capabilities without Sandbox = %d %s", rec.Code, rec.Body.String())
+		}
 	})
 
 	t.Run("Admission enabled while Execution remains disabled", func(t *testing.T) {
@@ -298,6 +316,190 @@ func TestAssembleControlPlaneOptionalModes(t *testing.T) {
 		app.server.Handler().ServeHTTP(rec, r)
 		if rec.Code != http.StatusBadRequest {
 			t.Fatalf("PUT /v1/environments/task with Admission = %d %s, want 400", rec.Code, rec.Body.String())
+		}
+	})
+
+	t.Run("Pure Sandbox assembly without gateway, admission, or ExecutionToken", func(t *testing.T) {
+		// Generate runtime Sandbox Server CA, Client CA, and CP Client leaf Secrets.
+		now := time.Now().UTC()
+		genCA := func(serial int64) (*x509.Certificate, *ecdsa.PrivateKey, []byte, []byte) {
+			key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+			if err != nil {
+				t.Fatal(err)
+			}
+			tmpl := &x509.Certificate{
+				SerialNumber: big.NewInt(serial), NotBefore: now.Add(-time.Hour), NotAfter: now.Add(72 * time.Hour),
+				IsCA: true, BasicConstraintsValid: true, KeyUsage: x509.KeyUsageCertSign | x509.KeyUsageCRLSign,
+			}
+			der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, key.Public(), key)
+			if err != nil {
+				t.Fatal(err)
+			}
+			cert, _ := x509.ParseCertificate(der)
+			privDER, _ := x509.MarshalPKCS8PrivateKey(key)
+			return cert, key,
+				pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}),
+				pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: privDER})
+		}
+		_, _, sCAPEM, sKeyPEM := genCA(11)
+		cCA, cKey, cCAPEM, _ := genCA(12)
+		leafKey, _ := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+		u, _ := url.Parse(daemonv1.CPClientSPIFFE)
+		leafTmpl := &x509.Certificate{
+			SerialNumber: big.NewInt(13), NotBefore: now.Add(-time.Minute), NotAfter: now.Add(48 * time.Hour),
+			BasicConstraintsValid: true, KeyUsage: x509.KeyUsageDigitalSignature,
+			ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth}, URIs: []*url.URL{u},
+		}
+		leafDER, err := x509.CreateCertificate(rand.Reader, leafTmpl, cCA, leafKey.Public(), cKey)
+		if err != nil {
+			t.Fatal(err)
+		}
+		leafPrivDER, _ := x509.MarshalPKCS8PrivateKey(leafKey)
+		cpLeafPEM := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: leafDER})
+		cpLeafKeyPEM := pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: leafPrivDER})
+
+		// Local isolated httptest K8s apiserver serving ONLY the two CP Sandbox TLS Secrets.
+		k8sSrv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			switch r.URL.Path {
+			case "/api/v1/namespaces/agent-platform/secrets/sandbox-server-ca":
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"apiVersion": "v1", "kind": "Secret",
+					"metadata": map[string]any{"name": "sandbox-server-ca", "namespace": "agent-platform"},
+					"data": map[string]string{
+						"tls.crt": base64.StdEncoding.EncodeToString(sCAPEM),
+						"tls.key": base64.StdEncoding.EncodeToString(sKeyPEM),
+					},
+				})
+			case "/api/v1/namespaces/agent-platform/secrets/sandbox-cp-client":
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"apiVersion": "v1", "kind": "Secret",
+					"metadata": map[string]any{"name": "sandbox-cp-client", "namespace": "agent-platform"},
+					"data": map[string]string{
+						"ca.crt":  base64.StdEncoding.EncodeToString(cCAPEM),
+						"tls.crt": base64.StdEncoding.EncodeToString(cpLeafPEM),
+						"tls.key": base64.StdEncoding.EncodeToString(cpLeafKeyPEM),
+					},
+				})
+			default:
+				http.Error(w, `{"kind":"Status","status":"Failure","reason":"NotFound","code":404}`, http.StatusNotFound)
+			}
+		}))
+		defer k8sSrv.Close()
+
+		caPath := filepath.Join(t.TempDir(), "k8s-ca.pem")
+		if err := os.WriteFile(caPath, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: k8sSrv.Certificate().Raw}), 0o600); err != nil {
+			t.Fatal(err)
+		}
+
+		var rawTok [24]byte
+		_, _ = rand.Read(rawTok[:])
+		callerTok := "sbx_" + hex.EncodeToString(rawTok[:])
+
+		store, _ := sqlitetest.New(t)
+		cfg := &config.Config{
+			// Unreachable gateway + empty GatewayAdminToken + no ExecutionToken + no AdmissionNamespace!
+			GatewayAdminURL:        "http://127.0.0.1:1",
+			K8sAPIURL:              k8sSrv.URL,
+			K8sToken:               "fake-k8s-sa-token",
+			K8sCAFile:              caPath,
+			K8sNamespace:           "agent-platform",
+			K8sConfigured:          true,
+			SandboxEnabled:         true,
+			SandboxServerCASecret:  config.DefaultSandboxServerCASecret,
+			SandboxClientSecret:    config.DefaultSandboxClientSecret,
+			SandboxGlobalMaxActive: 4,
+			SandboxGlobalMaxQueued: 8,
+			SandboxCallers: []config.SandboxCaller{
+				{CallerPolicy: sandbox.CallerPolicy{CallerID: "caller-cold", MaxActive: 2, MaxQueued: 4}, Tokens: []string{callerTok}},
+			},
+			SandboxTemplates: []sandbox.TemplateSpec{{
+				Name:              "ubuntu-node-offline",
+				Platform:          sandbox.PlatformLinuxAMD64,
+				ImageDigest:       "registry.example.internal/sandbox/ubuntu@sha256:1111111111111111111111111111111111111111111111111111111111111111",
+				DaemonImageDigest: "registry.example.internal/ap/daemon@sha256:2222222222222222222222222222222222222222222222222222222222222222",
+				UID:               1000,
+				GID:               1000,
+				DefaultWorkdir:    "/work/workspace",
+				DefaultNetwork:    sandbox.NetworkNone,
+				ResourceProfile:   sandbox.ResourceProfileStandard,
+			}},
+		}
+
+		k8sClient, err := k8s.NewClient(cfg.K8sAPIURL, k8s.ClientAuth{BearerToken: cfg.K8sToken}, cfg.K8sCAFile, cfg.K8sNamespace)
+		if err != nil {
+			t.Fatalf("k8s.NewClient: %v", err)
+		}
+		sandboxSvc, err := assembleSandboxService(ctx, cfg, store, k8sClient, logger)
+		if err != nil {
+			t.Fatalf("assembleSandboxService failed: %v", err)
+		}
+		if sandboxSvc == nil {
+			t.Fatal("expected non-nil sandboxSvc")
+		}
+		srv := httpsrv.NewServer(httpsrv.ServerDeps{
+			Config:    cfg,
+			Logger:    logger,
+			Sandboxes: sandboxSvc,
+		})
+
+		do := func(method, path, key, body string) *httptest.ResponseRecorder {
+			r := httptest.NewRequest(method, path, strings.NewReader(body))
+			r.Header.Set("Authorization", "Bearer "+callerTok)
+			if key != "" {
+				r.Header.Set("Idempotency-Key", key)
+			}
+			if body != "" {
+				r.Header.Set("Content-Type", "application/json")
+			}
+			rec := httptest.NewRecorder()
+			srv.Handler().ServeHTTP(rec, r)
+			return rec
+		}
+
+		// Capabilities & templates work offline with zero gateway / zero Registry.
+		if rec := do(http.MethodGet, "/v1/sandbox/capabilities", "", ""); rec.Code != http.StatusOK {
+			t.Fatalf("capabilities: %d %s", rec.Code, rec.Body.String())
+		}
+		// Model capability explicitly rejected (422), never downgraded to none.
+		if rec := do(http.MethodPost, "/v1/sandboxes", "k-model", `{"template":"ubuntu-node-offline","network":"gateway-only"}`); rec.Code != http.StatusUnprocessableEntity || !strings.Contains(rec.Body.String(), "SANDBOX_MODEL_CAPABILITY_DISABLED") {
+			t.Fatalf("gateway-only in Slice A: %d %s", rec.Code, rec.Body.String())
+		}
+		// Create sandbox, discard response, recover exact ID via GET /v1/sandbox/create-keys/{key}, then cancel queued!
+		cRec := do(http.MethodPost, "/v1/sandboxes", "k-cold-1", `{"template":"ubuntu-node-offline"}`)
+		if cRec.Code != http.StatusAccepted {
+			t.Fatalf("create: %d %s", cRec.Code, cRec.Body.String())
+		}
+		var created sandbox.SandboxView
+		_ = json.Unmarshal(cRec.Body.Bytes(), &created)
+
+		lkRec := do(http.MethodGet, "/v1/sandbox/create-keys/k-cold-1", "", "")
+		if lkRec.Code != http.StatusOK {
+			t.Fatalf("create-key lookup: %d %s", lkRec.Code, lkRec.Body.String())
+		}
+		var lk sandbox.CreateKeyView
+		_ = json.Unmarshal(lkRec.Body.Bytes(), &lk)
+		if lk.Sandbox.ID != created.ID {
+			t.Fatalf("recovered ID %q != created ID %q", lk.Sandbox.ID, created.ID)
+		}
+
+		dRec := do(http.MethodDelete, "/v1/sandboxes/"+created.ID, "", "")
+		if dRec.Code != http.StatusOK || !strings.Contains(dRec.Body.String(), `"cancelled"`) {
+			t.Fatalf("delete queued: %d %s", dRec.Code, dRec.Body.String())
+		}
+
+		// Verify sandboxSvc.Run cancels cleanly before store.Close().
+		runCtx, cancel := context.WithCancel(ctx)
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			sandboxSvc.Run(runCtx)
+		}()
+		cancel()
+		select {
+		case <-done:
+		case <-time.After(3 * time.Second):
+			t.Fatal("sandboxSvc.Run did not shut down cleanly on context cancel")
 		}
 	})
 }

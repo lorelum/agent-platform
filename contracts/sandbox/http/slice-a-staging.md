@@ -1,6 +1,6 @@
 # AP Sandbox 公开 HTTP 暂存合同（切片 A · 无网现场）
 
-> **暂存说明（零双份真源）**：本文在切片 A1（[#577](https://github.com/lorelum/agent-platform/issues/577)）冻结切片 A 公开无网 HTTP 合同，**不修改**现行 [control-plane.yaml](../../http/control-plane.yaml)。按 [契约导航](../README.md) 约定，A3/A4/A5 各自实现 Handler 时，在同一 PR 将对应章节移入 `contracts/http/control-plane.yaml`、生成 `web/src/api/types.ts`，并**删除本文对应字段定义段**，改链正式 OpenAPI。
+> **暂存与移交说明（零双份真源）**：本文在切片 A1（[#577](https://github.com/lorelum/agent-platform/issues/577)）冻结切片 A 公开无网 HTTP 合同。按 [契约导航](../README.md) 约定，**A3（[#579](https://github.com/lorelum/agent-platform/issues/579)）的 6 路径 / 8 操作及对应 Schema 与错误码已移交正式 [control-plane.yaml](../../http/control-plane.yaml) 并生成 `web/src/api/types.ts`**；本文仅保留跨端点共享规则及尚未实现的 A4/A5 暂存段，后续 A4/A5 合入时同 PR 移交并删除对应字段定义段。
 
 - **适用范围**：仅离线（`network: "none"`）；拒绝模型能力与 `injectGateway: true`；不发布批次、网关或私有镜像直传假路由。
 - **关联合同**：[CP ↔ daemon 协议 v1](../daemon/v1/protocol.md)、[切片 A 正反例](./slice-a-examples.md)、[ADR 0038](../../../docs/adr/0038-ephemeral-sandbox-domain.md)。
@@ -111,142 +111,17 @@
 
 ---
 
-## A3 能力发现、固定模板与沙箱生命周期
+## A3 能力发现、固定模板与沙箱生命周期（已移交正式 OpenAPI）
 
-> **移交归属**：随 **A3（[#579](https://github.com/lorelum/agent-platform/issues/579)）** 合入 `contracts/http/control-plane.yaml` 并生成 `web/src/api/types.ts`，同 PR 删除本节字段定义改链正式 OpenAPI。固定模板 `@sha256` digest 由 CP 启动配置钉死，**受理与查询零 Registry 访问**；`GET /v1/sandboxes/{sandboxId}` 与 `GET /v1/sandbox/create-keys/{createKey}` **即时返回，不声明 `waitMs`**。
-
-### A3.1 `GET /v1/sandbox/capabilities`
-
-```json
-{
-  "contractVersion": "v1",
-  "callerId": "caller-bench-a",
-  "modelCapabilityEnabled": false,
-  "allowedNetworks": ["none"],
-  "resourceProfiles": [
-    {
-      "name": "standard",
-      "cpuMillis": 2000,
-      "memoryMiB": 4096,
-      "ephemeralStorageMiB": 4096,
-      "workVolumeMiB": 4096,
-      "daemonStateMiB": 256
-    }
-  ],
-  "quotas": {
-    "callerMaxActive": 4,
-    "callerMaxQueued": 16,
-    "globalMaxActive": 8,
-    "globalMaxQueued": 32
-  },
-  "limits": {
-    "queueTimeoutSeconds": { "default": 300, "min": 10, "max": 600 },
-    "provisioningTimeoutSeconds": { "default": 120, "min": 30, "max": 300 },
-    "idleTimeoutSeconds": { "default": 300, "min": 30, "max": 1800 },
-    "ttlSeconds": { "default": 1800, "min": 60, "max": 7200 },
-    "retentionHours": 24,
-    "uploadDirCompressedMaxBytes": 134217728,
-    "uploadDirUncompressedMaxBytes": 536870912,
-    "uploadFileMaxBytes": 134217728,
-    "exportUncompressedMaxBytes": 536870912,
-    "execStdinMaxBytes": 1048576,
-    "execWaitMaxMs": 30000,
-    "logTotalRetainedMaxBytes": 201326592,
-    "logStreamRetainedMaxBytes": 16777216,
-    "logSliceMaxBytes": 4194304
-  }
-}
-```
-
-### A3.2 `GET /v1/sandbox/templates` 与 `GET /v1/sandbox/templates/{name}`
-
-列出（`{ "items": [ SandboxTemplate ] }`）或查询当前 Caller 可用的固定模板（零 Registry 请求；未授权或不存在单查统一 `404 SANDBOX_NOT_FOUND`）：
-
-```json
-{
-  "name": "ubuntu-node-offline",
-  "platform": "linux/amd64",
-  "imageDigest": "registry.example.internal/sandbox/ubuntu-node@sha256:1111111111111111111111111111111111111111111111111111111111111111",
-  "daemonImageDigest": "registry.example.internal/ap/sandbox-daemon@sha256:2222222222222222222222222222222222222222222222222222222222222222",
-  "uid": 1000,
-  "gid": 1000,
-  "defaultWorkdir": "/work/workspace",
-  "defaultNetwork": "none",
-  "resourceProfile": "standard",
-  "defaultEnv": {
-    "LANG": "C.UTF-8"
-  }
-}
-```
-
-### A3.3 `POST /v1/sandboxes`
-
-必填头 `Idempotency-Key: <createKey>`；请求体（`additionalProperties: false`，仅 `template` 必填，其余可选取默认；`labels` 最多 8 项，键 `^[a-z0-9._-]{1,32}$`，值 ≤ 64 B）：
-
-```json
-{
-  "template": "ubuntu-node-offline",
-  "resourceProfile": "standard",
-  "network": "none",
-  "queueTimeoutSeconds": 300,
-  "provisioningTimeoutSeconds": 120,
-  "idleTimeoutSeconds": 300,
-  "ttlSeconds": 1800,
-  "labels": {
-    "case": "smoke-01"
-  }
-}
-```
-
-- 首次入队返回 **`202 Accepted`**（附 `Location: /v1/sandboxes/{sandboxId}`）与 `Sandbox` 视图；同键同规范指纹重放返回 **`200 OK`** 原 `Sandbox`；同键异参 `409 SANDBOX_IDEMPOTENCY_CONFLICT`；活跃已满但队列有位时正常入队 `queued`，仅当队列满返 `429 SANDBOX_QUEUE_FULL`（附 `Retry-After`）；永久超配额返 `422 SANDBOX_QUOTA_EXCEEDED`；`network: "gateway-only"` 返 `422 SANDBOX_MODEL_CAPABILITY_DISABLED`。
-
-### A3.4 `Sandbox` 视图、查回、列表与 `DELETE`
-
-```json
-{
-  "id": "11111111-1111-4111-8111-111111111111",
-  "createKey": "create-20261224-001",
-  "state": "ready",
-  "terminationReason": null,
-  "writeFenced": false,
-  "network": "none",
-  "resourceProfile": "standard",
-  "templateSnapshot": {
-    "name": "ubuntu-node-offline",
-    "platform": "linux/amd64",
-    "imageDigest": "registry.example.internal/sandbox/ubuntu-node@sha256:1111111111111111111111111111111111111111111111111111111111111111",
-    "daemonImageDigest": "registry.example.internal/ap/sandbox-daemon@sha256:2222222222222222222222222222222222222222222222222222222222222222",
-    "uid": 1000,
-    "gid": 1000,
-    "defaultWorkdir": "/work/workspace",
-    "cpuMillis": 2000,
-    "memoryMiB": 4096,
-    "ephemeralStorageMiB": 4096,
-    "workVolumeMiB": 4096
-  },
-  "labels": {
-    "case": "smoke-01"
-  },
-  "podUid": "22222222-2222-4222-8222-222222222222",
-  "createdAt": "2026-12-24T12:00:00Z",
-  "queueDeadlineAt": "2026-12-24T12:05:00Z",
-  "dequeuedAt": "2026-12-24T12:00:01Z",
-  "readyAt": "2026-12-24T12:00:06Z",
-  "deadlineAt": "2026-12-24T12:30:01Z",
-  "idleTimeoutSeconds": 300,
-  "cancelRequestedAt": null,
-  "terminatedAt": null,
-  "retentionExpiresAt": null,
-  "contentAvailable": true
-}
-```
-
-- `state`：`queued` / `provisioning` / `ready` / `terminating` / `terminated` / `cancelled`。`queued` 时 `dequeuedAt`、`readyAt`、`deadlineAt`、`podUid` 为 `null`；Pod IP 永不暴露。
-- `terminationReason`（首次落定永不覆盖）：`null` / `cancelled_in_queue` / `queue_timeout` / `provisioning_failed` / `provisioning_timeout` / `cancelled_during_provisioning` / `deleted_by_caller` / `idle_timeout` / `deadline_exceeded` / `pod_lost` / `oom_killed` / `daemon_unhealthy` / `write_fence_timeout`。
-- **`GET /v1/sandbox/create-keys/{createKey}`**：即时返回 `200 OK` `{ "createKey": "...", "requestFingerprint": "sha256:...", "sandbox": <A3.4 Sandbox> }` 或 `404 SANDBOX_NOT_FOUND`。
-- **`GET /v1/sandboxes/{sandboxId}`**：即时返回 `200 OK` `Sandbox` 或 `404 SANDBOX_NOT_FOUND`。
-- **`GET /v1/sandboxes?state=...&limit=20&cursor=...`**：按 `callerId` 先过滤再分页，返回 `{ "items": [ Sandbox ], "nextCursor": null }`。
-- **`DELETE /v1/sandboxes/{sandboxId}`**：幂等取消/销毁，**绝不被 `writeFenced` 或未知的上传/Exec 阻塞**。`queued` → `200 OK`（`cancelled`）；`provisioning`/`ready`/已 `terminating` → `202 Accepted`（`terminating`，区分“已请求删除”与“已回收”）；已 `terminated`/`cancelled` → `200 OK`（保留原 `terminationReason`）。
+> **正式真源**：A3（[#579](https://github.com/lorelum/agent-platform/issues/579)）已将下列 6 路径 / 8 操作与全部请求/响应/可空字段/错误码定义移交至 [contracts/http/control-plane.yaml](../../http/control-plane.yaml) 并生成 `web/src/api/types.ts`（零双份真源，此处不再保留重复字段表）：
+>
+> - `GET /v1/sandbox/capabilities`（`getSandboxCapabilities`）
+> - `GET /v1/sandbox/templates`（`listSandboxTemplates`）与 `GET /v1/sandbox/templates/{name}`（`getSandboxTemplate`）
+> - `POST /v1/sandboxes`（`createSandbox`）与 `GET /v1/sandboxes`（`listSandboxes`）
+> - `GET /v1/sandbox/create-keys/{createKey}`（`getSandboxByCreateKey`）
+> - `GET /v1/sandboxes/{sandboxId}`（`getSandbox`）与 `DELETE /v1/sandboxes/{sandboxId}`（`deleteSandbox`）
+>
+> 固定模板 `@sha256` digest 由 CP 启动配置钉死，**受理与查询零 Registry 访问**；`GET /v1/sandboxes/{sandboxId}` 与 `GET /v1/sandbox/create-keys/{createKey}` **即时返回，不接受 `waitMs`，不续期 `idleTimeout`**。
 
 ---
 

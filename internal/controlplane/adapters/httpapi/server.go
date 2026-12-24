@@ -26,6 +26,7 @@ import (
 	"github.com/lorelum/agent-platform/internal/controlplane/environment"
 	taskenv "github.com/lorelum/agent-platform/internal/controlplane/execution/environment"
 	"github.com/lorelum/agent-platform/internal/controlplane/execution/service"
+	"github.com/lorelum/agent-platform/internal/controlplane/sandbox"
 	"github.com/lorelum/agent-platform/internal/controlplane/support/apperr"
 	"github.com/lorelum/agent-platform/internal/controlplane/support/audit"
 	"github.com/lorelum/agent-platform/internal/controlplane/usecase"
@@ -45,6 +46,7 @@ const maxJSONBodyBytes = 1 << 20
 type Server struct {
 	environments    *taskenv.Service
 	executions      *service.Service
+	sandboxes       *sandbox.Service
 	agentRuns       *agentrun.Service
 	cfg             *config.Config
 	containers      Containers
@@ -105,6 +107,7 @@ type ServerDeps struct {
 	PublicLibrary   usecase.PublicLibrary
 	Environments    *taskenv.Service
 	Executions      *service.Service
+	Sandboxes       *sandbox.Service
 	RuntimeSnapshot func(containerID string) (workerops.Snapshot, bool)
 }
 
@@ -129,6 +132,7 @@ func NewServer(deps ServerDeps) *Server {
 	s := &Server{
 		environments:    deps.Environments,
 		executions:      deps.Executions,
+		sandboxes:       deps.Sandboxes,
 		agentRuns:       deps.AgentRuns,
 		cfg:             deps.Config,
 		containers:      deps.Repositories.Containers,
@@ -189,6 +193,7 @@ func (s *Server) routes() {
 	s.mux.Handle("/v1/executions/{id}", s.requireExecutionAuth(s.requireExecutions(methodHandler("GET", s.handleGetExecution))))
 	s.mux.Handle("/v1/executions/{id}/cancel", s.requireExecutionAuth(s.requireExecutions(methodHandler("POST", s.handleCancelExecution))))
 	s.mux.Handle("/v1/executions/{id}/artifact", s.requireExecutionAuth(s.requireExecutions(methodHandler("GET", s.handleRetrieveArtifact))))
+	s.sandboxRoutes()
 	s.mux.Handle("/v1/framework-images", s.requireAuth(methodHandlers(map[string]http.HandlerFunc{http.MethodGet: s.handleListFrameworkImages, http.MethodPost: s.handleCreateFrameworkImage})))
 	s.mux.Handle("/v1/framework-images/{framework}", s.requireAuth(methodHandlers(map[string]http.HandlerFunc{http.MethodGet: s.handleGetFrameworkImage, http.MethodPut: s.handleUpdateFrameworkImage, http.MethodDelete: s.handleDeleteFrameworkImage})))
 	s.mux.Handle("/v1/resident-agents", s.requireUser(methodHandler(http.MethodGet, s.handleListResidentAgents)))
