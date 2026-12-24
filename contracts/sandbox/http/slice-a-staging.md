@@ -11,7 +11,9 @@
 
 - **专用认证**：所有 `/v1/sandbox*` 与 `/v1/sandboxes*` 端点仅接受专用 Caller Bearer（`Authorization: Bearer <sandbox-api-key>`）。CP 管理 Token、本地用户 Cookie 与旧 `ExecutionToken` 均返 `401 UNAUTHORIZED`。Sandbox 独立开关未启用时统一返 `503 SANDBOX_UNAVAILABLE`。
 - **稳定归属**：`callerId`（`^[a-z0-9][a-z0-9._-]{0,63}$`）仅由服务端凭据映射决定，轮换 Key 不改归属与幂等域。
-- **跨归属 `404` 优先级**：任意带 `sandboxId` 或三类键的端点，在认证通过后**优先校验资源存在且 `callerId` 匹配，再执行请求体校验（`400`）、状态检查（`409`/`410`）、能力拒绝（`403`/`422`）或子资源查询**。不存在、已过保留期物理清理或归属他人，统一返回完全同形的 **`404 SANDBOX_NOT_FOUND`**（`"sandbox not found"`），绝不泄露他人资源存在性。列表接口先按 `callerId` 过滤再分页。
+- **跨归属 `404` 优先级**：
+  - **查回或操作已有资源的端点**（`GET/DELETE /v1/sandboxes/{sandboxId}`、`GET /v1/sandbox/create-keys/{createKey}`、`GET .../upload-keys/{uploadKey}`、`GET .../exec-keys/{opKey}`、`GET/POST .../execs/{execId}*`）：认证后优先校验目标资源/键存在且 `callerId` 匹配，再执行参数（`400`）、状态（`409`/`410`）或能力检查；不存在、已过期清理或归属他人均返完全同形的 **`404 SANDBOX_NOT_FOUND`**（`"sandbox not found"`）。
+  - **新建类写入端点**：`POST /v1/sandboxes` 仅在当前 `callerId` 作用域按 `createKey` 查重，不要求新 `createKey` 预先存在；`POST /v1/sandboxes/{sandboxId}/uploads`、`POST .../exports`、`POST .../execs` 认证后优先校验父级 `sandboxId` 存在且属当前 `callerId`（不符即返 `404 SANDBOX_NOT_FOUND`），新 `uploadKey`/`opKey` 仅在父沙箱内查重，不要求预先存在。列表接口先按 `callerId` 过滤再分页。
 - **`403` 边界**：仅用于不泄露他人资源存在性的配置/策略能力拒绝（如已认证 Caller 无权使用请求的 `resourceProfile`）。
 
 ---
@@ -44,6 +46,7 @@
 | 禁止网关注入 | `422` | `SANDBOX_INJECT_GATEWAY_DISALLOWED` | 在 `network: "none"` 沙箱请求 `injectGateway: true` |
 | 永久超配额 | `422` | `SANDBOX_QUOTA_EXCEEDED` | 单请求永久超全局或该 Caller 有效上限，入队即拒 |
 | 校验失败 | `422` | `SANDBOX_DIGEST_MISMATCH` / `SANDBOX_ARCHIVE_INVALID` / `SANDBOX_EXEC_CWD_MISSING` | 上传摘要不符、归档含越界链接或特殊文件、Exec `cwd` 缺失 |
+| 单沙箱 Exec 达上限 | `422` | `SANDBOX_EXEC_LIMIT_REACHED` | 对应 daemon `EXEC_LIMIT_REACHED`（单沙箱已达 256 次 Exec 上限）；不保留 `opKey`，须新建沙箱 |
 | 队列已满 | `429` | `SANDBOX_QUEUE_FULL` | 全局或该 Caller 排队槽已满；附 `Retry-After` 头（活跃满但队列有位时正常入队 `queued`） |
 | 子系统未启用 | `503` | `SANDBOX_UNAVAILABLE` | CP 未启用 Sandbox 独立开关 |
 | 结果不明 | `503` / `504` | `SANDBOX_OPERATION_UNKNOWN` | CP 派发后失联/超时，已置 `unknown` 并写封锁；禁盲目重放，用键 GET 观察 |
@@ -102,7 +105,7 @@
 | Exec | `timeoutSeconds` / `kill.gracePeriodSeconds` | `300` s / `2` s | `1` – `3600` s / `0` – `10` s | 受 `sandbox.deadlineAt` 截断 |
 | Exec | `waitMs`（仅 `GET /execs/{execId}`） | `0` ms | `0` – `30000` ms | 单请求截止，**不改全局 `WriteTimeout`** |
 | Exec | 单沙箱最大 Exec 数 | — | `256` | 防内存与磁盘无界增长 |
-| 收敛窗口 | 未知状态后台收敛上限 | `30` s | 断连或操作截止后 `30s` | Exec 为断连后 `30s`；上传为 `min(uploadDeadlineAt, unknownSince+30s)` 后终结 |
+| 收敛窗口 | 未知状态后台收敛上限 | `30` s | Exec 断连后 `30s`；上传最迟 `min(sandbox.deadlineAt, uploadDeadlineAt + 30s)` | 断流立即核对，有证据立即结束；不缩短 `receiving` 传输窗；`sandbox.deadlineAt` 优先 |
 | 日志预算 | `/run/ap-daemon` 卷 / 总日志 / 单流 / 单片 | — | `256 MiB`（`64 MiB` 预留） / `192 MiB` 总预算 / `16 MiB` 单流 / `4 MiB` 单片（默认 `1 MiB`） | 任一上限耗尽仍持续排空管道并置 `truncated: true` |
 
 ---
@@ -252,7 +255,7 @@
 
 ### A4.1 `POST /v1/sandboxes/{sandboxId}/uploads` 与统一状态机
 
-必填头：`Idempotency-Key: <uploadKey>`、`X-AP-Upload-Mode`（`directory` / `file`）、`X-AP-Upload-Target`（规范绝对路径：`/work/workspace` 或 `/work/inputs/...`；`file` 也允许 `/work/workspace/...`）、`X-AP-Content-SHA256`（小写 64 hex）、`Content-Type`（`application/gzip` 或 `application/octet-stream`）。请求体为原始流，CP 不落盘文件字节。
+必填头：`Idempotency-Key: <uploadKey>`、`X-AP-Upload-Mode`（`directory` / `file`）、`X-AP-Upload-Target`（规范绝对路径：`directory` 限 `/work/workspace` 或 `/work/inputs/<subpath>`；`file` **仅允许** `/work/workspace/<subpath>` 或 `/work/inputs/<subpath>` 子路径，禁止直接指向 `/work/workspace` 或 `/work/inputs` 根，违规返 `400 INVALID_ARGUMENT`）、`X-AP-Content-SHA256`（小写 64 hex）、`Content-Type`（`application/gzip` 或 `application/octet-stream`）。请求体为原始流，CP 不落盘文件字节。
 
 **CP 受理、写封锁与重试规则（派发围栏先于 I/O）**：
 
@@ -265,19 +268,19 @@
 | 已有同键同指纹 `unknown` | 保持 `writeFenced: true` | `409 SANDBOX_WRITE_FENCED`（等后台收敛，禁盲目重传） |
 | 已有同键同指纹 `failed` | 保持 `failed` | `409 SANDBOX_UPLOAD_KEY_FAILED`（修正后**须换新 `uploadKey`**） |
 | 派发前拒（非 `ready`、`writeFenced`、已有在途派发、`400`/`415`）或 daemon 明确拒 `409 BUSY` | **回滚占位与派发围栏、不保留该键、不置 `writeFenced`** | 返对应 `409`（`SANDBOX_BUSY`/`SANDBOX_WRITE_FENCED`/`SANDBOX_INVALID_STATE`）/`400`/`415`；调用方可**保留原 `uploadKey` 重试** |
-| 新上传进入派发 | 短事务先原子抢占沙箱派发围栏（`!writeFenced` 且无在途派发）、写入 `status: "starting"` 并固化 `uploadDeadlineAt`（`300s`/`120s` 且不超 `sandbox.deadlineAt`），**先于任何流式 I/O** | 流式转发至 K8s 核验后的原 Pod UID |
+| 新上传进入派发 | 短事务先原子抢占沙箱派发围栏（`!writeFenced` 且无在途派发）、写入 `status: "starting"` 并冻结 `uploadDeadlineAt = min(startedAt + 传输上限, sandbox.deadlineAt)`（`300s`/`120s`），**先于任何流式 I/O** | 携带必填头 `X-AP-Upload-Deadline` 流式转发至 K8s 核验后的原 Pod UID |
 | daemon 确认原子提交（`201`） | CP 写入 `committed` 与回执元数据并释放派发围栏 | `201 Created` `UploadReceipt` |
 | daemon 返回确定发布前失败（目标已存在、摘要不符、归档非法、超限） | CP 写入 `status: "failed"` + `errorCode` 并释放派发围栏 | 返对应 `409`/`413`/`422`；GET 可查 `failed`，重试**须换新键** |
 | 传输断连、超时、或 CP 落 `committed` 回执写库失败/崩溃 | 保留未清派发记录为 `starting`/`unknown` 并置 `sandbox.writeFenced = true` | 返 `503`/`504 SANDBOX_OPERATION_UNKNOWN`；**由 CP 后台独立收敛**，不阻塞 `DELETE` |
 
-**上传后台收敛规则（不套用 Exec 的 `30s` 误杀长传输）**：
-- CP 后台协调器按原 K8s 核验 Pod UID 查询 daemon `GET /v1/uploads/{uploadKey}`：
-  - 返回 `committed` → CP 补写 `committed`（同时修复 CP 写库失败场景）并解除 `writeFenced`。
-  - 返回 `failed` → CP 写 `failed` 并解除 `writeFenced`。
+**上传后台收敛规则（最迟 `min(sandbox.deadlineAt, uploadDeadlineAt + 30s)`，`sandbox.deadlineAt` 优先）**：
+- 发生断流、超时或 CP 恢复时，CP 后台协调器**立即**按原 K8s 核验 Pod UID 查询 daemon `GET /v1/uploads/{uploadKey}`，有确证即刻收敛，不因早期断连缩短 `receiving` 传输窗：
+  - 返回 `committed` → CP 立即补写 `committed`（同时修复 CP 写库失败场景）并解除 `writeFenced`。
+  - 返回 `failed` → CP 立即写 `failed` 并解除 `writeFenced`。
   - 返回 `receiving` 且未过 `uploadDeadlineAt` → 继续等待直至完成、失败或过 `uploadDeadlineAt`。
-  - 返回 `404` → 调 `POST /v1/uploads/{uploadKey}/fence-absent` 原子核验；确认 `fenced: true` 后记 `failed`（`UPLOAD_NOT_RECEIVED`）并解除 `writeFenced`。
-  - 若 K8s 确认原 Pod 终止/消失 → 标 `unknown`（或保留已证实终态），沙箱转终结归因。
-  - 若在流断连或超过 `uploadDeadlineAt` 之后再经 **`30s` 收敛窗**仍无法证实 → 保持 `status: "unknown"`、**绝不解封、绝不覆盖目标**，沙箱以 `write_fence_timeout` 转入回收。
+  - 返回 `404` → 调 `POST /v1/uploads/{uploadKey}/fence-absent` 原子核验：若返回 `{ existed: false, fenced: true }`，记 `failed`（`UPLOAD_NOT_RECEIVED`）并解除 `writeFenced`；若返回 `{ existed: true, upload: ... }`，按其实际 `upload.status`（`committed`/`failed`/`receiving`）对应上述分支处理。
+  - 若 K8s 确认原 Pod 终止/消失 → 保留已证实终态或标 `unknown`，沙箱按 [daemon 协议 §4.3](../daemon/v1/protocol.md#43-无条件停止本地绝对截止与终结归因) 归因终结。
+  - 若至最迟期限 **`min(sandbox.deadlineAt, uploadDeadlineAt + 30s)`** 仍无法证实 → 保持 `status: "unknown"`、**绝不解封、绝不覆盖目标**；若先达 `sandbox.deadlineAt` 则归因 `deadline_exceeded`，否则以 `write_fence_timeout` 转入回收。
 
 **`UploadReceipt` 结构**：
 
@@ -351,8 +354,8 @@
   1. 先校归属（`404` 优先），再查 `(callerId, sandboxId, opKey)`：同指纹返回 `200 OK` 原 `ExecView`（不双启）；异指纹返 `409 SANDBOX_IDEMPOTENCY_CONFLICT`（含仅切换 `injectGateway`）。
   2. 校 `sandbox.state == "ready"`、`!sandbox.writeFenced`、`injectGateway == false`（`true` 返 `422 SANDBOX_INJECT_GATEWAY_DISALLOWED`）。
   3. 短事务先原子抢占沙箱派发围栏（`!writeFenced` 且无在途派发；已有在途派发返 `409 SANDBOX_BUSY`、不留键）并落最小意图（`execId`、`opKey`、`requestFingerprint`、`cwd`、`timeoutSeconds`、`injectGateway`、`status: "starting"`），随后同步调 K8s 核验后的原 Pod UID daemon `POST /v1/execs`（`10s` 超时）。
-  4. daemon 原子 claim + 启动后立即返回 `202`（不等 `stdin` 消费完）：CP 用**单调条件更新**（`WHERE status = 'starting'`，防止迟到回执覆盖快速退出已落库的终态）推进状态并释放派发围栏，向调用方返回 **`202 Accepted`**（`Location: /v1/sandboxes/{sandboxId}/execs/{execId}`）与 `ExecView`。
-  5. daemon 明确启动前拒绝：`409 BUSY` 回滚占位与派发围栏、返 `409 SANDBOX_BUSY`（可原键重试）；`422 EXEC_CWD_MISSING` 记 `not_started`、释放派发围栏、返 `422`。
+  4. daemon 原子 claim + 启动后立即返回 `202`（不等 `stdin` 消费完；若 `execve` 失败则带终态 `status: "failed", errorCode: "EXEC_SPAWN_FAILED"`）：CP 用**单调条件更新**（`WHERE status = 'starting'`，防止迟到回执覆盖快速退出已落库的终态）推进状态并释放派发围栏，向调用方返回 **`202 Accepted`**（`Location: /v1/sandboxes/{sandboxId}/execs/{execId}`）与 `ExecView`。
+  5. daemon 明确启动前拒绝：`409 BUSY` 回滚占位与派发围栏、返 `409 SANDBOX_BUSY`（不留键，可原键重试）；`422 EXEC_LIMIT_REACHED` 回滚占位与派发围栏、返 `422 SANDBOX_EXEC_LIMIT_REACHED`（不留键，须新建沙箱）；`422 EXEC_CWD_MISSING` 记 `not_started`、释放派发围栏、返 `422 SANDBOX_EXEC_CWD_MISSING`。
   6. 派发断连、超时或 CP 崩溃：保留 `starting`/`unknown`（**绝不冒充 `running`**）与 `sandbox.writeFenced = true`，返 `503`/`504 SANDBOX_OPERATION_UNKNOWN`（**不阻塞显式 `DELETE`**）。**CP 后台协调器**在 `30s` 收敛窗内向原 Pod UID 调 `POST /v1/execs/{execId}/fence-absent`：确认存在则同步真实状态并解除受理写封锁；确认 `existed: false, fenced: true` 方标 `not_started` 并解封；K8s 确认原 Pod 终止/消失则标 `lost`；超时仍无法证实则标 `unknown` 并以 `write_fence_timeout` 回收沙箱。**绝不在替身 Pod 重放。**
 
 ### A5.2 `ExecView`、查询、停止与日志

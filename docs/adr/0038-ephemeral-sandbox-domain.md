@@ -59,7 +59,7 @@ CP HTTP + controlplane/sandbox（SQLite 追加迁移 + 独立 K8s 创建/清理�
   - 同一 Sandbox 单写者串行推进外部创建与补偿；建 Secret/Pod 前落持久意图，返回后复核停止意图，迟到成功直接按 UID 回收，绝不发布 `ready`。
   - 终结归因遵循确定优先级：已持久化的 CP 停止意图永不覆盖；否则优先取 kubelet 终止事实（`OOMKilled` > daemon 本地截止退出码 `124` / K8s `DeadlineExceeded` / `FinishedAt >= deadlineAt` > 其他异常退出 `pod_lost`），绝不以 CP 恢复时刻的墙钟 `now >= deadlineAt` 覆盖先前的 OOM 或崩溃。
   - 空闲回收仅在收到 daemon 原子封锁成功回执后推进；`idle_fenced` 保持可查询直至显式停止或绝对截止，禁止用无条件 `stop` 绕开空闲封锁检查；显式 `DELETE` 永不被写封锁或未知操作阻塞。
-  - daemon 失联不等于现场丢失，仅在 K8s 确认原 Pod 终止/消失后才标 `pod_lost`/`lost`；Exec 派发状态不明时 CP 写封锁并由后台独立收敛，仅在 daemon 原子 `fence-absent` 确认后方可标 `not_started`，绝不在替身 Pod 重放。
+  - daemon 失联不等于现场丢失，仅在 K8s 确认原 Pod 终止/消失后才标 `pod_lost`/`lost`；Exec 派发状态不明且 daemon 无记录时，CP 写封锁并由后台独立收敛，仅在 daemon 原子 `fence-absent` 确认后方可标 `not_started`（启动前明确拒绝如 `cwd` 缺失可直接标 `not_started`），绝不在替身 Pod 重放。
 - **保留与版本边界**：
   - 活动资源及任何未清理义务永不过期；终态且外部清理确认后元数据与三类键保留 24 小时，物理清理后 GET 返回 `404`（无永久墓碑），客户端绝不得把未命中、过期或未知当作自动重放依据。
   - CP 与 daemon 显式校验协议主版本（`v1`），不兼容直接拒绝；破坏性升级采用双版本兼容或先停受理排空；SQLite 仅追加迁移，不对运行库 `goose down`。

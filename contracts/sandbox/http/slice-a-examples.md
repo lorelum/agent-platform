@@ -129,7 +129,7 @@ Content-Type: application/gzip
 | 并发上传与 Exec 竞态 | 后到者获 `409 SANDBOX_BUSY`（附 `Retry-After`）；CP **不保留该未受理键**，待忙结束可用原键重试 |
 | 上传中途客户端断流（TCP 重置/截断） | **不保证客户端收到 `422`**（客户端可能直接见连接复位/EOF）；daemon 中止并清理 `/work/.staging/...`，`/work/workspace` 保持原状（任务绝看不到半份输入）；CP 后台核对后 `GET .../upload-keys/...` 收敛为 `failed`（或超时为 `unknown`） |
 | daemon 已 `201` 提交，但 CP 写 SQLite 回执失败或崩溃 | CP 保持 `starting`/`unknown` 与 `writeFenced: true`（**不阻塞显式 `DELETE`**）；CP 后台协调器按原 K8s Pod UID 查 daemon `GET /v1/uploads/{uploadKey}` 补落 `committed` 并解封；无需调用方重试上传 |
-| `uploadKey` 处于 `unknown` 且超过 `uploadDeadlineAt` + `30s` 仍未证实 | 保持 `status: "unknown"`，**绝不解封、绝不覆盖目标**，沙箱以 `write_fence_timeout` 回收 |
+| `uploadKey` 处于 `unknown` 且至 `min(sandbox.deadlineAt, uploadDeadlineAt + 30s)` 仍未证实 | 保持 `status: "unknown"`，**绝不解封、绝不覆盖目标**；先达 `sandbox.deadlineAt` 归因 `deadline_exceeded`，否则以 `write_fence_timeout` 回收 |
 
 ### 2-3 稳定导出断流反例（绝不把 HTTP `200`/EOF 当完整交付）
 

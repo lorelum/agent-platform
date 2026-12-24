@@ -171,7 +171,7 @@ A2 在目标集群实测一次并冻结唯一 daemon 布局（`ImageVolume` 直�
 
 ### 6.1 A2 端点
 
-- **`GET /v1/ready`**（CP 超时 `5s`）：验证 `/work`、`/work/.staging`、`/run/ap-daemon` 可写、`/work/workspace` 尚未预建且 `lifecycle == "running"`。成功 `200 OK`：
+- **`GET /v1/ready`**（CP 超时 `5s`）：daemon 启动自检时一次性确认 `/work/workspace` 尚未预建并记录 `workspacePreexisting: false`（后续上传或 Exec 创建 `/work/workspace` 后的重复 `/v1/ready` 探测**不得**判为布局错误）；每次探测均核验 `/work`、`/work/.staging`、`/run/ap-daemon` 可写且 `lifecycle == "running"`。成功 `200 OK`：
   ```json
   {
     "protocolVersion": "v1",
@@ -196,7 +196,7 @@ A2 在目标集群实测一次并冻结唯一 daemon 布局（`ImageVolume` 直�
 
 #### `POST /v1/uploads/{uploadKey}`
 
-必填头：`X-AP-Upload-Mode`（`directory` / `file`）、`X-AP-Upload-Target`（规范绝对路径：`/work/workspace` 或 `/work/inputs/...`；`file` 也允许 `/work/workspace/...`）、`X-AP-Content-SHA256`（小写 64 hex）、`Content-Type`（`application/gzip` 或 `application/octet-stream`）。
+必填头：`X-AP-Upload-Mode`（`directory` / `file`）、`X-AP-Upload-Target`（规范绝对路径：`directory` 限 `/work/workspace` 或 `/work/inputs/<subpath>`；`file` **仅允许** `/work/workspace/<subpath>` 或 `/work/inputs/<subpath>` 子路径，禁止直接指向 `/work/workspace` 或 `/work/inputs` 根）、`X-AP-Content-SHA256`（小写 64 hex）、`X-AP-Upload-Deadline`（必填 RFC3339 时间戳，须 `<= sandbox.deadlineAt`）、`Content-Type`（`application/gzip` 或 `application/octet-stream`）。
 
 1. **短锁内原子检查与占位（零 I/O）**：
    - 若 `fencedUploads[uploadKey]` 存在 → `409 UPLOAD_FENCED`。
@@ -204,14 +204,14 @@ A2 在目标集群实测一次并冻结唯一 daemon 布局（`ImageVolume` 直�
      - 参数指纹不同 → `409 UPLOAD_CONFLICT`。
      - `status == "committed"` → `200 OK` 原回执（优先于目标存在检查，绝不重读工作目录）。
      - `status == "receiving"` → `409 UPLOAD_IN_PROGRESS`。
-     - `status == "failed"` → 返回原确定失败错误码（如 `422 DIGEST_MISMATCH` / `409 UPLOAD_TARGET_EXISTS`）。
-   - 检查 `lifecycle == "running"` 且 `activeOp == null`（忙则 `409 BUSY`，**不登记 `uploads[uploadKey]`**，允许调用方复用原键重试）。
-   - 原子登记 `activeOp = { kind: "upload", id: uploadKey }` 与 `uploads[uploadKey] = { status: "receiving", ... }`，**释放锁**。
+     - `status == "failed"` → 返回原确定失败错误码（如 `422 DIGEST_MISMATCH` / `409 UPLOAD_TARGET_EXISTS` / `408 UPLOAD_DEADLINE_EXCEEDED`）。
+   - 检查 `lifecycle == "running"`、未过 `sandbox.deadlineAt`、且当前时间早于 `X-AP-Upload-Deadline`（迟到请求已过上传截止直接拒收 `408 UPLOAD_DEADLINE_EXCEEDED`，不发布）；检查 `activeOp == null`（忙则 `409 BUSY`，**不登记 `uploads[uploadKey]`**，允许调用方复用原键重试）。
+   - 原子登记 `activeOp = { kind: "upload", id: uploadKey }` 与 `uploads[uploadKey] = { status: "receiving", uploadDeadlineAt, ... }`，**释放锁**。
 2. **锁外流式处理与原子提交**：
-   - 预检目标：`directory` 目标必须尚不存在（父目录须存在），否则清理并转 `failed`（`409 UPLOAD_TARGET_EXISTS`）；`file` 父目录须存在且目标非目录。
-   - 流式接收并同步算 SHA-256：`directory` 解压至 `/work/.staging/<uploadKey>-<rand>/`（压缩 ≤ `128 MiB`、展开 ≤ `512 MiB`、条目 ≤ `20,000`、单文件 ≤ `128 MiB`、路径 ≤ `1024 B`、深度 ≤ `64`，空闲读超时 `30s`，拒绝越界软/硬链接与特殊文件）；`file` 写同目录临时文件（≤ `128 MiB`）。
-   - 校验 SHA-256 匹配且未被 `stop`/`deadline` 取消 → `fsync` 暂存内容与目录 → 原子 `rename(2)` 发布至目标。
-   - 再次短锁检查并发 `stop`/`deadline` 并更新 `uploads[uploadKey]`：发布成功写 `status: "committed"`，确定发布前失败写 `status: "failed"`（附 `errorCode`；若为被 `stop`/`deadline` 中止则清暂存后标 `failed`），释放 `activeOp` 并重置 `idleSince`。
+   - 预检目标：`directory` 目标必须尚不存在（父目录须存在），否则清理并转 `failed`（`409 UPLOAD_TARGET_EXISTS`）；`file` 必须为 `/work/workspace/<subpath>` 或 `/work/inputs/<subpath>` 子路径，父目录须存在且目标非目录。
+   - 流式接收并同步算 SHA-256（同时受 `X-AP-Upload-Deadline` 与 `sandbox.deadlineAt` 约束）：`directory` 解压至 `/work/.staging/<uploadKey>-<rand>/`（压缩 ≤ `128 MiB`、展开 ≤ `512 MiB`、条目 ≤ `20,000`、单文件 ≤ `128 MiB`、路径 ≤ `1024 B`、深度 ≤ `64`，空闲读超时 `30s`，拒绝越界软/硬链接与特殊文件）；`file` 写同目录临时文件（≤ `128 MiB`）。
+   - 校验 SHA-256 匹配、未超 `X-AP-Upload-Deadline` / `sandbox.deadlineAt` 且未被 `stop` 取消 → `fsync` 暂存内容与目录 → 原子 `rename(2)` 发布至目标（若发布前已到上传截止则清理暂存、拒绝发布并落 `failed` / `UPLOAD_DEADLINE_EXCEEDED`）。
+   - 再次短锁更新 `uploads[uploadKey]`：发布成功写 `status: "committed"`，确定发布前失败写 `status: "failed"`（附 `errorCode`），释放 `activeOp` 并重置 `idleSince`。
 - **成功响应 `201 Created`**（重放 `200 OK`）：
   ```json
   {
@@ -326,8 +326,12 @@ CP 同步受理超时 `10s`。请求体（`application/json`，最大 `2 MiB`）
    - 构造白名单环境（固定基础 `PATH`、`$HOME`、`TMPDIR`、`LANG` + 请求 `env`，**不含任何控制/TLS/Downward 变量**）。
    - **可执行程序解析**：若 `argv[0]` 不含 `/`，按上述白名单 `PATH` 做标准 POSIX `LookPath` 解析（与 `["sh", "-c", ...]`、`["python3", "run.py"]` 示例一致）；若含 `/`，直接执行该路径；**绝不隐式套 shell**。
    - 预创建 `/run/ap-daemon/execs/<execId>/{stdout,stderr}.log`（受总量预算约束）。
-   - **Spawn 前二次核对停止信号**：短锁复核 `lifecycle == "running"` 且未收到该 `execId` 的 `kill` 且未过 `effectiveDeadlineAt`；若并发停止已到达，取消启动、置 `cancelled`、释放 `activeOp` 并返回，杜绝迟到启动穿透。
-   - 以 `Setpgid: true` 调用 `execve` 启动子进程；短锁内将 `status` 由 `starting` 推进至 `running`（记录 `startedAt` 与 `pgid`），释放锁。
+   - **启动决定线性化点与取消交接（消除锁外 spawn 的 kill 竞态）**：
+     - 获取短锁提交启动决定（线性化点）：若在此前已触发 `effectiveDeadlineAt`（超时）、`kill` 或 `stop`/`deadline_expired`（取消），则**不执行 `execve`**，按原因区分原子落终态（超时：`status: "timed_out"`, `timedOut: true`, `terminatedBy: "exec_timeout"` / `"sandbox_deadline"`；取消：`status: "cancelled"`, `terminatedBy: "caller_kill"` / `"sandbox_stop"`）、释放 `activeOp`、解锁并返回；否则原子置内部 `spawning = true`（对外仍呈 `status: "starting"`）并释放锁。
+     - `spawning == true` 至 PID 发布前到达的 `kill`/`stop`/超时不在锁外抢发信号，也不提前释放 `activeOp`，而是在短锁内写入 `pendingCancel`（记录原因与 `gracePeriodSeconds`）。
+     - 锁外以 `Setpgid: true` 调用 `execve` 后重新加短锁做原子交接：
+       - **`execve` 失败**：原子落终态 `status: "failed"`、`errorCode: "EXEC_SPAWN_FAILED"`、`reapClean: true`、`finishedAt`，释放 `activeOp`（重置 `idleSince`），解锁并返回包含该终态的回执（绝不停留在 `starting`）。
+       - **`execve` 成功**：发布 `pgid` 与 `startedAt`、清 `spawning`、将 `status` 推进为 `running`；若 `pendingCancel` 已置位，原子取出该取消意图，解锁后立即按原原因（保留 `timed_out` 与 `cancelled` 区分）对该 `pgid` 触发终止与 `pgreap`，`activeOp` 持续持至清场完成，不丢取消也不提前放槽。
 3. **异步泵与立即 ACK**：
    - 后台独立协程分别异步泵入 `stdin`（写毕即关闭 stdin 管道，容忍子进程提前退出产生的 `EPIPE`）、异步排空/落盘 `stdout` 与 `stderr`、以及等待子进程退出并执行 `pgreap` 进程组/孤儿清场。
    - **不等子进程消费完 `stdin` 即返回 `202 Accepted`（携带当前 `ExecState`）**。若极快命令在返回前已结束，返回其真实终态（仍允许 `202`/`200`）；CP 写入 SQLite 必须做单调条件更新，防止迟到 `202` 覆盖已落库的终态。
@@ -340,5 +344,5 @@ CP 同步受理超时 `10s`。请求体（`application/json`，最大 `2 MiB`）
 
 - **`GET /v1/execs/{execId}`**：可选 `waitMs`（`0..30000`，默认 `0`；越界 `400`）。`starting`/`running` 时阻塞等待至终态或到期，返回 `200 OK` `ExecState`；不存在返 `404 EXEC_NOT_FOUND`。不重置 `idleSince`。
 - **`POST /v1/execs/{execId}/fence-absent`**（CP 超时 `5s`）：与 `POST /v1/execs` 共用同一短锁严格互斥——若 `execs[execId]` 已存在（含 `starting`），返回 `200 OK { "existed": true, "fenced": false, "exec": <ExecState> }`；若不存在，将 `execId` 写入内存 `fencedExecs` 并返回 `200 OK { "existed": false, "fenced": true, "exec": null }`，任何迟到 `POST /v1/execs` 一律返回 `409 EXEC_FENCED`。
-- **`POST /v1/execs/{execId}/kill`**（CP 超时 `5s`）：请求 `{ "gracePeriodSeconds": 2 }`（`0..10`）。若已终态幂等返回 `200 OK`；若为 `starting` 则置取消标记阻断 spawn 并返 `202`；若为 `running` 则向进程组发 `SIGTERM`→宽限→`SIGKILL` 并返 `202`；不存在返 `404 EXEC_NOT_FOUND`。
+- **`POST /v1/execs/{execId}/kill`**（CP 超时 `5s`）：请求 `{ "gracePeriodSeconds": 2 }`（`0..10`）。已终态幂等返 `200 OK`（保留既有 `timed_out` / `cancelled` / `failed` 等归因）；`starting` 且位于启动线性化点之前则标记取消阻断 `execve`（`cancelled`, `terminatedBy: "caller_kill"`）并返 `202`；`starting` 且已进入 `spawning`（PID 尚未发布）则在短锁内记录 `pendingCancel`（`caller_kill`, `gracePeriodSeconds`）交由 `execve` 返回时原子交接终止并返 `202`（不丢取消、不提前释放 `activeOp`）；`running` 则向 `pgid` 发 `SIGTERM`→宽限→`SIGKILL` 并返 `202`；不存在返 `404 EXEC_NOT_FOUND`。
 - **`GET /v1/execs/{execId}/logs`**：查询 `stream=stdout|stderr`（必填）、`offset`（默认 `0`）、`maxBytes`（默认 `1 MiB`，上限 `4 MiB`）。成功 `200 OK` `application/octet-stream`，`Cache-Control: no-store`，头含 `X-AP-Stream`、`X-AP-Offset`、`X-AP-Next-Offset`、`X-AP-Total-Bytes`（`retainedBytes`）、`X-AP-Emitted-Bytes`、`X-AP-Truncated`、`X-AP-EOF`（仅终态且 `nextOffset == totalBytes` 为 `true`）、`X-AP-Slice-SHA256`、`X-AP-Source: sandbox`。`offset > totalBytes` 返 `416 LOG_OFFSET_OUT_OF_RANGE`。不重置 `idleSince`。
