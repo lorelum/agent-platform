@@ -164,22 +164,37 @@ func loadDaemonTLSConfig(tlsDir, sandboxID string, now time.Time) (*tls.Config, 
 }
 
 func parseStrictCertChainPEM(data []byte) ([]*x509.Certificate, error) {
+	const (
+		beginMarker = "-----BEGIN CERTIFICATE-----"
+		endMarker   = "-----END CERTIFICATE-----"
+	)
 	var certs []*x509.Certificate
 	rest := bytes.TrimSpace(data)
 	for len(rest) > 0 {
-		block, next := pem.Decode(rest)
-		if block == nil {
-			return nil, errors.New("corrupted or trailing non-PEM data")
+		// Reject any leading garbage or unexpected PEM block type before BEGIN, and
+		// bound pem.Decode to the first END marker so it cannot skip a broken block.
+		if !bytes.HasPrefix(rest, []byte(beginMarker)) {
+			return nil, errors.New("unexpected data before PEM certificate block")
 		}
-		if block.Type != "CERTIFICATE" {
-			return nil, fmt.Errorf("unexpected PEM block type %q", block.Type)
+		afterBegin := rest[len(beginMarker):]
+		endIdx := bytes.Index(afterBegin, []byte(endMarker))
+		if endIdx < 0 {
+			return nil, errors.New("unterminated PEM certificate block")
+		}
+		if bytes.Contains(afterBegin[:endIdx], []byte("-----BEGIN ")) {
+			return nil, errors.New("malformed or nested PEM certificate block")
+		}
+		chunkEnd := len(beginMarker) + endIdx + len(endMarker)
+		block, trailing := pem.Decode(rest[:chunkEnd])
+		if block == nil || block.Type != "CERTIFICATE" || len(bytes.TrimSpace(trailing)) != 0 {
+			return nil, errors.New("corrupted PEM certificate block")
 		}
 		cert, err := x509.ParseCertificate(block.Bytes)
 		if err != nil {
 			return nil, fmt.Errorf("corrupted certificate block: %w", err)
 		}
 		certs = append(certs, cert)
-		rest = bytes.TrimSpace(next)
+		rest = bytes.TrimSpace(rest[chunkEnd:])
 	}
 	if len(certs) == 0 {
 		return nil, errors.New("empty certificate chain")

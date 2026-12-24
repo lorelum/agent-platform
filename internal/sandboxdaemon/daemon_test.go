@@ -407,46 +407,42 @@ func TestServerRejectsClientCASignedLeafAndCorruptChain(t *testing.T) {
 		return certPEM, pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: keyDER})
 	}
 
+	newServerFor := func(certPEM, keyPEM, clientCAPEM []byte) error {
+		_, err := NewServer(ServerConfig{
+			ListenAddr: "127.0.0.1:0",
+			TLSDir:     writeDir(certPEM, keyPEM, clientCAPEM),
+			State:      makeState(),
+			Now:        func() time.Time { return now },
+		})
+		return err
+	}
+
 	// 1. Valid independent single leaf (no bundled CA) MUST succeed.
 	goodLeaf := issueTestLeaf(t, pki.serverCA, pki.serverCAKey, daemonv1.InstanceSPIFFE(sandboxID), []string{daemonv1.InstanceSNI(sandboxID)}, x509.ExtKeyUsageServerAuth, now)
 	goodCertPEM, goodKeyPEM := encodePair(goodLeaf)
-	if _, err := NewServer(ServerConfig{
-		ListenAddr: "127.0.0.1:0",
-		TLSDir:     writeDir(goodCertPEM, goodKeyPEM, pki.clientCAPEM),
-		State:      makeState(),
-		Now:        func() time.Time { return now },
-	}); err != nil {
+	if err := newServerFor(goodCertPEM, goodKeyPEM, pki.clientCAPEM); err != nil {
 		t.Fatalf("expected valid independent single leaf to succeed: %v", err)
 	}
 
 	// 2. Single leaf directly signed by clientCA (no bundled CA) MUST fail closed.
 	sameRootLeaf := issueTestLeaf(t, pki.clientCA, pki.clientCAKey, daemonv1.InstanceSPIFFE(sandboxID), []string{daemonv1.InstanceSNI(sandboxID)}, x509.ExtKeyUsageServerAuth, now)
 	sameCertPEM, sameKeyPEM := encodePair(sameRootLeaf)
-	if _, err := NewServer(ServerConfig{
-		ListenAddr: "127.0.0.1:0",
-		TLSDir:     writeDir(sameCertPEM, sameKeyPEM, pki.clientCAPEM),
-		State:      makeState(),
-		Now:        func() time.Time { return now },
-	}); err == nil {
+	if err := newServerFor(sameCertPEM, sameKeyPEM, pki.clientCAPEM); err == nil {
 		t.Fatal("expected single leaf signed by clientCA to be rejected")
 	}
 
-	// 3. Valid leaf + corrupted appended PEM/cert block MUST fail closed (tls.X509KeyPair can skip bad PEM).
-	corruptBlock := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: []byte("not-a-valid-der-cert")})
-	if _, err := NewServer(ServerConfig{
-		ListenAddr: "127.0.0.1:0",
-		TLSDir:     writeDir(append(append([]byte(nil), goodCertPEM...), corruptBlock...), goodKeyPEM, pki.clientCAPEM),
-		State:      makeState(),
-		Now:        func() time.Time { return now },
-	}); err == nil {
+	// 3. Corrupted appended PEM blocks (invalid DER, invalid base64 sandwiched before a valid
+	// server CA, and trailing non-PEM garbage) MUST all fail closed.
+	corruptDERBlock := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: []byte("not-a-valid-der-cert")})
+	if err := newServerFor(append(append([]byte(nil), goodCertPEM...), corruptDERBlock...), goodKeyPEM, pki.clientCAPEM); err == nil {
 		t.Fatal("expected corrupted appended CERTIFICATE block to be rejected")
 	}
-	if _, err := NewServer(ServerConfig{
-		ListenAddr: "127.0.0.1:0",
-		TLSDir:     writeDir(append(append([]byte(nil), goodCertPEM...), []byte("trailing garbage\n")...), goodKeyPEM, pki.clientCAPEM),
-		State:      makeState(),
-		Now:        func() time.Time { return now },
-	}); err == nil {
+	invalidBase64Block := []byte("-----BEGIN CERTIFICATE-----\n!!!not-valid-base64!!!\n-----END CERTIFICATE-----\n")
+	sandwichedChain := append(append(append([]byte(nil), goodCertPEM...), invalidBase64Block...), pki.serverCAPEM...)
+	if err := newServerFor(sandwichedChain, goodKeyPEM, pki.clientCAPEM); err == nil {
+		t.Fatal("expected leaf + invalid-base64 CERTIFICATE PEM + valid server CA to be rejected")
+	}
+	if err := newServerFor(append(append([]byte(nil), goodCertPEM...), []byte("trailing garbage\n")...), goodKeyPEM, pki.clientCAPEM); err == nil {
 		t.Fatal("expected trailing non-PEM garbage in server cert to be rejected")
 	}
 
@@ -474,12 +470,7 @@ func TestServerRejectsClientCASignedLeafAndCorruptChain(t *testing.T) {
 	interLeaf := issueTestLeaf(t, interCert, interKey, daemonv1.InstanceSPIFFE(sandboxID), []string{daemonv1.InstanceSNI(sandboxID)}, x509.ExtKeyUsageServerAuth, now)
 	interLeafPEM, interLeafKeyPEM := encodePair(interLeaf)
 	interChain := append(interLeafPEM, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: interDER})...)
-	if _, err := NewServer(ServerConfig{
-		ListenAddr: "127.0.0.1:0",
-		TLSDir:     writeDir(interChain, interLeafKeyPEM, pki.clientCAPEM),
-		State:      makeState(),
-		Now:        func() time.Time { return now },
-	}); err == nil {
+	if err := newServerFor(interChain, interLeafKeyPEM, pki.clientCAPEM); err == nil {
 		t.Fatal("expected leaf with intermediate signed by clientCA to be rejected")
 	}
 }
