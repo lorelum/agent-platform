@@ -18,6 +18,7 @@ import (
 	"regexp"
 	"time"
 
+	"github.com/lorelum/agent-platform/internal/workerbridge/pgreap"
 	"golang.org/x/sys/unix"
 )
 
@@ -190,7 +191,11 @@ func (b *terminalBroker) configureCodexActivity(ctx context.Context, action stri
 		cmd.Env = append(cmd.Env, "CODEX_HOME="+home)
 	}
 	cmd.Dir = "/"
-	if err := cmd.Run(); err != nil {
+	wait, err := pgreap.StartDirect(cmd)
+	if err != nil {
+		return fmt.Errorf("start Codex terminal activity configuration: %w", err)
+	}
+	if err := wait(); err != nil {
 		return fmt.Errorf("configure Codex terminal activity: %w", err)
 	}
 	if action == "install" && b.activityEpoch == "" {

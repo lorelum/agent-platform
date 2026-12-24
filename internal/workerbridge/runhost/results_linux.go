@@ -20,7 +20,11 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-const permissionTimeout = time.Minute
+const (
+	permissionTimeout = time.Minute
+	// Include temporary publications and leftovers, not just valid IDs.
+	maxResultEntries = 8 * wire.MaxArtifacts
+)
 
 var resultID = regexp.MustCompile(`^[a-f0-9]{64}$`)
 
@@ -93,6 +97,11 @@ func (h *Host) resultRequest(run *activeRun, a *wire.ArtifactManifest) error {
 			return h.sendDecision(run, prior)
 		}
 		return nil
+	}
+	// Count distinct decisions, including refusals, independently of
+	// publication slots. Retries above still recover the original decision.
+	if len(run.calls) >= maxRunnerRequests {
+		return errors.New("result request budget exhausted")
 	}
 	call := &toolCall{ArtifactManifest: *a}
 	run.calls[a.CallID] = call
@@ -380,8 +389,8 @@ func (h *Host) serveArtifacts(w http.ResponseWriter, r *http.Request, rid, suffi
 	dir, err := openResultPath(filepath.Dir(h.root), filepath.Join(".ap-omp", "result", cid, rid), unix.O_RDONLY|unix.O_DIRECTORY)
 	if err == nil {
 		defer dir.Close()
-		entries, err := dir.ReadDir(-1)
-		if err != nil {
+		entries, err := dir.ReadDir(maxResultEntries + 1)
+		if len(entries) > maxResultEntries || (err != nil && !errors.Is(err, io.EOF)) {
 			http.Error(w, "unreadable result directory", http.StatusGone)
 			return
 		}

@@ -7,6 +7,8 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"syscall"
@@ -16,6 +18,76 @@ import (
 	"github.com/lorelum/agent-platform/internal/workerbridge/internal/proctest"
 	"golang.org/x/sys/unix"
 )
+
+func testTerminalOrphans(t *testing.T) {
+	t.Helper()
+	stop := WatchOrphans()
+	defer stop()
+	// Leave a WNOWAIT leader and a direct child waiting for their owners
+	// while a PTY creates an orphan in a different session.
+	group, err := Start(exec.Command("/bin/sh", "-c", "exit 17"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := group.WaitLeader(time.Second); err != nil {
+		t.Fatal(err)
+	}
+	for _, kill := range []bool{false, true} {
+		path := filepath.Join(t.TempDir(), "pids")
+		cmd := exec.Command("python3", "-c", `
+import os, pty, sys
+master, slave = pty.openpty()
+assert os.isatty(slave)
+if os.fork() == 0:
+    os.setsid()
+    os.dup2(slave, 1)
+    # Release a burst of adopted jobs together after their parent exits.
+    r, w = os.pipe()
+    with open(sys.argv[1], "w") as f:
+        for _ in range(12):
+            pid = os.fork()
+            if not pid:
+                os.close(w)
+                os.read(r, 1)
+                os._exit(0)
+            print(pid, file=f)
+    os._exit(0)
+os.wait()
+if sys.argv[2] == "true":
+    os.kill(os.getpid(), 9)
+sys.exit(19)
+`, path, strconv.FormatBool(kill))
+		wait, err := StartDirect(cmd)
+		if err != nil {
+			t.Fatal(err)
+		}
+		deadline := time.Now().Add(3 * time.Second)
+		for {
+			b, _ := os.ReadFile(path)
+			reaped := 0
+			for _, field := range strings.Fields(string(b)) {
+				if pid, err := strconv.Atoi(field); err == nil && unix.Kill(pid, 0) == unix.ESRCH {
+					reaped++
+				}
+			}
+			if reaped == 12 {
+				break
+			}
+			if time.Now().After(deadline) {
+				t.Fatalf("reaped %d/12 terminal orphans (kill=%t)", reaped, kill)
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+		exit, ok := wait().(*exec.ExitError)
+		if !ok || (!kill && exit.ExitCode() != 19) || (kill && exit.Sys().(syscall.WaitStatus).Signal() != syscall.SIGKILL) {
+			t.Fatalf("lost direct child status: %v", exit)
+		}
+	}
+	cmdErr, reapErr := group.Reap(time.Second)
+	if exit, ok := cmdErr.(*exec.ExitError); !ok || exit.ExitCode() != 17 || reapErr != nil {
+		t.Fatalf("lost group status: %v, %v", cmdErr, reapErr)
+	}
+}
 
 func TestReapSubreaperDescendants(t *testing.T) {
 	cmd := exec.Command(os.Args[0], "-test.run=^TestPGReapSubreaperHelper$", "-test.v")
@@ -35,6 +107,7 @@ func TestPGReapSubreaperHelper(t *testing.T) {
 		t.Fatalf("PR_SET_CHILD_SUBREAPER: %v", err)
 	}
 
+	testTerminalOrphans(t)
 	// 1. Orphaned grandchild in the same process group.
 	for i := range 3 {
 		cmd := exec.Command("/bin/sh", "-c", "sleep 30 >/dev/null 2>&1 & echo ok")

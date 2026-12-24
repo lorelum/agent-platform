@@ -8,6 +8,8 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -81,6 +83,14 @@ func TestResultIndexRecoversPublicationAfterPodReplacement(t *testing.T) {
 	if w := get(empty, route); w.Code != http.StatusGone {
 		t.Fatalf("empty volume recovery: %d %s", w.Code, w.Body)
 	}
+	for i := range maxResultEntries {
+		if err := os.Mkdir(filepath.Join(result, fmt.Sprintf(".pending-%d", i)), 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if w := get(replacement, route); w.Code != http.StatusGone {
+		t.Fatalf("oversized result directory returned a partial index: %d", w.Code)
+	}
 	body := filepath.Join(published, "report.md")
 	if err := os.Rename(body, body+".original"); err != nil {
 		t.Fatal(err)
@@ -90,6 +100,39 @@ func TestResultIndexRecoversPublicationAfterPodReplacement(t *testing.T) {
 	}
 	if w := get(replacement, route+"/"+manifest.ID); w.Code != http.StatusGone {
 		t.Fatalf("symbolic-link result download: %d", w.Code)
+	}
+}
+
+func TestFullResultBudgetPreservesPriorDecisions(t *testing.T) {
+	h := &Host{ctx: t.Context(), root: t.TempDir()}
+	run := &activeRun{policy: "allow", reserved: wire.MaxArtifacts, calls: make(map[string]*toolCall), decisions: make(chan wire.Control, 1)}
+	run.RunID, run.ConversationID = "run", "conversation"
+	if err := os.Mkdir(filepath.Join(h.root, run.RunID), 0700); err != nil {
+		t.Fatal(err)
+	}
+	a := wire.ArtifactManifest{Artifact: wire.Artifact{Name: "result.md", SHA256: strings.Repeat("a", 64)}}
+	for i := range maxRunnerRequests + 1 {
+		a.CallID = fmt.Sprintf("call-%d", i)
+		a.ID = stableArtifactID(run.ConversationID, run.RunID, a.CallID)
+		err := h.resultRequest(run, &a)
+		if i == maxRunnerRequests {
+			if _, statErr := os.Stat(h.callPath(run.RunID, a.ID)); err == nil || !os.IsNotExist(statErr) || len(run.calls) != maxRunnerRequests {
+				t.Fatalf("over-budget result: err=%v stat=%v calls=%d", err, statErr, len(run.calls))
+			}
+			break
+		}
+		if err != nil || (<-run.decisions).Reason != "attachment_limit" {
+			t.Fatalf("full result request %d: %v", i, err)
+		}
+	}
+	a.CallID = "call-0"
+	a.ID = stableArtifactID(run.ConversationID, run.RunID, a.CallID)
+	if err := h.resultRequest(run, &a); err != nil || (<-run.decisions).Reason != "attachment_limit" {
+		t.Fatalf("prior decision unavailable: %v", err)
+	}
+	a.Name = "changed.md"
+	if err := h.resultRequest(run, &a); err != nil || (<-run.decisions).Reason != "call_conflict" {
+		t.Fatalf("conflicting replay accepted: %v", err)
 	}
 }
 
@@ -117,6 +160,94 @@ func TestResultApprovalAfterDeadlineAuthorizesZeroPublications(t *testing.T) {
 	}
 	if _, status := h.control(rid, req, 0, ""); status != http.StatusConflict || run.EventCursor != 1 {
 		t.Fatalf("late retry reapplied decision: %d, cursor %d", status, run.EventCursor)
+	}
+}
+
+func TestPendingControlHTTPReceipt(t *testing.T) {
+	for _, mode := range []string{"late", "timeout", "disconnect"} {
+		t.Run(mode, func(t *testing.T) {
+			t.Parallel()
+			const rid = "00000000-0000-0000-0000-000000000002"
+			const cid = "00000000-0000-0000-0000-000000000001"
+			run := &activeRun{commands: make(chan wire.Control, 1), promptAttempted: true}
+			run.RunID, run.ConversationID = rid, cid
+			h := &Host{root: t.TempDir(), uid: "pod", active: map[string]*activeRun{rid: run}}
+			dir := filepath.Join(h.root, rid)
+			if err := os.Mkdir(dir, 0700); err != nil {
+				t.Fatal(err)
+			}
+			server := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if err := http.NewResponseController(w).SetReadDeadline(time.Now().Add(5 * time.Second)); err != nil {
+					t.Error(err)
+				}
+				h.ServeHTTP(w, r)
+			}))
+			server.Config.WriteTimeout = 5 * time.Second
+			server.Start()
+			defer server.Close()
+			post := func(ctx context.Context, input string) (int, error) {
+				data, _ := json.Marshal(wire.Control{ConversationID: cid, Action: "steer", MessageID: "message", Input: input})
+				req, err := http.NewRequestWithContext(ctx, http.MethodPost, server.URL+wire.Path+rid+"/control", bytes.NewReader(data))
+				if err != nil {
+					return 0, err
+				}
+				req.Header.Set(wire.PodHeader, h.uid)
+				resp, err := server.Client().Do(req)
+				if err != nil {
+					return 0, err
+				}
+				resp.Body.Close()
+				return resp.StatusCode, nil
+			}
+			ctx, cancel := context.WithTimeout(t.Context(), 8*time.Second)
+			defer cancel()
+			done := make(chan struct{})
+			var status int
+			var err error
+			go func() {
+				status, err = post(ctx, "continue")
+				close(done)
+			}()
+			select {
+			case <-run.commands:
+			case <-done:
+				t.Fatalf("control not delivered: %d %v", status, err)
+			}
+			ack := func() { h.acknowledge(dir, run, wire.Frame{Type: "control_accepted", MessageID: "message"}) }
+			switch mode {
+			case "late":
+				time.Sleep(5200 * time.Millisecond)
+				ack()
+			case "disconnect":
+				cancel()
+			}
+			<-done
+			switch mode {
+			case "disconnect":
+				if !errors.Is(err, context.Canceled) {
+					t.Fatalf("disconnect: %d %v", status, err)
+				}
+			case "timeout":
+				if err != nil || status != http.StatusConflict {
+					t.Fatalf("unconfirmed control: %d %v", status, err)
+				}
+			case "late":
+				if err != nil || status != http.StatusNoContent {
+					t.Fatalf("late receipt: %d %v", status, err)
+				}
+				return
+			}
+			ack()
+			if status, err := post(t.Context(), "continue"); status != http.StatusNoContent || err != nil {
+				t.Fatalf("replay: %d %v", status, err)
+			}
+			if mode == "timeout" {
+				return
+			}
+			if status, err := post(t.Context(), "different"); status != http.StatusConflict || err != nil || len(run.commands) != 0 {
+				t.Fatalf("conflict or redelivery: %d %v", status, err)
+			}
+		})
 	}
 }
 

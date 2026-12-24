@@ -3,7 +3,12 @@ package pgreap
 import (
 	"errors"
 	"fmt"
+	"io"
+	"log"
+	"os"
 	"os/exec"
+	"os/signal"
+	"strconv"
 	"sync"
 	"syscall"
 	"time"
@@ -14,6 +19,108 @@ import (
 // Keep starts out of the interval between reaping a group leader and
 // collecting its adopted descendants so a new child cannot reuse the old PGID.
 var mu sync.Mutex
+
+// Every bridge child has one wait owner. Group leaders reserve the entire
+// PGID until Reap; plain commands reserve just their PID until Cmd.Wait.
+var groups = make(map[int]bool)
+var direct = make(map[int]*exec.Cmd)
+
+// StartDirect starts a non-group command and returns its sole wait function.
+func StartDirect(cmd *exec.Cmd) (func() error, error) {
+	mu.Lock()
+	defer mu.Unlock()
+	if err := cmd.Start(); err != nil {
+		return nil, err
+	}
+	pid := cmd.Process.Pid
+	direct[pid] = cmd
+	return func() error {
+		err := cmd.Wait()
+		mu.Lock()
+		if direct[pid] == cmd {
+			delete(direct, pid)
+		}
+		mu.Unlock()
+		return err
+	}, nil
+}
+
+// WatchOrphans collects adopted PTY descendants, including jobs which changed
+// sessions. SIGCHLD coalesces, so drain all eligible PIDs on each wake.
+// A wildcard wait could consume a leader already observed with WNOWAIT.
+func WatchOrphans() func() {
+	exits := make(chan os.Signal, 1)
+	signal.Notify(exits, syscall.SIGCHLD)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		for range exits {
+			if err := reapOrphans(); err != nil {
+				log.Printf("reap adopted children: %v", err)
+			}
+		}
+	}()
+	return func() {
+		signal.Stop(exits)
+		close(exits)
+		<-done
+	}
+}
+
+func reapOrphans() error {
+	// /proc/<tid>/children is optional and can miss siblings during exits.
+	// Stream the PID directory instead. Wait4 only accepts our own children.
+	proc, err := os.Open("/proc")
+	if err != nil {
+		return err
+	}
+	defer proc.Close()
+	for {
+		names, err := proc.Readdirnames(128)
+		if err == io.EOF {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		for _, name := range names {
+			if name[0] < '1' || name[0] > '9' {
+				continue
+			}
+			pid, err := strconv.Atoi(name)
+			if err != nil {
+				continue
+			}
+			if err := reapUnowned(pid); err != nil {
+				return fmt.Errorf("collect child %d: %w", pid, err)
+			}
+		}
+	}
+}
+
+func reapUnowned(pid int) error {
+	mu.Lock()
+	defer mu.Unlock()
+	if direct[pid] != nil || groups[pid] {
+		return nil
+	}
+	pgid, err := unix.Getpgid(pid)
+	if err == unix.ESRCH || groups[pgid] {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	for {
+		_, err := unix.Wait4(pid, nil, unix.WNOHANG, nil)
+		if err == unix.ECHILD {
+			return nil
+		}
+		if err != unix.EINTR {
+			return err
+		}
+	}
+}
 
 // Handle owns the process-group lifecycle and subreaper cleanup for one
 // exec.Cmd launched with Setpgid: true. It does not own business I/O.
@@ -39,11 +146,11 @@ func Start(cmd *exec.Cmd) (*Handle, error) {
 		cmd.SysProcAttr = &attr
 	}
 	mu.Lock()
-	err := cmd.Start()
-	mu.Unlock()
-	if err != nil {
+	defer mu.Unlock()
+	if err := cmd.Start(); err != nil {
 		return nil, err
 	}
+	groups[cmd.Process.Pid] = true
 	h := &Handle{
 		cmd:    cmd,
 		pgid:   cmd.Process.Pid,
@@ -108,6 +215,7 @@ func (h *Handle) Reap(limit time.Duration) (cmdErr error, reapErr error) {
 		mu.Lock()
 		defer mu.Unlock()
 
+		defer delete(groups, h.pgid)
 		h.cmdErr = h.cmd.Wait()
 		deadline := time.NewTimer(limit)
 		defer deadline.Stop()
