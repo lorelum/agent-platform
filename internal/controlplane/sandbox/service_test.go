@@ -551,7 +551,19 @@ func TestGroup3RestartReconnectWrongIdentityAndPodLoss(t *testing.T) {
 
 	// Restart CP (new Service on same SQLite + same Runtime): reconnects to original UID, zero second Pod!
 	svc2 := newTestService(t, store, rt, clock, nil)
-	stepAndWait(ctx, svc2, 2)
+	var polls atomic.Int32
+	rt.onDaemonStatus = func(context.Context, string, string) (daemonv1.StatusResponse, error, bool) {
+		polls.Add(1)
+		return daemonv1.StatusResponse{}, nil, false
+	}
+	// Both nudges and ticks drive Step. Restart probes immediately, not on every wakeup.
+	stepAndWait(ctx, svc2, 1)
+	clock.Advance(4 * time.Second)
+	stepAndWait(ctx, svc2, 10)
+	if polls.Load() != 1 {
+		t.Fatalf("ready status calls during wakeup burst = %d, want 1", polls.Load())
+	}
+	clock.Advance(time.Second)
 	afterRestart, _ := svc2.Get(ctx, "caller-a", sbx.ID)
 	if afterRestart.State != sandbox.StateReady || afterRestart.PodUID == nil || *afterRestart.PodUID != origPodUID || rt.podCreates != 1 {
 		t.Fatalf("restart should preserve ready original UID without creating second Pod: %+v creates=%d", afterRestart, rt.podCreates)
@@ -581,6 +593,20 @@ func TestGroup3RestartReconnectWrongIdentityAndPodLoss(t *testing.T) {
 	badView, _ := svc2.Get(ctx, "caller-a", bad.ID)
 	if badView.State != sandbox.StateTerminated || badView.ReadyAt != nil || badView.TerminationReason == nil || *badView.TerminationReason != sandbox.ReasonProvisioningFailed {
 		t.Fatalf("wrong identity must fail provisioning without ready: %+v", badView)
+	}
+
+	rt.onVerifyReady = func(context.Context, sandbox.ReadyExpectation) (daemonv1.ReadyResponse, error, bool) {
+		return daemonv1.ReadyResponse{}, &sandbox.DaemonAPIError{
+			StatusCode: 409, Body: daemonv1.ErrorResponse{Code: daemonv1.ErrCodeDeadlineExpired},
+		}, true
+	}
+	expired, _, err := svc2.Create(ctx, "caller-a", "k-ready-expired", sandbox.CreateRequest{Template: "ubuntu-node-offline"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	stepAndWait(ctx, svc2, 3)
+	if v, err := svc2.Get(ctx, "caller-a", expired.ID); err != nil || v.ReadyAt != nil || v.TerminationReason == nil || *v.TerminationReason != sandbox.ReasonDeadlineExceeded {
+		t.Fatalf("daemon deadline before CP clock must win: %+v, err=%v", v, err)
 	}
 }
 
@@ -673,6 +699,7 @@ func TestGroup4PendingTimeoutIdleFenceVsBusyAndOfflineAttribution(t *testing.T) 
 		return daemonv1.StatusResponse{}, sandbox.ErrRuntimeDaemonUnreachable, true
 	}
 	rt.mu.Unlock()
+	clock.Advance(5 * time.Second)
 	stepAndWait(ctx, svc, 1)
 	if v, _ := svc.Get(ctx, "caller-a", idleSbx.ID); v.State != sandbox.StateReady {
 		t.Fatalf("unreachable daemon must not terminate sandbox, got %+v", v)
@@ -684,6 +711,7 @@ func TestGroup4PendingTimeoutIdleFenceVsBusyAndOfflineAttribution(t *testing.T) 
 		return sandbox.ObservedPod{}, errors.New("apiserver temporary 500"), true
 	}
 	rt.mu.Unlock()
+	clock.Advance(5 * time.Second)
 	stepAndWait(ctx, svc, 1)
 	if v, _ := svc.Get(ctx, "caller-a", idleSbx.ID); v.State != sandbox.StateReady {
 		t.Fatalf("transient K8s error must not treat Pod as absent, got %+v", v)
@@ -702,6 +730,7 @@ func TestGroup4PendingTimeoutIdleFenceVsBusyAndOfflineAttribution(t *testing.T) 
 	}
 	rt.onIdleFence = nil
 	rt.mu.Unlock()
+	clock.Advance(5 * time.Second)
 	stepAndWait(ctx, svc, 3)
 	idleDone, _ := svc.Get(ctx, "caller-a", idleSbx.ID)
 	if idleDone.State != sandbox.StateTerminated || idleDone.TerminationReason == nil || *idleDone.TerminationReason != sandbox.ReasonIdleTimeout {
@@ -974,8 +1003,6 @@ func TestGroup8ABlockedCreateDeleteCrashUnresolvedAndCleanupOrder(t *testing.T) 
 		}
 
 		// Now late Pod finally appears with matching CreationID, AND DeletePod initially leaves Pod Deleting=true (accepted, not gone)!
-		var podStillDeleting atomic.Bool
-		podStillDeleting.Store(true)
 		rt.mu.Lock()
 		rt.pods[s1.ID] = sandbox.ObservedPod{
 			Exists: true, Name: "sbx-" + s1.ID, UID: "pod-late-claimed",
@@ -985,14 +1012,10 @@ func TestGroup8ABlockedCreateDeleteCrashUnresolvedAndCleanupOrder(t *testing.T) 
 			rt.mu.Lock()
 			defer rt.mu.Unlock()
 			rt.podDeletes++
-			if podStillDeleting.Load() {
-				p := rt.pods[sandboxID]
-				p.Deleting = true
-				rt.pods[sandboxID] = p
-				return sandbox.DeleteResult{Outcome: sandbox.OpSucceeded, Gone: false}, true
-			}
-			delete(rt.pods, sandboxID)
-			return sandbox.DeleteResult{Outcome: sandbox.OpSucceeded, Gone: true}, true
+			p := rt.pods[sandboxID]
+			p.Deleting = true
+			rt.pods[sandboxID] = p
+			return sandbox.DeleteResult{Outcome: sandbox.OpSucceeded, Gone: false}, true
 		}
 		rt.mu.Unlock()
 
@@ -1003,11 +1026,28 @@ func TestGroup8ABlockedCreateDeleteCrashUnresolvedAndCleanupOrder(t *testing.T) 
 			t.Fatalf("Secret deleted while Pod still terminating/present! secretDeletes=%d", rt.secretDeletes)
 		}
 
-		// Now Pod disappears -> Secret is deleted -> confirmed gone -> finalized ONCE -> s2 dequeues!
-		podStillDeleting.Store(false)
-		rt.mu.Lock()
+		stops := len(rt.stopCalls)
+		clock.Advance(31 * time.Second)
+		stepAndWait(ctx, svc, 1)
+		stuck, err := store.GetSandboxInternal(ctx, s1.ID)
+		if err != nil || stuck.UnresolvedSince == "" || rt.podDeletes != 1 || len(rt.stopCalls) != stops || rt.secretDeletes != 0 {
+			t.Fatalf("deleting Pod must only be observed: %+v err=%v deletes=%d stops=%d", stuck, err, rt.podDeletes, len(rt.stopCalls))
+		}
+
+		// Kubernetes completes deletion independently. A transient Secret error gets its own window.
+		delete(rt.pods, s1.ID)
 		rt.onCreatePod = nil
-		rt.mu.Unlock()
+		rt.onDeletePod = nil
+		rt.onGetSecret = func(context.Context, string, bool) (sandbox.ObservedSecret, error, bool) {
+			return sandbox.ObservedSecret{}, errors.New("temporary Secret read failure"), true
+		}
+		clock.Advance(30 * time.Second)
+		stepAndWait(ctx, svc, 1)
+		progress, err := store.GetSandboxInternal(ctx, s1.ID)
+		if err != nil || !progress.PodCleaned || progress.SecretCleaned || progress.UnresolvedSince != "" || progress.UnresolvedDetail != "" {
+			t.Fatalf("Secret inherited Pod cleanup timeout: %+v err=%v", progress, err)
+		}
+		rt.onGetSecret = nil
 		stepAndWait(ctx, svc, 3)
 
 		s1Final, _ := svc.Get(ctx, "caller-a", s1.ID)
@@ -1029,8 +1069,8 @@ func TestGroup8ABlockedCreateDeleteCrashUnresolvedAndCleanupOrder(t *testing.T) 
 			Exists: true, Name: "sbx-" + s2.ID, UID: "substitute-foreign-uid",
 			Owned: true, CreationID: "ffffffffffffffffffffffffffffffff",
 		}
-		rt.onDeletePod = nil
 		rt.mu.Unlock()
+		clock.Advance(5 * time.Second)
 		stepAndWait(ctx, svc, 3)
 		rt.mu.Lock()
 		subPod, subStillPresent := rt.pods[s2.ID]
@@ -1493,8 +1533,20 @@ func TestProvisioningRecoverySecretVerificationAndKubeletAttribution(t *testing.
 		// - provSbx (still Pending, 145s < 300s deadlineAt) MUST preserve provisioning_timeout!
 		rt.mu.Lock()
 		rt.onGetPod = nil
+		rt.onDeletePod = func(_ context.Context, id, _ string) (sandbox.DeleteResult, bool) {
+			if id != readySbx.ID {
+				return sandbox.DeleteResult{}, false
+			}
+			return sandbox.DeleteResult{Outcome: sandbox.OpSucceeded}, true
+		}
 		rt.mu.Unlock()
 		clock.Advance(35 * time.Second)
+		stepAndWait(ctx, svc, 1)
+		pending, err := store.GetSandboxInternal(ctx, readySbx.ID)
+		if err != nil || pending.TerminationReason != sandbox.ReasonOOMKilled || pending.PodCleaned || pending.UnresolvedSince != "" || pending.UnresolvedDetail != "" {
+			t.Fatalf("async delete inherited attribution failure: %+v err=%v", pending, err)
+		}
+		delete(rt.pods, readySbx.ID)
 		stepAndWait(ctx, svc, 3)
 
 		readyDone, _ := svc.Get(ctx, "caller-a", readySbx.ID)

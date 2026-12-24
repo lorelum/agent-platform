@@ -15,6 +15,7 @@ import (
 
 const (
 	defaultPollInterval           = time.Second
+	readyPollInterval             = 5 * time.Second
 	defaultUnresolvedPollInterval = 30 * time.Second
 	defaultUnresolvedWindow       = 30 * time.Second
 	defaultProvisionConcurrency   = 4
@@ -484,11 +485,17 @@ func (s *Service) Step(ctx context.Context) {
 		if ctx.Err() != nil {
 			return
 		}
+		var interval time.Duration
 		if ref.UnresolvedSince != "" {
+			interval = s.unresolvedPollInterval
+		} else if ref.State == StateReady {
+			interval = readyPollInterval
+		}
+		if interval > 0 {
 			s.mu.Lock()
 			last := s.lastChecked[ref.ID]
 			s.mu.Unlock()
-			if !last.IsZero() && now.Sub(last) < s.unresolvedPollInterval {
+			if !last.IsZero() && now.Sub(last) < interval {
 				continue
 			}
 		}
@@ -560,6 +567,7 @@ const (
 
 type objectObservation struct {
 	Exists     bool
+	Deleting   bool
 	UID        string
 	Owned      bool
 	CreationID string
@@ -644,7 +652,7 @@ func (s *Service) podHandle(rec Sandbox, forCleanup bool) resourceHandle {
 		creationID: rec.CreationID,
 		get: func(ctx context.Context) (objectObservation, error) {
 			obs, err := getFn(ctx, rec.ID)
-			return objectObservation{Exists: obs.Exists, UID: obs.UID, Owned: obs.Owned, CreationID: obs.CreationID}, err
+			return objectObservation{Exists: obs.Exists, Deleting: obs.Deleting, UID: obs.UID, Owned: obs.Owned, CreationID: obs.CreationID}, err
 		},
 		del: func(ctx context.Context, uid string) DeleteResult {
 			return s.runtime.DeletePod(ctx, rec.ID, uid)
@@ -978,14 +986,20 @@ func (s *Service) reconcileProvisioningPod(ctx context.Context, rec Sandbox, dea
 			return false
 		}
 		var apiErr *DaemonAPIError
-		if errors.As(err, &apiErr) && apiErr.Body.Code == daemonv1.ErrCodeDaemonUnhealthy {
-			return s.failProvisioning(ctx, rec.ID, ReasonDaemonUnhealthy, false)
+		if errors.As(err, &apiErr) {
+			switch apiErr.Body.Code {
+			case daemonv1.ErrCodeDeadlineExpired:
+				return s.failProvisioning(ctx, rec.ID, ReasonDeadlineExceeded, false)
+			case daemonv1.ErrCodeDaemonUnhealthy:
+				return s.failProvisioning(ctx, rec.ID, ReasonDaemonUnhealthy, false)
+			default:
+				return s.failProvisioning(ctx, rec.ID, ReasonProvisioningFailed, false)
+			}
 		}
 		if errors.Is(err, ErrRuntimeTLSIdentity) ||
 			errors.Is(err, ErrRuntimeIdentityInvalid) ||
 			errors.Is(err, ErrRuntimePodUIDMismatch) ||
-			errors.Is(err, ErrRuntimeOwnershipMismatch) ||
-			errors.As(err, &apiErr) {
+			errors.Is(err, ErrRuntimeOwnershipMismatch) {
 			return s.failProvisioning(ctx, rec.ID, ReasonProvisioningFailed, false)
 		}
 		return false
@@ -1135,6 +1149,7 @@ func (s *Service) reconcileTerminating(ctx context.Context, id string) bool {
 		if !s.attributeTerminatingPod(ctx, &rec) {
 			return false
 		}
+		rec.resetCleanupWindow(s.now())
 	}
 
 	if !rec.PodCleaned {
@@ -1142,6 +1157,7 @@ func (s *Service) reconcileTerminating(ctx context.Context, id string) bool {
 			return false
 		}
 		rec.PodCleaned = true
+		rec.resetCleanupWindow(s.now())
 	}
 
 	if rec.PodCleaned && !rec.SecretCleaned {
@@ -1207,8 +1223,7 @@ func (s *Service) attributeTerminatingPod(ctx context.Context, rec *Sandbox) boo
 			}
 			rec.PodOp = OpSucceeded
 			rec.PodUID = obs.UID
-			rec.UnresolvedSince = ""
-			rec.UpdatedAt = FormatTimestamp(s.now())
+			rec.resetCleanupWindow(s.now())
 		case presenceForeignUnknown:
 			s.flagUnresolved(ctx, *rec, "foreign Pod occupies expected sandbox name; manual verification required")
 			return false
@@ -1337,8 +1352,7 @@ func (s *Service) cleanupResource(
 				s.logger.Error("clear sandbox unresolved failed", "sandbox_id", rec.ID)
 				return false
 			}
-			rec.UnresolvedSince = ""
-			rec.UpdatedAt = FormatTimestamp(s.now())
+			rec.resetCleanupWindow(s.now())
 			h.op = OpSucceeded
 			h.uid = obs.UID
 			// Proceed to delete our newly proven UID below.
@@ -1388,6 +1402,12 @@ func (s *Service) cleanupResource(
 		return false
 	}
 
+	if obs.Deleting {
+		if s.pastUnresolvedWindow(rec) {
+			s.flagUnresolved(ctx, rec, h.kind+" deletion still pending; manual verification required")
+		}
+		return false
+	}
 	if beforeDelete != nil {
 		beforeDelete(ctx, rec, h.uid)
 	}
@@ -1436,6 +1456,13 @@ func (s *Service) cleanupResource(
 		s.flagUnresolved(ctx, rec, h.kind+" deletion did not converge; manual verification required")
 	}
 	return false
+}
+
+// Mirror the persisted stage change before continuing cleanup in the same pass.
+func (rec *Sandbox) resetCleanupWindow(now time.Time) {
+	rec.UnresolvedSince = ""
+	rec.UnresolvedDetail = ""
+	rec.UpdatedAt = FormatTimestamp(now)
 }
 
 func (s *Service) pastUnresolvedWindow(rec Sandbox) bool {

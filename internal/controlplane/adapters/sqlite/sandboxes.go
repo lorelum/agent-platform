@@ -623,6 +623,7 @@ func (s *Store) SetSandboxTerminationReasonIfUnset(ctx context.Context, id, reas
 	_, err := s.db.ExecContext(ctx,
 		`UPDATE sandboxes SET
 			termination_reason = ?,
+			unresolved_since = NULL, unresolved_detail = NULL,
 			updated_at = ?
 		 WHERE id = ? AND state = ? AND termination_reason IS NULL`,
 		reason, nowStr, id, sandbox.StateTerminating)
@@ -635,7 +636,8 @@ func (s *Store) SetSandboxTerminationReasonIfUnset(ctx context.Context, id, reas
 func (s *Store) MarkSandboxPodCleaned(ctx context.Context, id string, now time.Time) error {
 	nowStr := sandbox.FormatTimestamp(now)
 	_, err := s.db.ExecContext(ctx,
-		`UPDATE sandboxes SET pod_cleaned = 1, updated_at = ? WHERE id = ?`, nowStr, id)
+		`UPDATE sandboxes SET pod_cleaned = 1, unresolved_since = NULL,
+			unresolved_detail = NULL, updated_at = ? WHERE id = ?`, nowStr, id)
 	if err != nil {
 		return fmt.Errorf("mark sandbox pod cleaned: %w", err)
 	}
