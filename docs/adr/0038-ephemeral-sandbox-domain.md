@@ -11,7 +11,7 @@
 
 旧 Pi 执行域（[ADR 0020](./0020-pi-ephemeral-execution.md)）将入口、依赖映射、特权 UID 0 `collector` 与 32 MiB/24h 整包留存固化为单次 `pi --print --mode json`，无法在同一现场内执行任意 Agent CLI、多轮续跑与定向导出。新域须同时守住五条硬约束：
 
-1. **受控内网定位与证据诚实**：面向受控研发/评测团队认可的镜像与脚本；单容器同 UID 现场自报事实不能替代独立防篡改审计或外部 Verifier 判分。
+1. **受控内网自托管定位与证据诚实**：自托管仅服务形态，不提供公共托管，以 CP HTTP 作为唯一外部编程入口，明确不负责客户端 CLI / SDK / Skill 或上层业务编排；面向受控研发/评测团队认可的镜像与脚本，单容器同 UID 现场自报事实不能替代独立防篡改审计或外部 Verifier 判分。
 2. **无循环依赖的实例身份绑定**：Pod UID 与 IP 在建 Pod 后产生，预签证书不能依赖它们；CP 重启后必须依据持久受控信任根并重新核对 K8s 当前 Pod UID 与 IP，无损接回原现场、拒绝错连。
 3. **无网独立运行**：切片 A `network=none` 不依赖模型网关或旧 `ExecutionToken`，且与常驻 Worker 的命名空间、凭据根和 K8s 限流配额完全隔离。
 4. **不可重放与断线找回**：CP 不存文件字节、原始 `stdin` 与敏感 `env`，调用方须凭客户端预留键做只读 GET 找回，严禁把未命中、过期或未知当作自动重放许可。
@@ -20,8 +20,8 @@
 ## 架构方案与职责边界
 
 ```text
-评测程序 / ap-sandbox CLI
-  │  专用 Caller Bearer（独立于管理 Token / 用户 Cookie / 旧 ExecutionToken）
+经授权的外部 HTTP 调用方（评测程序 / 自动化服务 / 外部系统）
+  │  专用 Caller Bearer（CP HTTP 为唯一外部编程入口；独立于管理 Token / 用户 Cookie / 旧 ExecutionToken）
   ▼
 CP HTTP + controlplane/sandbox（SQLite 追加迁移 + 独立 K8s 创建/清理限流）
   │  独立 Sandbox 信任根 mTLS :4701（预签 sandboxId 实例证书 + 每次重连核对 K8s UID/IP + 协议版本）
@@ -32,11 +32,11 @@ CP HTTP + controlplane/sandbox（SQLite 追加迁移 + 独立 K8s 创建/清理�
 
 | 组件 / 所有者 | 负责（真源与规则） | 明确不负责（非目标边界） |
 | --- | --- | --- |
-| `controlplane/sandbox` | Caller 归属隔离、固定模板与资源档快照、三类键占位/指纹、有界队列与预算、单写者生命周期、后台未知收敛与回收 | 保存文件字节或原始 `stdin`/敏感 `env`、解析 Agent 格式、判分或实验编排 |
+| `controlplane/sandbox` | CP HTTP 作为唯一外部编程入口；Caller 归属隔离、固定模板与资源档快照、三类键占位/指纹、有界队列与预算、单写者生命周期、后台未知收敛与回收 | 公共托管、客户端 CLI / SDK / Skill、保存文件字节或原始 `stdin`/敏感 `env`、解析 Agent 格式、判分或业务编排 |
 | `controlplane/adapters/kubernetes`（Sandbox 适配器） | 独立 Sandbox 证书签发与受控 Secret 读取、执行域 Pod/Secret 渲染（单一定型 daemon 布局与 `fsGroup`）、按稳定名核对现存 UID/IP、按 UID 前置条件删除、独立限流 | 决定业务配额或重试策略、复用 Worker Bridge CA/限流器、授予 `pods/exec` |
 | Kubernetes / kubelet | Pod 调度、UID 与 IP 分配、容器退出码/`OOMKilled`/`activeDeadlineSeconds` 兜底 | 证明业务语义通过或无残余工作区脏数据 |
 | `cmd/ap-sandbox-daemon` | Linux 静态 Go PID 1、实例 mTLS 与 Downward API UID/版本核验、内存单活动锁与原子空闲封锁、同卷原子上传、带完成清单的稳定导出、串行 Exec 与进程组清场、本地绝对截止与有界日志 | 跨实例鉴权、跨 Exec 保留后台进程、防篡改审计 |
-| 调用方（评测程序 / CLI / 外部 Verifier） | 请求前落键、核验导出归档与完成清单并本地原子落盘后显式 `DELETE`、候选树还原与独立判分 | 直连 Pod IP、绕过 CP 维护服务端状态 |
+| 经授权的外部 HTTP 调用方（评测程序 / 外部 Verifier / 业务系统） | 请求前落键、核验导出归档与完成清单并本地原子落盘后显式 `DELETE`、候选树还原、独立判分与上层业务编排 | 直连 Pod IP、绕过 CP 维护服务端状态 |
 
 ## 关键架构取舍
 

@@ -8,7 +8,7 @@
 | --- | --- | --- |
 | [daemon/v1/protocol.md](./daemon/v1/protocol.md) | 独立版本化的 **CP ↔ `ap-sandbox-daemon` v1 内部协议**（长期真源） | A2（daemon 启动/mTLS/UID/单活动互斥与原子空闲封锁）、A3（就绪/条件空闲回收/显式停止）、A4（上传与稳定导出）、A5（Exec 同步受理/缺失墓碑/停止/分流日志） |
 | [daemon/v1/wire.go](./daemon/v1/wire.go) | CP 与 daemon 共享的纯标准库 v1 编译期 wire 常量、SPIFFE/SNI 校验、错误信封与 A2 端点 DTO | A2–A5（`cmd/ap-sandbox-daemon`、`internal/sandboxdaemon`、CP Kubernetes 适配器） |
-| [http/slice-a-staging.md](./http/slice-a-staging.md) | 切片 A **公开无网 HTTP 暂存合同**（按 A3/A4/A5 分节） | A3、A4、A5（CP HTTP Handler 与 OpenAPI 移交）、A6（`ap-sandbox` CLI） |
+| [http/slice-a-staging.md](./http/slice-a-staging.md) | 切片 A **公开无网 HTTP 暂存合同**（按 A3/A4/A5 分节） | A3、A4、A5（CP HTTP Handler 与 OpenAPI 移交）、A6（公开 HTTP 端到端验收与接入指南） |
 | [http/slice-a-examples.md](./http/slice-a-examples.md) | 对照 #576 `1A / 2 / 3 / 4 / 5A / 8A` 的**可互通正反例与故障收敛样例**（非重复语义补充） | A2–A6 实现与契约回归验证 |
 
 ## 公开 HTTP 移交 OpenAPI 规则（零双份真源）
