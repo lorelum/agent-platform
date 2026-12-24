@@ -25,6 +25,31 @@ const (
 	sandboxK8sTimeout             = 15 * time.Second
 )
 
+// Mark only Sandbox K8s mutations: client-go retries Retry-After even for
+// Create/Delete, and net/http follows 3xx redirects by default.
+type sandboxMutationRequest struct{}
+
+var errSandboxMutationRedirect = errors.New("sandbox kubernetes mutation redirect refused")
+
+type sandboxMutationTransport struct{ base http.RoundTripper }
+
+func (t sandboxMutationTransport) RoundTrip(r *http.Request) (*http.Response, error) {
+	response, err := t.base.RoundTrip(r)
+	if err != nil || r.Context().Value(sandboxMutationRequest{}) != true {
+		return response, err
+	}
+	response.Header.Del("Retry-After")
+	if response.StatusCode >= 300 && response.StatusCode < 400 {
+		_ = response.Body.Close()
+		return nil, errSandboxMutationRedirect
+	}
+	return response, nil
+}
+
+func sandboxMutationContext(ctx context.Context) context.Context {
+	return context.WithValue(ctx, sandboxMutationRequest{}, true)
+}
+
 // SandboxOpOutcome classifies external K8s mutations per #576 / #578.
 // AlreadyExists is distinct from Rejected because an object with the stable name
 // already exists and must be inspected for ownership/UID rather than treated as absent.
@@ -77,11 +102,22 @@ func (c *Client) NewSandboxAdapter(execNamespace string) (*SandboxAdapter, error
 	if c == nil || c.restCfg == nil || c.httpClient == nil {
 		return nil, errors.New("sandbox adapter requires a production k8s.Client constructed via NewClient")
 	}
+	baseTransport := c.httpClient.Transport
+	if baseTransport == nil {
+		baseTransport = http.DefaultTransport
+	}
+	sandboxHTTP := &http.Client{
+		Transport:     sandboxMutationTransport{base: baseTransport},
+		CheckRedirect: c.httpClient.CheckRedirect,
+		Jar:           c.httpClient.Jar,
+		Timeout:       c.httpClient.Timeout,
+	}
+
 	provisionCfg := rest.CopyConfig(c.restCfg)
 	provisionCfg.QPS = sandboxProvisionQPS
 	provisionCfg.Burst = sandboxProvisionBurst
 	provisionCfg.Timeout = sandboxK8sTimeout
-	provisionCS, err := kubernetes.NewForConfigAndClient(provisionCfg, c.httpClient)
+	provisionCS, err := kubernetes.NewForConfigAndClient(provisionCfg, sandboxHTTP)
 	if err != nil {
 		return nil, fmt.Errorf("build sandbox provision clientset: %w", err)
 	}
@@ -90,7 +126,7 @@ func (c *Client) NewSandboxAdapter(execNamespace string) (*SandboxAdapter, error
 	cleanupCfg.QPS = sandboxCleanupQPS
 	cleanupCfg.Burst = sandboxCleanupBurst
 	cleanupCfg.Timeout = sandboxK8sTimeout
-	cleanupCS, err := kubernetes.NewForConfigAndClient(cleanupCfg, c.httpClient)
+	cleanupCS, err := kubernetes.NewForConfigAndClient(cleanupCfg, sandboxHTTP)
 	if err != nil {
 		return nil, fmt.Errorf("build sandbox cleanup clientset: %w", err)
 	}
@@ -200,7 +236,7 @@ func (a *SandboxAdapter) CreateSandboxSecret(ctx context.Context, sandboxID stri
 	}
 	callCtx, cancel := a.withRequestTimeout(ctx)
 	defer cancel()
-	created, err := a.provisionClient.CoreV1().Secrets(a.execNamespace).Create(callCtx, sec, metav1.CreateOptions{})
+	created, err := a.provisionClient.CoreV1().Secrets(a.execNamespace).Create(sandboxMutationContext(callCtx), sec, metav1.CreateOptions{})
 	if err != nil {
 		return ObjectCreateResult{Name: name, Outcome: classifyCreateError(err), Err: fmt.Errorf("create sandbox Secret: %w", err)}
 	}
@@ -216,7 +252,7 @@ func (a *SandboxAdapter) CreateSandboxPod(ctx context.Context, spec SandboxPodSp
 	}
 	callCtx, cancel := a.withRequestTimeout(ctx)
 	defer cancel()
-	created, err := a.provisionClient.CoreV1().Pods(a.execNamespace).Create(callCtx, pod, metav1.CreateOptions{})
+	created, err := a.provisionClient.CoreV1().Pods(a.execNamespace).Create(sandboxMutationContext(callCtx), pod, metav1.CreateOptions{})
 	if err != nil {
 		return ObjectCreateResult{Name: name, Outcome: classifyCreateError(err), Err: fmt.Errorf("create sandbox Pod: %w", err)}
 	}
@@ -325,7 +361,7 @@ func (a *SandboxAdapter) DeleteSandboxPod(ctx context.Context, sandboxID, expect
 	uid := types.UID(expectedUID)
 	callCtx, cancel := a.withRequestTimeout(ctx)
 	defer cancel()
-	err = a.cleanupClient.CoreV1().Pods(a.execNamespace).Delete(callCtx, obs.Name, metav1.DeleteOptions{
+	err = a.cleanupClient.CoreV1().Pods(a.execNamespace).Delete(sandboxMutationContext(callCtx), obs.Name, metav1.DeleteOptions{
 		Preconditions: &metav1.Preconditions{UID: &uid},
 	})
 	return classifyDeleteResult("Pod", err)
@@ -354,7 +390,7 @@ func (a *SandboxAdapter) DeleteSandboxSecret(ctx context.Context, sandboxID, exp
 	uid := types.UID(expectedUID)
 	callCtx, cancel := a.withRequestTimeout(ctx)
 	defer cancel()
-	err = a.cleanupClient.CoreV1().Secrets(a.execNamespace).Delete(callCtx, obs.Name, metav1.DeleteOptions{
+	err = a.cleanupClient.CoreV1().Secrets(a.execNamespace).Delete(sandboxMutationContext(callCtx), obs.Name, metav1.DeleteOptions{
 		Preconditions: &metav1.Preconditions{UID: &uid},
 	})
 	return classifyDeleteResult("Secret", err)

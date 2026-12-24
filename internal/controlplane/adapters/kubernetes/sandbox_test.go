@@ -7,16 +7,19 @@ import (
 	"crypto/rand"
 	"crypto/tls"
 	"crypto/x509"
+	"encoding/json"
 	"encoding/pem"
 	"errors"
 	"math/big"
 	"net"
 	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -581,4 +584,186 @@ func TestSandboxAdapterEndToEndMTLSContractChecksAndErrorIsolation(t *testing.T)
 	if strings.Contains(netErr.Error(), "127.0.0.1") {
 		t.Fatalf("unreachable error must not leak Pod IP: %v", netErr)
 	}
+}
+
+// Real client-go HTTP via httptest: fake clientsets have no transport retry/redirect
+// layer. Sandbox mutations must never implicitly replay on Retry-After or follow 3xx
+// redirects, while normal reads keep standard client-go Retry-After behavior.
+func TestSandboxMutationsNeverReplayOrFollowRedirect(t *testing.T) {
+	caSec, clientSec := makeSandboxTrustSecrets(t, "agent-platform", false)
+	caSec.TypeMeta = metav1.TypeMeta{APIVersion: "v1", Kind: "Secret"}
+	clientSec.TypeMeta = metav1.TypeMeta{APIVersion: "v1", Kind: "Secret"}
+
+	ownedPod := &corev1.Pod{
+		TypeMeta: metav1.TypeMeta{APIVersion: "v1", Kind: "Pod"},
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      SandboxPodName(testSandboxID),
+			Namespace: "ap-sandbox",
+			UID:       testPodUID,
+			Labels:    SandboxOwnershipLabels(testSandboxID),
+		},
+		Status: corev1.PodStatus{Phase: corev1.PodRunning, PodIP: "198.51.100.10"},
+	}
+	ownedSec := &corev1.Secret{
+		TypeMeta: metav1.TypeMeta{APIVersion: "v1", Kind: "Secret"},
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      SandboxSecretName(testSandboxID),
+			Namespace: "ap-sandbox",
+			UID:       "sec-uid-1",
+			Labels:    SandboxOwnershipLabels(testSandboxID),
+		},
+	}
+
+	type mutationCase struct {
+		name string
+		run  func(a *SandboxAdapter) (SandboxOpOutcome, error)
+	}
+	now := time.Now().UTC().Truncate(time.Second)
+	mutations := []mutationCase{
+		{
+			name: "create-secret",
+			run: func(a *SandboxAdapter) (SandboxOpOutcome, error) {
+				res := a.CreateSandboxSecret(context.Background(), testSandboxID, now.Add(30*time.Minute))
+				return res.Outcome, res.Err
+			},
+		},
+		{
+			name: "create-pod",
+			run: func(a *SandboxAdapter) (SandboxOpOutcome, error) {
+				res := a.CreateSandboxPod(context.Background(), validTestSandboxSpec(now))
+				return res.Outcome, res.Err
+			},
+		},
+		{
+			name: "delete-pod",
+			run: func(a *SandboxAdapter) (SandboxOpOutcome, error) {
+				res := a.DeleteSandboxPod(context.Background(), testSandboxID, testPodUID)
+				return res.Outcome, res.Err
+			},
+		},
+		{
+			name: "delete-secret",
+			run: func(a *SandboxAdapter) (SandboxOpOutcome, error) {
+				res := a.DeleteSandboxSecret(context.Background(), testSandboxID, "sec-uid-1")
+				return res.Outcome, res.Err
+			},
+		},
+	}
+
+	for _, mc := range mutations {
+		for _, status := range []int{http.StatusServiceUnavailable, http.StatusTemporaryRedirect} {
+			t.Run(mc.name+"/"+http.StatusText(status), func(t *testing.T) {
+				var mu sync.Mutex
+				writes, redirects := 0, 0
+				srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					mu.Lock()
+					defer mu.Unlock()
+					w.Header().Set("Content-Type", "application/json")
+					if r.URL.Path == "/unexpected" {
+						redirects++
+						w.WriteHeader(http.StatusInternalServerError)
+						return
+					}
+					if r.Method == http.MethodGet {
+						switch r.URL.Path {
+						case "/api/v1/namespaces/agent-platform/secrets/" + DefaultSandboxServerCASecret:
+							_ = json.NewEncoder(w).Encode(caSec)
+						case "/api/v1/namespaces/agent-platform/secrets/" + DefaultSandboxClientSecret:
+							_ = json.NewEncoder(w).Encode(clientSec)
+						case "/api/v1/namespaces/ap-sandbox/pods/" + SandboxPodName(testSandboxID):
+							_ = json.NewEncoder(w).Encode(ownedPod)
+						case "/api/v1/namespaces/ap-sandbox/secrets/" + SandboxSecretName(testSandboxID):
+							_ = json.NewEncoder(w).Encode(ownedSec)
+						default:
+							w.WriteHeader(http.StatusNotFound)
+						}
+						return
+					}
+					writes++
+					if status == http.StatusTemporaryRedirect {
+						w.Header().Set("Location", "/unexpected")
+						w.WriteHeader(status)
+						return
+					}
+					w.Header().Set("Retry-After", "0")
+					w.WriteHeader(status)
+					_ = json.NewEncoder(w).Encode(metav1.Status{
+						TypeMeta: metav1.TypeMeta{APIVersion: "v1", Kind: "Status"},
+						Status:   "Failure",
+						Reason:   metav1.StatusReasonServiceUnavailable,
+						Code:     int32(status),
+					})
+				}))
+				defer srv.Close()
+
+				prodClient, err := NewClient(srv.URL, ClientAuth{BearerToken: "synthetic-kubernetes"}, "", "agent-platform")
+				if err != nil {
+					t.Fatal(err)
+				}
+				adapter, err := prodClient.NewSandboxAdapter("ap-sandbox")
+				if err != nil {
+					t.Fatal(err)
+				}
+				if mc.name == "create-secret" {
+					if err := adapter.ConfigureSandboxTLS(context.Background(), SandboxTLSRefs{
+						ServerCASecret: DefaultSandboxServerCASecret,
+						ClientSecret:   DefaultSandboxClientSecret,
+					}); err != nil {
+						t.Fatal(err)
+					}
+				}
+
+				outcome, opErr := mc.run(adapter)
+				if outcome != OutcomeUnknown {
+					t.Fatalf("expected OutcomeUnknown on HTTP %d, got %s (err=%v)", status, outcome, opErr)
+				}
+				if status == http.StatusTemporaryRedirect && !errors.Is(opErr, errSandboxMutationRedirect) {
+					t.Fatalf("expected errSandboxMutationRedirect on 3xx, got %v", opErr)
+				}
+				mu.Lock()
+				defer mu.Unlock()
+				if writes != 1 || redirects != 0 {
+					t.Fatalf("sandbox mutation replayed or followed redirect: writes=%d redirects=%d", writes, redirects)
+				}
+			})
+		}
+	}
+
+	// Control check: verify the exact same Retry-After: 0 response IS retried by
+	// client-go on a Sandbox read (GetSandboxPod), proving mutations really suppressed it.
+	t.Run("read-still-retries-retry-after", func(t *testing.T) {
+		var gets atomic.Int32
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			if gets.Add(1) == 1 {
+				w.Header().Set("Retry-After", "0")
+				w.WriteHeader(http.StatusServiceUnavailable)
+				_ = json.NewEncoder(w).Encode(metav1.Status{
+					TypeMeta: metav1.TypeMeta{APIVersion: "v1", Kind: "Status"},
+					Status:   "Failure",
+					Reason:   metav1.StatusReasonServiceUnavailable,
+					Code:     http.StatusServiceUnavailable,
+				})
+				return
+			}
+			_ = json.NewEncoder(w).Encode(ownedPod)
+		}))
+		defer srv.Close()
+
+		prodClient, err := NewClient(srv.URL, ClientAuth{BearerToken: "synthetic-kubernetes"}, "", "agent-platform")
+		if err != nil {
+			t.Fatal(err)
+		}
+		adapter, err := prodClient.NewSandboxAdapter("ap-sandbox")
+		if err != nil {
+			t.Fatal(err)
+		}
+		obs, err := adapter.GetSandboxPod(context.Background(), testSandboxID)
+		if err != nil || !obs.Exists || obs.UID != testPodUID {
+			t.Fatalf("expected GetSandboxPod to succeed after Retry-After retry, obs=%+v err=%v", obs, err)
+		}
+		if gets.Load() != 2 {
+			t.Fatalf("expected exactly 2 GET attempts (initial 503 + 1 retry), got %d", gets.Load())
+		}
+	})
 }
