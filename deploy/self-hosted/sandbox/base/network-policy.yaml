@@ -1,0 +1,43 @@
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: ap-sandbox-default-deny
+  namespace: ap-sandbox
+  labels:
+    app.kubernetes.io/part-of: agent-platform
+    app.kubernetes.io/component: sandbox-execution
+spec:
+  podSelector: {}
+  policyTypes:
+    - Ingress
+    - Egress
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: ap-sandbox-allow-cp-4701
+  namespace: ap-sandbox
+  labels:
+    app.kubernetes.io/part-of: agent-platform
+    app.kubernetes.io/component: sandbox-execution
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: ap-sandbox
+  policyTypes:
+    - Ingress
+  ingress:
+    - from:
+        # Single peer combining namespaceSelector AND podSelector:
+        # only control-plane Pods in the CP namespace may connect to TCP 4701.
+        # Loopback (127.0.0.1) remains local; all outbound egress (DNS, other Pods,
+        # K8s API, gateway :8080/:8081/:8082, public internet) stays denied.
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: agent-platform
+          podSelector:
+            matchLabels:
+              app.kubernetes.io/name: control-plane
+      ports:
+        - protocol: TCP
+          port: 4701

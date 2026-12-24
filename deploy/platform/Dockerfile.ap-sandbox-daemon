@@ -1,0 +1,18 @@
+# syntax=docker/dockerfile:1
+# ap-sandbox-daemon —— Linux amd64 stdlib-only 静态 PID 1 守护进程（A2 / #578）。
+# 以只读 ImageVolume 挂载到沙箱容器 /opt/ap，二进制路径 /opt/ap/ap-sandbox-daemon（0555，非 root 可执行）。
+# 仅 COPY daemon 编译闭包，严禁引入 internal/controlplane 或 k8s.io 依赖。
+FROM golang:1.26-alpine@sha256:5cb67f19c5e7994dcb80c074f7cfca8aeeada45bbdca035f73df269cefdcce61 AS build
+WORKDIR /src
+COPY go.mod go.sum ./
+COPY cmd/ap-sandbox-daemon/ cmd/ap-sandbox-daemon/
+COPY internal/sandboxdaemon/ internal/sandboxdaemon/
+COPY contracts/sandbox/daemon/v1/*.go contracts/sandbox/daemon/v1/
+RUN --network=none --mount=type=cache,target=/root/.cache/go-build \
+    CGO_ENABLED=0 GOOS=linux GOARCH=amd64 GOTOOLCHAIN=local GOPROXY=off GOMODCACHE=/tmp/sandbox-daemon-modules \
+    go build -trimpath -ldflags="-s -w" -o /out/ap-sandbox-daemon ./cmd/ap-sandbox-daemon
+
+FROM scratch
+COPY --from=build --chmod=0555 /out/ap-sandbox-daemon /ap-sandbox-daemon
+EXPOSE 4701
+ENTRYPOINT ["/ap-sandbox-daemon"]

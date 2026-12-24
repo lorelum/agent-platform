@@ -4,7 +4,9 @@
 # Go 镜像与共享运行定义的仓内依赖边界，依赖枚举失败时直接报错。
 #
 #  - control-plane：按 Linux/CGO_ENABLED=0 检查，仓内依赖必须落在 internal/controlplane/**、
-#    internal/workercontract/** 与 contracts/agent-run/v1，禁止依赖 gateway 或 workerbridge
+#    internal/workercontract/**、contracts/agent-run/v1 与 contracts/sandbox/daemon/v1，禁止依赖 gateway 或 workerbridge
+#  - ap-sandbox-daemon：按 Linux/CGO_ENABLED=0 检查，仅允许标准库、internal/sandboxdaemon/** 与
+#    contracts/sandbox/daemon/v1，禁止直接或间接依赖 internal/controlplane/** 或 k8s.io/*
 #  - llm-gateway：按 Linux/CGO_ENABLED=0 检查，仓内依赖必须只有 internal/gateway；新增对其它 internal 包的
 #    依赖必须同步改 verify 过滤器（go.mod/go.sum 变更已触发重建，无需检查）
 #  - worker-bridge：按 Linux/CGO_ENABLED=0 检查，仅允许 workerbridge/workercontract/contracts/agent-run/v1
@@ -21,10 +23,23 @@ if ! cp_deps=$(GOOS=linux CGO_ENABLED=0 go list -f '{{ join .Deps "\n" }}' ./cmd
 fi
 cp_extra=$(printf '%s\n' "$cp_deps" \
   | grep '^github\.com/lorelum/agent-platform/' \
-  | grep -Ev '^github\.com/lorelum/agent-platform/(contracts/agent-run/v1|internal/controlplane(/.*)?|internal/workercontract(/.*)?)$' || true)
+  | grep -Ev '^github\.com/lorelum/agent-platform/(contracts/agent-run/v1|contracts/sandbox/daemon/v1|internal/controlplane(/.*)?|internal/workercontract(/.*)?)$' || true)
 if [ -n "$cp_extra" ]; then
-  echo "control-plane 新增了未放行的仓内依赖（仅允许 internal/controlplane、internal/workercontract 与 contracts/agent-run/v1）："
+  echo "control-plane 新增了未放行的仓内依赖（仅允许 internal/controlplane、internal/workercontract、contracts/agent-run/v1 与 contracts/sandbox/daemon/v1）："
   echo "$cp_extra"
+  fail=1
+fi
+
+if ! sd_deps=$(GOOS=linux GOARCH=amd64 CGO_ENABLED=0 go list -deps -f '{{if not .Standard}}{{.ImportPath}}{{end}}' ./cmd/ap-sandbox-daemon); then
+  echo "ap-sandbox-daemon 依赖闭包查询失败" >&2
+  exit 1
+fi
+sd_extra=$(printf '%s\n' "$sd_deps" \
+  | grep -v '^$' \
+  | grep -Ev '^github\.com/lorelum/agent-platform/(cmd/ap-sandbox-daemon|contracts/sandbox/daemon/v1|internal/sandboxdaemon(/.*)?)$' || true)
+if [ -n "$sd_extra" ]; then
+  echo "ap-sandbox-daemon 仅允许标准库、internal/sandboxdaemon 与 contracts/sandbox/daemon/v1（严禁依赖 internal/controlplane 或 k8s.io/*）："
+  echo "$sd_extra"
   fail=1
 fi
 
@@ -147,6 +162,17 @@ for filename, roots in inputs.items():
                 raise SystemExit(f"{filename}: cannot include offline test fixtures in the resident artifact")
             if not source.startswith(roots):
                 raise SystemExit(f"{filename}: COPY {raw_source} is outside its CI input filters {roots}")
+for line in Path("deploy/platform/Dockerfile.ap-sandbox-daemon").read_text(encoding="utf-8").splitlines():
+    if not line.lstrip().upper().startswith("COPY "):
+        continue
+    for raw_source in parse_copy_sources(line):
+        source = normalize_source(raw_source)
+        if source in ("go.mod", "go.sum", "contracts/sandbox/daemon/v1/*.go") or source.startswith(
+            ("cmd/ap-sandbox-daemon/", "internal/sandboxdaemon/")
+        ):
+            continue
+        raise SystemExit(f"deploy/platform/Dockerfile.ap-sandbox-daemon: COPY {raw_source} is outside its CI input filters")
+
 base = json.loads(Path("workers/ops-runtime/package-lock.json").read_text(encoding="utf-8"))
 assets = json.loads(Path("agents/codex/resident/package-lock.json").read_text(encoding="utf-8"))
 if any(name.startswith("node_modules/@openai/codex") for name in base["packages"]):

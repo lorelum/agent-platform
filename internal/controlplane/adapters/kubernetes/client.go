@@ -35,6 +35,8 @@ type Client struct {
 	bridgeReads     kubernetes.Interface
 	bridgeAdmission kubernetes.Interface
 	namespace       string
+	restCfg         *rest.Config
+	httpClient      *http.Client
 	bridge          *bridgeTrust
 	bridgeDial      func(context.Context, string, string) (net.Conn, error)
 	admissionBridge bridgeAdmissionFlights
@@ -140,6 +142,8 @@ func NewClient(apiURL string, auth ClientAuth, caFile, namespace string) (*Clien
 		bridgeReads:     bridgeReads,
 		bridgeAdmission: bridgeAdmission,
 		namespace:       namespace,
+		restCfg:         rest.CopyConfig(cfg),
+		httpClient:      httpClient,
 	}, nil
 }
 

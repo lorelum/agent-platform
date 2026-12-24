@@ -1,0 +1,10 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+
+# Independent execution domain for AP Sandbox (Slice A2 / #578).
+# Deliberately separate from deploy/self-hosted/kustomization.yaml so CP's
+# `namespace: agent-platform` never rewrites execution-domain policies or collides
+# with legacy Pi execution namespaces/collectors.
+
+resources:
+  - base

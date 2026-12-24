@@ -29,6 +29,7 @@ COPY go.mod go.sum ./
 RUN go mod download
 COPY cmd/control-plane/ cmd/control-plane/
 COPY contracts/agent-run/v1/*.go contracts/agent-run/v1/
+COPY contracts/sandbox/daemon/v1/*.go contracts/sandbox/daemon/v1/
 COPY internal/controlplane/ internal/controlplane/
 COPY internal/workercontract/ internal/workercontract/
 # modernc SQLite 为纯 Go；同时准备无 PVC 挂载时的可写 DB 目录。
