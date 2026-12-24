@@ -10,6 +10,12 @@ import (
 	daemonv1 "github.com/lorelum/agent-platform/contracts/sandbox/daemon/v1"
 )
 
+// Standard POSIX signal exit codes (128 + signal) for unrequested termination.
+const (
+	ExitCodeSIGINT  = 130
+	ExitCodeSIGTERM = 143
+)
+
 // ShutdownEvent describes the single irreversible request to terminate the daemon process.
 type ShutdownEvent struct {
 	Reason    string
@@ -199,18 +205,22 @@ func (s *StateMachine) activeOpWireLocked() *daemonv1.ActiveOp {
 }
 
 // beginShutdownLocked applies the single irreversible terminal shutdown transition.
-// It checks s.shutdown FIRST so a subsequent stop/deadline never overwrites the
+// It checks s.shutdown FIRST so a subsequent stop/deadline/signal never overwrites the
 // initial lifecycle, fenceReason, fencedAt, stopReason, stoppedAt, or exitCode.
-// Because idle_fenced does not set s.shutdown, reaching deadlineAt while idle_fenced
-// still transitions cleanly to deadline_expired.
-func (s *StateMachine) beginShutdownLocked(now time.Time, nextLifecycle, fenceReason, stopReason string, exitCode int, grace time.Duration) context.CancelFunc {
+// When preserveFencedAt is true (e.g., idle_fenced -> explicit Stop), existing fencedAt
+// is preserved while StoppedAt records the new stop timestamp. Because idle_fenced does
+// not set s.shutdown, reaching deadlineAt while idle_fenced still overrides fencedAt and
+// transitions cleanly to deadline_expired.
+func (s *StateMachine) beginShutdownLocked(now time.Time, nextLifecycle, fenceReason, stopReason string, exitCode int, grace time.Duration, preserveFencedAt bool) context.CancelFunc {
 	if s.shutdown != nil {
 		return nil
 	}
 	t := now
 	r := fenceReason
 	s.lifecycle = nextLifecycle
-	s.fencedAt = &t
+	if !preserveFencedAt || s.fencedAt == nil {
+		s.fencedAt = &t
+	}
 	s.fenceReason = &r
 	ev := ShutdownEvent{
 		Reason:    stopReason,
@@ -241,6 +251,7 @@ func (s *StateMachine) checkDeadlineLocked(now time.Time) context.CancelFunc {
 		daemonv1.StopReasonDeadlineExceeded,
 		daemonv1.ExitCodeDeadlineExceeded,
 		time.Duration(daemonv1.DefaultGraceSeconds)*time.Second,
+		false,
 	)
 }
 
@@ -257,6 +268,8 @@ func (s *StateMachine) lifecycleRejectionLocked() (*daemonv1.ErrorResponse, int)
 		}, http.StatusConflict
 	case daemonv1.LifecycleStopping:
 		return &daemonv1.ErrorResponse{Code: daemonv1.ErrCodeStopping, Message: "sandbox is stopping"}, http.StatusConflict
+	case daemonv1.LifecycleUnhealthy:
+		return &daemonv1.ErrorResponse{Code: daemonv1.ErrCodeDaemonUnhealthy, Message: "sandbox daemon is unhealthy"}, http.StatusInternalServerError
 	default:
 		return &daemonv1.ErrorResponse{Code: daemonv1.ErrCodeDeadlineExpired, Message: "sandbox deadline has expired"}, http.StatusConflict
 	}
@@ -436,7 +449,7 @@ func (s *StateMachine) IdleFence() (daemonv1.IdleFenceResponse, *daemonv1.ErrorR
 	return resp, errResp, code
 }
 
-// Stop handles POST /v1/lifecycle/stop (and OS signals via TriggerSignalStop).
+// Stop handles POST /v1/lifecycle/stop.
 func (s *StateMachine) Stop(reason string, grace time.Duration) (daemonv1.StopResponse, *daemonv1.ErrorResponse, int) {
 	if !daemonv1.IsValidStopReason(reason) {
 		return daemonv1.StopResponse{}, &daemonv1.ErrorResponse{
@@ -459,12 +472,19 @@ func (s *StateMachine) Stop(reason string, grace time.Duration) (daemonv1.StopRe
 			code = http.StatusConflict
 			return cancel
 		}
+		// Never fabricate a successful HTTP stop receipt after an unrequested signal
+		// already transitioned the daemon to unhealthy.
+		if s.lifecycle == daemonv1.LifecycleUnhealthy {
+			errResp, code = s.lifecycleRejectionLocked()
+			return cancel
+		}
 		if s.shutdown == nil {
+			wasIdleFenced := s.lifecycle == daemonv1.LifecycleIdleFenced
 			fenceReason := daemonv1.FenceReasonExplicitStop
-			if s.lifecycle == daemonv1.LifecycleIdleFenced {
+			if wasIdleFenced {
 				fenceReason = daemonv1.FenceReasonIdleTimeout
 			}
-			cancel = s.beginShutdownLocked(now, daemonv1.LifecycleStopping, fenceReason, reason, daemonv1.ExitCodeGracefulStop, grace)
+			cancel = s.beginShutdownLocked(now, daemonv1.LifecycleStopping, fenceReason, reason, daemonv1.ExitCodeGracefulStop, grace, wasIdleFenced)
 		}
 		resp = daemonv1.StopResponse{
 			Accepted:  true,
@@ -477,9 +497,24 @@ func (s *StateMachine) Stop(reason string, grace time.Duration) (daemonv1.StopRe
 	return resp, errResp, code
 }
 
-// TriggerSignalStop initiates graceful shutdown on SIGTERM/SIGINT (exit 0 unless already expired).
-func (s *StateMachine) TriggerSignalStop() {
-	_, _, _ = s.Stop(daemonv1.StopReasonDeletedByCaller, time.Duration(daemonv1.DefaultGraceSeconds)*time.Second)
+// TriggerSignalTerminate handles an unrequested OS termination signal (SIGTERM -> 143,
+// SIGINT -> 130) using existing unhealthy/daemon_unhealthy semantics without spoofing
+// an HTTP stop reason or exit code 0. Earlier HTTP stop (0) or deadline (124) wins.
+func (s *StateMachine) TriggerSignalTerminate(exitCode int) {
+	s.withLock(func(now time.Time) context.CancelFunc {
+		if cancel := s.checkDeadlineLocked(now); cancel != nil {
+			return cancel
+		}
+		return s.beginShutdownLocked(
+			now,
+			daemonv1.LifecycleUnhealthy,
+			daemonv1.FenceReasonDaemonUnhealthy,
+			"",
+			exitCode,
+			time.Duration(daemonv1.DefaultGraceSeconds)*time.Second,
+			false,
+		)
+	})
 }
 
 // CheckLocalTimers evaluates deadlineAt (exit 124) and local idle fence (stays alive) atomically.

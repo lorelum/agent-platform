@@ -132,8 +132,12 @@ func run() int {
 
 	for {
 		select {
-		case <-sigCh:
-			sm.TriggerSignalStop()
+		case sig := <-sigCh:
+			exitCode := sandboxdaemon.ExitCodeSIGTERM
+			if sig == syscall.SIGINT {
+				exitCode = sandboxdaemon.ExitCodeSIGINT
+			}
+			sm.TriggerSignalTerminate(exitCode)
 		case <-sm.TimerWakeChan():
 			resetTimer()
 		case <-timer.C:

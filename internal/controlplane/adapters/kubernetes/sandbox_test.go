@@ -250,6 +250,26 @@ func TestSandboxAdapterBudgetRoutingTimeoutCapAndTLSExpirySeparation(t *testing.
 	if cleanReqs.Load() != 0 {
 		t.Fatalf("normal Create and Get must not touch cleanupClient, got cleanReqs=%d", cleanReqs.Load())
 	}
+
+	// Daemon calls: VerifySandboxReady & GetSandboxDaemonStatus read via provisionClient;
+	// IdleFenceSandbox & StopSandboxDaemon read via cleanupClient (still verifying UID/IP).
+	provBefore := provReqs.Load()
+	cleanBefore := cleanReqs.Load()
+	_, _ = adapter.VerifySandboxReady(context.Background(), SandboxReadyExpectation{
+		SandboxID: testSandboxID, PodUID: testPodUID, DeadlineAt: now.Add(30 * time.Minute), IdleTimeoutSeconds: 300,
+	})
+	_, _ = adapter.GetSandboxDaemonStatus(context.Background(), testSandboxID, testPodUID)
+	if provReqs.Load() != provBefore+2 || cleanReqs.Load() != cleanBefore {
+		t.Fatalf("Ready/Status must query provisionClient only: provDelta=%d cleanDelta=%d", provReqs.Load()-provBefore, cleanReqs.Load()-cleanBefore)
+	}
+	provBefore = provReqs.Load()
+	cleanBefore = cleanReqs.Load()
+	_, _ = adapter.IdleFenceSandbox(context.Background(), testSandboxID, testPodUID)
+	_, _ = adapter.StopSandboxDaemon(context.Background(), testSandboxID, testPodUID, daemonv1.StopRequest{Reason: daemonv1.StopReasonDeletedByCaller})
+	if provReqs.Load() != provBefore || cleanReqs.Load() != cleanBefore+2 {
+		t.Fatalf("IdleFence/Stop must query cleanupClient only: provDelta=%d cleanDelta=%d", provReqs.Load()-provBefore, cleanReqs.Load()-cleanBefore)
+	}
+
 	if del := adapter.DeleteSandboxPod(context.Background(), testSandboxID, testPodUID); del.Outcome != OutcomeSucceeded {
 		t.Fatalf("DeleteSandboxPod: %+v", del)
 	}

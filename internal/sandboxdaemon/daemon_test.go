@@ -365,6 +365,125 @@ func TestServerMTLSIdentityAndProtocolValidation(t *testing.T) {
 	}
 }
 
+func TestServerRejectsClientCASignedLeafAndCorruptChain(t *testing.T) {
+	const (
+		sandboxID = "11111111-1111-4111-8111-111111111111"
+		podUID    = "22222222-2222-4222-8222-222222222222"
+	)
+	pki := newTestPKI(t)
+	now := time.Now().UTC()
+	makeState := func() *StateMachine {
+		sm, err := NewStateMachine(StateConfig{
+			SandboxID:   sandboxID,
+			PodUID:      podUID,
+			DeadlineAt:  now.Add(30 * time.Minute),
+			IdleTimeout: 5 * time.Minute,
+			Now:         func() time.Time { return now },
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return sm
+	}
+	writeDir := func(certPEM, keyPEM, clientCAPEM []byte) string {
+		dir := t.TempDir()
+		for name, b := range map[string][]byte{
+			daemonv1.TLSCertFile:     certPEM,
+			daemonv1.TLSKeyFile:      keyPEM,
+			daemonv1.TLSClientCAFile: clientCAPEM,
+		} {
+			if err := os.WriteFile(filepath.Join(dir, name), b, 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return dir
+	}
+	encodePair := func(pair tls.Certificate) ([]byte, []byte) {
+		certPEM := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: pair.Certificate[0]})
+		keyDER, err := x509.MarshalPKCS8PrivateKey(pair.PrivateKey)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return certPEM, pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: keyDER})
+	}
+
+	// 1. Valid independent single leaf (no bundled CA) MUST succeed.
+	goodLeaf := issueTestLeaf(t, pki.serverCA, pki.serverCAKey, daemonv1.InstanceSPIFFE(sandboxID), []string{daemonv1.InstanceSNI(sandboxID)}, x509.ExtKeyUsageServerAuth, now)
+	goodCertPEM, goodKeyPEM := encodePair(goodLeaf)
+	if _, err := NewServer(ServerConfig{
+		ListenAddr: "127.0.0.1:0",
+		TLSDir:     writeDir(goodCertPEM, goodKeyPEM, pki.clientCAPEM),
+		State:      makeState(),
+		Now:        func() time.Time { return now },
+	}); err != nil {
+		t.Fatalf("expected valid independent single leaf to succeed: %v", err)
+	}
+
+	// 2. Single leaf directly signed by clientCA (no bundled CA) MUST fail closed.
+	sameRootLeaf := issueTestLeaf(t, pki.clientCA, pki.clientCAKey, daemonv1.InstanceSPIFFE(sandboxID), []string{daemonv1.InstanceSNI(sandboxID)}, x509.ExtKeyUsageServerAuth, now)
+	sameCertPEM, sameKeyPEM := encodePair(sameRootLeaf)
+	if _, err := NewServer(ServerConfig{
+		ListenAddr: "127.0.0.1:0",
+		TLSDir:     writeDir(sameCertPEM, sameKeyPEM, pki.clientCAPEM),
+		State:      makeState(),
+		Now:        func() time.Time { return now },
+	}); err == nil {
+		t.Fatal("expected single leaf signed by clientCA to be rejected")
+	}
+
+	// 3. Valid leaf + corrupted appended PEM/cert block MUST fail closed (tls.X509KeyPair can skip bad PEM).
+	corruptBlock := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: []byte("not-a-valid-der-cert")})
+	if _, err := NewServer(ServerConfig{
+		ListenAddr: "127.0.0.1:0",
+		TLSDir:     writeDir(append(append([]byte(nil), goodCertPEM...), corruptBlock...), goodKeyPEM, pki.clientCAPEM),
+		State:      makeState(),
+		Now:        func() time.Time { return now },
+	}); err == nil {
+		t.Fatal("expected corrupted appended CERTIFICATE block to be rejected")
+	}
+	if _, err := NewServer(ServerConfig{
+		ListenAddr: "127.0.0.1:0",
+		TLSDir:     writeDir(append(append([]byte(nil), goodCertPEM...), []byte("trailing garbage\n")...), goodKeyPEM, pki.clientCAPEM),
+		State:      makeState(),
+		Now:        func() time.Time { return now },
+	}); err == nil {
+		t.Fatal("expected trailing non-PEM garbage in server cert to be rejected")
+	}
+
+	// 4. Leaf + intermediate CA signed by clientCA MUST fail closed.
+	interKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	interTmpl := &x509.Certificate{
+		SerialNumber:          big.NewInt(99),
+		NotBefore:             now.Add(-time.Hour),
+		NotAfter:              now.Add(24 * time.Hour),
+		IsCA:                  true,
+		BasicConstraintsValid: true,
+		KeyUsage:              x509.KeyUsageCertSign,
+	}
+	interDER, err := x509.CreateCertificate(rand.Reader, interTmpl, pki.clientCA, interKey.Public(), pki.clientCAKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	interCert, err := x509.ParseCertificate(interDER)
+	if err != nil {
+		t.Fatal(err)
+	}
+	interLeaf := issueTestLeaf(t, interCert, interKey, daemonv1.InstanceSPIFFE(sandboxID), []string{daemonv1.InstanceSNI(sandboxID)}, x509.ExtKeyUsageServerAuth, now)
+	interLeafPEM, interLeafKeyPEM := encodePair(interLeaf)
+	interChain := append(interLeafPEM, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: interDER})...)
+	if _, err := NewServer(ServerConfig{
+		ListenAddr: "127.0.0.1:0",
+		TLSDir:     writeDir(interChain, interLeafKeyPEM, pki.clientCAPEM),
+		State:      makeState(),
+		Now:        func() time.Time { return now },
+	}); err == nil {
+		t.Fatal("expected leaf with intermediate signed by clientCA to be rejected")
+	}
+}
+
 func TestIdleFenceActivityArbitrationAndShutdown(t *testing.T) {
 	const (
 		sandboxID = "11111111-1111-4111-8111-111111111111"
@@ -666,8 +785,9 @@ func TestShutdownTransitionIrreversibleAndInterleavings(t *testing.T) {
 		}
 	})
 
-	// Case 4: idle_fenced -> Stop(reclaim_idle_fenced) -> re-entrant Stop(reclaim_idle_fenced) is idempotent.
-	t.Run("reclaim-idle-fenced-reentrant-idempotent", func(t *testing.T) {
+	// Case 4: idle_fenced (12:05) -> Stop(reclaim_idle_fenced) at 12:06 preserves original fencedAt (12:05)
+	// while StoppedAt is the new timestamp (12:06), and re-entrant Stop is idempotent.
+	t.Run("reclaim-idle-fenced-preserves-fencedAt-and-idempotent", func(t *testing.T) {
 		sm, advance := newClockSM(t, 10*time.Minute, 5*time.Minute)
 		advance(5 * time.Minute) // 12:05
 		sm.CheckLocalTimers()
@@ -677,6 +797,10 @@ func TestShutdownTransitionIrreversibleAndInterleavings(t *testing.T) {
 		if c1 != http.StatusOK || e1 != nil || r1.StoppedAt != "2026-12-24T12:06:00Z" {
 			t.Fatalf("first reclaim stop failed: %d %+v %+v", c1, r1, e1)
 		}
+		st := sm.Status()
+		if st.FencedAt == nil || *st.FencedAt != "2026-12-24T12:05:00Z" || st.FenceReason == nil || *st.FenceReason != daemonv1.FenceReasonIdleTimeout {
+			t.Fatalf("expected original fencedAt 12:05 preserved after stop, got %+v", st)
+		}
 		advance(1 * time.Minute) // 12:07
 		r2, e2, c2 := sm.Stop(daemonv1.StopReasonReclaimIdleFenced, 2*time.Second)
 		if c2 != http.StatusOK || e2 != nil || r2.StoppedAt != "2026-12-24T12:06:00Z" || r2.Reason != daemonv1.StopReasonReclaimIdleFenced {
@@ -685,6 +809,102 @@ func TestShutdownTransitionIrreversibleAndInterleavings(t *testing.T) {
 		ev := <-sm.ShutdownChan()
 		if ev.ExitCode != daemonv1.ExitCodeGracefulStop {
 			t.Fatalf("expected exit 0, got %+v", ev)
+		}
+	})
+
+	// Case 5: idle_fenced (12:05) -> normal explicit Stop(deleted_by_caller) at 12:06 also preserves
+	// original fencedAt (12:05) while StoppedAt is 12:06.
+	t.Run("idle-fenced-then-explicit-stop-preserves-fencedAt", func(t *testing.T) {
+		sm, advance := newClockSM(t, 10*time.Minute, 5*time.Minute)
+		advance(5 * time.Minute) // 12:05
+		sm.CheckLocalTimers()
+
+		advance(1 * time.Minute) // 12:06
+		resp, errResp, code := sm.Stop(daemonv1.StopReasonDeletedByCaller, 2*time.Second)
+		if code != http.StatusOK || errResp != nil || resp.StoppedAt != "2026-12-24T12:06:00Z" || resp.Reason != daemonv1.StopReasonDeletedByCaller {
+			t.Fatalf("explicit stop after idle_fenced failed: %d %+v %+v", code, resp, errResp)
+		}
+		st := sm.Status()
+		if st.Lifecycle != daemonv1.LifecycleStopping || st.FencedAt == nil || *st.FencedAt != "2026-12-24T12:05:00Z" {
+			t.Fatalf("expected original fencedAt 12:05 preserved, got %+v", st)
+		}
+		ev := <-sm.ShutdownChan()
+		if ev.ExitCode != daemonv1.ExitCodeGracefulStop {
+			t.Fatalf("expected exit 0, got %+v", ev)
+		}
+	})
+
+	// Case 6: Unrequested SIGTERM/SIGINT -> unhealthy/daemon_unhealthy + exit 143/130, cancels
+	// active op outside lock, rejects new activity & HTTP Stop (no spoofed 200/deleted_by_caller).
+	t.Run("unrequested-signal-exits-143-130-without-spoofing-stop", func(t *testing.T) {
+		sm, advance := newClockSM(t, 10*time.Minute, 5*time.Minute)
+		opCtx, release, errResp, code := sm.TryAcquireActivity(context.Background(), "upload", "up-sig")
+		if code != http.StatusOK || errResp != nil {
+			t.Fatalf("acquire failed: %d %+v", code, errResp)
+		}
+		defer release()
+
+		advance(1 * time.Minute) // 12:01
+		sm.TriggerSignalTerminate(ExitCodeSIGTERM)
+		select {
+		case <-opCtx.Done():
+		default:
+			t.Fatal("expected SIGTERM to cancel active op")
+		}
+		st := sm.Status()
+		if st.Lifecycle != daemonv1.LifecycleUnhealthy || st.FenceReason == nil || *st.FenceReason != daemonv1.FenceReasonDaemonUnhealthy || st.FencedAt == nil || *st.FencedAt != "2026-12-24T12:01:00Z" {
+			t.Fatalf("unexpected status after SIGTERM: %+v", st)
+		}
+		if _, rErr, rCode := sm.ReadySnapshot(); rCode != http.StatusInternalServerError || rErr == nil || rErr.Code != daemonv1.ErrCodeDaemonUnhealthy {
+			t.Fatalf("expected 500 DAEMON_UNHEALTHY on ready, got %d %+v", rCode, rErr)
+		}
+		if _, _, aErr, aCode := sm.TryAcquireActivity(context.Background(), "upload", "up-after"); aCode != http.StatusInternalServerError || aErr == nil || aErr.Code != daemonv1.ErrCodeDaemonUnhealthy {
+			t.Fatalf("expected 500 DAEMON_UNHEALTHY on new activity, got %d %+v", aCode, aErr)
+		}
+		if fResp, fErr, fCode := sm.IdleFence(); fCode != http.StatusOK || fErr != nil || !fResp.Fenced || fResp.Reason != daemonv1.FenceReasonDaemonUnhealthy {
+			t.Fatalf("expected 200 daemon_unhealthy on idle-fence, got %d %+v %+v", fCode, fResp, fErr)
+		}
+		if _, sErr, sCode := sm.Stop(daemonv1.StopReasonDeletedByCaller, 2*time.Second); sCode != http.StatusInternalServerError || sErr == nil || sErr.Code != daemonv1.ErrCodeDaemonUnhealthy {
+			t.Fatalf("expected 500 DAEMON_UNHEALTHY on concurrent/late HTTP Stop, got %d %+v", sCode, sErr)
+		}
+		ev := <-sm.ShutdownChan()
+		if ev.ExitCode != ExitCodeSIGTERM || ev.Reason != "" {
+			t.Fatalf("expected exit 143 with empty HTTP stop reason, got %+v", ev)
+		}
+
+		// SIGINT exits 130.
+		smInt, _ := newClockSM(t, 10*time.Minute, 5*time.Minute)
+		smInt.TriggerSignalTerminate(ExitCodeSIGINT)
+		if evInt := <-smInt.ShutdownChan(); evInt.ExitCode != ExitCodeSIGINT || evInt.Reason != "" {
+			t.Fatalf("expected exit 130 on SIGINT, got %+v", evInt)
+		}
+	})
+
+	// Case 7: Earlier HTTP Stop (0) or deadline (124) wins over subsequent SIGTERM (143).
+	t.Run("earlier-stop-or-deadline-wins-over-late-signal", func(t *testing.T) {
+		smStop, advanceStop := newClockSM(t, 10*time.Minute, 5*time.Minute)
+		advanceStop(1 * time.Minute)
+		if _, errResp, code := smStop.Stop(daemonv1.StopReasonDeletedByCaller, 2*time.Second); code != http.StatusOK || errResp != nil {
+			t.Fatalf("stop failed: %d %+v", code, errResp)
+		}
+		advanceStop(1 * time.Minute)
+		smStop.TriggerSignalTerminate(ExitCodeSIGTERM)
+		if st := smStop.Status(); st.Lifecycle != daemonv1.LifecycleStopping || *st.FenceReason != daemonv1.FenceReasonExplicitStop {
+			t.Fatalf("late signal overwrote HTTP stop: %+v", st)
+		}
+		if ev := <-smStop.ShutdownChan(); ev.ExitCode != daemonv1.ExitCodeGracefulStop {
+			t.Fatalf("expected exit 0 preserved, got %+v", ev)
+		}
+
+		smDL, advanceDL := newClockSM(t, 10*time.Minute, 5*time.Minute)
+		advanceDL(10 * time.Minute)
+		smDL.CheckLocalTimers()
+		smDL.TriggerSignalTerminate(ExitCodeSIGTERM)
+		if st := smDL.Status(); st.Lifecycle != daemonv1.LifecycleDeadlineExpired || *st.FenceReason != daemonv1.FenceReasonDeadlineExceeded {
+			t.Fatalf("late signal overwrote deadline: %+v", st)
+		}
+		if ev := <-smDL.ShutdownChan(); ev.ExitCode != daemonv1.ExitCodeDeadlineExceeded {
+			t.Fatalf("expected exit 124 preserved, got %+v", ev)
 		}
 	})
 }

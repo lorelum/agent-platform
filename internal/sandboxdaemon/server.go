@@ -110,14 +110,17 @@ func loadDaemonTLSConfig(tlsDir, sandboxID string, now time.Time) (*tls.Config, 
 		return nil, fmt.Errorf("read sandbox client CA: %w", err)
 	}
 
+	// Strictly parse every PEM block in tls.crt before tls.X509KeyPair (which skips
+	// non-CERTIFICATE blocks or trailing garbage) so corrupted chains fail closed.
+	chain, err := parseStrictCertChainPEM(certPEM)
+	if err != nil {
+		return nil, fmt.Errorf("invalid daemon server certificate chain: %w", err)
+	}
 	pair, err := tls.X509KeyPair(certPEM, keyPEM)
-	if err != nil || len(pair.Certificate) == 0 {
+	if err != nil || len(pair.Certificate) != len(chain) {
 		return nil, errors.New("invalid daemon server TLS key pair")
 	}
-	leaf, err := x509.ParseCertificate(pair.Certificate[0])
-	if err != nil {
-		return nil, errors.New("parse daemon server leaf certificate")
-	}
+	leaf := chain[0]
 	if err := daemonv1.VerifyPeerIdentity(leaf, daemonv1.InstanceSPIFFE(sandboxID), x509.ExtKeyUsageServerAuth); err != nil {
 		return nil, fmt.Errorf("daemon server leaf identity invalid: %w", err)
 	}
@@ -132,11 +135,11 @@ func loadDaemonTLSConfig(tlsDir, sandboxID string, now time.Time) (*tls.Config, 
 	if err != nil {
 		return nil, fmt.Errorf("invalid sandbox client CA: %w", err)
 	}
-	if len(pair.Certificate) > 1 {
-		if issuer, err := x509.ParseCertificate(pair.Certificate[1]); err == nil {
-			if bytes.Equal(issuer.RawSubjectPublicKeyInfo, clientCA.RawSubjectPublicKeyInfo) {
-				return nil, errors.New("sandbox server CA and client CA must be independent")
-			}
+	// Independence check without requiring a bundled server CA: reject a leaf or any
+	// intermediate/bundled cert sharing clientCA's public key or signed by clientCA.
+	for _, cert := range chain {
+		if bytes.Equal(cert.RawSubjectPublicKeyInfo, clientCA.RawSubjectPublicKeyInfo) || cert.CheckSignatureFrom(clientCA) == nil {
+			return nil, errors.New("sandbox server certificate chain must be independent of client CA")
 		}
 	}
 
@@ -158,6 +161,30 @@ func loadDaemonTLSConfig(tlsDir, sandboxID string, now time.Time) (*tls.Config, 
 			return nil
 		},
 	}, nil
+}
+
+func parseStrictCertChainPEM(data []byte) ([]*x509.Certificate, error) {
+	var certs []*x509.Certificate
+	rest := bytes.TrimSpace(data)
+	for len(rest) > 0 {
+		block, next := pem.Decode(rest)
+		if block == nil {
+			return nil, errors.New("corrupted or trailing non-PEM data")
+		}
+		if block.Type != "CERTIFICATE" {
+			return nil, fmt.Errorf("unexpected PEM block type %q", block.Type)
+		}
+		cert, err := x509.ParseCertificate(block.Bytes)
+		if err != nil {
+			return nil, fmt.Errorf("corrupted certificate block: %w", err)
+		}
+		certs = append(certs, cert)
+		rest = bytes.TrimSpace(next)
+	}
+	if len(certs) == 0 {
+		return nil, errors.New("empty certificate chain")
+	}
+	return certs, nil
 }
 
 func parseSingleCACertPEM(data []byte) (*x509.Certificate, error) {

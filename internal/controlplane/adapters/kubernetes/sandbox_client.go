@@ -63,7 +63,7 @@ func (a *SandboxAdapter) VerifySandboxReady(ctx context.Context, exp SandboxRead
 		return daemonv1.ReadyResponse{}, errors.New("sandbox ready expectation requires valid deadlineAt and idleTimeoutSeconds")
 	}
 	var resp daemonv1.ReadyResponse
-	if err := a.callDaemonJSON(ctx, exp.SandboxID, exp.PodUID, http.MethodGet, daemonv1.PathReady, nil, &resp); err != nil {
+	if err := a.callDaemonJSON(ctx, exp.SandboxID, exp.PodUID, false, http.MethodGet, daemonv1.PathReady, nil, &resp); err != nil {
 		return daemonv1.ReadyResponse{}, err
 	}
 	if resp.ProtocolVersion != daemonv1.ProtocolVersion ||
@@ -85,7 +85,7 @@ func (a *SandboxAdapter) VerifySandboxReady(ctx context.Context, exp SandboxRead
 // GetSandboxDaemonStatus queries GET /v1/status after re-verifying live K8s Pod UID and IP.
 func (a *SandboxAdapter) GetSandboxDaemonStatus(ctx context.Context, sandboxID, expectedPodUID string) (daemonv1.StatusResponse, error) {
 	var resp daemonv1.StatusResponse
-	if err := a.callDaemonJSON(ctx, sandboxID, expectedPodUID, http.MethodGet, daemonv1.PathStatus, nil, &resp); err != nil {
+	if err := a.callDaemonJSON(ctx, sandboxID, expectedPodUID, false, http.MethodGet, daemonv1.PathStatus, nil, &resp); err != nil {
 		return daemonv1.StatusResponse{}, err
 	}
 	if resp.Lifecycle == "" || !isValidRFC3339(resp.IdleSince) || !isValidRFC3339(resp.DeadlineAt) || !isValidRFC3339(resp.ServerTime) {
@@ -94,10 +94,11 @@ func (a *SandboxAdapter) GetSandboxDaemonStatus(ctx context.Context, sandboxID, 
 	return resp, nil
 }
 
-// IdleFenceSandbox invokes POST /v1/lifecycle/idle-fence after re-verifying live K8s Pod UID and IP.
+// IdleFenceSandbox invokes POST /v1/lifecycle/idle-fence after re-verifying live K8s Pod UID and IP
+// via the isolated cleanup budget so heavy provisioning cannot starve idle reclamation.
 func (a *SandboxAdapter) IdleFenceSandbox(ctx context.Context, sandboxID, expectedPodUID string) (daemonv1.IdleFenceResponse, error) {
 	var resp daemonv1.IdleFenceResponse
-	if err := a.callDaemonJSON(ctx, sandboxID, expectedPodUID, http.MethodPost, daemonv1.PathIdleFence, struct{}{}, &resp); err != nil {
+	if err := a.callDaemonJSON(ctx, sandboxID, expectedPodUID, true, http.MethodPost, daemonv1.PathIdleFence, struct{}{}, &resp); err != nil {
 		return daemonv1.IdleFenceResponse{}, err
 	}
 	if !resp.Fenced || resp.Reason == "" || !isValidRFC3339(resp.FencedAt) || !isValidRFC3339(resp.IdleSince) {
@@ -106,13 +107,14 @@ func (a *SandboxAdapter) IdleFenceSandbox(ctx context.Context, sandboxID, expect
 	return resp, nil
 }
 
-// StopSandboxDaemon invokes POST /v1/lifecycle/stop after re-verifying live K8s Pod UID and IP.
+// StopSandboxDaemon invokes POST /v1/lifecycle/stop after re-verifying live K8s Pod UID and IP
+// via the isolated cleanup budget so heavy provisioning cannot starve explicit stop/reclamation.
 func (a *SandboxAdapter) StopSandboxDaemon(ctx context.Context, sandboxID, expectedPodUID string, req daemonv1.StopRequest) (daemonv1.StopResponse, error) {
 	if !daemonv1.IsValidStopReason(req.Reason) {
 		return daemonv1.StopResponse{}, errors.New("invalid sandbox stop reason")
 	}
 	var resp daemonv1.StopResponse
-	if err := a.callDaemonJSON(ctx, sandboxID, expectedPodUID, http.MethodPost, daemonv1.PathStop, req, &resp); err != nil {
+	if err := a.callDaemonJSON(ctx, sandboxID, expectedPodUID, true, http.MethodPost, daemonv1.PathStop, req, &resp); err != nil {
 		return daemonv1.StopResponse{}, err
 	}
 	if !resp.Accepted || resp.Lifecycle == "" || resp.Reason == "" || !isValidRFC3339(resp.StoppedAt) {
@@ -121,7 +123,7 @@ func (a *SandboxAdapter) StopSandboxDaemon(ctx context.Context, sandboxID, expec
 	return resp, nil
 }
 
-func (a *SandboxAdapter) callDaemonJSON(ctx context.Context, sandboxID, expectedPodUID, method, path string, reqBody any, out any) error {
+func (a *SandboxAdapter) callDaemonJSON(ctx context.Context, sandboxID, expectedPodUID string, useCleanupBudget bool, method, path string, reqBody any, out any) error {
 	if !daemonv1.IsValidSandboxID(sandboxID) || expectedPodUID == "" {
 		return errors.New("valid sandboxId and expectedPodUID are required")
 	}
@@ -132,9 +134,17 @@ func (a *SandboxAdapter) callDaemonJSON(ctx context.Context, sandboxID, expected
 		return ErrSandboxTLSNotConfigured
 	}
 
-	// Re-query K8s via the normal provision budget before dialing; refuse deleting
-	// or terminated Pods even if Status.Phase still reads Running.
-	obs, err := a.GetSandboxPod(ctx, sandboxID)
+	// Re-query K8s before dialing (provision budget for Ready/Status, cleanup budget
+	// for IdleFence/Stop); refuse deleting or terminated Pods even if Phase is Running.
+	var (
+		obs ObservedPod
+		err error
+	)
+	if useCleanupBudget {
+		obs, err = a.GetSandboxPodForCleanup(ctx, sandboxID)
+	} else {
+		obs, err = a.GetSandboxPod(ctx, sandboxID)
+	}
 	if err != nil {
 		return err
 	}
