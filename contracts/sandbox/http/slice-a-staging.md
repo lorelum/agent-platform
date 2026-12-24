@@ -59,9 +59,9 @@
 
 | 操作 | 写入口与键头 | 只读 GET 查回路径 | 作用域 |
 | --- | --- | --- | --- |
-| 创建 (`createKey`) | `POST /v1/sandboxes`，必填 `Idempotency-Key` | `GET /v1/sandboxes/by-create-key/{createKey}` | `(callerId, createKey)` |
-| 上传 (`uploadKey`) | `POST /v1/sandboxes/{sandboxId}/uploads`，必填 `Idempotency-Key` | `GET /v1/sandboxes/{sandboxId}/uploads/by-key/{uploadKey}` | `(callerId, sandboxId, uploadKey)` |
-| 执行 (`opKey`) | `POST /v1/sandboxes/{sandboxId}/execs`，必填 `Idempotency-Key` | `GET /v1/sandboxes/{sandboxId}/execs/by-key/{opKey}` | `(callerId, sandboxId, opKey)` |
+| 创建 (`createKey`) | `POST /v1/sandboxes`，必填 `Idempotency-Key` | `GET /v1/sandbox/create-keys/{createKey}` | `(callerId, createKey)` |
+| 上传 (`uploadKey`) | `POST /v1/sandboxes/{sandboxId}/uploads`，必填 `Idempotency-Key` | `GET /v1/sandboxes/{sandboxId}/upload-keys/{uploadKey}` | `(callerId, sandboxId, uploadKey)` |
+| 执行 (`opKey`) | `POST /v1/sandboxes/{sandboxId}/execs`，必填 `Idempotency-Key` | `GET /v1/sandboxes/{sandboxId}/exec-keys/{opKey}` | `(callerId, sandboxId, opKey)` |
 
 ### 3.2 确定性规范 JSON 指纹算法
 
@@ -76,7 +76,7 @@
 
 ### 3.3 幂等、只读观察与保留窗口
 
-- **只读 GET 不触发副作用**：三类 `by-create-key` / `by-key` GET 均只读取 CP 持久状态（不创建、不派发、不重传、不重输 `stdin`、不续期 `idleTimeout`、不访问 Registry）。`starting`/`unknown` 操作由 **CP 后台协调器独立向原 K8s 核验的 Pod UID 收敛**，不依赖调用方轮询 GET。
+- **只读 GET 不触发副作用**：三类 `create-keys` / `upload-keys` / `exec-keys` GET 均只读取 CP 持久状态（不创建、不派发、不重传、不重输 `stdin`、不续期 `idleTimeout`、不访问 Registry）。`starting`/`unknown` 操作由 **CP 后台协调器独立向原 K8s 核验的 Pod UID 收敛**，不依赖调用方轮询 GET。
 - **跨沙箱复用**：`uploadKey` 与 `opKey` 绑定 `sandboxId`，同 Caller 可在不同沙箱独立复用；定位沙箱必须先查 `createKey`，不得凭裸操作键猜沙箱。
 - **保留与过期**：活动沙箱及任何未确认清理义务（Pod / Secret）**永不过期**。进入终态且清理全部确认后设置 `retentionExpiresAt = cleanedAt + 24h`：窗口内元数据与已确认回执仍可 GET，在线文件/日志不可用（`contentAvailable: false`，导出/日志返 `410 SANDBOX_CONTENT_UNAVAILABLE`）。过 24h 物理清理后 GET 返回 `404 SANDBOX_NOT_FOUND`（无永久墓碑，旧 `createKey` 再 POST 可能被视为全新创建）。**客户端绝不得把 `404`、过期或 `unknown` 当作“从未执行可自动重放”的证明**；确认重做实验须生成新键。
 
@@ -109,7 +109,7 @@
 
 ## A3 能力发现、固定模板与沙箱生命周期
 
-> **移交归属**：随 **A3（[#579](https://github.com/lorelum/agent-platform/issues/579)）** 合入 `contracts/http/control-plane.yaml` 并生成 `web/src/api/types.ts`，同 PR 删除本节字段定义改链正式 OpenAPI。固定模板 `@sha256` digest 由 CP 启动配置钉死，**受理与查询零 Registry 访问**；`GET /v1/sandboxes/{sandboxId}` 与 `GET /v1/sandboxes/by-create-key/{createKey}` **即时返回，不声明 `waitMs`**。
+> **移交归属**：随 **A3（[#579](https://github.com/lorelum/agent-platform/issues/579)）** 合入 `contracts/http/control-plane.yaml` 并生成 `web/src/api/types.ts`，同 PR 删除本节字段定义改链正式 OpenAPI。固定模板 `@sha256` digest 由 CP 启动配置钉死，**受理与查询零 Registry 访问**；`GET /v1/sandboxes/{sandboxId}` 与 `GET /v1/sandbox/create-keys/{createKey}` **即时返回，不声明 `waitMs`**。
 
 ### A3.1 `GET /v1/sandbox/capabilities`
 
@@ -239,7 +239,7 @@
 
 - `state`：`queued` / `provisioning` / `ready` / `terminating` / `terminated` / `cancelled`。`queued` 时 `dequeuedAt`、`readyAt`、`deadlineAt`、`podUid` 为 `null`；Pod IP 永不暴露。
 - `terminationReason`（首次落定永不覆盖）：`null` / `cancelled_in_queue` / `queue_timeout` / `provisioning_failed` / `provisioning_timeout` / `cancelled_during_provisioning` / `deleted_by_caller` / `idle_timeout` / `deadline_exceeded` / `pod_lost` / `oom_killed` / `daemon_unhealthy` / `write_fence_timeout`。
-- **`GET /v1/sandboxes/by-create-key/{createKey}`**：即时返回 `200 OK` `{ "createKey": "...", "requestFingerprint": "sha256:...", "sandbox": <A3.4 Sandbox> }` 或 `404 SANDBOX_NOT_FOUND`。
+- **`GET /v1/sandbox/create-keys/{createKey}`**：即时返回 `200 OK` `{ "createKey": "...", "requestFingerprint": "sha256:...", "sandbox": <A3.4 Sandbox> }` 或 `404 SANDBOX_NOT_FOUND`。
 - **`GET /v1/sandboxes/{sandboxId}`**：即时返回 `200 OK` `Sandbox` 或 `404 SANDBOX_NOT_FOUND`。
 - **`GET /v1/sandboxes?state=...&limit=20&cursor=...`**：按 `callerId` 先过滤再分页，返回 `{ "items": [ Sandbox ], "nextCursor": null }`。
 - **`DELETE /v1/sandboxes/{sandboxId}`**：幂等取消/销毁，**绝不被 `writeFenced` 或未知的上传/Exec 阻塞**。`queued` → `200 OK`（`cancelled`）；`provisioning`/`ready`/已 `terminating` → `202 Accepted`（`terminating`，区分“已请求删除”与“已回收”）；已 `terminated`/`cancelled` → `200 OK`（保留原 `terminationReason`）。
@@ -302,7 +302,7 @@
 
 `status`：`starting` / `committed` / `failed` / `unknown`。`starting` 或 `failed` 时 `committedAt` 为 `null`、`source` 在 CP 侧未知/未达 daemon 时可为 `null`。
 
-### A4.2 `GET /v1/sandboxes/{sandboxId}/uploads/by-key/{uploadKey}`
+### A4.2 `GET /v1/sandboxes/{sandboxId}/upload-keys/{uploadKey}`
 
 纯只读观察（即时返回，无 `waitMs`，不触发派发，不续期 `idleTimeout`），返回 `200 OK` `UploadReceipt`（可如实观察 `starting` / `committed` / `failed` / `unknown` 及 `errorCode`）或 `404 SANDBOX_NOT_FOUND`。沙箱终结后 24h 内仍可读取原回执，`contentAvailable` 为 `false`。
 
@@ -390,6 +390,6 @@
 
 - `status`：`starting` / `running` / `succeeded` / `failed` / `timed_out` / `cancelled` / `not_started` / `unknown` / `lost`。`exitCode: 0` 标 `source: "sandbox"`，绝不等于评测通过；`waitTimedOut: true` 仅表本地等待超时，区别于 `timedOut: true`（远端命令超时）。
 - **`GET /v1/sandboxes/{sandboxId}/execs/{execId}`**：可选 `waitMs`（`0..30000`，默认 `0`；越界 `400`）。断开本地 `GET` 绝不触发远端 `kill`；不续期 `idleTimeout`。
-- **`GET /v1/sandboxes/{sandboxId}/execs/by-key/{opKey}`**：即时只读观察（无 `waitMs`），不重输 `stdin`、不派发、不续期 `idleTimeout`。
+- **`GET /v1/sandboxes/{sandboxId}/exec-keys/{opKey}`**：即时只读观察（无 `waitMs`），不重输 `stdin`、不派发、不续期 `idleTimeout`。
 - **`POST /v1/sandboxes/{sandboxId}/execs/{execId}/kill`**：可选 `{ "gracePeriodSeconds": 2 }`（`0..10`）。已终态返 `200 OK`，在途返 `202 Accepted`；仅杀该 Exec 进程组，不销毁沙箱（清场失败置 `unhealthy` 除外）。
 - **`GET /v1/sandboxes/{sandboxId}/execs/{execId}/logs`**：必填 `stream=stdout|stderr`，可选 `offset`（默认 `0`）、`maxBytes`（默认 `1 MiB`，上限 `4 MiB`）。响应 `200 OK` `application/octet-stream`，透传 `X-AP-Stream`、`X-AP-Offset`、`X-AP-Next-Offset`、`X-AP-Total-Bytes`、`X-AP-Emitted-Bytes`、`X-AP-Truncated`、`X-AP-EOF`、`X-AP-Slice-SHA256`、`X-AP-Source: sandbox`。客户端须逐片校验 `X-AP-Slice-SHA256`，仅在 `X-AP-EOF: true` 且校验通过后确认读完。Pod 消失返 `410 SANDBOX_CONTENT_UNAVAILABLE`，偏移越界返 `416 SANDBOX_LOG_OFFSET_OUT_OF_RANGE`。

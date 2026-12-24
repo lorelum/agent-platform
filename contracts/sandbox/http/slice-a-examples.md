@@ -24,7 +24,7 @@ Content-Type: application/json
 响应在网络中丢失。客户端**不重发 POST**，凭预留键即时只读查回（无 `waitMs`，省略参数按旧快照默认规约）：
 
 ```http
-GET /v1/sandboxes/by-create-key/run-01:case-a HTTP/1.1
+GET /v1/sandbox/create-keys/run-01:case-a HTTP/1.1
 Host: cp.example.internal
 Authorization: Bearer sbx_caller_a_placeholder_token
 ```
@@ -124,10 +124,10 @@ Content-Type: application/gzip
 | --- | --- |
 | 换新键向已有 `/work/workspace` 再次目录上传 | daemon 预检拒收 → `409 SANDBOX_UPLOAD_TARGET_EXISTS`（不做目录合并）；该新键落 `failed`，修正后须再换新键 |
 | 复用 `up-workspace-01` 改目标或内容摘要 | `409 SANDBOX_IDEMPOTENCY_CONFLICT`（零字节写入） |
-| Exec 改写 `/work/workspace` 后丢回执，调 `GET .../uploads/by-key/up-workspace-01` | 返回 `200 OK` 原 `committed` 回执（不重传、不重扫目录）；同键换另一沙箱 `4444...` 独立受理不冲突 |
-| 上传传输进行中调 `GET .../uploads/by-key/up-big` | 返回 `200 OK` `status: "starting"`；并发同键 `POST` 返 `409 SANDBOX_UPLOAD_IN_PROGRESS` |
+| Exec 改写 `/work/workspace` 后丢回执，调 `GET .../upload-keys/up-workspace-01` | 返回 `200 OK` 原 `committed` 回执（不重传、不重扫目录）；同键换另一沙箱 `4444...` 独立受理不冲突 |
+| 上传传输进行中调 `GET .../upload-keys/up-big` | 返回 `200 OK` `status: "starting"`；并发同键 `POST` 返 `409 SANDBOX_UPLOAD_IN_PROGRESS` |
 | 并发上传与 Exec 竞态 | 后到者获 `409 SANDBOX_BUSY`（附 `Retry-After`）；CP **不保留该未受理键**，待忙结束可用原键重试 |
-| 上传中途客户端断流（TCP 重置/截断） | **不保证客户端收到 `422`**（客户端可能直接见连接复位/EOF）；daemon 中止并清理 `/work/.staging/...`，`/work/workspace` 保持原状（任务绝看不到半份输入）；CP 后台核对后 `GET .../by-key/...` 收敛为 `failed`（或超时为 `unknown`） |
+| 上传中途客户端断流（TCP 重置/截断） | **不保证客户端收到 `422`**（客户端可能直接见连接复位/EOF）；daemon 中止并清理 `/work/.staging/...`，`/work/workspace` 保持原状（任务绝看不到半份输入）；CP 后台核对后 `GET .../upload-keys/...` 收敛为 `failed`（或超时为 `unknown`） |
 | daemon 已 `201` 提交，但 CP 写 SQLite 回执失败或崩溃 | CP 保持 `starting`/`unknown` 与 `writeFenced: true`（**不阻塞显式 `DELETE`**）；CP 后台协调器按原 K8s Pod UID 查 daemon `GET /v1/uploads/{uploadKey}` 补落 `committed` 并解封；无需调用方重试上传 |
 | `uploadKey` 处于 `unknown` 且超过 `uploadDeadlineAt` + `30s` 仍未证实 | 保持 `status: "unknown"`，**绝不解封、绝不覆盖目标**，沙箱以 `write_fence_timeout` 回收 |
 
@@ -223,7 +223,7 @@ Content-Type: application/json
 }
 ```
 
-客户端未收到 `202` 即退出（管道 `stdin` 消失）。恢复后调 `GET /v1/sandboxes/1111.../execs/by-key/step-eval-01`（即时只读，无 `waitMs`）取得原 `execId` 与当前状态（`starting`/`running`/终态），随后可持 `execId` 调 `GET .../execs/{execId}?waitMs=15000` 等待，或调 `GET .../execs/{execId}/logs?stream=stdout&offset=0` 逐片校验 `X-AP-Slice-SHA256` 拉日志。
+客户端未收到 `202` 即退出（管道 `stdin` 消失）。恢复后调 `GET /v1/sandboxes/1111.../exec-keys/step-eval-01`（即时只读，无 `waitMs`）取得原 `execId` 与当前状态（`starting`/`running`/终态），随后可持 `execId` 调 `GET .../execs/{execId}?waitMs=15000` 等待，或调 `GET .../execs/{execId}/logs?stream=stdout&offset=0` 逐片校验 `X-AP-Slice-SHA256` 拉日志。
 
 ### 5A-2 派发异常、写封锁、快速退出与并发权限冲突
 
