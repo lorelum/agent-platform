@@ -1,0 +1,29 @@
+# AP Sandbox 契约导航（切片 A）
+
+本目录沉淀 [总体设计 #576](https://github.com/lorelum/agent-platform/issues/576) 切片 A（[#577](https://github.com/lorelum/agent-platform/issues/577)）冻结的离线契约真源，配套独立架构决策见 [ADR 0038](../../docs/adr/0038-ephemeral-sandbox-domain.md)（当前状态 `Proposed`）。
+
+## 文件地图
+
+| 文件 | 角色与真源归属 | 主要消费者 |
+| --- | --- | --- |
+| [daemon/v1/protocol.md](./daemon/v1/protocol.md) | 独立版本化的 **CP ↔ `ap-sandbox-daemon` v1 内部协议**（长期真源） | A2（daemon 启动/mTLS/UID/单活动互斥与原子空闲封锁）、A3（就绪/条件空闲回收/显式停止）、A4（上传与稳定导出）、A5（Exec 同步受理/缺失墓碑/停止/分流日志） |
+| [http/slice-a-staging.md](./http/slice-a-staging.md) | 切片 A **公开无网 HTTP 暂存合同**（按 A3/A4/A5 分节） | A3、A4、A5（CP HTTP Handler 与 OpenAPI 移交）、A6（`ap-sandbox` CLI） |
+| [http/slice-a-examples.md](./http/slice-a-examples.md) | 对照 #576 `1A / 2 / 3 / 4 / 5A / 8A` 的**可互通正反例与故障收敛样例**（非重复语义补充） | A2–A6 实现与契约回归验证 |
+
+## 公开 HTTP 移交 OpenAPI 规则（零双份真源）
+
+切片 A1 **不修改**现行公开 [control-plane.yaml](../http/control-plane.yaml)，也不添加未实现的空路由或假 Handler。公开接口随对应实现切片合入时，在同一 PR 完成字段移交与暂存稿清理：
+
+| 切片 | 落地范围 | 合入时必须同步的动作 |
+| --- | --- | --- |
+| **A3**（[#579](https://github.com/lorelum/agent-platform/issues/579)） | `GET /v1/sandbox/capabilities`、`GET /v1/sandbox/templates[/{name}]`、`POST/GET /v1/sandboxes`、`GET /v1/sandboxes/by-create-key/{createKey}`、`GET/DELETE /v1/sandboxes/{sandboxId}` | 将 A3 路径与 Schema 合入 `contracts/http/control-plane.yaml` 并运行 `web` 的 `npm run gen:api` 提交 `web/src/api/types.ts`；在**同一 PR** 删除 [slice-a-staging.md](./http/slice-a-staging.md#a3-能力发现固定模板与沙箱生命周期) 中的字段定义表，改链 `control-plane.yaml` |
+| **A4** | `POST /v1/sandboxes/{sandboxId}/uploads`、`GET /v1/sandboxes/{sandboxId}/uploads/by-key/{uploadKey}`、`POST /v1/sandboxes/{sandboxId}/exports` | 同上，合入 `control-plane.yaml` 并生成 `web/src/api/types.ts`；在同一 PR 删除 [slice-a-staging.md](./http/slice-a-staging.md#a4-流式原子上传上传键查回与稳定导出) 中的字段定义表并改链 `control-plane.yaml` |
+| **A5** | `POST /v1/sandboxes/{sandboxId}/execs`、`GET /v1/sandboxes/{sandboxId}/execs/{execId}`、`GET /v1/sandboxes/{sandboxId}/execs/by-key/{opKey}`、`POST /v1/sandboxes/{sandboxId}/execs/{execId}/kill`、`GET /v1/sandboxes/{sandboxId}/execs/{execId}/logs` | 同上，合入 `control-plane.yaml` 并生成 `web/src/api/types.ts`；在同一 PR 删除 [slice-a-staging.md](./http/slice-a-staging.md#a5-exec-同步受理操作键查回有界等待与日志流) 中的字段定义表并改链 `control-plane.yaml` |
+
+待 A3/A4/A5 全部合入后，[slice-a-staging.md](./http/slice-a-staging.md) 仅保留不与 OpenAPI 重复的跨端点状态语义或由外链替代；[slice-a-examples.md](./http/slice-a-examples.md) 保留正反例与排障/回归对照。
+
+## 变更与兼容纪律
+
+1. 任何路径、头字段、错误码、摘要规则、限额或状态跃迁调整，**先更新本文档与样例并经评审对齐**，再修改 CP 或 daemon 实现。
+2. `contracts/sandbox/daemon/v1/` 仅承载内部协议文档；仅当 A2/A3 确需共享编译期 Go wire 类型时，按 [#578](https://github.com/lorelum/agent-platform/issues/578) 在 `scripts/check-image-inputs.sh` 与 `.github/workflows/ci.yml` 精确放行该子路径，绝不泛放行整个 `contracts/`。
+3. 禁止引入不兼容的在途切换：CP 与 daemon 的不兼容协议升级必须通过双版本兼容或先停受理并排空在途实例完成。
