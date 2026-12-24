@@ -81,7 +81,10 @@ kubectl -n "${NAMESPACE}" delete pod/ap-imagevolume-preflight
 
 看到 `preflight-ok` 后再继续部署。若 Pod 停留在 `CreateContainerConfigError` / `Failed` 或被准入拒绝，请先确认 kube-apiserver 与 kubelet 已启用 `ImageVolume` 与 `UserNamespacesSupport` 特性、节点容器运行时支持 OCI image volume + `subPath` 且内核支持非特权用户命名空间。
 
-> **镜像加速与私有认证提示**：官方 `resident-candidate.json` 固定校验 `ghcr.io/lorelum/agent-platform/` 镜像引用，**当前不支持直接改写正式候选中的 Worker 镜像仓库地址**。如需加速或内网缓存，请使用保留原始镜像引用的节点级透明 Registry Mirror；若镜像拉取需要认证，须在目标命名空间内为 **`default`**（覆盖探测 Pod、`ap-accounts-init`、`paseo-central` 以及动态创建的常驻 Worker Pod）、**`control-plane`** 与 **`llm-gateway-v2`** 三个 ServiceAccount 均绑定只读 `imagePullSecrets`。
+**官方发布镜像支持匿名拉取**，默认无需登录镜像仓库或配置 `imagePullSecrets`。
+
+- **镜像加速（可选）**：控制面会校验 `resident-candidate.json` 中的 `ghcr.io/lorelum/agent-platform/` 镜像引用。请使用保留原始引用的节点级透明 Registry Mirror，不要改写候选中的 Worker 镜像仓库地址。
+- **私有仓库或代理认证（可选）**：仅当拉取需要认证时，才需在目标命名空间中为相应 ServiceAccount 配置只读 `imagePullSecrets`。`default` 用于探测 Pod、`ap-accounts-init`、`paseo-central` 和常驻 Worker；控制面和网关分别使用 `control-plane` 和 `llm-gateway-v2`。
 
 ---
 

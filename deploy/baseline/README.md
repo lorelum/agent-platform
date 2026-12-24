@@ -21,7 +21,7 @@
 
 ## 集群部署前置与核验
 
-1. **镜像拉取凭据（如使用私有镜像仓库）**：在 `agents`、`agent-admission`、`agent-executions` 命名空间提前配置有效的 `imagePullSecret` 并由 ServiceAccount 引用。部署或恢复前确认凭据实际可拉取，不只检查占位对象。
+1. **镜像可达性**：官方发布镜像支持匿名拉取。部署或恢复前，确认集群节点能拉取目标版本。仅当镜像仓库或代理要求认证时，才需在使用该镜像的命名空间（如 `agents`、`agent-admission`、`agent-executions`）中为相应 ServiceAccount 配置 `imagePullSecrets`。
 2. **业务与 mTLS Secret**：按 `../platform/*.example` 及 [Central Paseo 准入和 Worker 证书](../../docs/operations/resident-and-paseo.md#central-paseo-准入和-worker-证书) 在集群中准备 `control-plane-secrets`、网关密钥、以及 5 组 Central/Bridge mTLS Secret（`paseo-cp-admission`、`paseo-central-admission`、`paseo-worker-ca`、`paseo-worker-probe`、`paseo-central-bridge`）。真实密钥值不入 Git、日志或普通文件，轮换走受限集群 Secret 操作。网关密钥由 watch 热载，其余按对应服务的重启要求处理。
 3. **恢复/应用静态期望态**：在部署方的外部 GitOps 仓库（或静态 K8s 清单）中确认 Namespace、RBAC、PVC、Service、Ingress、证书与静态 Deployment 就位，再运行 `./scripts/verify.sh`。不要在本仓寻找生产静态 manifest 或手工 apply 替代 GitOps。
 4. **客户端接入地址**：实例地址形如 `ctr-<hex12>.<worker-base-domain>`（例如 `ctr-<hex12>.agent.example.internal`）。AP 环境详情提供该实例的独立连接密码。
