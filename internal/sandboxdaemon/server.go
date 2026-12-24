@@ -34,8 +34,7 @@ type ServerConfig struct {
 	TLSDir     string
 	State      *StateMachine
 	Layout     Layout
-	// Now overrides time.Now when validating loaded certificates at startup.
-	Now func() time.Time
+	Now        func() time.Time
 }
 
 // Server wraps the configured TLS 1.3 http.Server for the 4 A2 daemon endpoints.
@@ -86,17 +85,13 @@ func NewServer(cfg ServerConfig) (*Server, error) {
 		WriteTimeout:      serverWriteTO,
 		IdleTimeout:       serverIdleTO,
 		MaxHeaderBytes:    maxControlHeaderBytes,
-		// Discard raw net/http TLS handshake error strings so unauthenticated
-		// peer/cert details never leak to container logs.
-		ErrorLog: log.New(io.Discard, "", 0),
+		ErrorLog:          log.New(io.Discard, "", 0),
 	}
 	return srv, nil
 }
 
 // HTTPServer exposes the underlying *http.Server for listener binding and graceful shutdown.
-func (s *Server) HTTPServer() *http.Server {
-	return s.httpServer
-}
+func (s *Server) HTTPServer() *http.Server { return s.httpServer }
 
 func loadDaemonTLSConfig(tlsDir, sandboxID string, now time.Time) (*tls.Config, error) {
 	if tlsDir == "" {
@@ -126,8 +121,7 @@ func loadDaemonTLSConfig(tlsDir, sandboxID string, now time.Time) (*tls.Config, 
 	if err := daemonv1.VerifyPeerIdentity(leaf, daemonv1.InstanceSPIFFE(sandboxID), x509.ExtKeyUsageServerAuth); err != nil {
 		return nil, fmt.Errorf("daemon server leaf identity invalid: %w", err)
 	}
-	wantDNS := daemonv1.InstanceSNI(sandboxID)
-	if !slices.Contains(leaf.DNSNames, wantDNS) {
+	if !slices.Contains(leaf.DNSNames, daemonv1.InstanceSNI(sandboxID)) {
 		return nil, errors.New("daemon server leaf missing required instance DNS SAN")
 	}
 	if now.Before(leaf.NotBefore) || !leaf.NotAfter.After(now) {
@@ -181,32 +175,32 @@ func parseSingleCACertPEM(data []byte) (*x509.Certificate, error) {
 	return cert, nil
 }
 
+func singleHeaderValue(h http.Header, key string) (string, bool) {
+	vals := h.Values(key)
+	if len(vals) != 1 {
+		return "", false
+	}
+	return vals[0], true
+}
+
 func (s *Server) withIdentityMiddleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		// Echo protocol version and instance/pod identity on every response.
 		w.Header().Set(daemonv1.HeaderProtocol, daemonv1.ProtocolVersion)
 		w.Header().Set(daemonv1.HeaderSandboxID, s.sandboxID)
 		w.Header().Set(daemonv1.HeaderPodUID, s.podUID)
 		w.Header().Set("Cache-Control", "no-store")
 
-		// Defense-in-depth: never serve unauthenticated requests even if miswired.
-		if r.TLS == nil || len(r.TLS.VerifiedChains) == 0 || len(r.TLS.VerifiedChains[0]) == 0 {
+		// TLS VerifyPeerCertificate already validated the client leaf; guard against miswired non-TLS use.
+		if r.TLS == nil || len(r.TLS.VerifiedChains) == 0 {
 			writeError(w, http.StatusForbidden, daemonv1.ErrorResponse{
 				Code:    "UNAUTHORIZED",
 				Message: "client certificate authentication required",
 			})
 			return
 		}
-		if err := daemonv1.VerifyPeerIdentity(r.TLS.VerifiedChains[0][0], daemonv1.CPClientSPIFFE, x509.ExtKeyUsageClientAuth); err != nil {
-			writeError(w, http.StatusForbidden, daemonv1.ErrorResponse{
-				Code:    "UNAUTHORIZED",
-				Message: "client identity rejected",
-			})
-			return
-		}
 
-		// Protocol version, sandbox ID, and Pod UID checks run before any state or filesystem access.
-		if r.Header.Get(daemonv1.HeaderProtocol) != daemonv1.ProtocolVersion {
+		proto, ok := singleHeaderValue(r.Header, daemonv1.HeaderProtocol)
+		if !ok || proto != daemonv1.ProtocolVersion {
 			writeError(w, http.StatusUpgradeRequired, daemonv1.ErrorResponse{
 				Code:    daemonv1.ErrCodeProtocolVersionUnsupported,
 				Message: "unsupported sandbox daemon protocol version",
@@ -214,21 +208,24 @@ func (s *Server) withIdentityMiddleware(next http.Handler) http.Handler {
 			})
 			return
 		}
-		if r.Header.Get(daemonv1.HeaderSandboxID) != s.sandboxID {
+		gotID, ok := singleHeaderValue(r.Header, daemonv1.HeaderSandboxID)
+		if !ok || gotID != s.sandboxID {
 			writeError(w, http.StatusConflict, daemonv1.ErrorResponse{
 				Code:    daemonv1.ErrCodeInstanceMismatch,
 				Message: "request sandbox ID does not match running instance",
 			})
 			return
 		}
-		if r.Header.Get(daemonv1.HeaderPodUID) != s.podUID {
+		gotUID, ok := singleHeaderValue(r.Header, daemonv1.HeaderPodUID)
+		if !ok || gotUID != s.podUID {
 			writeError(w, http.StatusConflict, daemonv1.ErrorResponse{
 				Code:    daemonv1.ErrCodePodUIDMismatch,
 				Message: "request Pod UID does not match running instance",
 			})
 			return
 		}
-		if !daemonv1.SanitizeTraceID(r.Header.Get(daemonv1.HeaderTraceID)) {
+		traceVals := r.Header.Values(daemonv1.HeaderTraceID)
+		if len(traceVals) > 1 || (len(traceVals) == 1 && !daemonv1.SanitizeTraceID(traceVals[0])) {
 			writeError(w, http.StatusBadRequest, daemonv1.ErrorResponse{
 				Code:    daemonv1.ErrCodeInvalidArgument,
 				Message: "invalid trace header",
@@ -249,10 +246,7 @@ func (s *Server) handleNotFound(w http.ResponseWriter, _ *http.Request) {
 
 func (s *Server) handleReady(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet {
-		writeError(w, http.StatusMethodNotAllowed, daemonv1.ErrorResponse{
-			Code:    daemonv1.ErrCodeMethodNotAllowed,
-			Message: "method not allowed",
-		})
+		writeMethodNotAllowed(w)
 		return
 	}
 	if err := s.layout.CheckRuntimeWritable(); err != nil {
@@ -272,10 +266,7 @@ func (s *Server) handleReady(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleStatus(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet {
-		writeError(w, http.StatusMethodNotAllowed, daemonv1.ErrorResponse{
-			Code:    daemonv1.ErrCodeMethodNotAllowed,
-			Message: "method not allowed",
-		})
+		writeMethodNotAllowed(w)
 		return
 	}
 	writeJSON(w, http.StatusOK, s.state.Status())
@@ -283,13 +274,11 @@ func (s *Server) handleStatus(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleIdleFence(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
-		writeError(w, http.StatusMethodNotAllowed, daemonv1.ErrorResponse{
-			Code:    daemonv1.ErrCodeMethodNotAllowed,
-			Message: "method not allowed",
-		})
+		writeMethodNotAllowed(w)
 		return
 	}
-	if !decodeOptionalEmptyJSON(w, r) {
+	var empty struct{}
+	if !decodeJSONBody(w, r, &empty, true) {
 		return
 	}
 	resp, errResp, code := s.state.IdleFence()
@@ -302,14 +291,11 @@ func (s *Server) handleIdleFence(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleStop(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
-		writeError(w, http.StatusMethodNotAllowed, daemonv1.ErrorResponse{
-			Code:    daemonv1.ErrCodeMethodNotAllowed,
-			Message: "method not allowed",
-		})
+		writeMethodNotAllowed(w)
 		return
 	}
 	var req daemonv1.StopRequest
-	if !decodeStrictJSON(w, r, &req) {
+	if !decodeJSONBody(w, r, &req, false) {
 		return
 	}
 	graceSec := daemonv1.DefaultGraceSeconds
@@ -331,37 +317,28 @@ func (s *Server) handleStop(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, code, resp)
 }
 
-func decodeOptionalEmptyJSON(w http.ResponseWriter, r *http.Request) bool {
+func decodeJSONBody(w http.ResponseWriter, r *http.Request, dst any, allowEmpty bool) bool {
 	r.Body = http.MaxBytesReader(w, r.Body, maxControlBodyBytes)
 	raw, err := io.ReadAll(r.Body)
 	if err != nil {
-		writeBodyError(w, err)
-		return false
-	}
-	if len(bytes.TrimSpace(raw)) == 0 {
-		return true
-	}
-	var obj struct{}
-	dec := json.NewDecoder(bytes.NewReader(raw))
-	dec.DisallowUnknownFields()
-	if err := dec.Decode(&obj); err != nil || dec.Decode(&struct{}{}) != io.EOF {
+		var maxErr *http.MaxBytesError
+		if errors.As(err, &maxErr) {
+			writeError(w, http.StatusRequestEntityTooLarge, daemonv1.ErrorResponse{
+				Code:    daemonv1.ErrCodeInvalidArgument,
+				Message: "request body too large",
+			})
+			return false
+		}
 		writeError(w, http.StatusBadRequest, daemonv1.ErrorResponse{
 			Code:    daemonv1.ErrCodeInvalidArgument,
-			Message: "invalid request body",
+			Message: "failed to read request body",
 		})
 		return false
 	}
-	return true
-}
-
-func decodeStrictJSON(w http.ResponseWriter, r *http.Request, dst any) bool {
-	r.Body = http.MaxBytesReader(w, r.Body, maxControlBodyBytes)
-	raw, err := io.ReadAll(r.Body)
-	if err != nil {
-		writeBodyError(w, err)
-		return false
-	}
 	if len(bytes.TrimSpace(raw)) == 0 {
+		if allowEmpty {
+			return true
+		}
 		writeError(w, http.StatusBadRequest, daemonv1.ErrorResponse{
 			Code:    daemonv1.ErrCodeInvalidArgument,
 			Message: "request body is required",
@@ -380,18 +357,10 @@ func decodeStrictJSON(w http.ResponseWriter, r *http.Request, dst any) bool {
 	return true
 }
 
-func writeBodyError(w http.ResponseWriter, err error) {
-	var maxErr *http.MaxBytesError
-	if errors.As(err, &maxErr) {
-		writeError(w, http.StatusRequestEntityTooLarge, daemonv1.ErrorResponse{
-			Code:    daemonv1.ErrCodeInvalidArgument,
-			Message: "request body too large",
-		})
-		return
-	}
-	writeError(w, http.StatusBadRequest, daemonv1.ErrorResponse{
-		Code:    daemonv1.ErrCodeInvalidArgument,
-		Message: "failed to read request body",
+func writeMethodNotAllowed(w http.ResponseWriter) {
+	writeError(w, http.StatusMethodNotAllowed, daemonv1.ErrorResponse{
+		Code:    daemonv1.ErrCodeMethodNotAllowed,
+		Message: "method not allowed",
 	})
 }
 

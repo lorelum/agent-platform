@@ -321,6 +321,21 @@ func TestServerMTLSIdentityAndProtocolValidation(t *testing.T) {
 		t.Fatalf("expected 409 POD_UID_MISMATCH, got %d %s", resp.StatusCode, data)
 	}
 
+	// Duplicate identity header must be rejected.
+	dupReq, _ := http.NewRequest(http.MethodGet, "https://"+addr+daemonv1.PathReady, nil)
+	dupReq.Header.Add(daemonv1.HeaderProtocol, "v1")
+	dupReq.Header.Add(daemonv1.HeaderSandboxID, sandboxID)
+	dupReq.Header.Add(daemonv1.HeaderPodUID, podUID)
+	dupReq.Header.Add(daemonv1.HeaderPodUID, "spoofed-uid")
+	dupResp, err := goodClient.Do(dupReq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dupResp.Body.Close()
+	if dupResp.StatusCode != http.StatusConflict {
+		t.Fatalf("expected 409 for duplicate Pod UID header, got %d", dupResp.StatusCode)
+	}
+
 	// 3. Unknown route -> 404; wrong method -> 405; unknown JSON field -> 400.
 	resp, _ = doReq(t, goodClient, http.MethodPost, addr, "/v1/execs", goodHeaders, "{}")
 	if resp.StatusCode != http.StatusNotFound {

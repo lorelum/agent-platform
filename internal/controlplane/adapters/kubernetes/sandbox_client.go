@@ -15,7 +15,6 @@ import (
 	"time"
 
 	daemonv1 "github.com/lorelum/agent-platform/contracts/sandbox/daemon/v1"
-	corev1 "k8s.io/api/core/v1"
 )
 
 const (
@@ -29,10 +28,22 @@ var (
 	ErrSandboxPodNotFound       = errors.New("sandbox Pod not found in Kubernetes")
 	ErrSandboxOwnershipMismatch = errors.New("sandbox Pod ownership labels mismatch")
 	ErrSandboxPodUIDMismatch    = errors.New("sandbox Pod UID does not match expected UID")
-	ErrSandboxPodNotRunning     = errors.New("sandbox Pod is not Running with an assigned IP")
+	ErrSandboxPodNotRunning     = errors.New("sandbox Pod is not live and Running")
+	ErrSandboxTLSIdentity       = errors.New("sandbox daemon TLS certificate or identity verification failed")
 	ErrSandboxDaemonUnreachable = errors.New("sandbox daemon unreachable")
-	ErrSandboxIdentityInvalid   = errors.New("sandbox daemon response identity or version mismatch")
+	ErrSandboxIdentityInvalid   = errors.New("sandbox daemon response identity, protocol, or payload invalid")
+
+	errPeerCertRejected = errors.New("peer certificate identity mismatch")
 )
+
+// SandboxReadyExpectation freezes the exact A2 readiness contract parameters CP
+// must verify before marking a Sandbox ready.
+type SandboxReadyExpectation struct {
+	SandboxID          string
+	PodUID             string
+	DeadlineAt         time.Time
+	IdleTimeoutSeconds int
+}
 
 // SandboxDaemonAPIError captures a structured non-2xx error envelope from the daemon.
 type SandboxDaemonAPIError struct {
@@ -44,42 +55,58 @@ func (e *SandboxDaemonAPIError) Error() string {
 	return fmt.Sprintf("sandbox daemon HTTP %d (%s): %s", e.StatusCode, e.Body.Code, e.Body.Message)
 }
 
-// VerifySandboxReady re-queries K8s for the live Pod UID/IP/phase, dials over
-// isolated TLS 1.3 mTLS, validates echoed identity/protocol headers, and verifies
-// the returned ReadyResponse matches the frozen instance identity.
-func (a *SandboxAdapter) VerifySandboxReady(ctx context.Context, sandboxID, expectedPodUID string) (daemonv1.ReadyResponse, error) {
+// VerifySandboxReady re-queries K8s for the live non-deleting Pod UID/IP, dials over
+// isolated TLS 1.3 mTLS, validates echoed headers, and verifies the complete frozen
+// readiness contract (workRoot, workspacePreexisting, deadlineAt, idleTimeoutSeconds).
+func (a *SandboxAdapter) VerifySandboxReady(ctx context.Context, exp SandboxReadyExpectation) (daemonv1.ReadyResponse, error) {
+	if exp.DeadlineAt.IsZero() || exp.IdleTimeoutSeconds < daemonv1.MinIdleTimeoutSeconds {
+		return daemonv1.ReadyResponse{}, errors.New("sandbox ready expectation requires valid deadlineAt and idleTimeoutSeconds")
+	}
 	var resp daemonv1.ReadyResponse
-	if err := a.callDaemonJSON(ctx, sandboxID, expectedPodUID, http.MethodGet, daemonv1.PathReady, nil, &resp); err != nil {
+	if err := a.callDaemonJSON(ctx, exp.SandboxID, exp.PodUID, http.MethodGet, daemonv1.PathReady, nil, &resp); err != nil {
 		return daemonv1.ReadyResponse{}, err
 	}
 	if resp.ProtocolVersion != daemonv1.ProtocolVersion ||
-		resp.SandboxID != sandboxID ||
-		resp.PodUID != expectedPodUID ||
-		resp.Lifecycle != daemonv1.LifecycleRunning {
-		return daemonv1.ReadyResponse{}, fmt.Errorf("%w: ready payload identity or lifecycle invalid", ErrSandboxIdentityInvalid)
+		resp.SandboxID != exp.SandboxID ||
+		resp.PodUID != exp.PodUID ||
+		resp.DaemonVersion == "" ||
+		resp.Lifecycle != daemonv1.LifecycleRunning ||
+		resp.WorkRoot != daemonv1.MountWorkRoot ||
+		resp.WorkspacePreexisting ||
+		resp.IdleTimeoutSeconds != exp.IdleTimeoutSeconds ||
+		resp.DeadlineAt != daemonv1.FormatTimestamp(exp.DeadlineAt) ||
+		!isValidRFC3339(resp.IdleSince) ||
+		!isValidRFC3339(resp.ServerTime) {
+		return daemonv1.ReadyResponse{}, fmt.Errorf("%w: ready payload violated frozen contract", ErrSandboxIdentityInvalid)
 	}
 	return resp, nil
 }
 
-// GetSandboxDaemonStatus queries GET /v1/status after re-verifying K8s Pod UID and IP.
+// GetSandboxDaemonStatus queries GET /v1/status after re-verifying live K8s Pod UID and IP.
 func (a *SandboxAdapter) GetSandboxDaemonStatus(ctx context.Context, sandboxID, expectedPodUID string) (daemonv1.StatusResponse, error) {
 	var resp daemonv1.StatusResponse
 	if err := a.callDaemonJSON(ctx, sandboxID, expectedPodUID, http.MethodGet, daemonv1.PathStatus, nil, &resp); err != nil {
 		return daemonv1.StatusResponse{}, err
 	}
+	if resp.Lifecycle == "" || !isValidRFC3339(resp.IdleSince) || !isValidRFC3339(resp.DeadlineAt) || !isValidRFC3339(resp.ServerTime) {
+		return daemonv1.StatusResponse{}, fmt.Errorf("%w: incomplete status payload", ErrSandboxIdentityInvalid)
+	}
 	return resp, nil
 }
 
-// IdleFenceSandbox invokes POST /v1/lifecycle/idle-fence after re-verifying K8s Pod UID and IP.
+// IdleFenceSandbox invokes POST /v1/lifecycle/idle-fence after re-verifying live K8s Pod UID and IP.
 func (a *SandboxAdapter) IdleFenceSandbox(ctx context.Context, sandboxID, expectedPodUID string) (daemonv1.IdleFenceResponse, error) {
 	var resp daemonv1.IdleFenceResponse
 	if err := a.callDaemonJSON(ctx, sandboxID, expectedPodUID, http.MethodPost, daemonv1.PathIdleFence, struct{}{}, &resp); err != nil {
 		return daemonv1.IdleFenceResponse{}, err
 	}
+	if !resp.Fenced || resp.Reason == "" || !isValidRFC3339(resp.FencedAt) || !isValidRFC3339(resp.IdleSince) {
+		return daemonv1.IdleFenceResponse{}, fmt.Errorf("%w: incomplete idle-fence payload", ErrSandboxIdentityInvalid)
+	}
 	return resp, nil
 }
 
-// StopSandboxDaemon invokes POST /v1/lifecycle/stop after re-verifying K8s Pod UID and IP.
+// StopSandboxDaemon invokes POST /v1/lifecycle/stop after re-verifying live K8s Pod UID and IP.
 func (a *SandboxAdapter) StopSandboxDaemon(ctx context.Context, sandboxID, expectedPodUID string, req daemonv1.StopRequest) (daemonv1.StopResponse, error) {
 	if !daemonv1.IsValidStopReason(req.Reason) {
 		return daemonv1.StopResponse{}, errors.New("invalid sandbox stop reason")
@@ -87,6 +114,9 @@ func (a *SandboxAdapter) StopSandboxDaemon(ctx context.Context, sandboxID, expec
 	var resp daemonv1.StopResponse
 	if err := a.callDaemonJSON(ctx, sandboxID, expectedPodUID, http.MethodPost, daemonv1.PathStop, req, &resp); err != nil {
 		return daemonv1.StopResponse{}, err
+	}
+	if !resp.Accepted || resp.Lifecycle == "" || resp.Reason == "" || !isValidRFC3339(resp.StoppedAt) {
+		return daemonv1.StopResponse{}, fmt.Errorf("%w: incomplete stop payload", ErrSandboxIdentityInvalid)
 	}
 	return resp, nil
 }
@@ -102,8 +132,8 @@ func (a *SandboxAdapter) callDaemonJSON(ctx context.Context, sandboxID, expected
 		return ErrSandboxTLSNotConfigured
 	}
 
-	// Always re-query K8s for current UID, ownership, phase, and IP before dialing.
-	// Never trust a cached IP or accept a caller-supplied URL.
+	// Re-query K8s via the normal provision budget before dialing; refuse deleting
+	// or terminated Pods even if Status.Phase still reads Running.
 	obs, err := a.GetSandboxPod(ctx, sandboxID)
 	if err != nil {
 		return err
@@ -117,8 +147,8 @@ func (a *SandboxAdapter) callDaemonJSON(ctx context.Context, sandboxID, expected
 	if obs.UID != expectedPodUID {
 		return ErrSandboxPodUIDMismatch
 	}
-	if obs.Phase != corev1.PodRunning || obs.IP == "" {
-		return fmt.Errorf("%w: phase=%s", ErrSandboxPodNotRunning, obs.Phase)
+	if obs.Deleting || obs.ContainerTerminated || obs.Phase != PodPhaseRunning || obs.IP == "" {
+		return fmt.Errorf("%w: phase=%s deleting=%v terminated=%v", ErrSandboxPodNotRunning, obs.Phase, obs.Deleting, obs.ContainerTerminated)
 	}
 	if net.ParseIP(obs.IP) == nil {
 		return fmt.Errorf("%w: invalid K8s Pod IP", ErrSandboxPodNotRunning)
@@ -139,12 +169,8 @@ func (a *SandboxAdapter) callDaemonJSON(ctx context.Context, sandboxID, expected
 		bodyReader = bytes.NewReader(encoded)
 	}
 
-	callCtx := ctx
-	var cancel context.CancelFunc
-	if _, hasDeadline := ctx.Deadline(); !hasDeadline {
-		callCtx, cancel = context.WithTimeout(ctx, sandboxControlRPCTimeout)
-		defer cancel()
-	}
+	callCtx, cancel := context.WithTimeout(ctx, sandboxControlRPCTimeout)
+	defer cancel()
 
 	req, err := http.NewRequestWithContext(callCtx, method, targetURL, bodyReader)
 	if err != nil {
@@ -159,7 +185,6 @@ func (a *SandboxAdapter) callDaemonJSON(ctx context.Context, sandboxID, expected
 
 	wantSPIFFE := daemonv1.InstanceSPIFFE(sandboxID)
 	transport := &http.Transport{
-		// Explicitly disable environment proxies and cross-instance connection reuse.
 		Proxy:                 nil,
 		DisableKeepAlives:     true,
 		ForceAttemptHTTP2:     false,
@@ -175,9 +200,12 @@ func (a *SandboxAdapter) callDaemonJSON(ctx context.Context, sandboxID, expected
 			Certificates: []tls.Certificate{trust.cpLeaf},
 			VerifyPeerCertificate: func(_ [][]byte, verifiedChains [][]*x509.Certificate) error {
 				if len(verifiedChains) == 0 || len(verifiedChains[0]) == 0 {
-					return errors.New("missing verified daemon certificate chain")
+					return errPeerCertRejected
 				}
-				return daemonv1.VerifyPeerIdentity(verifiedChains[0][0], wantSPIFFE, x509.ExtKeyUsageServerAuth)
+				if err := daemonv1.VerifyPeerIdentity(verifiedChains[0][0], wantSPIFFE, x509.ExtKeyUsageServerAuth); err != nil {
+					return errPeerCertRejected
+				}
+				return nil
 			},
 		},
 	}
@@ -186,7 +214,6 @@ func (a *SandboxAdapter) callDaemonJSON(ctx context.Context, sandboxID, expected
 	httpClient := &http.Client{
 		Transport: transport,
 		Timeout:   sandboxControlRPCTimeout,
-		// Never follow redirects from a sandbox pod.
 		CheckRedirect: func(_ *http.Request, _ []*http.Request) error {
 			return errors.New("redirects from sandbox daemon are forbidden")
 		},
@@ -194,11 +221,14 @@ func (a *SandboxAdapter) callDaemonJSON(ctx context.Context, sandboxID, expected
 
 	resp, err := httpClient.Do(req)
 	if err != nil {
-		return fmt.Errorf("%w: %v", ErrSandboxDaemonUnreachable, err)
+		// Distinguish TLS/identity failures from transient reachability without leaking Pod IP.
+		if isTLSIdentityError(err) {
+			return ErrSandboxTLSIdentity
+		}
+		return ErrSandboxDaemonUnreachable
 	}
 	defer resp.Body.Close()
 
-	// Verify response echoes protocol version, sandbox ID, and Pod UID identically.
 	if resp.Header.Get(daemonv1.HeaderProtocol) != daemonv1.ProtocolVersion ||
 		resp.Header.Get(daemonv1.HeaderSandboxID) != sandboxID ||
 		resp.Header.Get(daemonv1.HeaderPodUID) != expectedPodUID {
@@ -207,7 +237,7 @@ func (a *SandboxAdapter) callDaemonJSON(ctx context.Context, sandboxID, expected
 
 	raw, err := io.ReadAll(io.LimitReader(resp.Body, sandboxControlRPCMaxBody+1))
 	if err != nil {
-		return fmt.Errorf("%w: read daemon response: %v", ErrSandboxDaemonUnreachable, err)
+		return ErrSandboxDaemonUnreachable
 	}
 	if len(raw) > sandboxControlRPCMaxBody {
 		return fmt.Errorf("%w: daemon response exceeded limit", ErrSandboxIdentityInvalid)
@@ -227,10 +257,38 @@ func (a *SandboxAdapter) callDaemonJSON(ctx context.Context, sandboxID, expected
 		return &SandboxDaemonAPIError{StatusCode: resp.StatusCode, Body: apiErr}
 	}
 
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) || trimmed[0] != '{' {
+		return fmt.Errorf("%w: expected non-null JSON object response", ErrSandboxIdentityInvalid)
+	}
 	if out != nil {
-		if err := json.Unmarshal(raw, out); err != nil {
-			return fmt.Errorf("%w: invalid JSON response: %v", ErrSandboxIdentityInvalid, err)
+		if err := json.Unmarshal(trimmed, out); err != nil {
+			return fmt.Errorf("%w: invalid JSON response", ErrSandboxIdentityInvalid)
 		}
 	}
 	return nil
+}
+
+func isTLSIdentityError(err error) bool {
+	if errors.Is(err, errPeerCertRejected) {
+		return true
+	}
+	var unknownAuth x509.UnknownAuthorityError
+	var certInvalid x509.CertificateInvalidError
+	var hostErr x509.HostnameError
+	var recErr tls.RecordHeaderError
+	var alertErr tls.AlertError
+	return errors.As(err, &unknownAuth) ||
+		errors.As(err, &certInvalid) ||
+		errors.As(err, &hostErr) ||
+		errors.As(err, &recErr) ||
+		errors.As(err, &alertErr)
+}
+
+func isValidRFC3339(v string) bool {
+	if v == "" {
+		return false
+	}
+	_, err := time.Parse(time.RFC3339, v)
+	return err == nil
 }

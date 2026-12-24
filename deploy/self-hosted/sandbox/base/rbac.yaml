@@ -7,14 +7,15 @@ metadata:
     app.kubernetes.io/part-of: agent-platform
     app.kubernetes.io/component: sandbox-execution
 rules:
-  # Least-privilege execution-domain permissions for CP:
-  # NO pods/exec, NO patch/update, NO access outside ap-sandbox.
+  # Least-privilege execution-domain permissions for A2/A3:
+  # only the exact verbs consumed by the adapter (get/create/delete).
+  # NO list, NO watch, NO patch/update, NO pods/exec.
   - apiGroups: [""]
     resources: ["pods"]
-    verbs: ["get", "list", "watch", "create", "delete"]
+    verbs: ["get", "create", "delete"]
   - apiGroups: [""]
     resources: ["secrets"]
-    verbs: ["get", "list", "create", "delete"]
+    verbs: ["get", "create", "delete"]
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: RoleBinding

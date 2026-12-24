@@ -4,7 +4,6 @@ import (
 	"crypto/x509"
 	"errors"
 	"fmt"
-	"slices"
 	"strings"
 	"time"
 )
@@ -47,10 +46,6 @@ const (
 	EnvPodUID             = "AP_DAEMON_POD_UID"
 	EnvDeadlineAt         = "AP_DAEMON_DEADLINE_AT"
 	EnvIdleTimeoutSeconds = "AP_DAEMON_IDLE_TIMEOUT_SECONDS"
-	EnvListenAddr         = "AP_DAEMON_LISTEN_ADDR"
-	EnvTLSDir             = "AP_DAEMON_TLS_DIR"
-	EnvWorkRoot           = "AP_DAEMON_WORK_ROOT"
-	EnvStateDir           = "AP_DAEMON_STATE_DIR"
 
 	LifecycleRunning         = "running"
 	LifecycleIdleFenced      = "idle_fenced"
@@ -58,10 +53,10 @@ const (
 	LifecycleDeadlineExpired = "deadline_expired"
 	LifecycleUnhealthy       = "unhealthy"
 
-	StopReasonDeletedByCaller     = "deleted_by_caller"
-	StopReasonDeadlineExceeded    = "deadline_exceeded"
-	StopReasonWriteFenceTimeout   = "write_fence_timeout"
-	StopReasonReclaimIdleFenced   = "reclaim_idle_fenced"
+	StopReasonDeletedByCaller   = "deleted_by_caller"
+	StopReasonDeadlineExceeded  = "deadline_exceeded"
+	StopReasonWriteFenceTimeout = "write_fence_timeout"
+	StopReasonReclaimIdleFenced = "reclaim_idle_fenced"
 
 	FenceReasonIdleTimeout      = "idle_timeout"
 	FenceReasonDeadlineExceeded = "deadline_exceeded"
@@ -197,7 +192,8 @@ func IsValidStopReason(reason string) bool {
 	}
 }
 
-// VerifyPeerIdentity verifies non-CA status, explicit EKU, and exact single SPIFFE URI SAN.
+// VerifyPeerIdentity verifies non-CA status, exact single EKU (rejecting mixed
+// ServerAuth+ClientAuth certificates), and exact single SPIFFE URI SAN.
 func VerifyPeerIdentity(cert *x509.Certificate, wantSPIFFE string, wantUsage x509.ExtKeyUsage) error {
 	if cert == nil {
 		return errors.New("missing peer certificate")
@@ -205,8 +201,8 @@ func VerifyPeerIdentity(cert *x509.Certificate, wantSPIFFE string, wantUsage x50
 	if cert.IsCA {
 		return errors.New("peer certificate must not be a CA")
 	}
-	if !slices.Contains(cert.ExtKeyUsage, wantUsage) {
-		return fmt.Errorf("peer certificate missing required EKU %d", wantUsage)
+	if len(cert.ExtKeyUsage) != 1 || cert.ExtKeyUsage[0] != wantUsage || len(cert.UnknownExtKeyUsage) != 0 {
+		return fmt.Errorf("peer certificate must carry exclusively EKU %d", wantUsage)
 	}
 	if len(cert.URIs) != 1 || cert.URIs[0].String() != wantSPIFFE {
 		return errors.New("peer certificate SPIFFE URI SAN mismatch")

@@ -19,13 +19,13 @@ import (
 
 var daemonVersion = "0.1.0"
 
-const (
-	localTimerInterval = 500 * time.Millisecond
-	stopFlushDelay     = 150 * time.Millisecond
-	hardExitCap        = 15 * time.Second
-)
+const hardExitCap = 15 * time.Second
 
 func main() {
+	if len(os.Args) == 2 && os.Args[1] == "--version" {
+		fmt.Printf("ap-sandbox-daemon %s (protocol %s)\n", daemonVersion, daemonv1.ProtocolVersion)
+		return
+	}
 	os.Exit(run())
 }
 
@@ -34,21 +34,13 @@ func run() int {
 	podUID := os.Getenv(daemonv1.EnvPodUID)
 	deadlineRaw := os.Getenv(daemonv1.EnvDeadlineAt)
 	idleRaw := os.Getenv(daemonv1.EnvIdleTimeoutSeconds)
-	listenAddr := envOrDefault(daemonv1.EnvListenAddr, fmt.Sprintf(":%d", daemonv1.ListenPort))
-	tlsDir := envOrDefault(daemonv1.EnvTLSDir, daemonv1.MountTLSDir)
-	workRoot := envOrDefault(daemonv1.EnvWorkRoot, daemonv1.MountWorkRoot)
-	stateDir := envOrDefault(daemonv1.EnvStateDir, daemonv1.MountStateDir)
 
-	// Scrub control environment variables immediately so child processes can never inherit them.
+	// Scrub contract control variables immediately so future child processes cannot inherit them.
 	for _, k := range []string{
 		daemonv1.EnvSandboxID,
 		daemonv1.EnvPodUID,
 		daemonv1.EnvDeadlineAt,
 		daemonv1.EnvIdleTimeoutSeconds,
-		daemonv1.EnvListenAddr,
-		daemonv1.EnvTLSDir,
-		daemonv1.EnvWorkRoot,
-		daemonv1.EnvStateDir,
 	} {
 		_ = os.Unsetenv(k)
 	}
@@ -64,29 +56,30 @@ func run() int {
 		return 2
 	}
 
-	layout := sandboxdaemon.NewLayout(workRoot, stateDir)
+	// Fixed contract paths and port (never overridable by untrusted template image ENV).
+	layout := sandboxdaemon.NewLayout(daemonv1.MountWorkRoot, daemonv1.MountStateDir)
 	if err := layout.CheckStartup(); err != nil {
 		fmt.Fprintf(os.Stderr, "ap-sandbox-daemon: startup layout check failed: %v\n", err)
 		return 2
 	}
 
 	sm, err := sandboxdaemon.NewStateMachine(sandboxdaemon.StateConfig{
-		SandboxID:            sandboxID,
-		PodUID:               podUID,
-		DaemonVersion:        daemonVersion,
-		WorkRoot:             workRoot,
-		DeadlineAt:           deadlineAt,
-		IdleTimeout:          time.Duration(idleSec) * time.Second,
-		WorkspacePreexisting: false,
+		SandboxID:     sandboxID,
+		PodUID:        podUID,
+		DaemonVersion: daemonVersion,
+		WorkRoot:      daemonv1.MountWorkRoot,
+		DeadlineAt:    deadlineAt,
+		IdleTimeout:   time.Duration(idleSec) * time.Second,
 	})
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "ap-sandbox-daemon: invalid configuration: %v\n", err)
 		return 2
 	}
 
+	listenAddr := fmt.Sprintf(":%d", daemonv1.ListenPort)
 	srv, err := sandboxdaemon.NewServer(sandboxdaemon.ServerConfig{
 		ListenAddr: listenAddr,
-		TLSDir:     tlsDir,
+		TLSDir:     daemonv1.MountTLSDir,
 		State:      sm,
 		Layout:     layout,
 	})
@@ -120,15 +113,30 @@ func run() int {
 		serveErr <- nil
 	}()
 
-	ticker := time.NewTicker(localTimerInterval)
-	defer ticker.Stop()
+	timer := time.NewTimer(time.Hour)
+	defer timer.Stop()
+	resetTimer := func() {
+		if !timer.Stop() {
+			select {
+			case <-timer.C:
+			default:
+			}
+		}
+		if d, ok := sm.NextTimerDelay(); ok {
+			timer.Reset(d)
+		}
+	}
+	resetTimer()
 
 	for {
 		select {
 		case <-sigCh:
 			sm.TriggerSignalStop()
-		case <-ticker.C:
+		case <-sm.TimerWakeChan():
+			resetTimer()
+		case <-timer.C:
 			sm.CheckLocalTimers()
+			resetTimer()
 		case err := <-serveErr:
 			if err != nil {
 				fmt.Fprintf(os.Stderr, "ap-sandbox-daemon: server exited unexpectedly: %v\n", err)
@@ -136,8 +144,8 @@ func run() int {
 			}
 			return daemonv1.ExitCodeGracefulStop
 		case ev := <-sm.ShutdownChan():
-			// Allow in-flight /v1/lifecycle/stop response to flush before closing listener.
-			time.Sleep(stopFlushDelay)
+			// http.Server.Shutdown waits for in-flight HTTP handlers (including
+			// POST /v1/lifecycle/stop) to finish flushing their response cleanly.
 			budget := ev.Grace + 2*time.Second
 			if budget > hardExitCap {
 				budget = hardExitCap
@@ -149,11 +157,4 @@ func run() int {
 			return ev.ExitCode
 		}
 	}
-}
-
-func envOrDefault(key, def string) string {
-	if v := os.Getenv(key); v != "" {
-		return v
-	}
-	return def
 }

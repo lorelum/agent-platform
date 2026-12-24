@@ -28,33 +28,43 @@ func TestSandboxIDAndIdentityHelpers(t *testing.T) {
 	}
 }
 
-func TestVerifyPeerIdentity(t *testing.T) {
+func TestVerifyPeerIdentityRequiresExclusiveEKU(t *testing.T) {
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {
 		t.Fatal(err)
 	}
-	u, _ := url.Parse(CPClientSPIFFE)
-	tmpl := &x509.Certificate{
-		NotBefore:   time.Now().Add(-time.Minute),
-		NotAfter:    time.Now().Add(time.Hour),
-		ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth},
-		URIs:        []*url.URL{u},
+	makeCert := func(ekus []x509.ExtKeyUsage) *x509.Certificate {
+		u, _ := url.Parse(CPClientSPIFFE)
+		tmpl := &x509.Certificate{
+			NotBefore:   time.Now().Add(-time.Minute),
+			NotAfter:    time.Now().Add(time.Hour),
+			ExtKeyUsage: ekus,
+			URIs:        []*url.URL{u},
+		}
+		der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, key.Public(), key)
+		if err != nil {
+			t.Fatal(err)
+		}
+		cert, err := x509.ParseCertificate(der)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return cert
 	}
-	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, key.Public(), key)
-	if err != nil {
-		t.Fatal(err)
-	}
-	cert, err := x509.ParseCertificate(der)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := VerifyPeerIdentity(cert, CPClientSPIFFE, x509.ExtKeyUsageClientAuth); err != nil {
+
+	good := makeCert([]x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth})
+	if err := VerifyPeerIdentity(good, CPClientSPIFFE, x509.ExtKeyUsageClientAuth); err != nil {
 		t.Fatalf("expected valid peer identity: %v", err)
 	}
-	if err := VerifyPeerIdentity(cert, CPClientSPIFFE, x509.ExtKeyUsageServerAuth); err == nil {
+	if err := VerifyPeerIdentity(good, CPClientSPIFFE, x509.ExtKeyUsageServerAuth); err == nil {
 		t.Fatal("expected EKU mismatch error")
 	}
-	if err := VerifyPeerIdentity(cert, InstanceSPIFFE("11111111-1111-4111-8111-111111111111"), x509.ExtKeyUsageClientAuth); err == nil {
+	if err := VerifyPeerIdentity(good, InstanceSPIFFE("11111111-1111-4111-8111-111111111111"), x509.ExtKeyUsageClientAuth); err == nil {
 		t.Fatal("expected SPIFFE URI mismatch error")
+	}
+	// Mixed ServerAuth + ClientAuth must be rejected.
+	mixed := makeCert([]x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth, x509.ExtKeyUsageServerAuth})
+	if err := VerifyPeerIdentity(mixed, CPClientSPIFFE, x509.ExtKeyUsageClientAuth); err == nil {
+		t.Fatal("expected mixed-EKU certificate to be rejected")
 	}
 }

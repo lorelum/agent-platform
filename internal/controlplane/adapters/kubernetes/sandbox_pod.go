@@ -24,24 +24,24 @@ const (
 	sandboxTLSSecretMode     = int32(0440)
 )
 
-// SandboxPodSpec defines the validated, immutable inputs for rendering a Slice A
-// offline Sandbox Pod using the single frozen ImageVolume layout.
+// SandboxPodSpec defines project-owned (k8s-type-free) inputs for rendering a
+// Slice A offline Sandbox Pod using the single frozen ImageVolume layout.
 type SandboxPodSpec struct {
-	SandboxID               string
-	TemplateImage           string
-	DaemonImage             string
-	UID                     int64
-	GID                     int64
-	DeadlineAt              time.Time
-	IdleTimeoutSeconds      int
-	CPURequest              resource.Quantity
-	CPULimit                resource.Quantity
-	MemoryRequest           resource.Quantity
-	MemoryLimit             resource.Quantity
-	EphemeralStorageRequest resource.Quantity
-	EphemeralStorageLimit   resource.Quantity
-	WorkVolumeSizeLimit     resource.Quantity
-	DaemonStateSizeLimit    resource.Quantity
+	SandboxID                  string
+	TemplateImage              string
+	DaemonImage                string
+	UID                        int64
+	GID                        int64
+	DeadlineAt                 time.Time
+	IdleTimeoutSeconds         int
+	CPURequestMillis           int64
+	CPULimitMillis             int64
+	MemoryRequestMiB           int64
+	MemoryLimitMiB             int64
+	EphemeralStorageRequestMiB int64
+	EphemeralStorageLimitMiB   int64
+	WorkVolumeMiB              int64
+	DaemonStateMiB             int64
 	// TemplateEnv holds optional non-sensitive template environment variables.
 	// Any AP_* or HOME/TMPDIR key is rejected so untrusted template env cannot
 	// override trusted daemon identity or mount paths.
@@ -49,22 +49,18 @@ type SandboxPodSpec struct {
 }
 
 // SandboxPodName returns the deterministic, DNS-1123 safe Pod name for sandboxID.
-func SandboxPodName(sandboxID string) string {
-	return "sbx-" + sandboxID
-}
+func SandboxPodName(sandboxID string) string { return "sbx-" + sandboxID }
 
 // SandboxSecretName returns the deterministic, DNS-1123 safe instance TLS Secret name.
-func SandboxSecretName(sandboxID string) string {
-	return "sbx-" + sandboxID + "-tls"
-}
+func SandboxSecretName(sandboxID string) string { return "sbx-" + sandboxID + "-tls" }
 
 // SandboxOwnershipLabels returns the mandatory labels verified on every Get and cleanup.
 func SandboxOwnershipLabels(sandboxID string) map[string]string {
 	return map[string]string{
-		LabelManagedBy:           ManagedByValue,
+		LabelManagedBy:              ManagedByValue,
 		"app.kubernetes.io/part-of": "agent-platform",
 		"app.kubernetes.io/name":    SandboxAppName,
-		LabelSandboxID:           sandboxID,
+		LabelSandboxID:              sandboxID,
 	}
 }
 
@@ -110,21 +106,21 @@ func (s SandboxPodSpec) Validate(now time.Time) error {
 	if s.IdleTimeoutSeconds < daemonv1.MinIdleTimeoutSeconds || s.IdleTimeoutSeconds > daemonv1.MaxIdleTimeoutSeconds {
 		return errors.New("idleTimeoutSeconds out of range")
 	}
-	for name, qty := range map[string]resource.Quantity{
-		"cpuRequest":              s.CPURequest,
-		"cpuLimit":                s.CPULimit,
-		"memoryRequest":           s.MemoryRequest,
-		"memoryLimit":             s.MemoryLimit,
-		"ephemeralStorageRequest": s.EphemeralStorageRequest,
-		"ephemeralStorageLimit":   s.EphemeralStorageLimit,
-		"workVolumeSizeLimit":     s.WorkVolumeSizeLimit,
-		"daemonStateSizeLimit":    s.DaemonStateSizeLimit,
+	for name, val := range map[string]int64{
+		"cpuRequestMillis":           s.CPURequestMillis,
+		"cpuLimitMillis":             s.CPULimitMillis,
+		"memoryRequestMiB":           s.MemoryRequestMiB,
+		"memoryLimitMiB":             s.MemoryLimitMiB,
+		"ephemeralStorageRequestMiB": s.EphemeralStorageRequestMiB,
+		"ephemeralStorageLimitMiB":   s.EphemeralStorageLimitMiB,
+		"workVolumeMiB":              s.WorkVolumeMiB,
+		"daemonStateMiB":             s.DaemonStateMiB,
 	} {
-		if qty.Sign() <= 0 {
+		if val <= 0 {
 			return fmt.Errorf("%s must be positive", name)
 		}
 	}
-	if s.CPURequest.Cmp(s.CPULimit) > 0 || s.MemoryRequest.Cmp(s.MemoryLimit) > 0 || s.EphemeralStorageRequest.Cmp(s.EphemeralStorageLimit) > 0 {
+	if s.CPURequestMillis > s.CPULimitMillis || s.MemoryRequestMiB > s.MemoryLimitMiB || s.EphemeralStorageRequestMiB > s.EphemeralStorageLimitMiB {
 		return errors.New("resource requests must not exceed limits")
 	}
 	for k, v := range s.TemplateEnv {
@@ -139,9 +135,11 @@ func (s SandboxPodSpec) Validate(now time.Time) error {
 	return nil
 }
 
-// RenderSandboxPod constructs the PSA-restricted, non-root, single-ImageVolume
-// Sandbox Pod specification. No runtime fallback layout is permitted.
-func RenderSandboxPod(execNamespace string, spec SandboxPodSpec, now time.Time) (*corev1.Pod, error) {
+func mibQuantity(mib int64) resource.Quantity {
+	return *resource.NewQuantity(mib<<20, resource.BinarySI)
+}
+
+func renderSandboxPod(execNamespace string, spec SandboxPodSpec, now time.Time) (*corev1.Pod, error) {
 	if execNamespace == "" {
 		return nil, errors.New("execution namespace is required")
 	}
@@ -156,7 +154,6 @@ func RenderSandboxPod(execNamespace string, spec SandboxPodSpec, now time.Time) 
 	for _, k := range slices.Sorted(maps.Keys(spec.TemplateEnv)) {
 		env = append(env, corev1.EnvVar{Name: k, Value: spec.TemplateEnv[k]})
 	}
-	// Trusted identity and mount variables are appended strictly after validated template env.
 	env = append(env,
 		corev1.EnvVar{Name: "HOME", Value: "/home/sandbox"},
 		corev1.EnvVar{Name: "TMPDIR", Value: "/tmp"},
@@ -171,7 +168,9 @@ func RenderSandboxPod(execNamespace string, spec SandboxPodSpec, now time.Time) 
 		corev1.EnvVar{Name: daemonv1.EnvIdleTimeoutSeconds, Value: strconv.Itoa(spec.IdleTimeoutSeconds)},
 	)
 
-	scratchLimit := resource.MustParse("256Mi")
+	scratchLimit := mibQuantity(256)
+	workLimit := mibQuantity(spec.WorkVolumeMiB)
+	daemonStateLimit := mibQuantity(spec.DaemonStateMiB)
 	uid := spec.UID
 	gid := spec.GID
 
@@ -223,14 +222,14 @@ func RenderSandboxPod(execNamespace string, spec SandboxPodSpec, now time.Time) 
 					},
 					Resources: corev1.ResourceRequirements{
 						Requests: corev1.ResourceList{
-							corev1.ResourceCPU:              spec.CPURequest.DeepCopy(),
-							corev1.ResourceMemory:           spec.MemoryRequest.DeepCopy(),
-							corev1.ResourceEphemeralStorage: spec.EphemeralStorageRequest.DeepCopy(),
+							corev1.ResourceCPU:              *resource.NewMilliQuantity(spec.CPURequestMillis, resource.DecimalSI),
+							corev1.ResourceMemory:           mibQuantity(spec.MemoryRequestMiB),
+							corev1.ResourceEphemeralStorage: mibQuantity(spec.EphemeralStorageRequestMiB),
 						},
 						Limits: corev1.ResourceList{
-							corev1.ResourceCPU:              spec.CPULimit.DeepCopy(),
-							corev1.ResourceMemory:           spec.MemoryLimit.DeepCopy(),
-							corev1.ResourceEphemeralStorage: spec.EphemeralStorageLimit.DeepCopy(),
+							corev1.ResourceCPU:              *resource.NewMilliQuantity(spec.CPULimitMillis, resource.DecimalSI),
+							corev1.ResourceMemory:           mibQuantity(spec.MemoryLimitMiB),
+							corev1.ResourceEphemeralStorage: mibQuantity(spec.EphemeralStorageLimitMiB),
 						},
 					},
 					VolumeMounts: []corev1.VolumeMount{
@@ -266,33 +265,25 @@ func RenderSandboxPod(execNamespace string, spec SandboxPodSpec, now time.Time) 
 				{
 					Name: "daemon-state",
 					VolumeSource: corev1.VolumeSource{
-						EmptyDir: &corev1.EmptyDirVolumeSource{
-							SizeLimit: ptr.To(spec.DaemonStateSizeLimit.DeepCopy()),
-						},
+						EmptyDir: &corev1.EmptyDirVolumeSource{SizeLimit: &daemonStateLimit},
 					},
 				},
 				{
 					Name: "work",
 					VolumeSource: corev1.VolumeSource{
-						EmptyDir: &corev1.EmptyDirVolumeSource{
-							SizeLimit: ptr.To(spec.WorkVolumeSizeLimit.DeepCopy()),
-						},
+						EmptyDir: &corev1.EmptyDirVolumeSource{SizeLimit: &workLimit},
 					},
 				},
 				{
 					Name: "tmp",
 					VolumeSource: corev1.VolumeSource{
-						EmptyDir: &corev1.EmptyDirVolumeSource{
-							SizeLimit: ptr.To(scratchLimit.DeepCopy()),
-						},
+						EmptyDir: &corev1.EmptyDirVolumeSource{SizeLimit: &scratchLimit},
 					},
 				},
 				{
 					Name: "home",
 					VolumeSource: corev1.VolumeSource{
-						EmptyDir: &corev1.EmptyDirVolumeSource{
-							SizeLimit: ptr.To(scratchLimit.DeepCopy()),
-						},
+						EmptyDir: &corev1.EmptyDirVolumeSource{SizeLimit: &scratchLimit},
 					},
 				},
 			},

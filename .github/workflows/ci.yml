@@ -482,7 +482,6 @@ jobs:
           docker network ls -q --filter "label=apsmoke=${APSMOKE_RUN}" | xargs -r docker network rm
           docker volume ls -q --filter "label=apsmoke=${APSMOKE_RUN}" | xargs -r docker volume rm -f
       - name: Build ap-sandbox-daemon image
-        id: sandbox-daemon
         if: needs.changes.outputs.ap-sandbox-daemon == 'true'
         uses: docker/build-push-action@v7
         with:
@@ -493,6 +492,15 @@ jobs:
           load: true
           tags: agent-platform/ap-sandbox-daemon:ci
           cache-from: ${{ runner.environment != 'self-hosted' && 'type=gha,scope=ap-sandbox-daemon' || '' }}
+
+      - name: Smoke ap-sandbox-daemon image
+        id: sandbox-daemon
+        if: needs.changes.outputs.ap-sandbox-daemon == 'true'
+        run: docker run --rm agent-platform/ap-sandbox-daemon:ci --version
+
+      - name: Reclaim ap-sandbox-daemon image on hosted runner
+        if: runner.environment != 'self-hosted' && needs.changes.outputs.ap-sandbox-daemon == 'true'
+        run: docker rmi -f agent-platform/ap-sandbox-daemon:ci || true
 
       - name: Require every selected image check
         run: |

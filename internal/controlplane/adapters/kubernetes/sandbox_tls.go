@@ -33,12 +33,10 @@ const (
 )
 
 // SandboxTLSRefs names the two CP-namespace Secrets holding the dedicated Sandbox
-// trust roots (completely separate from Worker Bridge CAs and Secrets).
+// trust roots (isolated from Worker Bridge CAs and Secrets).
 type SandboxTLSRefs struct {
-	// ServerCASecret holds tls.crt and tls.key for issuing per-sandbox instance leaves.
 	ServerCASecret string
-	// ClientSecret holds ca.crt (independent Client CA) and tls.crt/tls.key (CP client leaf).
-	ClientSecret string
+	ClientSecret   string
 }
 
 type sandboxTrust struct {
@@ -47,13 +45,13 @@ type sandboxTrust struct {
 	serverRoots *x509.CertPool
 	clientCA    *x509.Certificate
 	clientCAPEM []byte
-	clientRoots *x509.CertPool
 	cpLeaf      tls.Certificate
 }
 
-// ConfigureSandboxTLS loads the independent Sandbox CA signing key and CP client
-// mTLS identity from CP-namespace Secrets, failing closed on any shared root,
-// invalid key pair, wrong EKU, or mismatched SPIFFE URI.
+// ConfigureSandboxTLS loads the independent Sandbox CA and CP client mTLS
+// credentials using the bounded Sandbox provision client (never resident lifecycle
+// quota). Valid chains within the 24h CA renewal window still load so CP restarts
+// can reconnect to live Sandboxes; new issuance is gated separately in issueInstanceSecretData.
 func (a *SandboxAdapter) ConfigureSandboxTLS(ctx context.Context, refs SandboxTLSRefs) error {
 	if refs.ServerCASecret == "" || refs.ClientSecret == "" || refs.ServerCASecret == refs.ClientSecret {
 		return errors.New("sandbox TLS requires two distinct CP-namespace Secret names")
@@ -61,12 +59,14 @@ func (a *SandboxAdapter) ConfigureSandboxTLS(ctx context.Context, refs SandboxTL
 	if len(validation.IsDNS1123Subdomain(refs.ServerCASecret)) != 0 || len(validation.IsDNS1123Subdomain(refs.ClientSecret)) != 0 {
 		return errors.New("sandbox TLS Secret names must be valid DNS-1123 subdomains")
 	}
-	secrets := a.cpSecretsClient.CoreV1().Secrets(a.cpNamespace)
-	caSec, err := secrets.Get(ctx, refs.ServerCASecret, metav1.GetOptions{})
+	callCtx, cancel := a.withRequestTimeout(ctx)
+	defer cancel()
+	secrets := a.provisionClient.CoreV1().Secrets(a.cpNamespace)
+	caSec, err := secrets.Get(callCtx, refs.ServerCASecret, metav1.GetOptions{})
 	if err != nil {
 		return fmt.Errorf("read sandbox server CA Secret: %w", err)
 	}
-	clientSec, err := secrets.Get(ctx, refs.ClientSecret, metav1.GetOptions{})
+	clientSec, err := secrets.Get(callCtx, refs.ClientSecret, metav1.GetOptions{})
 	if err != nil {
 		return fmt.Errorf("read sandbox CP client Secret: %w", err)
 	}
@@ -92,6 +92,9 @@ func parseSandboxTrustSecrets(caSec, clientSec *corev1.Secret, now time.Time) (*
 	if !serverCA.IsCA || serverCA.KeyUsage&x509.KeyUsageCertSign == 0 || serverCA.CheckSignatureFrom(serverCA) != nil {
 		return nil, errors.New("sandbox server signing certificate must be a self-signed root CA")
 	}
+	if now.Before(serverCA.NotBefore) || !serverCA.NotAfter.After(now) {
+		return nil, errors.New("sandbox server root CA is expired or not yet valid")
+	}
 	signer, ok := serverPair.PrivateKey.(crypto.Signer)
 	if !ok {
 		return nil, errors.New("sandbox server signing key does not implement crypto.Signer")
@@ -100,6 +103,9 @@ func parseSandboxTrustSecrets(caSec, clientSec *corev1.Secret, now time.Time) (*
 	clientCA, err := parseSingleCertificatePEM(clientSec.Data["ca.crt"])
 	if err != nil || !clientCA.IsCA || clientCA.CheckSignatureFrom(clientCA) != nil {
 		return nil, errors.New("invalid sandbox client root CA")
+	}
+	if now.Before(clientCA.NotBefore) || !clientCA.NotAfter.After(now) {
+		return nil, errors.New("sandbox client root CA is expired or not yet valid")
 	}
 	if bytes.Equal(clientCA.RawSubjectPublicKeyInfo, serverCA.RawSubjectPublicKeyInfo) {
 		return nil, errors.New("sandbox server CA and client CA must use independent keys")
@@ -124,31 +130,33 @@ func parseSandboxTrustSecrets(caSec, clientSec *corev1.Secret, now time.Time) (*
 
 	serverRoots := x509.NewCertPool()
 	serverRoots.AddCert(serverCA)
-	trust := &sandboxTrust{
+	return &sandboxTrust{
 		serverCA:    serverCA,
 		serverKey:   signer,
 		serverRoots: serverRoots,
 		clientCA:    clientCA,
 		clientCAPEM: bytes.Clone(clientSec.Data["ca.crt"]),
-		clientRoots: clientRoots,
 		cpLeaf:      cpPair,
-	}
-	if err := trust.canIssue(now); err != nil {
-		return nil, err
-	}
-	return trust, nil
+	}, nil
 }
 
-func (t *sandboxTrust) canIssue(now time.Time) error {
-	if now.Before(t.serverCA.NotBefore) || !t.serverCA.NotAfter.After(now.Add(sandboxCARenewalMargin)) {
-		return errors.New("sandbox server CA expired or within 24h renewal window")
+// validateForIssuance verifies both root CAs and the CP client leaf can safely cover
+// a newly requested Sandbox lifetime up to deadlineAt (separate from reconnect load).
+func (t *sandboxTrust) validateForIssuance(deadlineAt, now time.Time) error {
+	if now.Before(t.serverCA.NotBefore) || !t.serverCA.NotAfter.After(now.Add(sandboxCARenewalMargin)) || !t.serverCA.NotAfter.After(deadlineAt) {
+		return errors.New("sandbox server CA within 24h renewal window or does not cover sandbox deadline")
+	}
+	if now.Before(t.clientCA.NotBefore) || !t.clientCA.NotAfter.After(deadlineAt) {
+		return errors.New("sandbox client CA does not cover sandbox deadline")
+	}
+	if t.cpLeaf.Leaf == nil || now.Before(t.cpLeaf.Leaf.NotBefore) || !t.cpLeaf.Leaf.NotAfter.After(deadlineAt) {
+		return errors.New("sandbox CP client leaf does not cover sandbox deadline")
 	}
 	return nil
 }
 
 // issueInstanceSecretData issues a dedicated per-sandbox server leaf signed by
 // Sandbox Server Signing CA without requiring a pre-known Pod IP or Pod UID.
-// Only the public client CA cert (never the CP client private key) is included.
 func (t *sandboxTrust) issueInstanceSecretData(sandboxID string, deadlineAt, now time.Time) (map[string][]byte, error) {
 	if !daemonv1.IsValidSandboxID(sandboxID) {
 		return nil, errors.New("invalid sandbox ID for certificate issuance")
@@ -156,7 +164,7 @@ func (t *sandboxTrust) issueInstanceSecretData(sandboxID string, deadlineAt, now
 	if !deadlineAt.After(now) {
 		return nil, errors.New("sandbox deadlineAt must be in the future")
 	}
-	if err := t.canIssue(now); err != nil {
+	if err := t.validateForIssuance(deadlineAt, now); err != nil {
 		return nil, err
 	}
 
