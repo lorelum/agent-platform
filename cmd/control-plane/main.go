@@ -254,6 +254,9 @@ func assembleSandboxService(ctx context.Context, cfg *config.Config, store *sqli
 	if err != nil {
 		return nil, fmt.Errorf("sandbox service: %w", err)
 	}
+	if _, err := svc.RecoverOnStartup(ctx); err != nil {
+		return nil, fmt.Errorf("sandbox startup recovery: %w", err)
+	}
 	return svc, nil
 }
 

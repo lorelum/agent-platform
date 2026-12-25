@@ -63,6 +63,18 @@ func (noopSandboxRuntime) IdleFence(context.Context, string, string) (daemonv1.I
 func (noopSandboxRuntime) StopDaemon(context.Context, string, string, daemonv1.StopRequest) (daemonv1.StopResponse, error) {
 	return daemonv1.StopResponse{}, sandbox.ErrRuntimeDaemonUnreachable
 }
+func (noopSandboxRuntime) StreamUpload(context.Context, sandbox.UploadStreamRequest) (daemonv1.UploadState, int, error) {
+	return daemonv1.UploadState{}, 0, sandbox.ErrRuntimeDaemonUnreachable
+}
+func (noopSandboxRuntime) GetUpload(context.Context, string, string, string, bool) (daemonv1.UploadState, error) {
+	return daemonv1.UploadState{}, sandbox.ErrRuntimeDaemonUnreachable
+}
+func (noopSandboxRuntime) FenceUploadAbsent(context.Context, string, string, string, bool) (daemonv1.UploadFenceAbsentResponse, error) {
+	return daemonv1.UploadFenceAbsentResponse{}, sandbox.ErrRuntimeDaemonUnreachable
+}
+func (noopSandboxRuntime) StreamExport(context.Context, string, string, daemonv1.ExportRequest, time.Duration, time.Duration) (*sandbox.ExportStream, error) {
+	return nil, sandbox.ErrRuntimeDaemonUnreachable
+}
 
 func newSandboxHTTPServer(t *testing.T) (srv *Server, tokenA, tokenB, tokenZero string) {
 	t.Helper()

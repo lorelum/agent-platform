@@ -49,7 +49,9 @@ daemon 启动时从 Downward API（`metadata.uid`）读取 `podUid`，从启动�
   - 缺少或不支持 `X-AP-Sandbox-Protocol` → `426 Upgrade Required`（`code: "PROTOCOL_VERSION_UNSUPPORTED"`，`details.supportedVersions: ["v1"]`）
   - `X-AP-Sandbox-ID` 不匹配 → `409 Conflict`（`code: "INSTANCE_MISMATCH"`）
   - `X-AP-Pod-UID` 不匹配 → `409 Conflict`（`code: "POD_UID_MISMATCH"`）
-- **在途升级策略**：禁止静默降级或协商。破坏性升级至 `v2` 仅允许二选一：（1）CP 同时兼容 `v1`（已固定 `v1` daemon digest 的在途沙箱）与 `v2`（新出队沙箱）；（2）停受理并排空所有在途 `v1` 沙箱后再升级 CP 与固定 daemon digest。
+- **在途升级与版本配对策略**：禁止静默降级或协商。
+  - 同一主版本 `v1` 增量交付端点（如 A2 → A4 新增 `/v1/uploads/*` 与 `/v1/exports`）升级时，应先排空旧 daemon 镜像的在途实例（或待其自然终结）后再将新模板钉定到含 A4 端点的 daemon digest；若 CP 在过渡期接触到尚未实现 A4 的旧 daemon，旧路由统一返回 `404 NOT_FOUND`，CP **绝不得**把通用路由 `404 NOT_FOUND` 误判为业务缺失（如 `404 UPLOAD_NOT_FOUND` 或 `404 PATH_NOT_FOUND`），避免触发误封锁或误结案。
+  - 破坏性升级至 `v2` 仅允许二选一：（1）CP 同时兼容 `v1`（已固定 `v1` daemon digest 的在途沙箱）与 `v2`（新出队沙箱）；（2）停受理并排空所有在途 `v1` 沙箱后再升级 CP 与固定 daemon digest。
 
 ---
 
@@ -231,8 +233,8 @@ A2 在目标集群实测一次并冻结唯一 daemon 布局（`ImageVolume` 直�
 
 #### `GET /v1/uploads/{uploadKey}` 与 `POST /v1/uploads/{uploadKey}/fence-absent`
 
-- `GET /v1/uploads/{uploadKey}`：短锁只读返回 `uploads[uploadKey]`（`status` 可为 `receiving` / `committed` / `failed`）；不存在返 `404 UPLOAD_NOT_FOUND`。不扫描目录、不重置 `idleSince`。
-- `POST /v1/uploads/{uploadKey}/fence-absent`（CP 超时 `5s`）：短锁内原子判断——若 `uploads[uploadKey]` 已存在，返回 `200 OK { "existed": true, "fenced": false, "upload": <UploadState> }`；若不存在，将 `uploadKey` 加入内存 `fencedUploads` 并返回 `200 OK { "existed": false, "fenced": true, "upload": null }`，阻止任何迟到上传穿透。
+- `GET /v1/uploads/{uploadKey}`：短锁只读返回 `uploads[uploadKey]`（`status` 可为 `receiving` / `committed` / `failed`）；不存在精确返 `404 UPLOAD_NOT_FOUND`（与旧路由未实现的通用 `404 NOT_FOUND` 严格区分）。不扫描目录、不重置 `idleSince`。
+- `POST /v1/uploads/{uploadKey}/fence-absent`（CP 超时 `5s`）：短锁内原子判断——若 `uploads[uploadKey]` 已存在，返回 `200 OK { "existed": true, "fenced": false, "upload": <UploadState> }`；若不存在，将 `uploadKey` 加入内存 `fencedUploads` 并返回 `200 OK { "existed": false, "fenced": true, "upload": null }`，阻止任何迟到上传穿透。CP 仅在 `GET /v1/uploads/{uploadKey}` 精确返回 `404 UPLOAD_NOT_FOUND` 时调用本端点，且确认 `{ existed: false, fenced: true }` 后在 CP 侧合成 `UploadReceipt.status = "failed"`、`errorCode = "UPLOAD_NOT_RECEIVED"`。
 
 #### `POST /v1/exports`
 
@@ -290,7 +292,8 @@ A2 在目标集群实测一次并冻结唯一 daemon 布局（`ImageVolume` 直�
       ]
     }
     ```
-  - 流中途发生 I/O 错、超限、取消或截止时，daemon **绝不发出 `complete: true`**，直接中止连接（或发出 `complete: false, errorCode` 后关闭）并释放锁。
+  - **提交响应头前错误码约定**：规范路径/项数/格式非法返 `400 INVALID_ARGUMENT`；活沙箱请求目标不存在精确返 `404 PATH_NOT_FOUND`（与通用路由 `404 NOT_FOUND` 区分）；越界链接或特殊文件返 `422 SYMLINK_ESCAPES_ROOT` / `422 UNSUPPORTED_FILE_TYPE`；展开/单文件/条目或请求体超限返 `413 PAYLOAD_TOO_LARGE`；活动冲突返 `409 BUSY`。
+  - 流中途发生 I/O 错、超限、取消或截止时，daemon **绝不发出 `complete: true`**，直接中止连接（不追加错误 JSON 或关闭边界）并释放锁。
 
 ### 6.3 A5 端点（Exec 原子 Claim、异步泵、围栏、停止与日志）
 

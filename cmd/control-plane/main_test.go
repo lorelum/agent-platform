@@ -430,12 +430,65 @@ func TestAssembleControlPlaneOptionalModes(t *testing.T) {
 		if err != nil {
 			t.Fatalf("k8s.NewClient: %v", err)
 		}
+
+		// Seed a leftover starting upload from a simulated prior CP crash and verify
+		// assembleSandboxService atomically promotes it to unknown + write_fenced=true
+		// BEFORE any HTTP routes are constructed or exposed.
+		seedNow := time.Now().UTC().Truncate(time.Second)
+		seedID := "11111111-1111-4111-8111-111111111111"
+		seedReq := sandbox.CreateRequest{Template: "ubuntu-node-offline"}
+		seedDefaults := sandbox.RequestDefaults{
+			ResourceProfile: sandbox.ResourceProfileStandard, Network: sandbox.NetworkNone,
+			QueueTimeoutSeconds: 300, ProvisioningTimeoutSeconds: 120, IdleTimeoutSeconds: 300, TTLSeconds: 1800,
+		}
+		seedCreateFP, _ := sandbox.ComputeCreateFingerprint(seedReq, seedDefaults)
+		if _, _, err := store.AcceptSandbox(ctx, sandbox.AcceptParams{
+			CallerID: "caller-a", CreateKey: "ck-crash-recovery", Request: seedReq,
+			PrepareNew: func(_, _ int) (sandbox.Sandbox, error) {
+				return sandbox.Sandbox{
+					ID: seedID, CallerID: "caller-a", CreateKey: "ck-crash-recovery",
+					RequestFingerprint: seedCreateFP, CreationID: "cid-crash",
+					RequestDefaults: seedDefaults, TemplateName: "ubuntu-node-offline",
+					Network: sandbox.NetworkNone, ResourceProfile: sandbox.ResourceProfileStandard,
+					TemplateSnapshot:    sandbox.TemplateSnapshot{Name: "ubuntu-node-offline", Platform: sandbox.PlatformLinuxAMD64, ImageDigest: "img", DaemonImageDigest: "dimg", UID: 1000, GID: 1000, DefaultWorkdir: "/work/workspace", CPUMillis: 2000, MemoryMiB: 4096, EphemeralStorageMiB: 4096, WorkVolumeMiB: 4096},
+					QueueTimeoutSeconds: 300, ProvisioningTimeoutSeconds: 120, IdleTimeoutSeconds: 300, TTLSeconds: 1800,
+					State: sandbox.StateQueued, CreatedAt: sandbox.FormatTimestamp(seedNow),
+					QueueDeadlineAt: sandbox.FormatTimestamp(seedNow.Add(5 * time.Minute)),
+					SecretName:      "sbx-" + seedID + "-tls", SecretOp: sandbox.OpNeverStarted,
+					PodName: "sbx-" + seedID, PodOp: sandbox.OpNeverStarted, UpdatedAt: sandbox.FormatTimestamp(seedNow),
+				}, nil
+			},
+		}); err != nil {
+			t.Fatalf("seed sandbox: %v", err)
+		}
+		_, _ = store.ClaimNextQueuedSandbox(ctx, seedNow, 4, func(string) sandbox.DequeueDecision { return sandbox.DequeueDecision{Authorized: true, MaxActive: 2} })
+		_ = store.RecordSecretOutcome(ctx, seedID, sandbox.OpSucceeded, "sec-crash", false, seedNow)
+		_ = store.RecordPodOutcome(ctx, seedID, sandbox.OpSucceeded, "pod-crash", false, seedNow)
+		_, _ = store.MarkSandboxReady(ctx, seedID, "pod-crash", seedNow)
+		seedSHA := strings.Repeat("a", 64)
+		seedUpFP, _ := sandbox.ComputeUploadFingerprint(seedSHA, daemonv1.UploadModeFile, "/work/workspace/a.txt")
+		if _, err := store.BeginSandboxUpload(ctx, sandbox.BeginUploadParams{
+			CallerID: "caller-a", SandboxID: seedID, UploadKey: "up-leftover-crash", AttemptID: "att-crash-1",
+			RequestFingerprint: seedUpFP, Mode: daemonv1.UploadModeFile, Target: "/work/workspace/a.txt",
+			ContentSHA256: seedSHA, UploadTimeout: 2 * time.Minute, Now: seedNow,
+		}); err != nil {
+			t.Fatalf("seed starting upload: %v", err)
+		}
+
 		sandboxSvc, err := assembleSandboxService(ctx, cfg, store, k8sClient, logger)
 		if err != nil {
 			t.Fatalf("assembleSandboxService failed: %v", err)
 		}
 		if sandboxSvc == nil {
 			t.Fatal("expected non-nil sandboxSvc")
+		}
+		recoveredUp, err := sandboxSvc.GetUploadByKey(ctx, "caller-a", seedID, "up-leftover-crash")
+		if err != nil || recoveredUp.Status != sandbox.UploadStatusUnknown {
+			t.Fatalf("expected startup recovery to promote starting->unknown before routes open, got %+v err=%v", recoveredUp, err)
+		}
+		recoveredSB, err := sandboxSvc.Get(ctx, "caller-a", seedID)
+		if err != nil || !recoveredSB.WriteFenced {
+			t.Fatalf("expected startup recovery to set writeFenced=true, got %+v err=%v", recoveredSB, err)
 		}
 		srv := httpsrv.NewServer(httpsrv.ServerDeps{
 			Config:    cfg,

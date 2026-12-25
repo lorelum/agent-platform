@@ -1,6 +1,6 @@
 # AP Sandbox 公开 HTTP 暂存合同（切片 A · 无网现场）
 
-> **暂存与移交说明（零双份真源）**：本文在切片 A1（[#577](https://github.com/lorelum/agent-platform/issues/577)）冻结切片 A 公开无网 HTTP 合同。按 [契约导航](../README.md) 约定，**A3（[#579](https://github.com/lorelum/agent-platform/issues/579)）的 6 路径 / 8 操作及对应 Schema 与错误码已移交正式 [control-plane.yaml](../../http/control-plane.yaml) 并生成 `web/src/api/types.ts`**；本文仅保留跨端点共享规则及尚未实现的 A4/A5 暂存段，后续 A4/A5 合入时同 PR 移交并删除对应字段定义段。
+> **暂存与移交说明（零双份真源）**：本文在切片 A1（[#577](https://github.com/lorelum/agent-platform/issues/577)）冻结切片 A 公开无网 HTTP 合同。按 [契约导航](../README.md) 约定，**A3（[#579](https://github.com/lorelum/agent-platform/issues/579)）与 A4（[#582](https://github.com/lorelum/agent-platform/issues/582)）的路径、操作、Schema 与错误码均已移交正式 [control-plane.yaml](../../http/control-plane.yaml) 并生成 `web/src/api/types.ts`**；本文仅保留跨端点共享规则及尚未实现的 A5 暂存段，后续 A5 合入时同 PR 移交并删除对应字段定义段。
 
 - **适用范围**：仅离线（`network: "none"`）；拒绝模型能力与 `injectGateway: true`；不发布批次、网关或私有镜像直传假路由。
 - **关联合同**：[CP ↔ daemon 协议 v1](../daemon/v1/protocol.md)、[切片 A 正反例](./slice-a-examples.md)、[ADR 0038](../../../docs/adr/0038-ephemeral-sandbox-domain.md)。
@@ -125,83 +125,17 @@
 
 ---
 
-## A4 流式原子上传、上传键查回与稳定导出
+## A4 流式原子上传、上传键查回与稳定导出（已移交正式 OpenAPI）
 
-> **移交归属**：随 **A4** 合入 `contracts/http/control-plane.yaml` 并生成 `web/src/api/types.ts`，同 PR 删除本节字段定义改链正式 OpenAPI。
+> **正式真源**：A4（[#582](https://github.com/lorelum/agent-platform/issues/582)）已将下列 3 路径 / 3 操作与全部请求头、响应头、Schema（`SandboxUploadReceipt`、`SandboxExportRequest`、`SandboxExportManifest`）及错误码移交至 [contracts/http/control-plane.yaml](../../http/control-plane.yaml) 并生成 `web/src/api/types.ts`（零双份真源，此处不再保留重复字段定义表）：
+>
+> - `POST /v1/sandboxes/{sandboxId}/uploads`（`uploadSandboxFiles`）
+> - `GET /v1/sandboxes/{sandboxId}/upload-keys/{uploadKey}`（`getSandboxUploadByKey`）
+> - `POST /v1/sandboxes/{sandboxId}/exports`（`exportSandboxFiles`）
 
-### A4.1 `POST /v1/sandboxes/{sandboxId}/uploads` 与统一状态机
-
-必填头：`Idempotency-Key: <uploadKey>`、`X-AP-Upload-Mode`（`directory` / `file`）、`X-AP-Upload-Target`（规范绝对路径：`directory` 限 `/work/workspace` 或 `/work/inputs/<subpath>`；`file` **仅允许** `/work/workspace/<subpath>` 或 `/work/inputs/<subpath>` 子路径，禁止直接指向 `/work/workspace` 或 `/work/inputs` 根，违规返 `400 INVALID_ARGUMENT`）、`X-AP-Content-SHA256`（小写 64 hex）、`Content-Type`（`application/gzip` 或 `application/octet-stream`）。请求体为原始流，CP 不落盘文件字节。
-
-**CP 受理、写封锁与重试规则（派发围栏先于 I/O）**：
-
-| 当前状态 / 事件 | CP 持久化与锁动作 | HTTP 响应与重试键规则 |
-| --- | --- | --- |
-| 归属不符或不存在 | 零写入 | `404 SANDBOX_NOT_FOUND`（优先于其他检查） |
-| 已有同键异指纹 | 零写入 | `409 SANDBOX_IDEMPOTENCY_CONFLICT` |
-| 已有同键同指纹 `committed` | 零写入（优先于目标存在检查） | `200 OK` 原 `UploadReceipt`，不重传不重扫目录 |
-| 已有同键同指纹 `starting` | 零写入 | `409 SANDBOX_UPLOAD_IN_PROGRESS`（调用方用 GET 观察） |
-| 已有同键同指纹 `unknown` | 保持 `writeFenced: true` | `409 SANDBOX_WRITE_FENCED`（等后台收敛，禁盲目重传） |
-| 已有同键同指纹 `failed` | 保持 `failed` | `409 SANDBOX_UPLOAD_KEY_FAILED`（修正后**须换新 `uploadKey`**） |
-| 派发前拒（非 `ready`、`writeFenced`、已有在途派发、`400`/`415`）或 daemon 明确拒 `409 BUSY` | **回滚占位与派发围栏、不保留该键、不置 `writeFenced`** | 返对应 `409`（`SANDBOX_BUSY`/`SANDBOX_WRITE_FENCED`/`SANDBOX_INVALID_STATE`）/`400`/`415`；调用方可**保留原 `uploadKey` 重试** |
-| 新上传进入派发 | 短事务先原子抢占沙箱派发围栏（`!writeFenced` 且无在途派发）、写入 `status: "starting"` 并冻结 `uploadDeadlineAt = min(startedAt + 传输上限, sandbox.deadlineAt)`（`300s`/`120s`），**先于任何流式 I/O** | 携带必填头 `X-AP-Upload-Deadline` 流式转发至 K8s 核验后的原 Pod UID |
-| daemon 确认原子提交（`201`） | CP 写入 `committed` 与回执元数据并释放派发围栏 | `201 Created` `UploadReceipt` |
-| daemon 返回确定发布前失败（目标已存在、上传超截止 `408 UPLOAD_DEADLINE_EXCEEDED`、摘要不符、归档非法、超限） | CP 保留该键并写入 `status: "failed"` + 公开 `errorCode`（`408` 映射为 `SANDBOX_UPLOAD_DEADLINE_EXCEEDED`），释放派发围栏 | 返对应 `408`/`409`/`413`/`422`；GET 可查 `failed`，重试**须换新键**；未收到 daemon 确认回执绝不按此分支误判，仍走下行 `unknown` |
-| 传输断连、超时、或 CP 落 `committed` 回执写库失败/崩溃 | 保留未清派发记录为 `starting`/`unknown` 并置 `sandbox.writeFenced = true` | 返 `503`/`504 SANDBOX_OPERATION_UNKNOWN`；**由 CP 后台独立收敛**，不阻塞 `DELETE` |
-
-**上传后台收敛规则（最迟 `min(sandbox.deadlineAt, uploadDeadlineAt + 30s)`，`sandbox.deadlineAt` 优先）**：
-- 发生断流、超时或 CP 恢复时，CP 后台协调器**立即**按原 K8s 核验 Pod UID 查询 daemon `GET /v1/uploads/{uploadKey}`，有确证即刻收敛，不因早期断连缩短 `receiving` 传输窗：
-  - 返回 `committed` → CP 立即补写 `committed`（同时修复 CP 写库失败场景）并解除 `writeFenced`。
-  - 返回 `failed` → CP 立即写 `failed` 并解除 `writeFenced`。
-  - 返回 `receiving` 且未过 `uploadDeadlineAt` → 继续等待直至完成、失败或过 `uploadDeadlineAt`。
-  - 返回 `404` → 调 `POST /v1/uploads/{uploadKey}/fence-absent` 原子核验：若返回 `{ existed: false, fenced: true }`，记 `failed`（`UPLOAD_NOT_RECEIVED`）并解除 `writeFenced`；若返回 `{ existed: true, upload: ... }`，按其实际 `upload.status`（`committed`/`failed`/`receiving`）对应上述分支处理。
-  - 若 K8s 确认原 Pod 终止/消失 → 保留已证实终态或标 `unknown`，沙箱按 [daemon 协议 §4.3](../daemon/v1/protocol.md#43-无条件停止本地绝对截止与终结归因) 归因终结。
-  - 若至最迟期限 **`min(sandbox.deadlineAt, uploadDeadlineAt + 30s)`** 仍无法证实 → 保持 `status: "unknown"`、**绝不解封、绝不覆盖目标**；若先达 `sandbox.deadlineAt` 则归因 `deadline_exceeded`，否则以 `write_fence_timeout` 转入回收。
-
-**`UploadReceipt` 结构**：
-
-```json
-{
-  "sandboxId": "11111111-1111-4111-8111-111111111111",
-  "uploadKey": "up-001",
-  "requestFingerprint": "sha256:dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
-  "mode": "directory",
-  "target": "/work/workspace",
-  "contentSha256": "4b227777d4dd1fc61c6f884f48641d02b4d121d3fd328cb08b5531fcacdabf8a",
-  "status": "committed",
-  "source": "sandbox",
-  "compressedBytes": 4096,
-  "uncompressedBytes": 16384,
-  "entryCount": 2,
-  "committedAt": "2026-12-24T12:01:00Z",
-  "errorCode": null,
-  "contentAvailable": true
-}
-```
-
-`status`：`starting` / `committed` / `failed` / `unknown`。`starting` 或 `failed` 时 `committedAt` 为 `null`、`source` 在 CP 侧未知/未达 daemon 时可为 `null`。
-
-### A4.2 `GET /v1/sandboxes/{sandboxId}/upload-keys/{uploadKey}`
-
-纯只读观察（即时返回，无 `waitMs`，不触发派发，不续期 `idleTimeout`），返回 `200 OK` `UploadReceipt`（可如实观察 `starting` / `committed` / `failed` / `unknown` 及 `errorCode`）或 `404 SANDBOX_NOT_FOUND`。沙箱终结后 24h 内仍可读取原回执，`contentAvailable` 为 `false`。
-
-### A4.3 `POST /v1/sandboxes/{sandboxId}/exports`
-
-请求体（`additionalProperties: false`）：
-
-```json
-{
-  "paths": ["workspace/out", "outputs/summary.json"],
-  "exclude": ["node_modules", "workspace/out/tmp"],
-  "format": "tar+gzip"
-}
-```
-
-- `paths` 与 `exclude` 均为**相对 `/work` 的规范路径**（禁前导 `/`、禁 `.`/`..`，`paths` 首段限 `workspace`/`outputs`/`inputs`；`exclude` 含 `/` 按精确前缀、无 `/` 按单段匹配并剪枝目录）。
-- 响应 `200 OK`：`Content-Type: multipart/mixed; boundary=<boundary>`、`X-AP-Export-Format: multipart-tar-gzip-v1`、`X-AP-Source: sandbox`、`Cache-Control: no-store`。
-  - **Part 1 (`archive`)**：`application/gzip`，成员路径全为相对 `/work` 规范路径；
-  - **Part 2 (`manifest`)**：`application/json`（结构见 [daemon 协议 §6.2](../daemon/v1/protocol.md#post-v1exports)，含 `complete: true`、`archiveSha256`、`archiveBytes`、`uncompressedBytes`、`entryCount`、`entries[]` 覆盖 `directory`/`file`/`symlink`），并以 `--<boundary>--` 完整结束。
-- **客户端强制核验判据**：（1）流式将 Part 1 写临时文件并算 SHA-256 与字节数；（2）读完 Part 2 及结束分隔符 `--<boundary>--`，确认 `manifest.complete === true`、`archiveSha256`、`archiveBytes` 与 `entryCount === entries.length` 一致；（3）解包/查验时逐项检查 tar 成员无前导 `/`、无 `..`、无重名、符号链接不越界，且与 `manifest.entries[]`（路径、类型、权限、大小、文件 `sha256`、链接 `linkTarget`）一一匹配；（4）**绝不把 HTTP `200`、EOF 或 `Content-Length` 当作完整交付**，任何核验或写盘失败须删临时文件、**严禁调用 `DELETE`** 并在期限内重试导出。
+**跨端点行为与客户端强制核验补充**：
+- **后台收敛与重启接管**：正常传输在 SQLite 落 `starting` 但不置 `sandboxes.write_fenced`（同键返 `409 SANDBOX_UPLOAD_IN_PROGRESS`，异键返 `409 SANDBOX_BUSY`）；CP 启动前原子将遗留 `starting` 升为 `unknown` 并置 `writeFenced=true`（接管失败拒启）。失联、写库失败或重启后由 CP 后台协调器按原 K8s Pod UID 独立查 daemon `GET /v1/uploads/{uploadKey}`，仅精确内部 `404 UPLOAD_NOT_FOUND` 才调 `POST /v1/uploads/{uploadKey}/fence-absent` 互斥核验（确认缺失封锁后合成 `status=failed, errorCode=UPLOAD_NOT_RECEIVED`），至迟 `min(sandbox.deadlineAt, uploadDeadlineAt + 30s)` 未决按 `deadline_exceeded` 或 `write_fence_timeout` 回收。
+- **客户端导出强制核验判据**：（1）流式将 Part 1 写临时文件并算 SHA-256 与字节数；（2）读完 Part 2 及结束分隔符 `--<boundary>--`，确认 `manifest.complete === true`、`archiveSha256`、`archiveBytes` 与 `entryCount === entries.length` 一致；（3）解包/查验时逐项检查 tar 成员无前导 `/`、无 `..`、无重名、符号链接不越界，且与 `manifest.entries[]`（路径、类型、权限、大小、文件 `sha256`、链接 `linkTarget`）一一匹配；（4）**绝不把 HTTP `200`、EOF 或 `Content-Length` 当作完整交付**，任何核验或写盘失败须删临时文件、**严禁调用 `DELETE`** 并在期限内重试导出。
 
 ---
 

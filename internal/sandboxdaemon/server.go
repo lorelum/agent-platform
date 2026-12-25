@@ -2,6 +2,7 @@ package sandboxdaemon
 
 import (
 	"bytes"
+	"context"
 	"crypto/tls"
 	"crypto/x509"
 	"encoding/json"
@@ -14,6 +15,8 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
+	"sync"
 	"time"
 
 	daemonv1 "github.com/lorelum/agent-platform/contracts/sandbox/daemon/v1"
@@ -35,13 +38,15 @@ type ServerConfig struct {
 	State      *StateMachine
 	Layout     Layout
 	Now        func() time.Time
+	Limits     *StreamLimits
 }
 
-// Server wraps the configured TLS 1.3 http.Server for the 4 A2 daemon endpoints.
+// Server wraps the configured TLS 1.3 http.Server for the A2 and A4 daemon endpoints.
 type Server struct {
 	httpServer *http.Server
 	state      *StateMachine
 	layout     Layout
+	limits     StreamLimits
 	sandboxID  string
 	podUID     string
 }
@@ -63,9 +68,14 @@ func NewServer(cfg ServerConfig) (*Server, error) {
 	if err != nil {
 		return nil, err
 	}
+	var limits StreamLimits
+	if cfg.Limits != nil {
+		limits = *cfg.Limits
+	}
 	srv := &Server{
 		state:     cfg.State,
 		layout:    cfg.Layout,
+		limits:    limits.withDefaults(),
 		sandboxID: cfg.State.sandboxID,
 		podUID:    cfg.State.podUID,
 	}
@@ -74,6 +84,8 @@ func NewServer(cfg ServerConfig) (*Server, error) {
 	mux.HandleFunc(daemonv1.PathStatus, srv.handleStatus)
 	mux.HandleFunc(daemonv1.PathIdleFence, srv.handleIdleFence)
 	mux.HandleFunc(daemonv1.PathStop, srv.handleStop)
+	mux.HandleFunc(daemonv1.PathUploadsPrefix, srv.handleUploads)
+	mux.HandleFunc(daemonv1.PathExports, srv.handleExports)
 	mux.HandleFunc("/", srv.handleNotFound)
 
 	srv.httpServer = &http.Server{
@@ -419,4 +431,429 @@ func writeJSON(w http.ResponseWriter, status int, v any) {
 
 func writeError(w http.ResponseWriter, status int, errResp daemonv1.ErrorResponse) {
 	writeJSON(w, status, errResp)
+}
+
+func (s *Server) handleUploads(w http.ResponseWriter, r *http.Request) {
+	rest := strings.TrimPrefix(r.URL.Path, daemonv1.PathUploadsPrefix)
+	if rest == "" {
+		s.handleNotFound(w, r)
+		return
+	}
+	if strings.HasSuffix(rest, "/fence-absent") {
+		key := strings.TrimSuffix(rest, "/fence-absent")
+		if strings.Contains(key, "/") {
+			s.handleNotFound(w, r)
+			return
+		}
+		if r.Method != http.MethodPost {
+			writeMethodNotAllowed(w)
+			return
+		}
+		if len(r.URL.RawQuery) > 0 || !daemonv1.IsValidKey(key) {
+			writeError(w, http.StatusBadRequest, daemonv1.ErrorResponse{
+				Code:    daemonv1.ErrCodeInvalidArgument,
+				Message: "invalid upload key",
+			})
+			return
+		}
+		var empty struct{}
+		if !decodeJSONBody(w, r, &empty, true) {
+			return
+		}
+		writeJSON(w, http.StatusOK, s.state.FenceUploadAbsent(key))
+		return
+	}
+	if strings.Contains(rest, "/") {
+		s.handleNotFound(w, r)
+		return
+	}
+	key := rest
+	switch r.Method {
+	case http.MethodGet:
+		if len(r.URL.RawQuery) > 0 || !daemonv1.IsValidKey(key) {
+			writeError(w, http.StatusBadRequest, daemonv1.ErrorResponse{
+				Code:    daemonv1.ErrCodeInvalidArgument,
+				Message: "invalid upload key",
+			})
+			return
+		}
+		resp, errResp, code := s.state.GetUpload(key)
+		if errResp != nil {
+			writeError(w, code, *errResp)
+			return
+		}
+		writeJSON(w, http.StatusOK, resp)
+	case http.MethodPost:
+		s.handlePostUpload(w, r, key)
+	default:
+		writeMethodNotAllowed(w)
+	}
+}
+
+func (s *Server) handlePostUpload(w http.ResponseWriter, r *http.Request, uploadKey string) {
+	if len(r.URL.RawQuery) > 0 || !daemonv1.IsValidKey(uploadKey) {
+		writeError(w, http.StatusBadRequest, daemonv1.ErrorResponse{
+			Code:    daemonv1.ErrCodeInvalidArgument,
+			Message: "invalid upload request",
+		})
+		return
+	}
+	mode, ok := singleHeaderValue(r.Header, daemonv1.HeaderUploadMode)
+	if !ok || !daemonv1.IsValidUploadMode(mode) {
+		writeError(w, http.StatusBadRequest, daemonv1.ErrorResponse{
+			Code:    daemonv1.ErrCodeInvalidArgument,
+			Message: "invalid or missing X-AP-Upload-Mode",
+		})
+		return
+	}
+	rawTarget, ok := singleHeaderValue(r.Header, daemonv1.HeaderUploadTarget)
+	if !ok {
+		writeError(w, http.StatusBadRequest, daemonv1.ErrorResponse{
+			Code:    daemonv1.ErrCodeInvalidArgument,
+			Message: "missing X-AP-Upload-Target",
+		})
+		return
+	}
+	target, err := daemonv1.NormalizeUploadTarget(mode, rawTarget)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, daemonv1.ErrorResponse{
+			Code:    daemonv1.ErrCodeInvalidArgument,
+			Message: "invalid X-AP-Upload-Target",
+		})
+		return
+	}
+	contentSHA, ok := singleHeaderValue(r.Header, daemonv1.HeaderContentSHA256)
+	if !ok || !daemonv1.IsValidSHA256Hex(contentSHA) {
+		writeError(w, http.StatusBadRequest, daemonv1.ErrorResponse{
+			Code:    daemonv1.ErrCodeInvalidArgument,
+			Message: "invalid or missing X-AP-Content-SHA256",
+		})
+		return
+	}
+	deadlineRaw, ok := singleHeaderValue(r.Header, daemonv1.HeaderUploadDeadline)
+	if !ok {
+		writeError(w, http.StatusBadRequest, daemonv1.ErrorResponse{
+			Code:    daemonv1.ErrCodeInvalidArgument,
+			Message: "missing X-AP-Upload-Deadline",
+		})
+		return
+	}
+	uploadDeadline, err := time.Parse(time.RFC3339, deadlineRaw)
+	if err != nil || uploadDeadline.After(s.state.DeadlineAt()) {
+		writeError(w, http.StatusBadRequest, daemonv1.ErrorResponse{
+			Code:    daemonv1.ErrCodeInvalidArgument,
+			Message: "invalid X-AP-Upload-Deadline",
+		})
+		return
+	}
+	ct, ok := singleHeaderValue(r.Header, "Content-Type")
+	if !ok || ct != daemonv1.ExpectedUploadContentType(mode) {
+		writeError(w, http.StatusUnsupportedMediaType, daemonv1.ErrorResponse{
+			Code:    daemonv1.ErrCodeUnsupportedMediaType,
+			Message: "Content-Type does not match X-AP-Upload-Mode",
+		})
+		return
+	}
+
+	session, replay, errResp, code := s.state.BeginUpload(context.Background(), UploadBeginParams{
+		UploadKey:        uploadKey,
+		Mode:             mode,
+		Target:           target,
+		ContentSHA256:    contentSHA,
+		UploadDeadlineAt: uploadDeadline,
+	})
+	if replay != nil {
+		writeJSON(w, http.StatusOK, replay)
+		return
+	}
+	if errResp != nil {
+		writeError(w, code, *errResp)
+		return
+	}
+
+	rc := http.NewResponseController(w)
+	// Lift the global 10s WriteTimeout while receiving a slow upload so writing
+	// the final receipt after a multi-minute transfer never trips WriteTimeout.
+	_ = rc.SetWriteDeadline(time.Time{})
+
+	effectiveDeadline := session.UploadDeadlineAt
+	if session.SandboxDeadline.Before(effectiveDeadline) {
+		effectiveDeadline = session.SandboxDeadline
+	}
+	bodyRdr := &deadlineBodyReader{
+		r:           r.Body,
+		rc:          rc,
+		nowFn:       s.state.Now,
+		idleTimeout: s.limits.UploadIdleTimeout,
+		deadlineAt:  effectiveDeadline,
+	}
+	stopWatch := watchStreamDeadline(session.OpCtx, nil, s.state.Now, effectiveDeadline, bodyRdr.abortRead)
+	defer stopWatch()
+	// Stop the read watcher right when body EOF is reached (BEFORE session.Commit
+	// releases activeOp and cancels session.OpCtx) so normal slot release is never
+	// mistaken for a cancellation that invalidates the connection's read deadline.
+	bodyRdr.onEOF = stopWatch
+
+	var (
+		receipt daemonv1.UploadState
+		opError *daemonOpError
+	)
+	switch mode {
+	case daemonv1.UploadModeDirectory:
+		receipt, opError = executeDirectoryUpload(session, s.layout, target, contentSHA, bodyRdr, s.limits)
+	case daemonv1.UploadModeFile:
+		receipt, opError = executeFileUpload(session, s.layout, target, contentSHA, bodyRdr, s.limits)
+	}
+	stopWatch()
+	_ = rc.SetWriteDeadline(time.Now().Add(serverWriteTO))
+
+	if opError != nil {
+		session.Fail(opError.status, opError.code, opError.message)
+		writeError(w, opError.status, daemonv1.ErrorResponse{
+			Code:    opError.code,
+			Message: opError.message,
+		})
+		return
+	}
+	writeJSON(w, http.StatusCreated, receipt)
+}
+
+func (s *Server) handleExports(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeMethodNotAllowed(w)
+		return
+	}
+	if len(r.URL.RawQuery) > 0 {
+		writeError(w, http.StatusBadRequest, daemonv1.ErrorResponse{
+			Code:    daemonv1.ErrCodeInvalidArgument,
+			Message: "query parameters are not allowed on export",
+		})
+		return
+	}
+	req, errResp, code := decodeStrictExportRequest(w, r)
+	if errResp != nil {
+		writeError(w, code, *errResp)
+		return
+	}
+
+	exportID, err := randomHex(8)
+	if err != nil {
+		exportID = "export"
+	}
+	opCtx, release, actErr, actCode := s.state.TryAcquireActivity(context.Background(), daemonv1.ActiveOpKindExport, exportID)
+	if actErr != nil {
+		writeError(w, actCode, *actErr)
+		return
+	}
+	defer release()
+
+	workRoot, err := os.OpenRoot(s.layout.WorkRoot)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, daemonv1.ErrorResponse{
+			Code:    daemonv1.ErrCodeLayoutNotReady,
+			Message: "work root unavailable",
+		})
+		return
+	}
+	defer workRoot.Close()
+
+	now := s.state.Now()
+	exportDeadline := now.Add(time.Duration(daemonv1.ExportTimeoutSeconds) * time.Second)
+	if s.state.DeadlineAt().Before(exportDeadline) {
+		exportDeadline = s.state.DeadlineAt()
+	}
+	if !now.Before(exportDeadline) {
+		writeError(w, http.StatusConflict, daemonv1.ErrorResponse{
+			Code:    daemonv1.ErrCodeDeadlineExpired,
+			Message: "sandbox deadline has expired",
+		})
+		return
+	}
+
+	rc := http.NewResponseController(w)
+	_ = rc.SetReadDeadline(time.Time{})
+
+	// Bound BOTH preflight and streaming by the same 300s/sandbox-deadline budget and cancellation.
+	streamCtx, cancelStream := context.WithCancel(opCtx)
+	defer cancelStream()
+	dw := &deadlineResponseWriter{
+		w:           w,
+		rc:          rc,
+		nowFn:       s.state.Now,
+		idleTimeout: s.limits.ExportIdleTimeout,
+		deadlineAt:  exportDeadline,
+	}
+	stopWatch := watchStreamDeadline(streamCtx, r.Context(), s.state.Now, exportDeadline, func() {
+		cancelStream()
+		dw.abortWrite()
+	})
+	defer stopWatch()
+
+	entries, pErr := planExport(streamCtx, workRoot, req, s.limits)
+	if pErr != nil {
+		stopWatch()
+		_ = rc.SetWriteDeadline(time.Now().Add(serverWriteTO))
+		writeError(w, pErr.status, daemonv1.ErrorResponse{
+			Code:    pErr.code,
+			Message: pErr.message,
+		})
+		return
+	}
+
+	if err := streamExport(streamCtx, w, dw, workRoot, entries, s.sandboxID, s.podUID, now, s.limits); err != nil {
+		// Headers (200 OK) are already committed; abort abruptly without emitting
+		// a complete manifest or closing multipart boundary.
+		stopWatch()
+		panic(http.ErrAbortHandler)
+	}
+}
+
+func decodeStrictExportRequest(w http.ResponseWriter, r *http.Request) (daemonv1.ExportRequest, *daemonv1.ErrorResponse, int) {
+	if r.ContentLength > daemonv1.ExportMaxRequestBodyBytes {
+		return daemonv1.ExportRequest{}, &daemonv1.ErrorResponse{
+			Code:    daemonv1.ErrCodePayloadTooLarge,
+			Message: "export request body too large",
+		}, http.StatusRequestEntityTooLarge
+	}
+	r.Body = http.MaxBytesReader(w, r.Body, daemonv1.ExportMaxRequestBodyBytes)
+	raw, err := io.ReadAll(r.Body)
+	if err != nil {
+		var maxErr *http.MaxBytesError
+		if errors.As(err, &maxErr) {
+			return daemonv1.ExportRequest{}, &daemonv1.ErrorResponse{
+				Code:    daemonv1.ErrCodePayloadTooLarge,
+				Message: "export request body too large",
+			}, http.StatusRequestEntityTooLarge
+		}
+		return daemonv1.ExportRequest{}, &daemonv1.ErrorResponse{
+			Code:    daemonv1.ErrCodeInvalidArgument,
+			Message: "failed to read export request body",
+		}, http.StatusBadRequest
+	}
+	req, parseErr := daemonv1.ParseStrictExportRequest(raw)
+	if parseErr != nil {
+		return daemonv1.ExportRequest{}, &daemonv1.ErrorResponse{
+			Code:    daemonv1.ErrCodeInvalidArgument,
+			Message: parseErr.Error(),
+		}, http.StatusBadRequest
+	}
+	return req, nil, http.StatusOK
+}
+
+type deadlineBodyReader struct {
+	r           io.Reader
+	rc          *http.ResponseController
+	nowFn       func() time.Time
+	idleTimeout time.Duration
+	deadlineAt  time.Time
+	onEOF       func()
+	mu          sync.Mutex
+	aborted     bool
+}
+
+func (d *deadlineBodyReader) abortRead() {
+	d.mu.Lock()
+	d.aborted = true
+	_ = d.rc.SetReadDeadline(time.Unix(1, 0))
+	d.mu.Unlock()
+}
+
+func (d *deadlineBodyReader) Read(p []byte) (int, error) {
+	rem := d.deadlineAt.Sub(d.nowFn())
+	if rem <= 0 {
+		return 0, context.DeadlineExceeded
+	}
+	step := d.idleTimeout
+	if rem < step {
+		step = rem
+	}
+	d.mu.Lock()
+	if d.aborted {
+		d.mu.Unlock()
+		return 0, io.ErrClosedPipe
+	}
+	_ = d.rc.SetReadDeadline(time.Now().Add(step))
+	d.mu.Unlock()
+	n, err := d.r.Read(p)
+	if errors.Is(err, io.EOF) && d.onEOF != nil {
+		d.onEOF()
+	}
+	return n, err
+}
+
+type deadlineResponseWriter struct {
+	w           io.Writer
+	rc          *http.ResponseController
+	nowFn       func() time.Time
+	idleTimeout time.Duration
+	deadlineAt  time.Time
+	mu          sync.Mutex
+	aborted     bool
+}
+
+func (d *deadlineResponseWriter) abortWrite() {
+	d.mu.Lock()
+	d.aborted = true
+	_ = d.rc.SetWriteDeadline(time.Unix(1, 0))
+	d.mu.Unlock()
+}
+
+func (d *deadlineResponseWriter) Write(p []byte) (int, error) {
+	rem := d.deadlineAt.Sub(d.nowFn())
+	if rem <= 0 {
+		return 0, context.DeadlineExceeded
+	}
+	step := d.idleTimeout
+	if rem < step {
+		step = rem
+	}
+	d.mu.Lock()
+	if d.aborted {
+		d.mu.Unlock()
+		return 0, io.ErrClosedPipe
+	}
+	_ = d.rc.SetWriteDeadline(time.Now().Add(step))
+	d.mu.Unlock()
+	n, err := d.w.Write(p)
+	if err != nil {
+		return n, err
+	}
+	if flushErr := d.rc.Flush(); flushErr != nil && !errors.Is(flushErr, http.ErrNotSupported) {
+		return n, flushErr
+	}
+	return n, nil
+}
+
+func watchStreamDeadline(primaryCtx, secondaryCtx context.Context, nowFn func() time.Time, deadlineAt time.Time, onAbort func()) func() {
+	done := make(chan struct{})
+	exited := make(chan struct{})
+	var once sync.Once
+	rem := deadlineAt.Sub(nowFn())
+	if rem < 0 {
+		rem = 0
+	}
+	var secDone <-chan struct{}
+	if secondaryCtx != nil {
+		secDone = secondaryCtx.Done()
+	}
+	timer := time.NewTimer(rem)
+	go func() {
+		defer close(exited)
+		defer timer.Stop()
+		select {
+		case <-done:
+		case <-primaryCtx.Done():
+			onAbort()
+		case <-secDone:
+			onAbort()
+		case <-timer.C:
+			onAbort()
+		}
+	}()
+	return func() {
+		once.Do(func() {
+			close(done)
+			<-exited
+		})
+	}
 }

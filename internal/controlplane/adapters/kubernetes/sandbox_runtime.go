@@ -150,6 +150,55 @@ func (r *SandboxRuntime) StopDaemon(ctx context.Context, sandboxID, expectedPodU
 	return resp, nil
 }
 
+func (r *SandboxRuntime) StreamUpload(ctx context.Context, req sandbox.UploadStreamRequest) (daemonv1.UploadState, int, error) {
+	resp, status, err := r.adapter.StreamSandboxUpload(ctx, SandboxUploadStreamRequest{
+		SandboxID:        req.SandboxID,
+		ExpectedPodUID:   req.ExpectedPodUID,
+		UploadKey:        req.UploadKey,
+		Mode:             req.Mode,
+		Target:           req.Target,
+		ContentSHA256:    req.ContentSHA256,
+		ContentType:      req.ContentType,
+		UploadDeadlineAt: req.UploadDeadlineAt,
+		MaxDuration:      req.MaxDuration,
+		IdleTimeout:      req.IdleTimeout,
+		Body:             req.Body,
+	})
+	if err != nil {
+		return daemonv1.UploadState{}, status, mapSandboxRuntimeError(err)
+	}
+	return resp, status, nil
+}
+
+func (r *SandboxRuntime) GetUpload(ctx context.Context, sandboxID, expectedPodUID, uploadKey string, useCleanupBudget bool) (daemonv1.UploadState, error) {
+	resp, err := r.adapter.GetSandboxUpload(ctx, sandboxID, expectedPodUID, uploadKey, useCleanupBudget)
+	if err != nil {
+		return daemonv1.UploadState{}, mapSandboxRuntimeError(err)
+	}
+	return resp, nil
+}
+
+func (r *SandboxRuntime) FenceUploadAbsent(ctx context.Context, sandboxID, expectedPodUID, uploadKey string, useCleanupBudget bool) (daemonv1.UploadFenceAbsentResponse, error) {
+	resp, err := r.adapter.FenceSandboxUploadAbsent(ctx, sandboxID, expectedPodUID, uploadKey, useCleanupBudget)
+	if err != nil {
+		return daemonv1.UploadFenceAbsentResponse{}, mapSandboxRuntimeError(err)
+	}
+	return resp, nil
+}
+
+func (r *SandboxRuntime) StreamExport(ctx context.Context, sandboxID, expectedPodUID string, req daemonv1.ExportRequest, maxDuration, idleTimeout time.Duration) (*sandbox.ExportStream, error) {
+	stream, err := r.adapter.StreamSandboxExport(ctx, sandboxID, expectedPodUID, req, maxDuration, idleTimeout)
+	if err != nil {
+		return nil, mapSandboxRuntimeError(err)
+	}
+	return &sandbox.ExportStream{
+		ContentType:  stream.ContentType,
+		ExportFormat: stream.ExportFormat,
+		Source:       stream.Source,
+		Body:         stream.Body,
+	}, nil
+}
+
 func mapObservedSecret(obs ObservedSecret) sandbox.ObservedSecret {
 	return sandbox.ObservedSecret{
 		Exists:     obs.Exists,
@@ -183,24 +232,31 @@ func mapSandboxRuntimeError(err error) error {
 	if errors.As(err, &apiErr) {
 		return &sandbox.DaemonAPIError{StatusCode: apiErr.StatusCode, Body: apiErr.Body}
 	}
+	var mapped error
 	switch {
 	case errors.Is(err, ErrSandboxTLSNotConfigured):
-		return sandbox.ErrRuntimeTLSNotConfigured
+		mapped = sandbox.ErrRuntimeTLSNotConfigured
 	case errors.Is(err, ErrSandboxPodNotFound):
-		return sandbox.ErrRuntimePodNotFound
+		mapped = sandbox.ErrRuntimePodNotFound
 	case errors.Is(err, ErrSandboxOwnershipMismatch):
-		return sandbox.ErrRuntimeOwnershipMismatch
+		mapped = sandbox.ErrRuntimeOwnershipMismatch
 	case errors.Is(err, ErrSandboxPodUIDMismatch):
-		return sandbox.ErrRuntimePodUIDMismatch
+		mapped = sandbox.ErrRuntimePodUIDMismatch
 	case errors.Is(err, ErrSandboxPodNotRunning):
-		return sandbox.ErrRuntimePodNotRunning
+		mapped = sandbox.ErrRuntimePodNotRunning
 	case errors.Is(err, ErrSandboxTLSIdentity):
-		return sandbox.ErrRuntimeTLSIdentity
+		mapped = sandbox.ErrRuntimeTLSIdentity
 	case errors.Is(err, ErrSandboxDaemonUnreachable):
-		return sandbox.ErrRuntimeDaemonUnreachable
+		mapped = sandbox.ErrRuntimeDaemonUnreachable
+	case errors.Is(err, ErrSandboxDaemonTimeout):
+		mapped = sandbox.ErrRuntimeDaemonTimeout
 	case errors.Is(err, ErrSandboxIdentityInvalid):
-		return sandbox.ErrRuntimeIdentityInvalid
+		mapped = sandbox.ErrRuntimeIdentityInvalid
 	default:
-		return err
+		mapped = err
 	}
+	if errors.Is(err, ErrSandboxPreDialFailed) {
+		return sandbox.WrapPreDialError(mapped)
+	}
+	return mapped
 }

@@ -3116,6 +3116,308 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+  /v1/sandboxes/{sandboxId}/uploads:
+    parameters:
+      - name: sandboxId
+        in: path
+        required: true
+        schema:
+          type: string
+          minLength: 1
+    post:
+      tags: [sandboxes]
+      operationId: uploadSandboxFiles
+      summary: 流式原子上传目录或单文件至运行中 Sandbox
+      description: >-
+        先认证并校验父沙箱归属（跨 Caller 或不存在优先返 404 SANDBOX_NOT_FOUND，先于头/参数/内容/状态校验）。
+        不支持任何查询参数；拒绝重复头与非法头格式。请求体为原始流，CP 不落盘文件字节、不透传 Caller 凭据。
+        按 (callerId, sandboxId, Idempotency-Key) 先查重：同键同指纹 committed 返 200 原回执（优先于目标存在检查），
+        异指纹返 409 SANDBOX_IDEMPOTENCY_CONFLICT，starting 返 409 SANDBOX_UPLOAD_IN_PROGRESS，
+        unknown 返 409 SANDBOX_WRITE_FENCED，failed 返 409 SANDBOX_UPLOAD_KEY_FAILED。
+        目录模式上限 128 MiB 压缩 / 512 MiB 展开 / 300s，单文件上限 128 MiB / 120s，空闲读 30s，均受 sandbox.deadlineAt 约束。
+      security:
+        - sandboxBearer: []
+      parameters:
+        - name: Idempotency-Key
+          in: header
+          required: true
+          description: 上传幂等键（格式 ^[A-Za-z0-9._:-]{1,128}$，禁 "." / ".."）。
+          schema:
+            type: string
+            minLength: 1
+            maxLength: 128
+            pattern: '^[A-Za-z0-9._:-]{1,128}$'
+        - name: X-AP-Upload-Mode
+          in: header
+          required: true
+          description: directory 或 file。
+          schema:
+            $ref: '#/components/schemas/SandboxUploadMode'
+        - name: X-AP-Upload-Target
+          in: header
+          required: true
+          description: >-
+            规范绝对路径（自动去单尾斜杠，禁 // 与 . / ..）：
+            directory 限 /work/workspace 或 /work/inputs/<subpath>；
+            file 仅允许 /work/workspace/<subpath> 或 /work/inputs/<subpath>。
+          schema:
+            type: string
+            minLength: 1
+            maxLength: 1024
+        - name: X-AP-Content-SHA256
+          in: header
+          required: true
+          description: 请求体原始字节的小写 64 位十六进制 SHA-256 摘要。
+          schema:
+            type: string
+            pattern: '^[0-9a-f]{64}$'
+      requestBody:
+        required: true
+        content:
+          application/gzip:
+            schema:
+              type: string
+              format: binary
+          application/octet-stream:
+            schema:
+              type: string
+              format: binary
+      responses:
+        '200':
+          description: 同键同指纹已提交上传的幂等重放回执（不重传、不覆盖目标）
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SandboxUploadReceipt'
+        '201':
+          description: 首次原子提交成功
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SandboxUploadReceipt'
+        '400':
+          $ref: '#/components/responses/InvalidArgument'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          description: SANDBOX_NOT_FOUND 或 SANDBOX_PATH_NOT_FOUND（父目录缺失）
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '405':
+          $ref: '#/components/responses/MethodNotAllowed'
+        '408':
+          description: SANDBOX_UPLOAD_DEADLINE_EXCEEDED（daemon 已确认未发布）
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '409':
+          description: >-
+            SANDBOX_IDEMPOTENCY_CONFLICT / SANDBOX_BUSY（附 Retry-After）/
+            SANDBOX_UPLOAD_IN_PROGRESS / SANDBOX_UPLOAD_KEY_FAILED /
+            SANDBOX_UPLOAD_TARGET_EXISTS / SANDBOX_INVALID_STATE / SANDBOX_WRITE_FENCED
+          headers:
+            Retry-After:
+              description: 当错误码为 SANDBOX_BUSY 时返回建议重试等待秒数。
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '413':
+          description: SANDBOX_PAYLOAD_TOO_LARGE
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '415':
+          description: UNSUPPORTED_MEDIA_TYPE（Content-Type 与 X-AP-Upload-Mode 不匹配）
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '422':
+          description: SANDBOX_DIGEST_MISMATCH 或 SANDBOX_ARCHIVE_INVALID
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '500':
+          $ref: '#/components/responses/Internal'
+        '503':
+          description: SANDBOX_UNAVAILABLE 或 SANDBOX_OPERATION_UNKNOWN（已置 unknown 并写封锁，用 GET 查键观察）
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '504':
+          description: SANDBOX_OPERATION_UNKNOWN（超时未确认，已置 unknown 并写封锁，用 GET 查键观察）
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+  /v1/sandboxes/{sandboxId}/upload-keys/{uploadKey}:
+    parameters:
+      - name: sandboxId
+        in: path
+        required: true
+        schema:
+          type: string
+          minLength: 1
+      - name: uploadKey
+        in: path
+        required: true
+        description: 上传幂等键（格式 ^[A-Za-z0-9._:-]{1,128}$，禁 "." / ".."）。
+        schema:
+          type: string
+          minLength: 1
+          maxLength: 128
+    get:
+      tags: [sandboxes]
+      operationId: getSandboxUploadByKey
+      summary: 按上传键纯只读查回上传状态与原回执
+      description: >-
+        纯 SQLite 即时只读查询，不支持任何查询参数（含 waitMs），不触发派发或协调，不续期 idleTimeout，不重扫目录。
+        跨 Caller、沙箱或键不存在、过 24h 清理均同形返 404 SANDBOX_NOT_FOUND（先于参数校验）。
+        沙箱终结后 24h 内仍可读取原回执，contentAvailable 实时反映沙箱是否处于 ready。
+      security:
+        - sandboxBearer: []
+      responses:
+        '200':
+          description: 上传持久状态或已确认回执（含 errorCode 如 UPLOAD_NOT_RECEIVED）
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SandboxUploadReceipt'
+        '400':
+          $ref: '#/components/responses/InvalidArgument'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          description: SANDBOX_NOT_FOUND
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '405':
+          $ref: '#/components/responses/MethodNotAllowed'
+        '500':
+          $ref: '#/components/responses/Internal'
+        '503':
+          description: SANDBOX_UNAVAILABLE
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+  /v1/sandboxes/{sandboxId}/exports:
+    parameters:
+      - name: sandboxId
+        in: path
+        required: true
+        schema:
+          type: string
+          minLength: 1
+    post:
+      tags: [sandboxes]
+      operationId: exportSandboxFiles
+      summary: 占锁稳定流式导出 Sandbox 文件与完成清单
+      description: >-
+        先认证并校验归属（跨 Caller/不存在优先返 404 SANDBOX_NOT_FOUND）。
+        请求体严格 JSON（上限 16 KiB，禁未知字段与查询参数）。
+        已终止但仍在保留期返 410 SANDBOX_CONTENT_UNAVAILABLE；存活但 writeFenced=true 返 409 SANDBOX_WRITE_FENCED；
+        其他非 ready 返 409 SANDBOX_INVALID_STATE；活动竞争返 409 SANDBOX_BUSY（附 Retry-After）。
+        仅对经核验的 daemon 响应转发 multipart/mixed 流（Part 1 archive application/gzip，Part 2 manifest application/json，
+        并以 --<boundary>-- 结束）。流开始后出错直接中断连接，不追加错误 JSON 或伪造完成清单。
+      security:
+        - sandboxBearer: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SandboxExportRequest'
+      responses:
+        '200':
+          description: multipart/mixed 流式导出（Part 1 archive + Part 2 complete manifest + 结束边界）
+          headers:
+            X-AP-Export-Format:
+              required: true
+              schema:
+                type: string
+                enum: [multipart-tar-gzip-v1]
+            X-AP-Source:
+              required: true
+              schema:
+                type: string
+                enum: [sandbox]
+            Cache-Control:
+              required: true
+              schema:
+                type: string
+                enum: [no-store]
+          content:
+            multipart/mixed:
+              schema:
+                type: string
+                format: binary
+        '400':
+          $ref: '#/components/responses/InvalidArgument'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          description: SANDBOX_NOT_FOUND 或 SANDBOX_PATH_NOT_FOUND（存活沙箱内请求路径不存在）
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '405':
+          $ref: '#/components/responses/MethodNotAllowed'
+        '409':
+          description: SANDBOX_BUSY（附 Retry-After）/ SANDBOX_INVALID_STATE / SANDBOX_WRITE_FENCED
+          headers:
+            Retry-After:
+              description: 当错误码为 SANDBOX_BUSY 时返回建议重试等待秒数。
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '410':
+          description: SANDBOX_CONTENT_UNAVAILABLE
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '413':
+          description: SANDBOX_PAYLOAD_TOO_LARGE
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '422':
+          description: SANDBOX_ARCHIVE_INVALID（越界符号链接或不支持的特殊文件类型）
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '500':
+          $ref: '#/components/responses/Internal'
+        '503':
+          description: SANDBOX_UNAVAILABLE
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '504':
+          description: SANDBOX_OPERATION_UNKNOWN（导出请求超时）
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
   /v1/framework-images:
     get:
       tags: [framework-images]
@@ -5472,13 +5774,27 @@ components:
             - EXECUTION_ARTIFACT_NOT_READY
             - EXECUTION_ARTIFACT_UNAVAILABLE
             - EXECUTION_ARTIFACT_EXPIRED
+            - UNSUPPORTED_MEDIA_TYPE
             - SANDBOX_UNAVAILABLE
             - SANDBOX_NOT_FOUND
+            - SANDBOX_PATH_NOT_FOUND
             - SANDBOX_CAPABILITY_FORBIDDEN
+            - SANDBOX_UPLOAD_DEADLINE_EXCEEDED
             - SANDBOX_IDEMPOTENCY_CONFLICT
+            - SANDBOX_BUSY
+            - SANDBOX_UPLOAD_IN_PROGRESS
+            - SANDBOX_UPLOAD_KEY_FAILED
+            - SANDBOX_UPLOAD_TARGET_EXISTS
+            - SANDBOX_INVALID_STATE
+            - SANDBOX_WRITE_FENCED
+            - SANDBOX_CONTENT_UNAVAILABLE
+            - SANDBOX_PAYLOAD_TOO_LARGE
+            - SANDBOX_DIGEST_MISMATCH
+            - SANDBOX_ARCHIVE_INVALID
             - SANDBOX_MODEL_CAPABILITY_DISABLED
             - SANDBOX_QUOTA_EXCEEDED
             - SANDBOX_QUEUE_FULL
+            - SANDBOX_OPERATION_UNKNOWN
             - SKILLS_LIMIT_EXCEEDED
             - CONFIG_INVALID
             - CONFIG_IN_USE
@@ -6941,3 +7257,110 @@ components:
           items: {$ref: '#/components/schemas/Sandbox'}
         nextCursor:
           type: [string, 'null']
+    SandboxUploadMode:
+      type: string
+      enum: [directory, file]
+    SandboxUploadStatus:
+      type: string
+      enum: [starting, committed, failed, unknown]
+    SandboxUploadReceipt:
+      type: object
+      required:
+        - sandboxId
+        - uploadKey
+        - requestFingerprint
+        - mode
+        - target
+        - contentSha256
+        - status
+        - source
+        - compressedBytes
+        - uncompressedBytes
+        - entryCount
+        - committedAt
+        - errorCode
+        - contentAvailable
+      properties:
+        sandboxId: {type: string, format: uuid}
+        uploadKey: {type: string}
+        requestFingerprint: {type: string, pattern: '^sha256:[a-f0-9]{64}$'}
+        mode: {$ref: '#/components/schemas/SandboxUploadMode'}
+        target: {type: string}
+        contentSha256: {type: string, pattern: '^[0-9a-f]{64}$'}
+        status: {$ref: '#/components/schemas/SandboxUploadStatus'}
+        source:
+          type: [string, 'null']
+          enum: [sandbox, null]
+        compressedBytes: {type: integer, format: int64, minimum: 0}
+        uncompressedBytes: {type: integer, format: int64, minimum: 0}
+        entryCount: {type: integer, minimum: 0}
+        committedAt:
+          type: [string, 'null']
+          format: date-time
+        errorCode:
+          type: [string, 'null']
+        contentAvailable: {type: boolean}
+    SandboxExportRequest:
+      type: object
+      additionalProperties: false
+      required: [paths]
+      properties:
+        paths:
+          type: array
+          minItems: 1
+          maxItems: 64
+          description: 相对 /work 的规范 POSIX 路径（无前导/尾随斜杠、无 . / ..），首段限 workspace / outputs / inputs。
+          items:
+            type: string
+            minLength: 1
+            maxLength: 1024
+        exclude:
+          type: array
+          maxItems: 32
+          description: 相对 /work 排除项；含 / 按前缀匹配，不含 / 按单段名匹配并剪枝目录。
+          items:
+            type: string
+            minLength: 1
+            maxLength: 1024
+        format:
+          type: string
+          enum: [tar+gzip]
+          default: tar+gzip
+    SandboxExportManifestEntry:
+      type: object
+      required: [path, kind, size, mode]
+      properties:
+        path: {type: string}
+        kind: {type: string, enum: [directory, file, symlink]}
+        size: {type: integer, format: int64, minimum: 0}
+        mode: {type: string}
+        sha256: {type: string, pattern: '^[0-9a-f]{64}$'}
+        linkTarget: {type: string}
+    SandboxExportManifest:
+      type: object
+      required:
+        - manifestVersion
+        - complete
+        - source
+        - sandboxId
+        - podUid
+        - exportedAt
+        - archiveSha256
+        - archiveBytes
+        - uncompressedBytes
+        - entryCount
+        - entries
+      properties:
+        manifestVersion: {type: string, enum: [v1]}
+        complete: {type: boolean}
+        source: {type: string, enum: [sandbox]}
+        sandboxId: {type: string, format: uuid}
+        podUid: {type: string}
+        exportedAt: {type: string, format: date-time}
+        archiveSha256: {type: string, pattern: '^[0-9a-f]{64}$'}
+        archiveBytes: {type: integer, format: int64, minimum: 0}
+        uncompressedBytes: {type: integer, format: int64, minimum: 0}
+        entryCount: {type: integer, minimum: 0}
+        entries:
+          type: array
+          items: {$ref: '#/components/schemas/SandboxExportManifestEntry'}
