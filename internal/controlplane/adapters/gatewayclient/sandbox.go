@@ -43,9 +43,8 @@ func (a *SandboxGatewayAdapter) ExecutionInstance(ctx context.Context) (string, 
 }
 
 // RegisterSandboxAuthorization sends a single-shot (GetBody == nil) PUT reusing
-// gatewayclient's request and registration decoding. Only verified gateway-originated
-// 400 invalid_authorization or 401 unauthorized (with X-Gateway-Instance-Id) classify
-// as OpRejected; proxy errors, 404, redirects, 5xx, and timeouts stay OpUnknown.
+// gatewayclient's request and registration decoding. Only explicit rejections
+// from an identified gateway rule out a pending registration.
 func (a *SandboxGatewayAdapter) RegisterSandboxAuthorization(ctx context.Context, authID string, auth sandbox.GatewayAuthorization) sandbox.GatewayRegisterOutcome {
 	if !a.client.configured {
 		return sandbox.GatewayRegisterOutcome{
@@ -117,7 +116,8 @@ func classifyRegisterRejection(resp *http.Response) sandbox.GatewayRegisterOutco
 		}
 		if json.Unmarshal(body, &payload) == nil {
 			if (resp.StatusCode == http.StatusBadRequest && payload.Code == "invalid_authorization") ||
-				(resp.StatusCode == http.StatusUnauthorized && payload.Code == "unauthorized") {
+				(resp.StatusCode == http.StatusUnauthorized && payload.Code == "unauthorized") ||
+				(resp.StatusCode == http.StatusServiceUnavailable && payload.Code == "registry_full") {
 				outcome = sandbox.OpRejected
 			}
 		}

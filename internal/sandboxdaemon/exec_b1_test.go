@@ -87,12 +87,15 @@ func TestDaemonB1ReadyCapabilityAndGatewayInjectionContract(t *testing.T) {
 		if resp.StatusCode != http.StatusOK {
 			t.Fatalf("ready status = %d body=%s", resp.StatusCode, string(body))
 		}
-		var ready daemonv1.ReadyResponse
+		var ready struct {
+			Network                   string `json:"network"`
+			GatewayInjectionSupported *bool  `json:"gatewayInjectionSupported"`
+		}
 		if err := json.Unmarshal(body, &ready); err != nil {
 			t.Fatal(err)
 		}
-		if ready.Network != daemonv1.NetworkNone || ready.GatewayInjectionSupported {
-			t.Fatalf("offline ready mismatch: network=%q supported=%v", ready.Network, ready.GatewayInjectionSupported)
+		if ready.Network != daemonv1.NetworkNone || ready.GatewayInjectionSupported == nil || *ready.GatewayInjectionSupported {
+			t.Fatalf("offline ready mismatch: %s", body)
 		}
 
 		hdrs := map[string]string{

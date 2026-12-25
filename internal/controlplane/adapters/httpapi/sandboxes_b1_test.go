@@ -24,7 +24,7 @@ func (stubB1Gateway) RegisterSandboxAuthorization(context.Context, string, sandb
 	return sandbox.GatewayRegisterOutcome{Outcome: sandbox.OpSucceeded, InstanceID: "gw-http-1"}
 }
 func (stubB1Gateway) RevokeSandboxAuthorization(context.Context, string) sandbox.GatewayRevokeOutcome {
-	return sandbox.GatewayRevokeOutcome{Outcome: sandbox.OpSucceeded, InstanceID: "gw-http-1"}
+	return sandbox.GatewayRevokeOutcome{Outcome: sandbox.OpSucceeded}
 }
 
 type stubB1Runtime struct {

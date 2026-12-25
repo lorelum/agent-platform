@@ -262,7 +262,7 @@ type ReadyResponse struct {
 	WorkspacePreexisting      bool      `json:"workspacePreexisting"`
 	ActiveOp                  *ActiveOp `json:"activeOp"`
 	Network                   string    `json:"network,omitempty"`
-	GatewayInjectionSupported bool      `json:"gatewayInjectionSupported,omitempty"`
+	GatewayInjectionSupported bool      `json:"gatewayInjectionSupported"`
 }
 
 // StatusResponse is returned by GET /v1/status.

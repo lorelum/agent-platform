@@ -73,7 +73,7 @@ func TestSandboxGatewayAdapterRegisterRevokeAndErrorClassification(t *testing.T)
 		}
 	})
 
-	t.Run("only trusted gateway 400/401 reject; proxy 404 and untrusted errors stay OpUnknown", func(t *testing.T) {
+	t.Run("only explicit gateway rejections are definitive", func(t *testing.T) {
 		for _, tc := range []struct {
 			name        string
 			status      int
@@ -88,7 +88,9 @@ func TestSandboxGatewayAdapterRegisterRevokeAndErrorClassification(t *testing.T)
 			{"gateway 404 not_found", http.StatusNotFound, "gw-1", `{"code":"not_found","message":"nope"}`, sandbox.OpUnknown},
 			{"untrusted 400 wrong code", http.StatusBadRequest, "gw-1", `{"code":"proxy_error","message":"bad"}`, sandbox.OpUnknown},
 			{"gateway 409 conflict stays unknown", http.StatusConflict, "gw-1", `{"code":"authorization_conflict","message":"conflict"}`, sandbox.OpUnknown},
-			{"gateway 503 stays unknown", http.StatusServiceUnavailable, "gw-1", `{"code":"registry_full","message":"full"}`, sandbox.OpUnknown},
+			{"gateway 503 registry full", http.StatusServiceUnavailable, "gw-1", `{"code":"registry_full","message":"full"}`, sandbox.OpRejected},
+			{"503 registry full without instance", http.StatusServiceUnavailable, "", `{"code":"registry_full"}`, sandbox.OpUnknown},
+			{"gateway 503 other error", http.StatusServiceUnavailable, "gw-1", `{"code":"unavailable"}`, sandbox.OpUnknown},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
 				srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

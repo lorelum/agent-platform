@@ -68,7 +68,6 @@ func (g *fakeGateway) RevokeSandboxAuthorization(ctx context.Context, authID str
 	g.mu.Lock()
 	g.revokeCalls++
 	hook := g.revokeHook
-	inst := g.instanceID
 	g.mu.Unlock()
 	if hook != nil {
 		if res, handled := hook(ctx, authID); handled {
@@ -78,7 +77,7 @@ func (g *fakeGateway) RevokeSandboxAuthorization(ctx context.Context, authID str
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	g.revoked[authID] = true
-	return sandbox.GatewayRevokeOutcome{Outcome: sandbox.OpSucceeded, InstanceID: inst}
+	return sandbox.GatewayRevokeOutcome{Outcome: sandbox.OpSucceeded}
 }
 
 func gatewayCodexTemplate() sandbox.TemplateSpec {

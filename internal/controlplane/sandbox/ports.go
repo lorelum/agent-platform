@@ -171,9 +171,8 @@ type GatewayRegisterOutcome struct {
 
 // GatewayRevokeOutcome classifies a DELETE /admin/executions/{id}/authorization call.
 type GatewayRevokeOutcome struct {
-	Outcome    string // OpSucceeded, OpUnknown
-	InstanceID string
-	Err        error
+	Outcome string // OpSucceeded, OpUnknown
+	Err     error
 }
 
 // GatewayAuthorizer is the narrow domain port for gateway execution-plane authorization,
