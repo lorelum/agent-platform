@@ -27,8 +27,11 @@ func genTestBearer(t *testing.T) string {
 
 type noopSandboxRuntime struct{}
 
-func (noopSandboxRuntime) CreateSecret(context.Context, string, string, time.Time) sandbox.CreateResult {
+func (noopSandboxRuntime) CreateSecret(context.Context, string, string, time.Time, string) sandbox.CreateResult {
 	return sandbox.CreateResult{Outcome: sandbox.OpNeverStarted}
+}
+func (noopSandboxRuntime) ReadSecretGatewayToken(context.Context, string, string, string, string) (string, error) {
+	return "", sandbox.ErrRuntimeSecretInvalid
 }
 func (noopSandboxRuntime) CreatePod(context.Context, sandbox.PodSpec) sandbox.CreateResult {
 	return sandbox.CreateResult{Outcome: sandbox.OpNeverStarted}
@@ -75,7 +78,7 @@ func (noopSandboxRuntime) FenceUploadAbsent(context.Context, string, string, str
 func (noopSandboxRuntime) StreamExport(context.Context, string, string, daemonv1.ExportRequest, time.Duration, time.Duration) (*sandbox.ExportStream, error) {
 	return nil, sandbox.ErrRuntimeDaemonUnreachable
 }
-func (noopSandboxRuntime) SubmitExec(context.Context, string, string, daemonv1.ExecRequest) (daemonv1.ExecState, int, error) {
+func (noopSandboxRuntime) SubmitExec(context.Context, string, string, daemonv1.ExecRequest, *sandbox.GatewayExecCredentials) (daemonv1.ExecState, int, error) {
 	return daemonv1.ExecState{}, 0, sandbox.ErrRuntimeDaemonUnreachable
 }
 func (noopSandboxRuntime) ListExecs(context.Context, string, string, bool) ([]daemonv1.ExecState, error) {

@@ -188,17 +188,18 @@ type ExecRequest struct {
 
 // BeginExecParams carries validated inputs for atomic SQLite exec admission.
 type BeginExecParams struct {
-	CallerID       string
-	SandboxID      string
-	OpKey          string
-	ExecID         string
-	Argv           []string
-	Cwd            *string
-	Env            map[string]string
-	StdinSHA256    string
-	TimeoutSeconds int
-	InjectGateway  bool
-	Now            time.Time
+	CallerID              string
+	SandboxID             string
+	OpKey                 string
+	ExecID                string
+	Argv                  []string
+	Cwd                   *string
+	Env                   map[string]string
+	StdinSHA256           string
+	TimeoutSeconds        int
+	InjectGateway         bool
+	ValidateGatewayInject func(Sandbox) error
+	Now                   time.Time
 }
 
 // BeginExecResult reports either a same-key idempotent replay or a newly reserved starting row.
@@ -308,7 +309,16 @@ func (s *Service) SubmitExec(ctx context.Context, callerID, sandboxID, opKey str
 		StdinSHA256:    stdinSHA,
 		TimeoutSeconds: timeoutSec,
 		InjectGateway:  injectGateway,
-		Now:            s.now(),
+		ValidateGatewayInject: func(sb Sandbox) error {
+			if !s.modelCapabilityEnabled() {
+				return ErrModelCapabilityDisabled
+			}
+			if _, ok := s.callerGatewayPolicyMatches(callerID, sb.GatewayPolicyFingerprint); !ok {
+				return ErrCapabilityForbidden
+			}
+			return nil
+		},
+		Now: s.now(),
 	})
 	if err != nil {
 		return ExecView{}, false, err
@@ -352,6 +362,40 @@ func (s *Service) SubmitExec(ctx context.Context, callerID, sandboxID, opKey str
 	submitCtx, cancelSubmit := context.WithTimeout(context.WithoutCancel(ctx), DefaultExecSubmitTimeout)
 	defer cancelSubmit()
 
+	var gwCreds *GatewayExecCredentials
+	if begin.Exec.InjectGateway {
+		if begin.Sandbox.Network != NetworkGatewayOnly || begin.Sandbox.SecretUID == "" || begin.Sandbox.GatewayTokenSHA256 == "" {
+			if rolledBack, rbErr := s.rollbackExecDetached(sandboxID, execID); rbErr == nil && rolledBack {
+				return ExecView{}, false, ErrInjectGatewayDisallowed
+			}
+			needsReconcile = true
+			s.fenceExecDetached(sandboxID, execID)
+			return ExecView{}, false, ErrOperationUnknown
+		}
+		tok, tokErr := s.runtime.ReadSecretGatewayToken(
+			submitCtx,
+			begin.Sandbox.ID,
+			begin.Sandbox.SecretUID,
+			begin.Sandbox.CreationID,
+			begin.Sandbox.GatewayTokenSHA256,
+		)
+		if tokErr != nil {
+			if rolledBack, rbErr := s.rollbackExecDetached(sandboxID, execID); rbErr == nil && rolledBack {
+				if errors.Is(tokErr, ErrRuntimeSecretInvalid) {
+					return ExecView{}, false, ErrInvalidState
+				}
+				return ExecView{}, false, ErrUnavailable
+			}
+			needsReconcile = true
+			s.fenceExecDetached(sandboxID, execID)
+			return ExecView{}, false, ErrOperationUnknown
+		}
+		gwCreds = &GatewayExecCredentials{
+			URL:   daemonv1.GatewayExecURL,
+			Token: tok,
+		}
+	}
+
 	envCopy := cloneStringMap(req.Env)
 	wireState, _, submitErr := s.runtime.SubmitExec(submitCtx, begin.Sandbox.ID, begin.Sandbox.PodUID, daemonv1.ExecRequest{
 		ExecID:              execID,
@@ -362,8 +406,8 @@ func (s *Service) SubmitExec(ctx context.Context, callerID, sandboxID, opKey str
 		Env:                 envCopy,
 		StdinBase64:         req.StdinBase64,
 		EffectiveDeadlineAt: daemonv1.FormatTimestampNano(effDeadline),
-		InjectGateway:       false,
-	})
+		InjectGateway:       begin.Exec.InjectGateway,
+	}, gwCreds)
 	if submitErr != nil {
 		return s.handleExecDispatchError(sandboxID, execID, submitErr, &needsReconcile)
 	}

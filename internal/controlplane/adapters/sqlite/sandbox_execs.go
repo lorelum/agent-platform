@@ -189,7 +189,14 @@ func (s *Store) BeginSandboxExec(ctx context.Context, params sandbox.BeginExecPa
 			return sandbox.ErrWriteFenced
 		}
 		if params.InjectGateway {
-			return sandbox.ErrInjectGatewayDisallowed
+			if sb.Network != sandbox.NetworkGatewayOnly {
+				return sandbox.ErrInjectGatewayDisallowed
+			}
+			if params.ValidateGatewayInject != nil {
+				if err := params.ValidateGatewayInject(sb); err != nil {
+					return err
+				}
+			}
 		}
 
 		// Cross-check pending upload placeholder.
@@ -231,9 +238,9 @@ func (s *Store) BeginSandboxExec(ctx context.Context, params sandbox.BeginExecPa
 			timed_out, stdout_bytes, stdout_retained_bytes, stdout_truncated,
 			stderr_bytes, stderr_retained_bytes, stderr_truncated,
 			dispatch_confirmed, created_at, updated_at
-		) VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?, ?, 0, 0, 0, 0, 0, 0, 0, 0, ?, ?)`,
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 0, 0, 0, 0, 0, 0, 0, ?, ?)`,
 			params.ExecID, params.SandboxID, params.CallerID, params.OpKey, fp,
-			normCwd, params.TimeoutSeconds, sandbox.ExecStatusStarting, daemonv1.SourceSandbox,
+			normCwd, params.TimeoutSeconds, boolToInt(params.InjectGateway), sandbox.ExecStatusStarting, daemonv1.SourceSandbox,
 			nowStr, nowStr); err != nil {
 			return fmt.Errorf("insert sandbox exec placeholder: %w", err)
 		}
@@ -248,7 +255,7 @@ func (s *Store) BeginSandboxExec(ctx context.Context, params sandbox.BeginExecPa
 				RequestFingerprint: fp,
 				Cwd:                normCwd,
 				TimeoutSeconds:     params.TimeoutSeconds,
-				InjectGateway:      false,
+				InjectGateway:      params.InjectGateway,
 				Status:             sandbox.ExecStatusStarting,
 				Source:             daemonv1.SourceSandbox,
 				DispatchConfirmed:  false,

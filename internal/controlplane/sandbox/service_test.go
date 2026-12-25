@@ -2,6 +2,8 @@ package sandbox_test
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"net/http"
@@ -41,8 +43,9 @@ func (c *fakeClock) Advance(d time.Duration) {
 type fakeRuntime struct {
 	mu sync.Mutex
 
-	secrets map[string]sandbox.ObservedSecret
-	pods    map[string]sandbox.ObservedPod
+	secrets             map[string]sandbox.ObservedSecret
+	secretGatewayTokens map[string]string
+	pods                map[string]sandbox.ObservedPod
 
 	secretCreates int
 	podCreates    int
@@ -53,21 +56,22 @@ type fakeRuntime struct {
 	uidSeq        atomic.Int64
 
 	// Hooks for deterministic blocking, failure injection, or custom responses.
-	onCreateSecret      func(ctx context.Context, sandboxID, creationID string, deadlineAt time.Time) (sandbox.CreateResult, bool)
-	onCreatePod         func(ctx context.Context, spec sandbox.PodSpec) (sandbox.CreateResult, bool)
-	onGetPod            func(ctx context.Context, sandboxID string, forCleanup bool) (sandbox.ObservedPod, error, bool)
-	onGetSecret         func(ctx context.Context, sandboxID string, forCleanup bool) (sandbox.ObservedSecret, error, bool)
-	onDeletePod         func(ctx context.Context, sandboxID, expectedUID string) (sandbox.DeleteResult, bool)
-	onDeleteSecret      func(ctx context.Context, sandboxID, expectedUID string) (sandbox.DeleteResult, bool)
-	onVerifyReady       func(ctx context.Context, exp sandbox.ReadyExpectation) (daemonv1.ReadyResponse, error, bool)
-	onDaemonStatus      func(ctx context.Context, sandboxID, expectedPodUID string) (daemonv1.StatusResponse, error, bool)
-	onIdleFence         func(ctx context.Context, sandboxID, expectedPodUID string) (daemonv1.IdleFenceResponse, error, bool)
-	onStopDaemon        func(ctx context.Context, sandboxID, expectedPodUID string, req daemonv1.StopRequest) (daemonv1.StopResponse, error, bool)
-	onStreamUpload      func(ctx context.Context, req sandbox.UploadStreamRequest) (daemonv1.UploadState, int, error, bool)
-	onGetUpload         func(ctx context.Context, sandboxID, expectedPodUID, uploadKey string, useCleanupBudget bool) (daemonv1.UploadState, error, bool)
-	onFenceUploadAbsent func(ctx context.Context, sandboxID, expectedPodUID, uploadKey string, useCleanupBudget bool) (daemonv1.UploadFenceAbsentResponse, error, bool)
-	onStreamExport      func(ctx context.Context, sandboxID, expectedPodUID string, req daemonv1.ExportRequest, maxDuration, idleTimeout time.Duration) (*sandbox.ExportStream, error, bool)
-	onSubmitExec        func(ctx context.Context, sandboxID, expectedPodUID string, req daemonv1.ExecRequest) (daemonv1.ExecState, int, error, bool)
+	onCreateSecret           func(ctx context.Context, sandboxID, creationID string, deadlineAt time.Time, gatewayToken string) (sandbox.CreateResult, bool)
+	onReadSecretGatewayToken func(ctx context.Context, sandboxID, expectedSecretUID, expectedCreationID, expectedTokenSHA256 string) (string, error, bool)
+	onCreatePod              func(ctx context.Context, spec sandbox.PodSpec) (sandbox.CreateResult, bool)
+	onGetPod                 func(ctx context.Context, sandboxID string, forCleanup bool) (sandbox.ObservedPod, error, bool)
+	onGetSecret              func(ctx context.Context, sandboxID string, forCleanup bool) (sandbox.ObservedSecret, error, bool)
+	onDeletePod              func(ctx context.Context, sandboxID, expectedUID string) (sandbox.DeleteResult, bool)
+	onDeleteSecret           func(ctx context.Context, sandboxID, expectedUID string) (sandbox.DeleteResult, bool)
+	onVerifyReady            func(ctx context.Context, exp sandbox.ReadyExpectation) (daemonv1.ReadyResponse, error, bool)
+	onDaemonStatus           func(ctx context.Context, sandboxID, expectedPodUID string) (daemonv1.StatusResponse, error, bool)
+	onIdleFence              func(ctx context.Context, sandboxID, expectedPodUID string) (daemonv1.IdleFenceResponse, error, bool)
+	onStopDaemon             func(ctx context.Context, sandboxID, expectedPodUID string, req daemonv1.StopRequest) (daemonv1.StopResponse, error, bool)
+	onStreamUpload           func(ctx context.Context, req sandbox.UploadStreamRequest) (daemonv1.UploadState, int, error, bool)
+	onGetUpload              func(ctx context.Context, sandboxID, expectedPodUID, uploadKey string, useCleanupBudget bool) (daemonv1.UploadState, error, bool)
+	onFenceUploadAbsent      func(ctx context.Context, sandboxID, expectedPodUID, uploadKey string, useCleanupBudget bool) (daemonv1.UploadFenceAbsentResponse, error, bool)
+	onStreamExport           func(ctx context.Context, sandboxID, expectedPodUID string, req daemonv1.ExportRequest, maxDuration, idleTimeout time.Duration) (*sandbox.ExportStream, error, bool)
+	onSubmitExec             func(ctx context.Context, sandboxID, expectedPodUID string, req daemonv1.ExecRequest, gwCreds *sandbox.GatewayExecCredentials) (daemonv1.ExecState, int, error, bool)
 	onListExecs         func(ctx context.Context, sandboxID, expectedPodUID string, useCleanupBudget bool) ([]daemonv1.ExecState, error, bool)
 	onGetExec           func(ctx context.Context, sandboxID, expectedPodUID, execID string, waitMs int, useCleanupBudget bool) (daemonv1.ExecState, error, bool)
 	onFenceExecAbsent   func(ctx context.Context, sandboxID, expectedPodUID, execID string, useCleanupBudget bool) (daemonv1.ExecFenceAbsentResponse, error, bool)
@@ -79,18 +83,19 @@ type fakeRuntime struct {
 
 func newFakeRuntime(clock *fakeClock) *fakeRuntime {
 	return &fakeRuntime{
-		secrets: make(map[string]sandbox.ObservedSecret),
-		pods:    make(map[string]sandbox.ObservedPod),
-		clock:   clock,
+		secrets:             make(map[string]sandbox.ObservedSecret),
+		secretGatewayTokens: make(map[string]string),
+		pods:                make(map[string]sandbox.ObservedPod),
+		clock:               clock,
 	}
 }
 
-func (f *fakeRuntime) CreateSecret(ctx context.Context, sandboxID, creationID string, deadlineAt time.Time) sandbox.CreateResult {
+func (f *fakeRuntime) CreateSecret(ctx context.Context, sandboxID, creationID string, deadlineAt time.Time, gatewayToken string) sandbox.CreateResult {
 	f.mu.Lock()
 	hook := f.onCreateSecret
 	f.mu.Unlock()
 	if hook != nil {
-		if res, handled := hook(ctx, sandboxID, creationID, deadlineAt); handled {
+		if res, handled := hook(ctx, sandboxID, creationID, deadlineAt, gatewayToken); handled {
 			return res
 		}
 	}
@@ -109,7 +114,36 @@ func (f *fakeRuntime) CreateSecret(ctx context.Context, sandboxID, creationID st
 		Owned:      true,
 		CreationID: creationID,
 	}
+	if gatewayToken != "" {
+		f.secretGatewayTokens[sandboxID] = gatewayToken
+	}
 	return sandbox.CreateResult{Name: name, UID: uid, Outcome: sandbox.OpSucceeded}
+}
+
+func (f *fakeRuntime) ReadSecretGatewayToken(ctx context.Context, sandboxID, expectedSecretUID, expectedCreationID, expectedTokenSHA256 string) (string, error) {
+	f.mu.Lock()
+	hook := f.onReadSecretGatewayToken
+	f.mu.Unlock()
+	if hook != nil {
+		if tok, err, handled := hook(ctx, sandboxID, expectedSecretUID, expectedCreationID, expectedTokenSHA256); handled {
+			return tok, err
+		}
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	sec, ok := f.secrets[sandboxID]
+	if !ok || !sec.Exists || !sec.Owned || sec.UID != expectedSecretUID || sec.CreationID != expectedCreationID {
+		return "", sandbox.ErrRuntimeSecretInvalid
+	}
+	tok, ok := f.secretGatewayTokens[sandboxID]
+	if !ok || tok == "" {
+		return "", sandbox.ErrRuntimeSecretInvalid
+	}
+	sum := sha256.Sum256([]byte(tok))
+	if hex.EncodeToString(sum[:]) != expectedTokenSHA256 {
+		return "", sandbox.ErrRuntimeSecretInvalid
+	}
+	return tok, nil
 }
 
 func (f *fakeRuntime) CreatePod(ctx context.Context, spec sandbox.PodSpec) sandbox.CreateResult {
@@ -367,12 +401,12 @@ func (f *fakeRuntime) StreamExport(ctx context.Context, sandboxID, expectedPodUI
 	return nil, sandbox.ErrRuntimeDaemonUnreachable
 }
 
-func (f *fakeRuntime) SubmitExec(ctx context.Context, sandboxID, expectedPodUID string, req daemonv1.ExecRequest) (daemonv1.ExecState, int, error) {
+func (f *fakeRuntime) SubmitExec(ctx context.Context, sandboxID, expectedPodUID string, req daemonv1.ExecRequest, gwCreds *sandbox.GatewayExecCredentials) (daemonv1.ExecState, int, error) {
 	f.mu.Lock()
 	hook := f.onSubmitExec
 	f.mu.Unlock()
 	if hook != nil {
-		if resp, status, err, handled := hook(ctx, sandboxID, expectedPodUID, req); handled {
+		if resp, status, err, handled := hook(ctx, sandboxID, expectedPodUID, req, gwCreds); handled {
 			return resp, status, err
 		}
 	}
@@ -948,7 +982,7 @@ func TestGroup8ABlockedCreateDeleteCrashUnresolvedAndCleanupOrder(t *testing.T) 
 		entered := make(chan struct{})
 		release := make(chan struct{})
 		rt.mu.Lock()
-		rt.onCreateSecret = func(_ context.Context, sandboxID, creationID string, _ time.Time) (sandbox.CreateResult, bool) {
+		rt.onCreateSecret = func(_ context.Context, sandboxID, creationID string, _ time.Time, _ string) (sandbox.CreateResult, bool) {
 			close(entered)
 			<-release
 			rt.mu.Lock()
@@ -1455,7 +1489,7 @@ func TestProvisioningRecoverySecretVerificationAndKubeletAttribution(t *testing.
 		}
 		// Claim and create Secret only, simulating crash before BeginPodCreate:
 		claimCtx := ctx
-		claimed, err := store.ClaimNextQueuedSandbox(claimCtx, clock.Now(), 4, func(string) sandbox.DequeueDecision {
+		claimed, err := store.ClaimNextQueuedSandbox(claimCtx, clock.Now(), 4, func(string, string) sandbox.DequeueDecision {
 			return sandbox.DequeueDecision{Authorized: true, MaxActive: 2}
 		})
 		if err != nil || !claimed {
@@ -1465,7 +1499,7 @@ func TestProvisioningRecoverySecretVerificationAndKubeletAttribution(t *testing.
 		if ok, err := store.BeginSecretCreate(ctx, s1.ID, clock.Now()); err != nil || !ok {
 			t.Fatalf("BeginSecretCreate: %v %v", ok, err)
 		}
-		secRes := rt.CreateSecret(ctx, s1.ID, rec.CreationID, clock.Now().Add(30*time.Minute))
+		secRes := rt.CreateSecret(ctx, s1.ID, rec.CreationID, clock.Now().Add(30*time.Minute), "")
 		if err := store.RecordSecretOutcome(ctx, s1.ID, sandbox.OpSucceeded, secRes.UID, false, clock.Now()); err != nil {
 			t.Fatal(err)
 		}

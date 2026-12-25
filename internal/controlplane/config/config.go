@@ -60,16 +60,18 @@ type Config struct {
 	PaseoExposureEnabled bool
 	PaseoDomainSuffix    string // hostname = ctr-<hex12>.<suffix>，多标签域，如 agent.example.internal
 
-	// Sandbox (Slice A offline lifecycle) is independently disabled by default,
+	// Sandbox (Slice A/B1 ephemeral Sandbox lifecycle) is independently disabled by default,
 	// uses the fixed execution namespace ap-sandbox, and does not depend on
-	// ExecutionToken, admission, or llm-gateway.
-	SandboxEnabled         bool
-	SandboxServerCASecret  string
-	SandboxClientSecret    string
-	SandboxGlobalMaxActive int
-	SandboxGlobalMaxQueued int
-	SandboxCallers         []SandboxCaller
-	SandboxTemplates       []sandbox.TemplateSpec
+	// ExecutionToken or legacy Pi admission. Setting SandboxGatewayClusterIP enables
+	// gateway-only model access backed by the existing llm-gateway admin client.
+	SandboxEnabled          bool
+	SandboxServerCASecret   string
+	SandboxClientSecret     string
+	SandboxGatewayClusterIP string
+	SandboxGlobalMaxActive  int
+	SandboxGlobalMaxQueued  int
+	SandboxCallers          []SandboxCaller
+	SandboxTemplates        []sandbox.TemplateSpec
 }
 
 // Load 从 env + flags 加载配置（env 优先，未设用默认值）。
@@ -132,13 +134,14 @@ func Load() (*Config, error) {
 		MaxContainers:          maxContainers,
 		PaseoExposureEnabled:   paseoExposure,
 		PaseoDomainSuffix:      os.Getenv("CONTROL_PLANE_PASEO_DOMAIN_SUFFIX"),
-		SandboxEnabled:         sandboxEnabled,
-		SandboxServerCASecret:  envOr("CONTROL_PLANE_SANDBOX_SERVER_CA_SECRET", DefaultSandboxServerCASecret),
-		SandboxClientSecret:    envOr("CONTROL_PLANE_SANDBOX_CLIENT_SECRET", DefaultSandboxClientSecret),
-		SandboxGlobalMaxActive: sandboxGlobalMaxActive,
-		SandboxGlobalMaxQueued: sandboxGlobalMaxQueued,
-		SandboxCallers:         sandboxCallers,
-		SandboxTemplates:       sandboxTemplates,
+		SandboxEnabled:          sandboxEnabled,
+		SandboxServerCASecret:   envOr("CONTROL_PLANE_SANDBOX_SERVER_CA_SECRET", DefaultSandboxServerCASecret),
+		SandboxClientSecret:     envOr("CONTROL_PLANE_SANDBOX_CLIENT_SECRET", DefaultSandboxClientSecret),
+		SandboxGatewayClusterIP: os.Getenv("CONTROL_PLANE_SANDBOX_GATEWAY_CLUSTER_IP"),
+		SandboxGlobalMaxActive:  sandboxGlobalMaxActive,
+		SandboxGlobalMaxQueued:  sandboxGlobalMaxQueued,
+		SandboxCallers:          sandboxCallers,
+		SandboxTemplates:        sandboxTemplates,
 	}
 	applyInClusterDefaults(c)
 	if err := c.validate(); err != nil {

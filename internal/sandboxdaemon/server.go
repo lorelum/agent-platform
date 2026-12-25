@@ -377,12 +377,32 @@ func (s *Server) handleExecsRoot(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	var gwCreds *ExecGatewayCredentials
+	hasTokenHdr := len(r.Header.Values(daemonv1.HeaderGatewayToken)) > 0
+	hasURLHdr := len(r.Header.Values(daemonv1.HeaderGatewayURL)) > 0
+	if !req.InjectGateway {
+		if hasTokenHdr || hasURLHdr {
+			writeError(w, http.StatusBadRequest, daemonv1.ErrorResponse{
+				Code:    daemonv1.ErrCodeInvalidArgument,
+				Message: "gateway credential headers are forbidden when injectGateway is false",
+			})
+			return
+		}
+	} else {
+		gwToken, okTok := singleHeaderValue(r.Header, daemonv1.HeaderGatewayToken)
+		gwURL, okURL := singleHeaderValue(r.Header, daemonv1.HeaderGatewayURL)
+		if okTok && okURL && daemonv1.ValidateGatewayExecCredentials(gwURL, gwToken) == nil {
+			gwCreds = &ExecGatewayCredentials{URL: gwURL, Token: gwToken}
+		}
+	}
+
 	session, replay, errResp, code := s.state.BeginExec(ExecBeginParams{
-		ExecID:             req.ExecID,
-		OpKey:              req.OpKey,
-		RequestFingerprint: req.RequestFingerprint,
-		EffectiveDeadline:  effDeadline,
-		InjectGateway:      req.InjectGateway,
+		ExecID:                req.ExecID,
+		OpKey:                 req.OpKey,
+		RequestFingerprint:    req.RequestFingerprint,
+		EffectiveDeadline:     effDeadline,
+		InjectGateway:         req.InjectGateway,
+		HasGatewayCredentials: gwCreds != nil,
 	})
 	if replay != nil {
 		writeJSON(w, http.StatusOK, replay)
@@ -393,7 +413,7 @@ func (s *Server) handleExecsRoot(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	state, opError := s.execRunner.StartAndRun(session, req, stdinBytes)
+	state, opError := s.execRunner.StartAndRun(session, req, stdinBytes, gwCreds)
 	if opError != nil {
 		writeError(w, opError.status, daemonv1.ErrorResponse{
 			Code:    opError.code,

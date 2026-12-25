@@ -23,6 +23,7 @@ const sandboxColumns = `id, caller_id, create_key, request_fingerprint, creation
  ready_at, deadline_at, cancel_requested_at, terminated_at, cleaned_at, retention_expires_at,
  secret_name, secret_uid, secret_op, secret_cleaned,
  pod_name, pod_uid, pod_op, pod_cleaned,
+ gateway_policy_fingerprint, gateway_auth_op, gateway_instance_id, gateway_token_sha256, gateway_auth_cleaned,
  unresolved_since, unresolved_detail, updated_at`
 
 func scanSandbox(row rowScanner) (sandbox.Sandbox, error) {
@@ -30,7 +31,8 @@ func scanSandbox(row rowScanner) (sandbox.Sandbox, error) {
 	var defaultsJSON, snapJSON, envJSON, labelsJSON string
 	var termReason, dequeuedAt, provDeadlineAt, readyAt, deadlineAt, cancelAt, terminatedAt, cleanedAt, retentionAt sql.NullString
 	var secretUID, podUID, unresolvedSince, unresolvedDetail sql.NullString
-	var writeFenced, secretCleaned, podCleaned int
+	var gwPolicyFP, gwInstanceID, gwTokenSHA sql.NullString
+	var writeFenced, secretCleaned, podCleaned, gwCleaned int
 	if err := row.Scan(
 		&s.ID, &s.CallerID, &s.CreateKey, &s.RequestFingerprint, &s.CreationID,
 		&defaultsJSON, &s.TemplateName, &s.Network, &s.ResourceProfile,
@@ -41,6 +43,7 @@ func scanSandbox(row rowScanner) (sandbox.Sandbox, error) {
 		&readyAt, &deadlineAt, &cancelAt, &terminatedAt, &cleanedAt, &retentionAt,
 		&s.SecretName, &secretUID, &s.SecretOp, &secretCleaned,
 		&s.PodName, &podUID, &s.PodOp, &podCleaned,
+		&gwPolicyFP, &s.GatewayAuthOp, &gwInstanceID, &gwTokenSHA, &gwCleaned,
 		&unresolvedSince, &unresolvedDetail, &s.UpdatedAt,
 	); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
@@ -77,6 +80,10 @@ func scanSandbox(row rowScanner) (sandbox.Sandbox, error) {
 	s.SecretCleaned = secretCleaned == 1
 	s.PodUID = podUID.String
 	s.PodCleaned = podCleaned == 1
+	s.GatewayPolicyFingerprint = gwPolicyFP.String
+	s.GatewayInstanceID = gwInstanceID.String
+	s.GatewayTokenSHA256 = gwTokenSHA.String
+	s.GatewayAuthCleaned = gwCleaned == 1
 	s.UnresolvedSince = unresolvedSince.String
 	s.UnresolvedDetail = unresolvedDetail.String
 	return s, nil
@@ -150,15 +157,19 @@ func (s *Store) AcceptSandbox(ctx context.Context, params sandbox.AcceptParams) 
 			queue_timeout_seconds, provisioning_timeout_seconds, idle_timeout_seconds, ttl_seconds,
 			state, write_fenced, created_at, queue_deadline_at,
 			secret_name, secret_op, secret_cleaned,
-			pod_name, pod_op, pod_cleaned, updated_at
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, 0, ?, ?, 0, ?)`,
+			pod_name, pod_op, pod_cleaned,
+			gateway_policy_fingerprint, gateway_auth_op, gateway_auth_cleaned,
+			updated_at
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, 0, ?, ?, 0, ?, ?, 1, ?)`,
 			rec.ID, rec.CallerID, rec.CreateKey, rec.RequestFingerprint, rec.CreationID,
 			string(defaultsRaw), rec.TemplateName, rec.Network, rec.ResourceProfile,
 			string(snapRaw), string(envRaw), string(labelsRaw),
 			rec.QueueTimeoutSeconds, rec.ProvisioningTimeoutSeconds, rec.IdleTimeoutSeconds, rec.TTLSeconds,
 			sandbox.StateQueued, rec.CreatedAt, rec.QueueDeadlineAt,
 			rec.SecretName, sandbox.OpNeverStarted,
-			rec.PodName, sandbox.OpNeverStarted, rec.UpdatedAt,
+			rec.PodName, sandbox.OpNeverStarted,
+			nullableString(rec.GatewayPolicyFingerprint), sandbox.OpNeverStarted,
+			rec.UpdatedAt,
 		); err != nil {
 			return fmt.Errorf("insert sandbox: %w", err)
 		}
@@ -166,6 +177,8 @@ func (s *Store) AcceptSandbox(ctx context.Context, params sandbox.AcceptParams) 
 		stored.State = sandbox.StateQueued
 		stored.SecretOp = sandbox.OpNeverStarted
 		stored.PodOp = sandbox.OpNeverStarted
+		stored.GatewayAuthOp = sandbox.OpNeverStarted
+		stored.GatewayAuthCleaned = true
 		if stored.Labels == nil {
 			stored.Labels = map[string]string{}
 		}
@@ -297,6 +310,7 @@ func (s *Store) RequestDeleteSandbox(ctx context.Context, callerID, id string, n
 				retention_expires_at = ?,
 				secret_cleaned = 1,
 				pod_cleaned = 1,
+				gateway_auth_cleaned = 1,
 				updated_at = ?
 				WHERE id = ? AND caller_id = ? AND state = ?`,
 				sandbox.StateCancelled, sandbox.ReasonCancelledInQueue, nowStr, nowStr, nowStr, retStr, nowStr,
@@ -368,7 +382,7 @@ func (s *Store) RequestDeleteSandbox(ctx context.Context, callerID, id string, n
 // ClaimNextQueuedSandbox expires timed-out queued rows and atomically claims the oldest
 // eligible queued sandbox whose caller is currently authorized and under active quota.
 // It streams only lightweight scheduling columns and stops on the first eligible hit.
-func (s *Store) ClaimNextQueuedSandbox(ctx context.Context, now time.Time, globalMaxActive int, callerPolicy func(callerID string) sandbox.DequeueDecision) (claimed bool, err error) {
+func (s *Store) ClaimNextQueuedSandbox(ctx context.Context, now time.Time, globalMaxActive int, callerPolicy func(callerID, network string) sandbox.DequeueDecision) (claimed bool, err error) {
 	nowUTC := now.UTC().Truncate(time.Second)
 	nowStr := sandbox.FormatTimestamp(nowUTC)
 	retStr := sandbox.FormatTimestamp(nowUTC.Add(sandbox.RetentionWindow))
@@ -382,6 +396,7 @@ func (s *Store) ClaimNextQueuedSandbox(ctx context.Context, now time.Time, globa
 			retention_expires_at = ?,
 			secret_cleaned = 1,
 			pod_cleaned = 1,
+			gateway_auth_cleaned = 1,
 			updated_at = ?
 			WHERE state = ? AND queue_deadline_at <= ?`,
 			sandbox.StateCancelled, sandbox.ReasonQueueTimeout, nowStr, nowStr, retStr, nowStr,
@@ -422,7 +437,7 @@ func (s *Store) ClaimNextQueuedSandbox(ctx context.Context, now time.Time, globa
 		}
 
 		queuedRows, err := q.QueryContext(ctx,
-			`SELECT id, caller_id, ttl_seconds, provisioning_timeout_seconds
+			`SELECT id, caller_id, network, COALESCE(gateway_policy_fingerprint, ''), ttl_seconds, provisioning_timeout_seconds
 			 FROM sandboxes WHERE state = ? ORDER BY created_at ASC, rowid ASC`,
 			sandbox.StateQueued)
 		if err != nil {
@@ -434,14 +449,17 @@ func (s *Store) ClaimNextQueuedSandbox(ctx context.Context, now time.Time, globa
 			selectedProv int
 		)
 		for queuedRows.Next() {
-			var id, cid string
+			var id, cid, network, policyFP string
 			var ttlSec, provSec int
-			if err := queuedRows.Scan(&id, &cid, &ttlSec, &provSec); err != nil {
+			if err := queuedRows.Scan(&id, &cid, &network, &policyFP, &ttlSec, &provSec); err != nil {
 				queuedRows.Close()
 				return fmt.Errorf("scan queued sandbox candidate: %w", err)
 			}
-			decision := callerPolicy(cid)
+			decision := callerPolicy(cid, network)
 			if !decision.Authorized || decision.MaxActive <= 0 {
+				continue
+			}
+			if network == sandbox.NetworkGatewayOnly && (policyFP == "" || decision.GatewayPolicyFingerprint != policyFP) {
 				continue
 			}
 			if perCallerActive[cid] >= decision.MaxActive {
@@ -515,12 +533,61 @@ func (s *Store) ListActiveSandboxes(ctx context.Context) ([]sandbox.ActiveSandbo
 	return out, rows.Err()
 }
 
+func (s *Store) BeginGatewayAuthRegister(ctx context.Context, id, instanceID, tokenSHA256 string, now time.Time) (bool, error) {
+	nowStr := sandbox.FormatTimestamp(now)
+	res, err := s.db.ExecContext(ctx,
+		`UPDATE sandboxes SET
+			gateway_auth_op = ?,
+			gateway_instance_id = ?,
+			gateway_token_sha256 = ?,
+			gateway_auth_cleaned = 0,
+			updated_at = ?
+		 WHERE id = ? AND state = ? AND network = ? AND gateway_auth_op = ?`,
+		sandbox.OpUnknown, instanceID, tokenSHA256, nowStr,
+		id, sandbox.StateProvisioning, sandbox.NetworkGatewayOnly, sandbox.OpNeverStarted)
+	if err != nil {
+		return false, fmt.Errorf("begin sandbox gateway auth register: %w", err)
+	}
+	n, _ := res.RowsAffected()
+	return n == 1, nil
+}
+
+func (s *Store) RecordGatewayAuthOutcome(ctx context.Context, id, op, instanceID string, cleaned bool, now time.Time) error {
+	nowStr := sandbox.FormatTimestamp(now)
+	cleanedInt := boolToInt(cleaned)
+	_, err := s.db.ExecContext(ctx,
+		`UPDATE sandboxes SET
+			gateway_auth_op = ?,
+			gateway_instance_id = CASE WHEN ? != '' THEN ? ELSE gateway_instance_id END,
+			gateway_auth_cleaned = CASE WHEN ? = 1 THEN 1 ELSE gateway_auth_cleaned END,
+			updated_at = ?
+		 WHERE id = ? AND gateway_auth_op IN (?, ?)`,
+		op, instanceID, instanceID, cleanedInt, nowStr, id, sandbox.OpUnknown, sandbox.OpNeverStarted)
+	if err != nil {
+		return fmt.Errorf("record sandbox gateway auth outcome: %w", err)
+	}
+	return nil
+}
+
+func (s *Store) MarkSandboxGatewayAuthCleaned(ctx context.Context, id string, now time.Time) error {
+	nowStr := sandbox.FormatTimestamp(now)
+	_, err := s.db.ExecContext(ctx,
+		`UPDATE sandboxes SET gateway_auth_cleaned = 1, updated_at = ?
+		 WHERE id = ? AND gateway_auth_cleaned = 0`, nowStr, id)
+	if err != nil {
+		return fmt.Errorf("mark sandbox gateway auth cleaned: %w", err)
+	}
+	return nil
+}
+
 func (s *Store) BeginSecretCreate(ctx context.Context, id string, now time.Time) (bool, error) {
 	nowStr := sandbox.FormatTimestamp(now)
 	res, err := s.db.ExecContext(ctx,
 		`UPDATE sandboxes SET secret_op = ?, updated_at = ?
-		 WHERE id = ? AND state = ? AND secret_op = ?`,
-		sandbox.OpUnknown, nowStr, id, sandbox.StateProvisioning, sandbox.OpNeverStarted)
+		 WHERE id = ? AND state = ? AND secret_op = ?
+		   AND (network = ? OR gateway_auth_op = ?)`,
+		sandbox.OpUnknown, nowStr, id, sandbox.StateProvisioning, sandbox.OpNeverStarted,
+		sandbox.NetworkNone, sandbox.OpSucceeded)
 	if err != nil {
 		return false, fmt.Errorf("begin sandbox secret create: %w", err)
 	}
@@ -675,7 +742,7 @@ func (s *Store) FinalizeSandboxTerminated(ctx context.Context, id string, now ti
 				unresolved_since = NULL,
 				unresolved_detail = NULL,
 				updated_at = ?
-			 WHERE id = ? AND state = ? AND pod_cleaned = 1 AND secret_cleaned = 1 AND termination_reason IS NOT NULL`,
+			 WHERE id = ? AND state = ? AND pod_cleaned = 1 AND secret_cleaned = 1 AND gateway_auth_cleaned = 1 AND termination_reason IS NOT NULL`,
 			sandbox.StateTerminated, nowStr, nowStr, retStr, nowStr,
 			id, sandbox.StateTerminating)
 		if err != nil {
@@ -738,6 +805,7 @@ func (s *Store) PurgeExpiredSandboxes(ctx context.Context, now time.Time) (int64
 		 WHERE state IN (?, ?)
 		   AND pod_cleaned = 1
 		   AND secret_cleaned = 1
+		   AND gateway_auth_cleaned = 1
 		   AND cleaned_at IS NOT NULL
 		   AND retention_expires_at IS NOT NULL
 		   AND retention_expires_at <= ?`,

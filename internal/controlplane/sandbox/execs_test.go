@@ -55,7 +55,7 @@ func TestSandboxKillAfterLostReceipt(t *testing.T) {
 			svc := newTestService(t, store, rt, clock, nil)
 			sb := createReadySandbox(t, svc, "caller-a", "kill-after-loss")
 			req := sandbox.ExecRequest{Argv: []string{"true"}}
-			rt.onSubmitExec = func(_ context.Context, _, _ string, r daemonv1.ExecRequest) (daemonv1.ExecState, int, error, bool) {
+			rt.onSubmitExec = func(_ context.Context, _, _ string, r daemonv1.ExecRequest, _ *sandbox.GatewayExecCredentials) (daemonv1.ExecState, int, error, bool) {
 				if r.OpKey == "lost" {
 					return daemonv1.ExecState{}, 0, sandbox.ErrRuntimeDaemonUnreachable, true
 				}
@@ -115,7 +115,7 @@ func TestSandboxExecGroup2IdempotencyRecoveryFenceAndLost(t *testing.T) {
 
 		var sideEffects atomic.Int32
 		gate := make(chan struct{})
-		rt.onSubmitExec = func(_ context.Context, _, _ string, req daemonv1.ExecRequest) (daemonv1.ExecState, int, error, bool) {
+		rt.onSubmitExec = func(_ context.Context, _, _ string, req daemonv1.ExecRequest, _ *sandbox.GatewayExecCredentials) (daemonv1.ExecState, int, error, bool) {
 			sideEffects.Add(1)
 			<-gate
 			started := daemonv1.FormatTimestamp(clock.Now())
@@ -169,7 +169,7 @@ func TestSandboxExecGroup2IdempotencyRecoveryFenceAndLost(t *testing.T) {
 		sb := createReadySandbox(t, svc, "caller-a", "ck-exec-lost-rcpt")
 
 		var submittedReq daemonv1.ExecRequest
-		rt.onSubmitExec = func(_ context.Context, _, _ string, req daemonv1.ExecRequest) (daemonv1.ExecState, int, error, bool) {
+		rt.onSubmitExec = func(_ context.Context, _, _ string, req daemonv1.ExecRequest, _ *sandbox.GatewayExecCredentials) (daemonv1.ExecState, int, error, bool) {
 			submittedReq = req
 			// Daemon actually accepted, but HTTP response lost (disconnect).
 			return daemonv1.ExecState{}, 0, sandbox.ErrRuntimeDaemonUnreachable, true
@@ -300,7 +300,7 @@ func TestSandboxExecGroup2IdempotencyRecoveryFenceAndLost(t *testing.T) {
 		sb2 := createReadySandbox(t, svc, "caller-a", "ck-exec-uidrep")
 
 		// sb1: daemon unreachable for 30s -> write_fence_timeout, exec stays unknown!
-		rt.onSubmitExec = func(_ context.Context, _, _ string, _ daemonv1.ExecRequest) (daemonv1.ExecState, int, error, bool) {
+		rt.onSubmitExec = func(_ context.Context, _, _ string, _ daemonv1.ExecRequest, _ *sandbox.GatewayExecCredentials) (daemonv1.ExecState, int, error, bool) {
 			return daemonv1.ExecState{}, 0, sandbox.ErrRuntimeDaemonTimeout, true
 		}
 		if _, _, err := svc.SubmitExec(ctx, "caller-a", sb1.ID, "op-wft", sandbox.ExecRequest{Argv: []string{"true"}}); !errors.Is(err, sandbox.ErrOperationUnknownTimeout) {
@@ -368,7 +368,7 @@ func TestSandboxExecGroup4UnpolledBackgroundAndPreDeleteSync(t *testing.T) {
 			stopped    bool
 		)
 
-		rt.onSubmitExec = func(_ context.Context, _, _ string, req daemonv1.ExecRequest) (daemonv1.ExecState, int, error, bool) {
+		rt.onSubmitExec = func(_ context.Context, _, _ string, req daemonv1.ExecRequest, _ *sandbox.GatewayExecCredentials) (daemonv1.ExecState, int, error, bool) {
 			started := daemonv1.FormatTimestamp(clock.Now())
 			finished := daemonv1.FormatTimestamp(clock.Now().Add(time.Second))
 			clean := true
@@ -501,7 +501,7 @@ func TestSandboxExecGroup4UnpolledBackgroundAndPreDeleteSync(t *testing.T) {
 		svc := newTestService(t, store, rt, clock, nil)
 		sb := createReadySandbox(t, svc, "caller-a", "ck-unreach-vs-lost")
 
-		rt.onSubmitExec = func(_ context.Context, _, _ string, req daemonv1.ExecRequest) (daemonv1.ExecState, int, error, bool) {
+		rt.onSubmitExec = func(_ context.Context, _, _ string, req daemonv1.ExecRequest, _ *sandbox.GatewayExecCredentials) (daemonv1.ExecState, int, error, bool) {
 			started := daemonv1.FormatTimestamp(clock.Now())
 			if req.OpKey == "done-before-loss" {
 				z := 0
@@ -593,7 +593,7 @@ func TestSandboxExecGroup5ReplayAcrossFourStatesAndFrozenTemplate(t *testing.T) 
 	sb := createReadySandbox(t, svc, "caller-a", "ck-exec-g5")
 
 	var submitCalls atomic.Int32
-	rt.onSubmitExec = func(_ context.Context, _, _ string, req daemonv1.ExecRequest) (daemonv1.ExecState, int, error, bool) {
+	rt.onSubmitExec = func(_ context.Context, _, _ string, req daemonv1.ExecRequest, _ *sandbox.GatewayExecCredentials) (daemonv1.ExecState, int, error, bool) {
 		submitCalls.Add(1)
 		z := 0
 		cl := true
@@ -712,7 +712,7 @@ func TestSandboxExecReviewRegressionsBatchSyncTripleIdentityAndPrecision(t *test
 			listCalls   atomic.Int32
 			stopped     atomic.Bool
 		)
-		rt.onSubmitExec = func(_ context.Context, _, _ string, req daemonv1.ExecRequest) (daemonv1.ExecState, int, error, bool) {
+		rt.onSubmitExec = func(_ context.Context, _, _ string, req daemonv1.ExecRequest, _ *sandbox.GatewayExecCredentials) (daemonv1.ExecState, int, error, bool) {
 			started := daemonv1.FormatTimestamp(clock.Now())
 			finished := daemonv1.FormatTimestamp(clock.Now().Add(time.Second))
 			clean := true
@@ -816,7 +816,7 @@ func TestSandboxExecReviewRegressionsBatchSyncTripleIdentityAndPrecision(t *test
 		sb := createReadySandbox(t, svc, "caller-a", "ck-triple-prec")
 
 		var gotEffDeadline time.Time
-		rt.onSubmitExec = func(_ context.Context, _, _ string, req daemonv1.ExecRequest) (daemonv1.ExecState, int, error, bool) {
+		rt.onSubmitExec = func(_ context.Context, _, _ string, req daemonv1.ExecRequest, _ *sandbox.GatewayExecCredentials) (daemonv1.ExecState, int, error, bool) {
 			parsed, pErr := time.Parse(time.RFC3339Nano, req.EffectiveDeadlineAt)
 			if pErr != nil {
 				t.Errorf("EffectiveDeadlineAt not RFC3339Nano: %q", req.EffectiveDeadlineAt)

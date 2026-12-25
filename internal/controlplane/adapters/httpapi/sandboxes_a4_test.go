@@ -230,8 +230,11 @@ func (r *localMTLSRuntime) getInst(sandboxID string) (*localDaemonInst, error) {
 	return inst, nil
 }
 
-func (r *localMTLSRuntime) CreateSecret(_ context.Context, sandboxID, _ string, _ time.Time) sandbox.CreateResult {
+func (r *localMTLSRuntime) CreateSecret(_ context.Context, sandboxID, _ string, _ time.Time, _ string) sandbox.CreateResult {
 	return sandbox.CreateResult{Name: "sbx-" + sandboxID + "-tls", UID: "sec-" + sandboxID[:8], Outcome: sandbox.OpSucceeded}
+}
+func (r *localMTLSRuntime) ReadSecretGatewayToken(_ context.Context, _, _, _, _ string) (string, error) {
+	return "", sandbox.ErrRuntimeSecretInvalid
 }
 func (r *localMTLSRuntime) CreatePod(_ context.Context, spec sandbox.PodSpec) sandbox.CreateResult {
 	inst := r.startDaemon(spec)
@@ -428,7 +431,7 @@ func (r *localMTLSRuntime) StreamExport(ctx context.Context, sandboxID, _ string
 	}, nil
 }
 
-func (r *localMTLSRuntime) SubmitExec(ctx context.Context, sandboxID, _ string, req daemonv1.ExecRequest) (daemonv1.ExecState, int, error) {
+func (r *localMTLSRuntime) SubmitExec(ctx context.Context, sandboxID, _ string, req daemonv1.ExecRequest, gwCreds *sandbox.GatewayExecCredentials) (daemonv1.ExecState, int, error) {
 	inst, err := r.getInst(sandboxID)
 	if err != nil {
 		return daemonv1.ExecState{}, 0, sandbox.WrapPreDialError(err)
@@ -439,6 +442,10 @@ func (r *localMTLSRuntime) SubmitExec(ctx context.Context, sandboxID, _ string, 
 	httpReq.Header.Set(daemonv1.HeaderSandboxID, sandboxID)
 	httpReq.Header.Set(daemonv1.HeaderPodUID, inst.podUID)
 	httpReq.Header.Set("Content-Type", "application/json")
+	if gwCreds != nil {
+		httpReq.Header.Set(daemonv1.HeaderGatewayURL, gwCreds.URL)
+		httpReq.Header.Set(daemonv1.HeaderGatewayToken, gwCreds.Token)
+	}
 	resp, err := r.httpClient(sandboxID).Do(httpReq)
 	if err != nil {
 		if errors.Is(err, context.DeadlineExceeded) {

@@ -33,7 +33,7 @@ type stubA5Runtime struct {
 	creationID string
 }
 
-func (r *stubA5Runtime) CreateSecret(_ context.Context, sandboxID, _ string, _ time.Time) sandbox.CreateResult {
+func (r *stubA5Runtime) CreateSecret(_ context.Context, sandboxID, _ string, _ time.Time, _ string) sandbox.CreateResult {
 	return sandbox.CreateResult{Name: "sbx-" + sandboxID + "-tls", UID: "sec-uid", Outcome: sandbox.OpSucceeded}
 }
 func (r *stubA5Runtime) CreatePod(_ context.Context, spec sandbox.PodSpec) sandbox.CreateResult {
@@ -60,7 +60,7 @@ func (r *stubA5Runtime) VerifyReady(_ context.Context, exp sandbox.ReadyExpectat
 		IdleSince: now, ServerTime: now, WorkRoot: daemonv1.MountWorkRoot,
 	}, nil
 }
-func (r *stubA5Runtime) SubmitExec(ctx context.Context, _, _ string, req daemonv1.ExecRequest) (daemonv1.ExecState, int, error) {
+func (r *stubA5Runtime) SubmitExec(ctx context.Context, _, _ string, req daemonv1.ExecRequest, _ *sandbox.GatewayExecCredentials) (daemonv1.ExecState, int, error) {
 	if r.onSubmit != nil {
 		return r.onSubmit(ctx, req)
 	}

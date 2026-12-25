@@ -44,6 +44,7 @@ var (
 	ErrSandboxDaemonTimeout     = errors.New("sandbox daemon request timed out")
 	ErrSandboxIdentityInvalid   = errors.New("sandbox daemon response identity, protocol, or payload invalid")
 	ErrSandboxPreDialFailed     = errors.New("sandbox pre-dial K8s verification failed before contacting daemon")
+	ErrSandboxSecretInvalid     = errors.New("sandbox instance Secret missing, mismatched, or tampered")
 
 	errPeerCertRejected = errors.New("peer certificate identity mismatch")
 )
@@ -58,13 +59,20 @@ func (e preDialError) Is(target error) bool {
 	return target == ErrSandboxPreDialFailed
 }
 
-// SandboxReadyExpectation freezes the exact A2 readiness contract parameters CP
+// SandboxReadyExpectation freezes the exact A2/B1 readiness contract parameters CP
 // must verify before marking a Sandbox ready.
 type SandboxReadyExpectation struct {
 	SandboxID          string
 	PodUID             string
+	Network            string
 	DeadlineAt         time.Time
 	IdleTimeoutSeconds int
+}
+
+// SandboxGatewayExecCredentials carries per-exec mTLS gateway injection headers.
+type SandboxGatewayExecCredentials struct {
+	URL   string
+	Token string
 }
 
 // SandboxDaemonAPIError captures a structured non-2xx error envelope from the daemon.
@@ -84,6 +92,13 @@ func (a *SandboxAdapter) VerifySandboxReady(ctx context.Context, exp SandboxRead
 	if exp.DeadlineAt.IsZero() || exp.IdleTimeoutSeconds < daemonv1.MinIdleTimeoutSeconds {
 		return daemonv1.ReadyResponse{}, errors.New("sandbox ready expectation requires valid deadlineAt and idleTimeoutSeconds")
 	}
+	wantNet := exp.Network
+	if wantNet == "" {
+		wantNet = daemonv1.NetworkNone
+	}
+	if !daemonv1.IsValidNetwork(wantNet) {
+		return daemonv1.ReadyResponse{}, errors.New("sandbox ready expectation has invalid network mode")
+	}
 	var resp daemonv1.ReadyResponse
 	if err := a.callDaemonJSON(ctx, exp.SandboxID, exp.PodUID, false, http.MethodGet, daemonv1.PathReady, nil, &resp); err != nil {
 		return daemonv1.ReadyResponse{}, err
@@ -100,6 +115,18 @@ func (a *SandboxAdapter) VerifySandboxReady(ctx context.Context, exp SandboxRead
 		!isValidRFC3339(resp.IdleSince) ||
 		!isValidRFC3339(resp.ServerTime) {
 		return daemonv1.ReadyResponse{}, fmt.Errorf("%w: ready payload violated frozen contract", ErrSandboxIdentityInvalid)
+	}
+	// Explicit B1 capability negotiation: gateway-only requires the daemon to
+	// explicitly declare network="gateway-only" and gatewayInjectionSupported=true;
+	// older daemons omitting these fields remain compatible ONLY with network="none".
+	if wantNet == daemonv1.NetworkGatewayOnly {
+		if resp.Network != daemonv1.NetworkGatewayOnly || !resp.GatewayInjectionSupported {
+			return daemonv1.ReadyResponse{}, fmt.Errorf("%w: daemon does not support gateway-only per-exec injection", ErrSandboxIdentityInvalid)
+		}
+	} else {
+		if (resp.Network != "" && resp.Network != daemonv1.NetworkNone) || resp.GatewayInjectionSupported {
+			return daemonv1.ReadyResponse{}, fmt.Errorf("%w: daemon network capability mismatch for offline sandbox", ErrSandboxIdentityInvalid)
+		}
 	}
 	return resp, nil
 }
@@ -184,13 +211,26 @@ type SandboxExecLogSlice struct {
 }
 
 // SubmitSandboxExec sends POST /v1/execs with a bounded 10s acceptance budget,
-// non-replayable body, mTLS/UID verification, and strict ExecState validation.
-func (a *SandboxAdapter) SubmitSandboxExec(ctx context.Context, sandboxID, expectedPodUID string, req daemonv1.ExecRequest) (daemonv1.ExecState, int, error) {
+// non-replayable body, mTLS/UID verification, optional per-exec mTLS gateway
+// headers (only when req.InjectGateway is true), and strict ExecState validation.
+func (a *SandboxAdapter) SubmitSandboxExec(ctx context.Context, sandboxID, expectedPodUID string, req daemonv1.ExecRequest, gwCreds *SandboxGatewayExecCredentials) (daemonv1.ExecState, int, error) {
 	if !daemonv1.IsValidExecID(req.ExecID) || !daemonv1.IsValidKey(req.OpKey) || !daemonv1.IsValidRequestFingerprint(req.RequestFingerprint) {
-		return daemonv1.ExecState{}, 0, errors.New("invalid exec request identity")
+		return daemonv1.ExecState{}, 0, preDialError{err: errors.New("invalid exec request identity")}
+	}
+	var extraHeaders http.Header
+	if req.InjectGateway {
+		if gwCreds == nil || daemonv1.ValidateGatewayExecCredentials(gwCreds.URL, gwCreds.Token) != nil {
+			return daemonv1.ExecState{}, 0, preDialError{err: errors.New("missing or invalid gateway exec credentials")}
+		}
+		extraHeaders = http.Header{
+			daemonv1.HeaderGatewayURL:   []string{gwCreds.URL},
+			daemonv1.HeaderGatewayToken: []string{gwCreds.Token},
+		}
+	} else if gwCreds != nil {
+		return daemonv1.ExecState{}, 0, preDialError{err: errors.New("gateway exec credentials must not be supplied when injectGateway is false")}
 	}
 	var resp daemonv1.ExecState
-	status, err := a.callDaemonJSONWithOptions(ctx, sandboxID, expectedPodUID, false, http.MethodPost, daemonv1.PathExecs, req, sandboxExecSubmitTimeout, sandboxControlRPCMaxBody, true, false, &resp)
+	status, err := a.callDaemonJSONWithOptions(ctx, sandboxID, expectedPodUID, false, http.MethodPost, daemonv1.PathExecs, req, extraHeaders, sandboxExecSubmitTimeout, sandboxControlRPCMaxBody, true, false, &resp)
 	if err != nil {
 		return daemonv1.ExecState{}, status, err
 	}
@@ -209,7 +249,7 @@ func (a *SandboxAdapter) SubmitSandboxExec(ctx context.Context, sandboxID, expec
 // at most 256 items, 512 KiB max body) with ONE K8s Pod check and ONE mTLS RPC.
 func (a *SandboxAdapter) ListSandboxExecs(ctx context.Context, sandboxID, expectedPodUID string, useCleanupBudget bool) ([]daemonv1.ExecState, error) {
 	var resp daemonv1.ExecListResponse
-	status, err := a.callDaemonJSONWithOptions(ctx, sandboxID, expectedPodUID, useCleanupBudget, http.MethodGet, daemonv1.PathExecs, nil, sandboxControlRPCTimeout, sandboxExecListMaxBody, false, true, &resp)
+	status, err := a.callDaemonJSONWithOptions(ctx, sandboxID, expectedPodUID, useCleanupBudget, http.MethodGet, daemonv1.PathExecs, nil, nil, sandboxControlRPCTimeout, sandboxExecListMaxBody, false, true, &resp)
 	if err != nil {
 		return nil, err
 	}
@@ -244,7 +284,7 @@ func (a *SandboxAdapter) GetSandboxExec(ctx context.Context, sandboxID, expected
 	}
 	timeout := time.Duration(waitMs)*time.Millisecond + sandboxExecWaitHeadroom
 	var resp daemonv1.ExecState
-	status, err := a.callDaemonJSONWithOptions(ctx, sandboxID, expectedPodUID, useCleanupBudget, http.MethodGet, path, nil, timeout, sandboxControlRPCMaxBody, false, true, &resp)
+	status, err := a.callDaemonJSONWithOptions(ctx, sandboxID, expectedPodUID, useCleanupBudget, http.MethodGet, path, nil, nil, timeout, sandboxControlRPCMaxBody, false, true, &resp)
 	if err != nil {
 		return daemonv1.ExecState{}, err
 	}
@@ -286,7 +326,7 @@ func (a *SandboxAdapter) KillSandboxExec(ctx context.Context, sandboxID, expecte
 	}
 	g := graceSec
 	var resp daemonv1.ExecState
-	status, err := a.callDaemonJSONWithOptions(ctx, sandboxID, expectedPodUID, false, http.MethodPost, daemonv1.ExecKillPath(execID), daemonv1.ExecKillRequest{GracePeriodSeconds: &g}, sandboxControlRPCTimeout, sandboxControlRPCMaxBody, false, false, &resp)
+	status, err := a.callDaemonJSONWithOptions(ctx, sandboxID, expectedPodUID, false, http.MethodPost, daemonv1.ExecKillPath(execID), daemonv1.ExecKillRequest{GracePeriodSeconds: &g}, nil, sandboxControlRPCTimeout, sandboxControlRPCMaxBody, false, false, &resp)
 	if err != nil {
 		return daemonv1.ExecState{}, status, err
 	}
@@ -1113,11 +1153,11 @@ func validateExecStateWire(state daemonv1.ExecState, wantExecID string) error {
 }
 
 func (a *SandboxAdapter) callDaemonJSON(ctx context.Context, sandboxID, expectedPodUID string, useCleanupBudget bool, method, path string, reqBody any, out any) error {
-	_, err := a.callDaemonJSONWithOptions(ctx, sandboxID, expectedPodUID, useCleanupBudget, method, path, reqBody, sandboxControlRPCTimeout, sandboxControlRPCMaxBody, false, true, out)
+	_, err := a.callDaemonJSONWithOptions(ctx, sandboxID, expectedPodUID, useCleanupBudget, method, path, reqBody, nil, sandboxControlRPCTimeout, sandboxControlRPCMaxBody, false, true, out)
 	return err
 }
 
-func (a *SandboxAdapter) callDaemonJSONWithOptions(ctx context.Context, sandboxID, expectedPodUID string, useCleanupBudget bool, method, path string, reqBody any, timeout time.Duration, maxRespBytes int64, tagPreDial bool, allowReplay bool, out any) (int, error) {
+func (a *SandboxAdapter) callDaemonJSONWithOptions(ctx context.Context, sandboxID, expectedPodUID string, useCleanupBudget bool, method, path string, reqBody any, extraHeaders http.Header, timeout time.Duration, maxRespBytes int64, tagPreDial bool, allowReplay bool, out any) (int, error) {
 	targetURL, trust, err := a.prepareDaemonDial(ctx, sandboxID, expectedPodUID, useCleanupBudget, path)
 	if err != nil {
 		if tagPreDial {
@@ -1157,6 +1197,11 @@ func (a *SandboxAdapter) callDaemonJSONWithOptions(ctx context.Context, sandboxI
 		}
 	}
 	setDaemonIdentityHeaders(req, sandboxID, expectedPodUID)
+	for k, vals := range extraHeaders {
+		for _, v := range vals {
+			req.Header.Add(k, v)
+		}
+	}
 
 	transport := newDaemonTransport(sandboxID, trust, timeout, nil, nil)
 	defer transport.CloseIdleConnections()

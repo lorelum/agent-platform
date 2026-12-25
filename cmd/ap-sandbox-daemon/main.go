@@ -35,6 +35,7 @@ func run() int {
 	deadlineRaw := os.Getenv(daemonv1.EnvDeadlineAt)
 	idleRaw := os.Getenv(daemonv1.EnvIdleTimeoutSeconds)
 	templateEnvRaw := os.Getenv(daemonv1.EnvTemplateEnvB64)
+	network := os.Getenv(daemonv1.EnvNetwork)
 
 	// Scrub contract control variables immediately so future child processes cannot inherit them.
 	for _, k := range []string{
@@ -43,8 +44,17 @@ func run() int {
 		daemonv1.EnvDeadlineAt,
 		daemonv1.EnvIdleTimeoutSeconds,
 		daemonv1.EnvTemplateEnvB64,
+		daemonv1.EnvNetwork,
 	} {
 		_ = os.Unsetenv(k)
+	}
+
+	if network == "" {
+		network = daemonv1.NetworkNone
+	}
+	if !daemonv1.IsValidNetwork(network) {
+		fmt.Fprintln(os.Stderr, "ap-sandbox-daemon: invalid network configuration")
+		return 2
 	}
 
 	templateEnv, err := daemonv1.DecodeTemplateEnvB64(templateEnvRaw)
@@ -76,6 +86,7 @@ func run() int {
 		PodUID:        podUID,
 		DaemonVersion: daemonVersion,
 		WorkRoot:      daemonv1.MountWorkRoot,
+		Network:       network,
 		DeadlineAt:    deadlineAt,
 		IdleTimeout:   time.Duration(idleSec) * time.Second,
 	})

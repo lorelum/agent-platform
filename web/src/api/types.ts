@@ -1763,7 +1763,7 @@ export interface paths {
         };
         /**
          * 查询当前 Sandbox Caller 的能力、固定资源档、配额与限额
-         * @description 仅接受专用 sandboxBearer；未启用 Sandbox 子系统时返 503 SANDBOX_UNAVAILABLE。切片 A 仅开放 network=none，零外部 Registry 或网关访问。
+         * @description 仅接受专用 sandboxBearer；未启用 Sandbox 子系统时返 503 SANDBOX_UNAVAILABLE。按部署配置与当前 Caller 有效权限返回 modelCapabilityEnabled 与 allowedNetworks（none 或 none + gateway-only），零外部 Registry 或网关访问。
          */
         get: operations["getSandboxCapabilities"];
         put?: never;
@@ -4242,7 +4242,7 @@ export interface components {
             contractVersion: "v1";
             callerId: string;
             modelCapabilityEnabled: boolean;
-            allowedNetworks: "none"[];
+            allowedNetworks: ("none" | "gateway-only")[];
             resourceProfiles: components["schemas"]["SandboxResourceProfile"][];
             quotas: components["schemas"]["SandboxQuotas"];
             limits: components["schemas"]["SandboxLimits"];
@@ -4259,7 +4259,7 @@ export interface components {
             gid: number;
             defaultWorkdir: string;
             /** @enum {string} */
-            defaultNetwork: "none";
+            defaultNetwork: "none" | "gateway-only";
             /** @enum {string} */
             resourceProfile: "standard";
             defaultEnv: {
@@ -4310,7 +4310,7 @@ export interface components {
             terminationReason: components["schemas"]["SandboxTerminationReason"] | null;
             writeFenced: boolean;
             /** @enum {string} */
-            network: "none";
+            network: "none" | "gateway-only";
             resourceProfile: string;
             templateSnapshot: components["schemas"]["SandboxTemplateSnapshot"];
             labels: {
@@ -4430,7 +4430,7 @@ export interface components {
             /** @default 300 */
             timeoutSeconds: number;
             /**
-             * @description 切片 A（network=none）固定仅允许 false；请求 true 返 422 SANDBOX_INJECT_GATEWAY_DISALLOWED。
+             * @description 默认 false（普通命令不注入网关凭据）。设为 true 时仅允许在 network=gateway-only 且当前部署与 Caller 仍具网关权限的沙箱上按轮 mTLS 注入 AP_GATEWAY_URL 与 AP_GATEWAY_TOKEN；在 network=none 上返 422 SANDBOX_INJECT_GATEWAY_DISALLOWED，部署关闭模型能力返 422 SANDBOX_MODEL_CAPABILITY_DISABLED，Caller 无权返 403 SANDBOX_CAPABILITY_FORBIDDEN。
              * @default false
              */
             injectGateway: boolean;
@@ -9074,6 +9074,15 @@ export interface operations {
             };
             400: components["responses"]["InvalidArgument"];
             401: components["responses"]["Unauthorized"];
+            /** @description SANDBOX_CAPABILITY_FORBIDDEN（请求 injectGateway=true 但当前 Caller 无网关权限） */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
             /** @description SANDBOX_NOT_FOUND */
             404: {
                 headers: {
@@ -9104,7 +9113,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
-            /** @description SANDBOX_INJECT_GATEWAY_DISALLOWED / SANDBOX_EXEC_CWD_MISSING / SANDBOX_EXEC_LIMIT_REACHED */
+            /** @description SANDBOX_INJECT_GATEWAY_DISALLOWED / SANDBOX_MODEL_CAPABILITY_DISABLED / SANDBOX_EXEC_CWD_MISSING / SANDBOX_EXEC_LIMIT_REACHED */
             422: {
                 headers: {
                     [name: string]: unknown;

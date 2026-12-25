@@ -461,7 +461,7 @@ func TestAssembleControlPlaneOptionalModes(t *testing.T) {
 		}); err != nil {
 			t.Fatalf("seed sandbox: %v", err)
 		}
-		_, _ = store.ClaimNextQueuedSandbox(ctx, seedNow, 4, func(string) sandbox.DequeueDecision { return sandbox.DequeueDecision{Authorized: true, MaxActive: 2} })
+		_, _ = store.ClaimNextQueuedSandbox(ctx, seedNow, 4, func(string, string) sandbox.DequeueDecision { return sandbox.DequeueDecision{Authorized: true, MaxActive: 2} })
 		_ = store.RecordSecretOutcome(ctx, seedID, sandbox.OpSucceeded, "sec-crash", false, seedNow)
 		_ = store.RecordPodOutcome(ctx, seedID, sandbox.OpSucceeded, "pod-crash", false, seedNow)
 		_, _ = store.MarkSandboxReady(ctx, seedID, "pod-crash", seedNow)
@@ -475,7 +475,7 @@ func TestAssembleControlPlaneOptionalModes(t *testing.T) {
 			t.Fatalf("seed starting upload: %v", err)
 		}
 
-		sandboxSvc, err := assembleSandboxService(ctx, cfg, store, k8sClient, logger)
+		sandboxSvc, err := assembleSandboxService(ctx, cfg, store, k8sClient, nil, logger)
 		if err != nil {
 			t.Fatalf("assembleSandboxService failed: %v", err)
 		}

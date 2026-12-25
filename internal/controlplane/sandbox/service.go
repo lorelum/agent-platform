@@ -2,7 +2,11 @@ package sandbox
 
 import (
 	"context"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
@@ -21,6 +25,8 @@ const (
 	defaultProvisionConcurrency   = 4
 	defaultCleanupConcurrency     = 4
 	gracefulStopBudget            = 3 * time.Second
+	defaultGatewayCallTimeout     = 10 * time.Second
+	defaultGatewayCleanupTimeout  = 2 * time.Second
 )
 
 // Options configures the Sandbox domain service.
@@ -29,6 +35,9 @@ type Options struct {
 	GlobalMaxQueued        int
 	Callers                []CallerPolicy
 	Templates              []TemplateSpec
+	Gateway                GatewayAuthorizer
+	GatewayClusterIP       string
+	GatewayCallTimeout     time.Duration
 	PollInterval           time.Duration
 	UnresolvedPollInterval time.Duration
 	UnresolvedWindow       time.Duration
@@ -38,19 +47,23 @@ type Options struct {
 	Now                    func() time.Time
 }
 
-// Service owns Slice A Sandbox admission, queries, cancellation, bounded
-// periodic scheduling, per-ID single-writer external execution, and cleanup.
+// Service owns Sandbox admission, queries, cancellation, bounded periodic
+// scheduling, per-ID single-writer external execution, gateway authorization
+// lifecycle, and cleanup.
 type Service struct {
 	store   Store
 	runtime Runtime
+	gateway GatewayAuthorizer
 	logger  *slog.Logger
 	nowFn   func() time.Time
 
-	globalMaxActive int
-	globalMaxQueued int
-	callers         map[string]CallerPolicy
-	templates       map[string]TemplateSpec
-	templateOrder   []string
+	globalMaxActive    int
+	globalMaxQueued    int
+	gatewayClusterIP   string
+	gatewayCallTimeout time.Duration
+	callers            map[string]CallerPolicy
+	templates          map[string]TemplateSpec
+	templateOrder      []string
 
 	pollInterval           time.Duration
 	unresolvedPollInterval time.Duration
@@ -106,15 +119,31 @@ func New(store Store, runtime Runtime, opts Options) (*Service, error) {
 	if cleanConc <= 0 {
 		cleanConc = defaultCleanupConcurrency
 	}
+	gwTimeout := opts.GatewayCallTimeout
+	if gwTimeout <= 0 {
+		gwTimeout = defaultGatewayCallTimeout
+	}
 
 	callers := make(map[string]CallerPolicy, len(opts.Callers))
 	for _, c := range opts.Callers {
+		if c.Gateway != nil {
+			modelsCopy := append([]string(nil), c.Gateway.Models...)
+			sort.Strings(modelsCopy)
+			c.Gateway = &CallerGatewayPolicy{
+				Models:        modelsCopy,
+				MaxRequests:   c.Gateway.MaxRequests,
+				MaxConcurrent: c.Gateway.MaxConcurrent,
+			}
+		}
 		callers[c.CallerID] = c
 	}
 	templates := make(map[string]TemplateSpec, len(opts.Templates))
 	names := make([]string, 0, len(opts.Templates))
 	for _, t := range opts.Templates {
 		t.DefaultEnv = cloneStringMap(t.DefaultEnv)
+		if t.DefaultNetwork == "" {
+			t.DefaultNetwork = NetworkNone
+		}
 		templates[t.Name] = t
 		names = append(names, t.Name)
 	}
@@ -123,10 +152,13 @@ func New(store Store, runtime Runtime, opts Options) (*Service, error) {
 	return &Service{
 		store:                  store,
 		runtime:                runtime,
+		gateway:                opts.Gateway,
 		logger:                 logger,
 		nowFn:                  nowFn,
 		globalMaxActive:        opts.GlobalMaxActive,
 		globalMaxQueued:        opts.GlobalMaxQueued,
+		gatewayClusterIP:       opts.GatewayClusterIP,
+		gatewayCallTimeout:     gwTimeout,
 		callers:                callers,
 		templates:              templates,
 		templateOrder:          names,
@@ -152,6 +184,41 @@ func cloneStringMap(src map[string]string) map[string]string {
 
 func (s *Service) now() time.Time { return s.nowFn().UTC() }
 
+func (s *Service) modelCapabilityEnabled() bool {
+	return s.gateway != nil && s.gatewayClusterIP != ""
+}
+
+func (s *Service) callerGatewayPolicyMatches(callerID, wantFP string) (CallerGatewayPolicy, bool) {
+	if wantFP == "" {
+		return CallerGatewayPolicy{}, false
+	}
+	c, ok := s.callers[callerID]
+	if !ok || c.Gateway == nil || len(c.Gateway.Models) == 0 {
+		return CallerGatewayPolicy{}, false
+	}
+	if ComputeGatewayPolicyFingerprint(c.Gateway) != wantFP {
+		return CallerGatewayPolicy{}, false
+	}
+	return *c.Gateway, true
+}
+
+func (s *Service) gatewayCleanupTimeout() time.Duration {
+	if s.gatewayCallTimeout < defaultGatewayCleanupTimeout {
+		return s.gatewayCallTimeout
+	}
+	return defaultGatewayCleanupTimeout
+}
+
+func newGatewayToken() (token string, tokenSHA256 string, err error) {
+	var raw [32]byte
+	if _, err := rand.Read(raw[:]); err != nil {
+		return "", "", fmt.Errorf("generate sandbox gateway token: %w", err)
+	}
+	token = hex.EncodeToString(raw[:])
+	sum := sha256.Sum256([]byte(token))
+	return token, hex.EncodeToString(sum[:]), nil
+}
+
 func (s *Service) nudge() {
 	select {
 	case s.nudgeCh <- struct{}{}:
@@ -159,17 +226,22 @@ func (s *Service) nudge() {
 	}
 }
 
-// Capabilities returns the caller-scoped Slice A capabilities view (zero external calls).
+// Capabilities returns the caller-scoped capabilities view (zero external calls).
 func (s *Service) Capabilities(callerID string) (CapabilitiesView, error) {
 	caller, ok := s.callers[callerID]
 	if !ok {
 		return CapabilitiesView{}, ErrCapabilityForbidden
 	}
+	modelEnabled := s.modelCapabilityEnabled() && caller.Gateway != nil
+	allowedNetworks := []string{NetworkNone}
+	if modelEnabled {
+		allowedNetworks = []string{NetworkNone, NetworkGatewayOnly}
+	}
 	return CapabilitiesView{
 		ContractVersion:        ContractVersion,
 		CallerID:               caller.CallerID,
-		ModelCapabilityEnabled: false,
-		AllowedNetworks:        []string{NetworkNone},
+		ModelCapabilityEnabled: modelEnabled,
+		AllowedNetworks:        allowedNetworks,
 		ResourceProfiles: []ResourceProfile{{
 			Name:                ResourceProfileStandard,
 			CPUMillis:           StandardCPULimitMillis,
@@ -239,9 +311,6 @@ func (s *Service) Create(ctx context.Context, callerID, createKey string, req Cr
 		CreateKey: createKey,
 		Request:   req,
 		PrepareNew: func(globalQueued, callerQueued int) (Sandbox, error) {
-			if req.Network != nil && *req.Network == NetworkGatewayOnly {
-				return Sandbox{}, ErrModelCapabilityDisabled
-			}
 			caller, ok := s.callers[callerID]
 			if !ok {
 				return Sandbox{}, ErrCapabilityForbidden
@@ -249,6 +318,24 @@ func (s *Service) Create(ctx context.Context, callerID, createKey string, req Cr
 			tmpl, ok := s.templates[req.Template]
 			if !ok {
 				return Sandbox{}, ErrNotFound
+			}
+			defaultNet := tmpl.DefaultNetwork
+			if defaultNet == "" {
+				defaultNet = NetworkNone
+			}
+			network := defaultNet
+			if req.Network != nil {
+				network = *req.Network
+			}
+			if network == NetworkGatewayOnly {
+				if !s.modelCapabilityEnabled() {
+					return Sandbox{}, ErrModelCapabilityDisabled
+				}
+				if caller.Gateway == nil {
+					return Sandbox{}, ErrCapabilityForbidden
+				}
+			} else if network != NetworkNone {
+				return Sandbox{}, invalidArg("invalid network")
 			}
 			profile := tmpl.ResourceProfile
 			if req.ResourceProfile != nil {
@@ -265,7 +352,7 @@ func (s *Service) Create(ctx context.Context, callerID, createKey string, req Cr
 			}
 			defaults := RequestDefaults{
 				ResourceProfile:            tmpl.ResourceProfile,
-				Network:                    tmpl.DefaultNetwork,
+				Network:                    defaultNet,
 				QueueTimeoutSeconds:        DefaultQueueTimeoutSeconds,
 				ProvisioningTimeoutSeconds: DefaultProvisioningTimeoutSeconds,
 				IdleTimeoutSeconds:         DefaultIdleTimeoutSeconds,
@@ -286,6 +373,10 @@ func (s *Service) Create(ctx context.Context, callerID, createKey string, req Cr
 			id := newSandboxID()
 			nowUTC := s.now().Truncate(time.Second)
 			nowStr := FormatTimestamp(nowUTC)
+			gwPolicyFP := ""
+			if network == NetworkGatewayOnly {
+				gwPolicyFP = ComputeGatewayPolicyFingerprint(caller.Gateway)
+			}
 			return Sandbox{
 				ID:                 id,
 				CallerID:           callerID,
@@ -294,7 +385,7 @@ func (s *Service) Create(ctx context.Context, callerID, createKey string, req Cr
 				CreationID:         creationID,
 				RequestDefaults:    defaults,
 				TemplateName:       tmpl.Name,
-				Network:            NetworkNone,
+				Network:            network,
 				ResourceProfile:    profile,
 				TemplateSnapshot: TemplateSnapshot{
 					Name:                tmpl.Name,
@@ -322,6 +413,9 @@ func (s *Service) Create(ctx context.Context, callerID, createKey string, req Cr
 				SecretOp:                   OpNeverStarted,
 				PodName:                    "sbx-" + id,
 				PodOp:                      OpNeverStarted,
+				GatewayPolicyFingerprint:   gwPolicyFP,
+				GatewayAuthOp:              OpNeverStarted,
+				GatewayAuthCleaned:         true,
 				UpdatedAt:                  nowStr,
 			}, nil
 		},
@@ -435,10 +529,20 @@ func (s *Service) Step(ctx context.Context) {
 		s.logger.Error("sandbox retention purge failed", "err", err)
 	}
 
-	callerPolicy := func(callerID string) DequeueDecision {
+	callerPolicy := func(callerID, network string) DequeueDecision {
 		c, ok := s.callers[callerID]
 		if !ok {
 			return DequeueDecision{Authorized: false, MaxActive: 0}
+		}
+		if network == NetworkGatewayOnly {
+			if !s.modelCapabilityEnabled() || c.Gateway == nil {
+				return DequeueDecision{Authorized: false, MaxActive: 0}
+			}
+			return DequeueDecision{
+				Authorized:               true,
+				MaxActive:                c.MaxActive,
+				GatewayPolicyFingerprint: ComputeGatewayPolicyFingerprint(c.Gateway),
+			}
 		}
 		return DequeueDecision{Authorized: true, MaxActive: c.MaxActive}
 	}
@@ -707,7 +811,7 @@ func (s *Service) reconcileProvisioning(ctx context.Context, rec Sandbox) bool {
 		return s.failProvisioning(ctx, rec.ID, ReasonProvisioningFailed, true)
 	}
 
-	// Pod has never been started: check deadlines before creating/verifying Secret or starting Pod.
+	// Pod has never been started: check deadlines before gateway registration, Secret, or Pod.
 	now := s.now()
 	if !now.Before(deadlineAt) {
 		return s.failProvisioning(ctx, rec.ID, ReasonDeadlineExceeded, false)
@@ -716,15 +820,39 @@ func (s *Service) reconcileProvisioning(ctx context.Context, rec Sandbox) bool {
 		return s.failProvisioning(ctx, rec.ID, ReasonProvisioningTimeout, false)
 	}
 
+	// Step 0 (gateway-only): CAS in-flight registration intent, single-shot PUT, and
+	// confirm registration BEFORE creating Secret or Pod. Plaintext token lives ONLY
+	// in memory during this provisioning pass and is never persisted to SQLite.
+	var plaintextGatewayToken string
+	if rec.Network == NetworkGatewayOnly {
+		var proceed, nudge bool
+		plaintextGatewayToken, proceed, nudge = s.ensureGatewayAuthForProvisioning(ctx, &rec, deadlineAt)
+		if !proceed {
+			return nudge
+		}
+		now = s.now()
+		if !now.Before(deadlineAt) {
+			return s.failProvisioning(ctx, rec.ID, ReasonDeadlineExceeded, false)
+		}
+		if !now.Before(provDeadlineAt) {
+			return s.failProvisioning(ctx, rec.ID, ReasonProvisioningTimeout, false)
+		}
+	}
+
 	// Step 1: Ensure Secret exists and is verified ours before creating Pod.
 	secHandle := s.secretHandle(rec, false)
 	switch rec.SecretOp {
 	case OpNeverStarted:
+		if rec.Network == NetworkGatewayOnly && plaintextGatewayToken == "" {
+			// Crash between gateway registration confirmation and Secret creation:
+			// plaintext token cannot be recovered and must NEVER be re-signed.
+			return s.failProvisioning(ctx, rec.ID, ReasonProvisioningFailed, false)
+		}
 		started, err := s.store.BeginSecretCreate(ctx, rec.ID, s.now())
 		if err != nil || !started {
 			return false
 		}
-		res := s.runtime.CreateSecret(ctx, rec.ID, rec.CreationID, deadlineAt)
+		res := s.runtime.CreateSecret(ctx, rec.ID, rec.CreationID, deadlineAt, plaintextGatewayToken)
 		proceed, nudge := s.handleProvisionCreateResult(ctx, rec, secHandle, res, false)
 		if !proceed {
 			return nudge
@@ -741,12 +869,18 @@ func (s *Service) reconcileProvisioning(ctx context.Context, rec Sandbox) bool {
 		if err != nil || rec.State != StateProvisioning {
 			return true
 		}
+		if rec.Network == NetworkGatewayOnly {
+			proceed, nudge := s.verifySecretBeforePod(ctx, rec)
+			if !proceed {
+				return nudge
+			}
+		}
 	case OpRejected:
 		return s.failProvisioning(ctx, rec.ID, ReasonProvisioningFailed, false)
 	case OpSucceeded:
 		// Crash-recovery guard: Secret succeeded earlier while Pod never started.
-		// Verify original Secret UID, ownership labels, and creationID are still intact
-		// before mounting it into a new Pod.
+		// Verify original Secret UID, ownership labels, creationID, and (for gateway-only)
+		// token digest are still intact before mounting it into a new Pod.
 		proceed, nudge := s.verifySecretBeforePod(ctx, rec)
 		if !proceed {
 			return nudge
@@ -763,6 +897,13 @@ func (s *Service) reconcileProvisioning(ctx context.Context, rec Sandbox) bool {
 	}
 
 	// Step 2: Create Pod.
+	var gwClusterIP string
+	if rec.Network == NetworkGatewayOnly {
+		if s.gatewayClusterIP == "" {
+			return s.failProvisioning(ctx, rec.ID, ReasonProvisioningFailed, false)
+		}
+		gwClusterIP = s.gatewayClusterIP
+	}
 	started, err := s.store.BeginPodCreate(ctx, rec.ID, s.now())
 	if err != nil || !started {
 		return false
@@ -770,6 +911,8 @@ func (s *Service) reconcileProvisioning(ctx context.Context, rec Sandbox) bool {
 	res := s.runtime.CreatePod(ctx, PodSpec{
 		SandboxID:                  rec.ID,
 		CreationID:                 rec.CreationID,
+		Network:                    rec.Network,
+		GatewayClusterIP:           gwClusterIP,
 		TemplateImage:              rec.TemplateSnapshot.ImageDigest,
 		DaemonImage:                rec.TemplateSnapshot.DaemonImageDigest,
 		UID:                        rec.TemplateSnapshot.UID,
@@ -798,6 +941,83 @@ func (s *Service) reconcileProvisioning(ctx context.Context, rec Sandbox) bool {
 	return s.reconcileProvisioningPod(ctx, rec, deadlineAt, provDeadlineAt)
 }
 
+func (s *Service) ensureGatewayAuthForProvisioning(ctx context.Context, rec *Sandbox, deadlineAt time.Time) (plaintextToken string, proceed, nudge bool) {
+	gwPolicy, policyMatch := s.callerGatewayPolicyMatches(rec.CallerID, rec.GatewayPolicyFingerprint)
+	if !s.modelCapabilityEnabled() || !policyMatch {
+		return "", false, s.failProvisioning(ctx, rec.ID, ReasonProvisioningFailed, false)
+	}
+
+	switch rec.GatewayAuthOp {
+	case OpSucceeded:
+		return "", true, false
+	case OpUnknown, OpRejected:
+		return "", false, s.failProvisioning(ctx, rec.ID, ReasonProvisioningFailed, false)
+	case OpNeverStarted:
+		gwCtx, cancel := context.WithTimeout(ctx, s.gatewayCallTimeout)
+		instanceID, instErr := s.gateway.ExecutionInstance(gwCtx)
+		cancel()
+		if instErr != nil || instanceID == "" {
+			return "", false, s.failProvisioning(ctx, rec.ID, ReasonProvisioningFailed, false)
+		}
+
+		tok, tokSHA, err := newGatewayToken()
+		if err != nil {
+			return "", false, s.failProvisioning(ctx, rec.ID, ReasonProvisioningFailed, false)
+		}
+
+		// CAS persist intent (op=unknown, cleaned=0, instanceID, tokenSHA256) BEFORE PUT.
+		started, err := s.store.BeginGatewayAuthRegister(ctx, rec.ID, instanceID, tokSHA, s.now())
+		if err != nil || !started {
+			return "", false, false
+		}
+
+		putCtx, putCancel := context.WithTimeout(ctx, s.gatewayCallTimeout)
+		res := s.gateway.RegisterSandboxAuthorization(putCtx, sandboxGatewayAuthID(rec.ID), GatewayAuthorization{
+			TokenSHA256:   tokSHA,
+			Protocols:     []string{GatewayProtocolResponses},
+			Models:        append([]string(nil), gwPolicy.Models...),
+			MaxRequests:   gwPolicy.MaxRequests,
+			MaxConcurrent: gwPolicy.MaxConcurrent,
+			ExpiresAt:     deadlineAt,
+		})
+		putCancel()
+
+		persistCtx, persistCancel := context.WithTimeout(context.Background(), detachedPersistTimeout)
+		defer persistCancel()
+
+		switch res.Outcome {
+		case OpSucceeded:
+			if res.InstanceID == "" {
+				return "", false, s.failProvisioning(ctx, rec.ID, ReasonProvisioningFailed, false)
+			}
+			// Retain late in-flight confirmation even if caller concurrently deleted (state=terminating).
+			if err := s.store.RecordGatewayAuthOutcome(persistCtx, rec.ID, OpSucceeded, res.InstanceID, false, s.now()); err != nil {
+				s.logger.Error("record sandbox gateway auth confirmation failed", "sandbox_id", rec.ID)
+				return "", false, false
+			}
+			if res.InstanceID != instanceID {
+				return "", false, s.failProvisioning(ctx, rec.ID, ReasonProvisioningFailed, false)
+			}
+			refreshed, err := s.store.GetSandboxInternal(persistCtx, rec.ID)
+			if err != nil || refreshed.State != StateProvisioning {
+				return "", false, true
+			}
+			*rec = refreshed
+			return tok, true, false
+		case OpRejected:
+			if err := s.store.RecordGatewayAuthOutcome(persistCtx, rec.ID, OpRejected, "", true, s.now()); err != nil {
+				s.logger.Error("record sandbox gateway auth rejection failed", "sandbox_id", rec.ID)
+				return "", false, false
+			}
+			return "", false, s.failProvisioning(ctx, rec.ID, ReasonProvisioningFailed, false)
+		default:
+			return "", false, s.failProvisioning(ctx, rec.ID, ReasonProvisioningFailed, false)
+		}
+	default:
+		return "", false, s.failProvisioning(ctx, rec.ID, ReasonProvisioningFailed, false)
+	}
+}
+
 func (s *Service) verifySecretBeforePod(ctx context.Context, rec Sandbox) (proceed, nudge bool) {
 	obs, err := s.runtime.GetSecret(ctx, rec.ID)
 	if err != nil {
@@ -809,6 +1029,14 @@ func (s *Service) verifySecretBeforePod(ctx context.Context, rec Sandbox) (proce
 	)
 	switch presence {
 	case presenceOwnedMatch:
+		if rec.Network == NetworkGatewayOnly {
+			if _, tokErr := s.runtime.ReadSecretGatewayToken(ctx, rec.ID, rec.SecretUID, rec.CreationID, rec.GatewayTokenSHA256); tokErr != nil {
+				if errors.Is(tokErr, ErrRuntimeSecretInvalid) {
+					return false, s.failProvisioning(ctx, rec.ID, ReasonProvisioningFailed, true)
+				}
+				return false, false
+			}
+		}
 		return true, false
 	case presenceAbsent, presenceReplaced:
 		// Original Secret is proven gone; mark secret cleaned only if persisted cleanly.
@@ -981,6 +1209,7 @@ func (s *Service) reconcileProvisioningPod(ctx context.Context, rec Sandbox, dea
 	if _, err := s.runtime.VerifyReady(ctx, ReadyExpectation{
 		SandboxID:          rec.ID,
 		PodUID:             rec.PodUID,
+		Network:            rec.Network,
 		DeadlineAt:         deadlineAt,
 		IdleTimeoutSeconds: rec.IdleTimeoutSeconds,
 	}); err != nil {
@@ -1005,6 +1234,22 @@ func (s *Service) reconcileProvisioningPod(ctx context.Context, rec Sandbox, dea
 			return s.failProvisioning(ctx, rec.ID, ReasonProvisioningFailed, false)
 		}
 		return false
+	}
+
+	// Provisioning-phase policy & gateway drift guard: before publishing Ready for a
+	// gateway-only Sandbox, confirm caller policy still matches and gateway has not
+	// restarted. Once Ready, gateway restarts NEVER kill the live Sandbox.
+	if rec.Network == NetworkGatewayOnly {
+		_, policyMatch := s.callerGatewayPolicyMatches(rec.CallerID, rec.GatewayPolicyFingerprint)
+		if !s.modelCapabilityEnabled() || !policyMatch || rec.GatewayAuthOp != OpSucceeded || rec.GatewayInstanceID == "" {
+			return s.failProvisioning(ctx, rec.ID, ReasonProvisioningFailed, false)
+		}
+		gwCtx, gwCancel := context.WithTimeout(ctx, s.gatewayCallTimeout)
+		curInst, instErr := s.gateway.ExecutionInstance(gwCtx)
+		gwCancel()
+		if instErr != nil || curInst != rec.GatewayInstanceID {
+			return s.failProvisioning(ctx, rec.ID, ReasonProvisioningFailed, false)
+		}
 	}
 
 	publishNow := s.now()
@@ -1168,7 +1413,7 @@ func (s *Service) transitionReadyTerminating(ctx context.Context, id, reason str
 	return applied
 }
 
-// ---- Unified cleanup reconciliation (Pod confirmed gone -> Secret confirmed gone -> Finalize once) ----
+// ---- Unified cleanup reconciliation (physical Pod->Secret + gateway auth -> Finalize once) ----
 
 func (s *Service) reconcileTerminating(ctx context.Context, id string) bool {
 	rec, err := s.store.GetSandboxInternal(ctx, id)
@@ -1176,24 +1421,47 @@ func (s *Service) reconcileTerminating(ctx context.Context, id string) bool {
 		return false
 	}
 
-	// If terminating was entered due to a deadline during a K8s read error,
-	// determine attribution from original Pod evidence BEFORE deleting the Pod.
+	// Physical cleanup runs first so a slow/unreachable gateway never blocks Pod or Secret deletion;
+	// gateway auth cleanup always gets a bounded chance in the same pass even if physical steps pause early.
+	physicalDone := s.reconcileTerminatingPhysical(ctx, &rec)
+	gwDone := s.reconcileGatewayAuthCleanup(ctx, &rec, physicalDone)
+	if !physicalDone || !gwDone {
+		return false
+	}
+
+	if rec.TerminationReason == "" {
+		reason := s.fallbackTerminationReason(rec)
+		if err := s.store.SetSandboxTerminationReasonIfUnset(ctx, rec.ID, reason, s.now()); err != nil {
+			s.logger.Error("set fallback sandbox termination reason failed", "sandbox_id", rec.ID)
+			return false
+		}
+		rec.TerminationReason = reason
+	}
+	applied, err := s.store.FinalizeSandboxTerminated(ctx, rec.ID, s.now())
+	if err != nil {
+		s.logger.Error("finalize sandbox terminated failed", "sandbox_id", rec.ID)
+		return false
+	}
+	return applied
+}
+
+func (s *Service) reconcileTerminatingPhysical(ctx context.Context, rec *Sandbox) bool {
 	if !rec.PodCleaned && rec.TerminationReason == "" {
-		if !s.attributeTerminatingPod(ctx, &rec) {
+		if !s.attributeTerminatingPod(ctx, rec) {
 			return false
 		}
 		rec.resetCleanupWindow(s.now())
 	}
 
 	if !rec.PodCleaned {
-		s.probeUploadBeforeDelete(ctx, rec)
-		if !s.probeExecsBeforeDelete(ctx, rec) {
-			if s.pastUnresolvedWindow(rec) {
-				s.flagUnresolved(ctx, rec, "unable to persist observed exec results before Pod deletion; manual verification required")
+		s.probeUploadBeforeDelete(ctx, *rec)
+		if !s.probeExecsBeforeDelete(ctx, *rec) {
+			if s.pastUnresolvedWindow(*rec) {
+				s.flagUnresolved(ctx, *rec, "unable to persist observed exec results before Pod deletion; manual verification required")
 			}
 			return false
 		}
-		if !s.cleanupResource(ctx, rec, s.podHandle(rec, true), s.tryGracefulStopPod) {
+		if !s.cleanupResource(ctx, *rec, s.podHandle(*rec, true), s.tryGracefulStopPod) {
 			return false
 		}
 		rec.PodCleaned = true
@@ -1207,30 +1475,66 @@ func (s *Service) reconcileTerminating(ctx context.Context, id string) bool {
 		rec.resetCleanupWindow(s.now())
 	}
 
-	if rec.PodCleaned && !rec.SecretCleaned {
-		if !s.cleanupResource(ctx, rec, s.secretHandle(rec, true), nil) {
+	if !rec.SecretCleaned {
+		if !s.cleanupResource(ctx, *rec, s.secretHandle(*rec, true), nil) {
 			return false
 		}
 		rec.SecretCleaned = true
+		rec.resetCleanupWindow(s.now())
 	}
 
-	if rec.PodCleaned && rec.SecretCleaned {
-		if rec.TerminationReason == "" {
-			// Covers manual disposition of an unknown Pod (pod_op='rejected', pod_cleaned=1)
-			// or Pod never started after an earlier read-error deadline transition.
-			reason := s.fallbackTerminationReason(rec)
-			if err := s.store.SetSandboxTerminationReasonIfUnset(ctx, rec.ID, reason, s.now()); err != nil {
-				s.logger.Error("set fallback sandbox termination reason failed", "sandbox_id", rec.ID)
-				return false
-			}
-			rec.TerminationReason = reason
-		}
-		applied, err := s.store.FinalizeSandboxTerminated(ctx, rec.ID, s.now())
-		if err != nil {
-			s.logger.Error("finalize sandbox terminated failed", "sandbox_id", rec.ID)
+	return true
+}
+
+// reconcileGatewayAuthCleanup converges gateway authorization cleanup in one place:
+//   - Already cleaned / unstarted / rejected -> mark cleaned immediately.
+//   - Past deadlineAt -> mark cleaned immediately without contacting gateway.
+//   - Before deadlineAt -> bounded Revoke (<= 2s). OpSucceeded clears on Revoke 200 OK;
+//     OpUnknown never clears on DELETE 200 OK (prior DELETE cannot fence a delayed PUT).
+func (s *Service) reconcileGatewayAuthCleanup(ctx context.Context, rec *Sandbox, physicalDone bool) bool {
+	if rec.GatewayAuthCleaned {
+		return true
+	}
+	if rec.Network != NetworkGatewayOnly || rec.GatewayAuthOp == OpNeverStarted || rec.GatewayAuthOp == OpRejected {
+		if err := s.store.MarkSandboxGatewayAuthCleaned(ctx, rec.ID, s.now()); err != nil {
+			s.logger.Error("mark sandbox gateway auth cleaned failed", "sandbox_id", rec.ID)
 			return false
 		}
-		return applied
+		rec.GatewayAuthCleaned = true
+		return true
+	}
+
+	if rec.DeadlineAt != "" {
+		if deadlineAt, err := parseTimestamp(rec.DeadlineAt); err == nil && !s.now().Before(deadlineAt) {
+			if err := s.store.MarkSandboxGatewayAuthCleaned(ctx, rec.ID, s.now()); err != nil {
+				s.logger.Error("mark expired sandbox gateway auth cleaned failed", "sandbox_id", rec.ID)
+				return false
+			}
+			rec.GatewayAuthCleaned = true
+			return true
+		}
+	}
+
+	if s.gateway != nil && ctx.Err() == nil {
+		gwCtx, cancel := context.WithTimeout(ctx, s.gatewayCleanupTimeout())
+		res := s.gateway.RevokeSandboxAuthorization(gwCtx, sandboxGatewayAuthID(rec.ID))
+		cancel()
+		if rec.GatewayAuthOp == OpSucceeded && res.Outcome == OpSucceeded {
+			if err := s.store.MarkSandboxGatewayAuthCleaned(ctx, rec.ID, s.now()); err != nil {
+				s.logger.Error("mark revoked sandbox gateway auth cleaned failed", "sandbox_id", rec.ID)
+				return false
+			}
+			rec.GatewayAuthCleaned = true
+			return true
+		}
+	}
+
+	if physicalDone && s.pastUnresolvedWindow(*rec) {
+		detail := "gateway authorization registration outcome unknown; retaining cleanup obligation until confirmed or expired"
+		if rec.GatewayAuthOp == OpSucceeded {
+			detail = "gateway authorization revocation unreachable; retaining cleanup obligation until revoked or expired"
+		}
+		s.flagUnresolved(ctx, *rec, detail)
 	}
 	return false
 }

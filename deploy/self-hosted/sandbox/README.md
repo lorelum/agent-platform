@@ -1,6 +1,6 @@
-# AP Sandbox 独立无网执行域部署与现场验证（切片 A2）
+# AP Sandbox 独立执行域部署与现场验证
 
-本目录交付 [总体设计 #576](https://github.com/lorelum/agent-platform/issues/576) 与 [A2 #578](https://github.com/lorelum/agent-platform/issues/578) 的独立无网执行域清单、证书引导与现场验证步骤。与 [deploy/self-hosted/](../kustomization.yaml) 完全独立，不与旧 Pi `agent-executions` / `collector` 混用，也不影响常驻 Worker。完整自托管部署前置、入口代理要求、黑盒验收（`cmd/sandbox-smoke`）与外部 HTTP 接入说明见 [AP Sandbox 部署与接入指南](../../../docs/operations/sandbox.md)（平台运维总入口见 [ops-runbook.md](../../../docs/operations/ops-runbook.md)）。
+本目录交付 [总体设计 #576](https://github.com/lorelum/agent-platform/issues/576) 与 [A2 #578](https://github.com/lorelum/agent-platform/issues/578) 的独立执行域清单（默认无网，可选模型网关）、证书引导与现场验证步骤。与 [deploy/self-hosted/](../kustomization.yaml) 完全独立，不与旧 Pi `agent-executions` / `collector` 混用，也不影响常驻 Worker。完整自托管部署前置、入口代理要求、黑盒验收（`cmd/sandbox-smoke`）与外部 HTTP 接入说明见 [AP Sandbox 部署与接入指南](../../../docs/operations/sandbox.md)（平台运维总入口见 [ops-runbook.md](../../../docs/operations/ops-runbook.md)）。
 
 ## 1. 部署执行域（先建域与配额，再做前置探针）
 
@@ -235,9 +235,48 @@ Sandbox 在 CP 侧默认关闭，独立于 `CONTROL_PLANE_EXECUTION_TOKEN`、旧
      ```
 5. **拉起 CP 验证自动收尾**：恢复 `replicas=1` 后，CP 清理器将继续删除剩余已确认资源（如已知 `secret_uid`），确认清零后由 CP 自行置 `terminated`、起算 24h 保留并释放一次活跃配额。
 
-## 6. 回退顺序
+## 6. B1 模型网关出口（`gateway-only`，可选）
+
+默认关闭；未设置 `CONTROL_PLANE_SANDBOX_GATEWAY_CLUSTER_IP` 时，Sandbox 保持纯无网模式（`none`），不依赖 Gateway。
+
+### 6.1 启用前提与配置
+
+1. 应用包含 `gateway-exec` ClusterIP Service（仅 TCP `8082`）的 `deploy/self-hosted/base/llm-gateway.yaml`，以及包含 `ap-sandbox-allow-gateway-exec-8082` 的 `deploy/self-hosted/sandbox`（或自定义 CP 命名空间 overlay `deploy/self-hosted/sandbox/overlays/custom-cp-namespace-example`，同步替换 `RoleBinding` 与两条 `NetworkPolicy` 的 `namespaceSelector`）。
+2. 为 CP 配置：
+   - `CONTROL_PLANE_SANDBOX_GATEWAY_CLUSTER_IP=<gateway-exec ClusterIP>`（严格 IP 字面量；不开放 TCP/UDP 53，也不增加 Service 查询 RBAC。若 `gateway-exec` Service 更换 IP，需更新配置并重建受影响现场）
+   - `CONTROL_PLANE_GATEWAY_ADMIN_URL`（默认 `http://gateway-admin-v2:8081`）与 `CONTROL_PLANE_GATEWAY_ADMIN_TOKEN`（来自集群 Secret）
+   - 在 `CONTROL_PLANE_SANDBOX_CALLERS_JSON` 中仅为授权 Caller 增加可选 `gateway` 策略（仅 `responses` 协议，精确模型列表，禁空列表/通配符，`maxRequests` `1..10000`，`maxConcurrent` `1..32`）：
+     ```json
+     {
+       "callerId": "caller-codex-b1",
+       "tokens": ["<32+ byte secret token from cluster Secret>"],
+       "maxActive": 2,
+       "maxQueued": 8,
+       "gateway": {
+         "models": ["gpt-5.4"],
+         "maxRequests": 100,
+         "maxConcurrent": 2
+       }
+     }
+     ```
+   - 模板可声明 `defaultNetwork: "none"`（缺省）或 `"gateway-only"`；调用方可显式覆盖，最终模式按部署与当前 Caller 有效权限校验。`gateway-only` 模板必须钉死支持 B1 `/v1/ready` 能力声明的新版 `ap-sandbox-daemon` digest（旧 daemon 仅兼容 `none`）。
+3. **关闭模型能力与存量清理**：移除 `CONTROL_PLANE_SANDBOX_GATEWAY_CLUSTER_IP` 即可阻断所有新建 `gateway-only` 沙箱、排队出队及新的 `injectGateway=true` 执行；只要保留 `CONTROL_PLANE_GATEWAY_ADMIN_TOKEN`，CP 仍可继续撤销并清理存量 `gateway-only` 现场。
+4. **未决网关撤权**：若网关注册结果 `unknown` 或撤权暂时不可达，CP 不阻塞 Pod 与原 Secret 的物理清理，保留清理责任并在 `unresolved_since` 留痕，直至注册确认后撤权或到达 `deadlineAt`确认不再能准入后自动收口。
+
+### 6.2 原生 Codex 联验（显式选择，不进入无网 smoke）
+
+模板在 AP 仓外由部署者通过集群侧构建并登记镜像 digest。Template 配置只引用已构建镜像，不触发构建。固定 Codex 版本，提供 Git、Python 3、CA 与可执行的 `codex`；先确认非 root、只读根下能启动。网关管理面和执行面应指向同一实例，重启丢授权时不自动重签，已有现场仍能导出。调整 Caller 的模型或额度后使用新现场。
+
+1. 通过 CP HTTP 创建 `network=gateway-only` 现场，等 Ready。把不依赖联网的 Python 故障项目上传至 `/work/workspace`，用不注入网关的普通 Exec 跑原始测试，确认是预期断言失败。只在本轮自定义 Skill 中写入独特的报告要求，不在 Prompt 或源码中泄露答案。
+2. 将原生 `config.toml` 和 Skill 目录一起上传至 `/work/inputs/codex-home`。明确指定授权模型，Provider 使用 `base_url = "http://gateway-exec.example.internal:8082/v1"`、`wire_api = "responses"`、`requires_openai_auth = false`、`env_key = "AP_GATEWAY_TOKEN"`。以锁定版本原生选项使用 HTTP JSON POST 和 SSE，必要时指定本地模型目录。不要写入令牌。使用 `workspace-write`、`approval_policy = "never"`；若嵌套隔离被拒，记录阻塞，不提权或自动关闭隔离。
+3. 在 `/work/workspace` 直接执行 `argv=["codex","exec","--json","--skip-git-repo-check","-"]`，`env.CODEX_HOME=/work/inputs/codex-home`、`injectGateway=true`，通过 `stdinBase64` 要求使用指定 Skill、修复源码、不改测试并在工作区内写报告。写前保存各类请求键，丢回执按原键查回。
+4. 按 `sbx-<sandboxId>` 对照网关 `sandbox_exec_forward` 和原生事件，核对模型响应、工具调用与回传。网关响应头等待默认 60 秒，不等于入口上传超时。验证日志分片、导出工作区及清单摘要，不导出配置目录；检查报告标记和测试文件摘要，在独立隔离环境用原始测试验证修复。交付完成再删除，核对 Pod、实例 Secret 和授权回收。
+5. 用可达对照验证 `gateway-only` 只通执行端口，拒绝真实管理/普通 Service 地址、公网和 TCP/UDP 53。对照 `none` 要直接测执行 Service IP，不能把无法解析当作端口隔离。
+6. 记录镜像版本、资源预留和上限、采样间隔。按 Ready 空闲、启动、等模型、工具执行、退出后空闲及销毁采样，前后建议各 60 秒。优先看已有 cgroup v2 `cpu.stat`、`memory.current`、`memory.peak`、`memory.stat` 的 anon/file、`pids.current`、`pids.peak`、`pids.max`，辅以 kubelet stats。分开记录 `/tmp`、HOME（各 256 MiB）、`/work` 及共享镜像；报告回落、残留和缺测项，采样最大值仅是峰值下界，不为采样增加节点权限。
+
+## 7. 回退顺序
 
 1. 停止 Sandbox 新接入；
-2. 清理 `ap-sandbox` 内所有由 CP 创建的 `sbx-*` Pod（确认消失后再清 `sbx-*-tls` Secret）；
+2. 保留 CP 和网关管理权限，经 CP 删除现场，确认原 Pod、实例 Secret 和授权清理完成；
 3. 卸载专属执行域：`kubectl delete -k deploy/self-hosted/sandbox`；
 4. 按需清理 CP 命名空间 `sandbox-server-ca` / `sandbox-cp-client` Secret；全程不触碰旧 Pi 执行域与常驻 Worker 资源。

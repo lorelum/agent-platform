@@ -59,6 +59,9 @@ spec:
             - name: admin
               containerPort: 8081
               protocol: TCP
+            - name: exec
+              containerPort: 8082
+              protocol: TCP
           livenessProbe:
             httpGet:
               path: /healthz
@@ -115,4 +118,24 @@ spec:
     - name: admin
       port: 8081
       targetPort: admin
+      protocol: TCP
+---
+# Execution-plane Service for Sandbox gateway-only workloads (TCP 8082 only).
+# Declaring this Service does NOT by itself permit Sandbox egress; traffic is gated by
+# ap-sandbox NetworkPolicy and per-Sandbox temporary execution authorization.
+apiVersion: v1
+kind: Service
+metadata:
+  name: gateway-exec
+  labels:
+    app.kubernetes.io/name: llm-gateway-v2
+    app.kubernetes.io/part-of: agent-platform
+spec:
+  type: ClusterIP
+  selector:
+    app.kubernetes.io/name: llm-gateway-v2
+  ports:
+    - name: exec
+      port: 8082
+      targetPort: exec
       protocol: TCP

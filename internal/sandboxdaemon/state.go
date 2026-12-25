@@ -31,6 +31,7 @@ type StateConfig struct {
 	PodUID        string
 	DaemonVersion string
 	WorkRoot      string
+	Network       string
 	DeadlineAt    time.Time
 	IdleTimeout   time.Duration
 	// Now overrides the clock for deterministic tests; nil uses time.Now (which
@@ -42,14 +43,16 @@ type StateConfig struct {
 // conditional idle fencing, and shutdown triggers strictly in memory under a short mutex.
 // Neither I/O nor context cancellation callbacks are executed while holding mu.
 type StateMachine struct {
-	sandboxID     string
-	podUID        string
-	daemonVersion string
-	workRoot      string
-	deadlineAt    time.Time // UTC wall-clock deadline
-	deadlineMono  time.Time // monotonic upper bound derived from startup time.Now()
-	idleTimeout   time.Duration
-	nowFn         func() time.Time
+	sandboxID                 string
+	podUID                    string
+	daemonVersion             string
+	workRoot                  string
+	network                   string
+	gatewayInjectionSupported bool
+	deadlineAt                time.Time // UTC wall-clock deadline
+	deadlineMono              time.Time // monotonic upper bound derived from startup time.Now()
+	idleTimeout               time.Duration
+	nowFn                     func() time.Time
 
 	mu            sync.Mutex
 	lifecycle     string
@@ -152,23 +155,32 @@ func NewStateMachine(cfg StateConfig) (*StateMachine, error) {
 	if workRoot == "" {
 		workRoot = daemonv1.MountWorkRoot
 	}
+	network := cfg.Network
+	if network == "" {
+		network = daemonv1.NetworkNone
+	}
+	if !daemonv1.IsValidNetwork(network) {
+		return nil, errors.New("sandboxdaemon: invalid network mode")
+	}
 	return &StateMachine{
-		sandboxID:     cfg.SandboxID,
-		podUID:        cfg.PodUID,
-		daemonVersion: version,
-		workRoot:      workRoot,
-		deadlineAt:    deadlineAt,
-		deadlineMono:  now.Add(remain),
-		idleTimeout:   cfg.IdleTimeout,
-		nowFn:         nowFn,
-		lifecycle:     daemonv1.LifecycleRunning,
-		idleSince:     now,
-		shutdownCh:    make(chan ShutdownEvent, 1),
-		timerWakeCh:   make(chan struct{}, 1),
-		uploads:       make(map[string]*uploadRecord),
-		fencedUploads: make(map[string]struct{}),
-		execs:         make(map[string]*execRecord),
-		fencedExecs:   make(map[string]struct{}),
+		sandboxID:                 cfg.SandboxID,
+		podUID:                    cfg.PodUID,
+		daemonVersion:             version,
+		workRoot:                  workRoot,
+		network:                   network,
+		gatewayInjectionSupported: network == daemonv1.NetworkGatewayOnly,
+		deadlineAt:                deadlineAt,
+		deadlineMono:              now.Add(remain),
+		idleTimeout:               cfg.IdleTimeout,
+		nowFn:                     nowFn,
+		lifecycle:                 daemonv1.LifecycleRunning,
+		idleSince:                 now,
+		shutdownCh:                make(chan ShutdownEvent, 1),
+		timerWakeCh:               make(chan struct{}, 1),
+		uploads:                   make(map[string]*uploadRecord),
+		fencedUploads:             make(map[string]struct{}),
+		execs:                     make(map[string]*execRecord),
+		fencedExecs:               make(map[string]struct{}),
 	}, nil
 }
 
@@ -392,18 +404,20 @@ func (s *StateMachine) ReadySnapshot() (daemonv1.ReadyResponse, *daemonv1.ErrorR
 			return cancel
 		}
 		resp = daemonv1.ReadyResponse{
-			ProtocolVersion:      daemonv1.ProtocolVersion,
-			SandboxID:            s.sandboxID,
-			PodUID:               s.podUID,
-			DaemonVersion:        s.daemonVersion,
-			Lifecycle:            s.lifecycle,
-			DeadlineAt:           daemonv1.FormatTimestamp(s.deadlineAt),
-			IdleTimeoutSeconds:   int(s.idleTimeout / time.Second),
-			IdleSince:            daemonv1.FormatTimestamp(s.idleSince),
-			ServerTime:           daemonv1.FormatTimestamp(now),
-			WorkRoot:             s.workRoot,
-			WorkspacePreexisting: false,
-			ActiveOp:             s.activeOpWireLocked(),
+			ProtocolVersion:           daemonv1.ProtocolVersion,
+			SandboxID:                 s.sandboxID,
+			PodUID:                    s.podUID,
+			DaemonVersion:             s.daemonVersion,
+			Lifecycle:                 s.lifecycle,
+			DeadlineAt:                daemonv1.FormatTimestamp(s.deadlineAt),
+			IdleTimeoutSeconds:        int(s.idleTimeout / time.Second),
+			IdleSince:                 daemonv1.FormatTimestamp(s.idleSince),
+			ServerTime:                daemonv1.FormatTimestamp(now),
+			WorkRoot:                  s.workRoot,
+			WorkspacePreexisting:      false,
+			ActiveOp:                  s.activeOpWireLocked(),
+			Network:                   s.network,
+			GatewayInjectionSupported: s.gatewayInjectionSupported,
 		}
 		return cancel
 	})
@@ -973,11 +987,12 @@ type ExecSession struct {
 
 // ExecBeginParams supplies validated exec metadata for atomic in-memory admission.
 type ExecBeginParams struct {
-	ExecID             string
-	OpKey              string
-	RequestFingerprint string
-	EffectiveDeadline  time.Time
-	InjectGateway      bool
+	ExecID                string
+	OpKey                 string
+	RequestFingerprint    string
+	EffectiveDeadline     time.Time
+	InjectGateway         bool
+	HasGatewayCredentials bool
 }
 
 // BeginExec atomically arbitrates fence-absent tombstones, dedup/replay, 256-exec cap,
@@ -1020,10 +1035,10 @@ func (s *StateMachine) BeginExec(params ExecBeginParams) (session *ExecSession, 
 			errResp, code = s.lifecycleRejectionLocked()
 			return cancelPending
 		}
-		if params.InjectGateway {
+		if params.InjectGateway && (!s.gatewayInjectionSupported || !params.HasGatewayCredentials) {
 			errResp = &daemonv1.ErrorResponse{
 				Code:    daemonv1.ErrCodeInjectGatewayDisallowed,
-				Message: "injectGateway is not allowed on offline sandbox",
+				Message: "injectGateway is not allowed for this sandbox",
 			}
 			code = http.StatusUnprocessableEntity
 			return cancelPending

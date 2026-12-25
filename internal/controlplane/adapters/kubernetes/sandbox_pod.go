@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"net/netip"
 	"strconv"
 	"strings"
 	"time"
@@ -18,16 +19,19 @@ import (
 const (
 	LabelSandboxID           = "ap.sandbox/id"
 	LabelSandboxCreationID   = "ap.sandbox/creation-id"
+	LabelSandboxNetwork      = "ap.sandbox/network"
 	SandboxAppName           = "ap-sandbox"
 	sandboxActiveDeadlinePad = 60 // seconds backstop above deadlineAt
 	sandboxTLSSecretMode     = int32(0440)
 )
 
 // SandboxPodSpec defines project-owned (k8s-type-free) inputs for rendering a
-// Slice A offline Sandbox Pod using the single frozen ImageVolume layout.
+// Sandbox Pod using the single frozen ImageVolume layout.
 type SandboxPodSpec struct {
 	SandboxID                  string
 	CreationID                 string
+	Network                    string
+	GatewayClusterIP           string
 	TemplateImage              string
 	DaemonImage                string
 	UID                        int64
@@ -109,6 +113,26 @@ func (s SandboxPodSpec) Validate(now time.Time) error {
 	if s.CreationID != "" && !IsValidSandboxCreationID(s.CreationID) {
 		return errors.New("invalid sandbox creationId")
 	}
+	network := s.Network
+	if network == "" {
+		network = daemonv1.NetworkNone
+	}
+	if !daemonv1.IsValidNetwork(network) {
+		return errors.New("invalid sandbox network mode")
+	}
+	if network == daemonv1.NetworkNone {
+		if s.GatewayClusterIP != "" {
+			return errors.New("gatewayClusterIP must be empty when network is none")
+		}
+	} else {
+		if s.GatewayClusterIP == "" || strings.TrimSpace(s.GatewayClusterIP) != s.GatewayClusterIP {
+			return errors.New("valid gatewayClusterIP is required when network is gateway-only")
+		}
+		addr, err := netip.ParseAddr(s.GatewayClusterIP)
+		if err != nil || addr.Zone() != "" || addr.IsUnspecified() || addr.IsLoopback() || addr.IsMulticast() {
+			return errors.New("invalid gatewayClusterIP literal")
+		}
+	}
 	if !IsPinnedDigestImage(s.TemplateImage) {
 		return errors.New("templateImage must be pinned by @sha256 digest")
 	}
@@ -159,10 +183,14 @@ func renderSandboxPod(execNamespace string, spec SandboxPodSpec, now time.Time) 
 		return nil, err
 	}
 
+	network := spec.Network
+	if network == "" {
+		network = daemonv1.NetworkNone
+	}
 	remaining := spec.DeadlineAt.Sub(now)
 	activeDeadline := int64(math.Ceil(remaining.Seconds())) + sandboxActiveDeadlinePad
 
-	env := make([]corev1.EnvVar, 0, 7)
+	env := make([]corev1.EnvVar, 0, 8)
 	env = append(env,
 		corev1.EnvVar{Name: "HOME", Value: daemonv1.DefaultBaseHome},
 		corev1.EnvVar{Name: "TMPDIR", Value: daemonv1.DefaultBaseTmpDir},
@@ -176,6 +204,9 @@ func renderSandboxPod(execNamespace string, spec SandboxPodSpec, now time.Time) 
 		corev1.EnvVar{Name: daemonv1.EnvDeadlineAt, Value: daemonv1.FormatTimestamp(spec.DeadlineAt)},
 		corev1.EnvVar{Name: daemonv1.EnvIdleTimeoutSeconds, Value: strconv.Itoa(spec.IdleTimeoutSeconds)},
 	)
+	if network == daemonv1.NetworkGatewayOnly {
+		env = append(env, corev1.EnvVar{Name: daemonv1.EnvNetwork, Value: daemonv1.NetworkGatewayOnly})
+	}
 	if len(spec.TemplateEnv) > 0 {
 		encodedEnv, err := daemonv1.EncodeTemplateEnvB64(spec.TemplateEnv)
 		if err != nil {
@@ -191,8 +222,19 @@ func renderSandboxPod(execNamespace string, spec SandboxPodSpec, now time.Time) 
 	gid := spec.GID
 
 	labels := SandboxOwnershipLabels(spec.SandboxID)
+	labels[LabelSandboxNetwork] = network
 	if spec.CreationID != "" {
 		labels[LabelSandboxCreationID] = spec.CreationID
+	}
+
+	var hostAliases []corev1.HostAlias
+	if network == daemonv1.NetworkGatewayOnly {
+		hostAliases = []corev1.HostAlias{
+			{
+				IP:        spec.GatewayClusterIP,
+				Hostnames: []string{daemonv1.GatewayExecHostname},
+			},
+		}
 	}
 
 	return &corev1.Pod{
@@ -206,6 +248,7 @@ func renderSandboxPod(execNamespace string, spec SandboxPodSpec, now time.Time) 
 			AutomountServiceAccountToken: ptr.To(false),
 			EnableServiceLinks:           ptr.To(false),
 			ActiveDeadlineSeconds:        ptr.To(activeDeadline),
+			HostAliases:                  hostAliases,
 			NodeSelector: map[string]string{
 				"kubernetes.io/os":   "linux",
 				"kubernetes.io/arch": "amd64",
@@ -280,6 +323,12 @@ func renderSandboxPod(execNamespace string, spec SandboxPodSpec, now time.Time) 
 							SecretName:  SandboxSecretName(spec.SandboxID),
 							DefaultMode: ptr.To(sandboxTLSSecretMode),
 							Optional:    ptr.To(false),
+							// Strict whitelist: NEVER project gateway-token or any other key into /run/ap-tls/.
+							Items: []corev1.KeyToPath{
+								{Key: daemonv1.TLSCertFile, Path: daemonv1.TLSCertFile},
+								{Key: daemonv1.TLSKeyFile, Path: daemonv1.TLSKeyFile},
+								{Key: daemonv1.TLSClientCAFile, Path: daemonv1.TLSClientCAFile},
+							},
 						},
 					},
 				},
