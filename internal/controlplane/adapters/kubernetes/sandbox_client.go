@@ -3,8 +3,10 @@ package k8s
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"crypto/tls"
 	"crypto/x509"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -12,6 +14,7 @@ import (
 	"mime"
 	"net"
 	"net/http"
+	"net/url"
 	"strconv"
 	"sync"
 	"sync/atomic"
@@ -22,7 +25,11 @@ import (
 
 const (
 	sandboxControlRPCMaxBody = 64 << 10
+	sandboxExecListMaxBody   = 512 << 10
 	sandboxControlRPCTimeout = 5 * time.Second
+	sandboxExecSubmitTimeout = time.Duration(daemonv1.ExecSubmitTimeoutSeconds) * time.Second
+	sandboxExecWaitHeadroom  = 5 * time.Second
+	sandboxLogSliceTimeout   = 15 * time.Second
 	sandboxDialTimeout       = 3 * time.Second
 )
 
@@ -160,6 +167,251 @@ type SandboxExportStream struct {
 	ExportFormat string
 	Source       string
 	Body         io.ReadCloser
+}
+
+// SandboxExecLogSlice holds a verified binary log slice and metadata from the daemon.
+type SandboxExecLogSlice struct {
+	Stream       string
+	Offset       int64
+	NextOffset   int64
+	TotalBytes   int64
+	EmittedBytes int64
+	Truncated    bool
+	EOF          bool
+	SliceSHA256  string
+	Source       string
+	Data         []byte
+}
+
+// SubmitSandboxExec sends POST /v1/execs with a bounded 10s acceptance budget,
+// non-replayable body, mTLS/UID verification, and strict ExecState validation.
+func (a *SandboxAdapter) SubmitSandboxExec(ctx context.Context, sandboxID, expectedPodUID string, req daemonv1.ExecRequest) (daemonv1.ExecState, int, error) {
+	if !daemonv1.IsValidExecID(req.ExecID) || !daemonv1.IsValidKey(req.OpKey) || !daemonv1.IsValidRequestFingerprint(req.RequestFingerprint) {
+		return daemonv1.ExecState{}, 0, errors.New("invalid exec request identity")
+	}
+	var resp daemonv1.ExecState
+	status, err := a.callDaemonJSONWithOptions(ctx, sandboxID, expectedPodUID, false, http.MethodPost, daemonv1.PathExecs, req, sandboxExecSubmitTimeout, sandboxControlRPCMaxBody, true, false, &resp)
+	if err != nil {
+		return daemonv1.ExecState{}, status, err
+	}
+	if status != http.StatusAccepted && status != http.StatusOK {
+		return daemonv1.ExecState{}, status, fmt.Errorf("%w: unexpected submit exec status %d", ErrSandboxIdentityInvalid, status)
+	}
+	if err := validateExecStateWire(resp, req.ExecID); err != nil ||
+		resp.OpKey != req.OpKey ||
+		resp.RequestFingerprint != req.RequestFingerprint {
+		return daemonv1.ExecState{}, status, fmt.Errorf("%w: invalid submit exec state", ErrSandboxIdentityInvalid)
+	}
+	return resp, status, nil
+}
+
+// ListSandboxExecs fetches the internal bounded metadata snapshot (GET /v1/execs,
+// at most 256 items, 512 KiB max body) with ONE K8s Pod check and ONE mTLS RPC.
+func (a *SandboxAdapter) ListSandboxExecs(ctx context.Context, sandboxID, expectedPodUID string, useCleanupBudget bool) ([]daemonv1.ExecState, error) {
+	var resp daemonv1.ExecListResponse
+	status, err := a.callDaemonJSONWithOptions(ctx, sandboxID, expectedPodUID, useCleanupBudget, http.MethodGet, daemonv1.PathExecs, nil, sandboxControlRPCTimeout, sandboxExecListMaxBody, false, true, &resp)
+	if err != nil {
+		return nil, err
+	}
+	if status != http.StatusOK {
+		return nil, fmt.Errorf("%w: unexpected list execs status %d", ErrSandboxIdentityInvalid, status)
+	}
+	if len(resp.Items) > daemonv1.ExecMaxPerSandbox {
+		return nil, fmt.Errorf("%w: daemon exec snapshot exceeded max count", ErrSandboxIdentityInvalid)
+	}
+	seen := make(map[string]struct{}, len(resp.Items))
+	for _, item := range resp.Items {
+		if err := validateExecStateWire(item, item.ExecID); err != nil {
+			return nil, fmt.Errorf("%w: invalid exec item: %v", ErrSandboxIdentityInvalid, err)
+		}
+		if _, dup := seen[item.ExecID]; dup {
+			return nil, fmt.Errorf("%w: duplicate execId in snapshot", ErrSandboxIdentityInvalid)
+		}
+		seen[item.ExecID] = struct{}{}
+	}
+	return resp.Items, nil
+}
+
+// GetSandboxExec queries GET /v1/execs/{execId} with optional bounded waitMs (0..30000)
+// using a per-request deadline of waitMs + bounded headroom rather than the 5s control limit.
+func (a *SandboxAdapter) GetSandboxExec(ctx context.Context, sandboxID, expectedPodUID, execID string, waitMs int, useCleanupBudget bool) (daemonv1.ExecState, error) {
+	if !daemonv1.IsValidExecID(execID) || waitMs < 0 || waitMs > daemonv1.ExecMaxWaitMs {
+		return daemonv1.ExecState{}, errors.New("invalid execId or waitMs")
+	}
+	path := daemonv1.ExecPath(execID)
+	if waitMs > 0 {
+		path += "?waitMs=" + strconv.Itoa(waitMs)
+	}
+	timeout := time.Duration(waitMs)*time.Millisecond + sandboxExecWaitHeadroom
+	var resp daemonv1.ExecState
+	status, err := a.callDaemonJSONWithOptions(ctx, sandboxID, expectedPodUID, useCleanupBudget, http.MethodGet, path, nil, timeout, sandboxControlRPCMaxBody, false, true, &resp)
+	if err != nil {
+		return daemonv1.ExecState{}, err
+	}
+	if status != http.StatusOK {
+		return daemonv1.ExecState{}, fmt.Errorf("%w: unexpected get exec status %d", ErrSandboxIdentityInvalid, status)
+	}
+	if err := validateExecStateWire(resp, execID); err != nil {
+		return daemonv1.ExecState{}, fmt.Errorf("%w: %v", ErrSandboxIdentityInvalid, err)
+	}
+	return resp, nil
+}
+
+// FenceSandboxExecAbsent invokes POST /v1/execs/{execId}/fence-absent.
+func (a *SandboxAdapter) FenceSandboxExecAbsent(ctx context.Context, sandboxID, expectedPodUID, execID string, useCleanupBudget bool) (daemonv1.ExecFenceAbsentResponse, error) {
+	if !daemonv1.IsValidExecID(execID) {
+		return daemonv1.ExecFenceAbsentResponse{}, errors.New("invalid execId")
+	}
+	var resp daemonv1.ExecFenceAbsentResponse
+	if err := a.callDaemonJSON(ctx, sandboxID, expectedPodUID, useCleanupBudget, http.MethodPost, daemonv1.ExecFenceAbsentPath(execID), struct{}{}, &resp); err != nil {
+		return daemonv1.ExecFenceAbsentResponse{}, err
+	}
+	if resp.Existed {
+		if resp.Fenced || resp.Exec == nil {
+			return daemonv1.ExecFenceAbsentResponse{}, fmt.Errorf("%w: invalid existed exec fence-absent payload", ErrSandboxIdentityInvalid)
+		}
+		if err := validateExecStateWire(*resp.Exec, execID); err != nil {
+			return daemonv1.ExecFenceAbsentResponse{}, fmt.Errorf("%w: %v", ErrSandboxIdentityInvalid, err)
+		}
+	} else if !resp.Fenced || resp.Exec != nil {
+		return daemonv1.ExecFenceAbsentResponse{}, fmt.Errorf("%w: invalid absent exec fence-absent payload", ErrSandboxIdentityInvalid)
+	}
+	return resp, nil
+}
+
+// KillSandboxExec invokes POST /v1/execs/{execId}/kill and returns the verified ExecState and HTTP status (200 or 202).
+func (a *SandboxAdapter) KillSandboxExec(ctx context.Context, sandboxID, expectedPodUID, execID string, graceSec int) (daemonv1.ExecState, int, error) {
+	if !daemonv1.IsValidExecID(execID) || graceSec < daemonv1.MinGracePeriodSeconds || graceSec > daemonv1.MaxGracePeriodSeconds {
+		return daemonv1.ExecState{}, 0, errors.New("invalid execId or gracePeriodSeconds")
+	}
+	g := graceSec
+	var resp daemonv1.ExecState
+	status, err := a.callDaemonJSONWithOptions(ctx, sandboxID, expectedPodUID, false, http.MethodPost, daemonv1.ExecKillPath(execID), daemonv1.ExecKillRequest{GracePeriodSeconds: &g}, sandboxControlRPCTimeout, sandboxControlRPCMaxBody, false, false, &resp)
+	if err != nil {
+		return daemonv1.ExecState{}, status, err
+	}
+	if status != http.StatusOK && status != http.StatusAccepted {
+		return daemonv1.ExecState{}, status, fmt.Errorf("%w: unexpected kill exec status %d", ErrSandboxIdentityInvalid, status)
+	}
+	if err := validateExecStateWire(resp, execID); err != nil {
+		return daemonv1.ExecState{}, status, fmt.Errorf("%w: %v", ErrSandboxIdentityInvalid, err)
+	}
+	return resp, status, nil
+}
+
+// ReadSandboxExecLogs fetches a single bounded binary log slice (up to 4 MiB), verifying
+// mTLS identity, echoed headers, Content-Type, offset/total math, and X-AP-Slice-SHA256.
+func (a *SandboxAdapter) ReadSandboxExecLogs(ctx context.Context, sandboxID, expectedPodUID, execID, stream string, offset, maxBytes int64) (SandboxExecLogSlice, error) {
+	if !daemonv1.IsValidExecID(execID) || !daemonv1.IsValidLogStream(stream) || offset < 0 || maxBytes < 1 || maxBytes > daemonv1.LogMaxSliceBytes {
+		return SandboxExecLogSlice{}, errors.New("invalid exec log slice parameters")
+	}
+	q := url.Values{}
+	q.Set("stream", stream)
+	q.Set("offset", strconv.FormatInt(offset, 10))
+	q.Set("maxBytes", strconv.FormatInt(maxBytes, 10))
+	path := daemonv1.ExecLogsPath(execID) + "?" + q.Encode()
+
+	targetURL, trust, err := a.prepareDaemonDial(ctx, sandboxID, expectedPodUID, false, path)
+	if err != nil {
+		return SandboxExecLogSlice{}, preDialError{err: err}
+	}
+
+	callCtx, cancel := context.WithTimeout(ctx, sandboxLogSliceTimeout)
+	defer cancel()
+
+	req, err := http.NewRequestWithContext(callCtx, http.MethodGet, targetURL, nil)
+	if err != nil {
+		return SandboxExecLogSlice{}, fmt.Errorf("build daemon log request: %w", err)
+	}
+	setDaemonIdentityHeaders(req, sandboxID, expectedPodUID)
+
+	transport := newDaemonTransport(sandboxID, trust, sandboxLogSliceTimeout, nil, nil)
+	defer transport.CloseIdleConnections()
+	httpClient := newDaemonHTTPClient(transport, sandboxLogSliceTimeout)
+
+	resp, err := httpClient.Do(req)
+	if err != nil {
+		return SandboxExecLogSlice{}, classifyDaemonTransportErr(err, callCtx)
+	}
+	defer resp.Body.Close()
+
+	if err := verifyDaemonResponseHeaders(resp, sandboxID, expectedPodUID); err != nil {
+		return SandboxExecLogSlice{}, err
+	}
+
+	if resp.StatusCode != http.StatusOK {
+		raw, readErr := io.ReadAll(io.LimitReader(resp.Body, sandboxControlRPCMaxBody+1))
+		if readErr != nil {
+			return SandboxExecLogSlice{}, classifyDaemonTransportErr(readErr, callCtx)
+		}
+		if len(raw) > sandboxControlRPCMaxBody {
+			return SandboxExecLogSlice{}, fmt.Errorf("%w: daemon log error response exceeded limit", ErrSandboxIdentityInvalid)
+		}
+		if resp.StatusCode >= 200 && resp.StatusCode < 300 {
+			return SandboxExecLogSlice{}, fmt.Errorf("%w: unexpected log slice status %d", ErrSandboxIdentityInvalid, resp.StatusCode)
+		}
+		return SandboxExecLogSlice{}, decodeDaemonErrorResponse(resp.StatusCode, raw)
+	}
+
+	ct, ok := singleRespHeader(resp.Header, "Content-Type")
+	if !ok {
+		return SandboxExecLogSlice{}, fmt.Errorf("%w: missing or duplicate log Content-Type", ErrSandboxIdentityInvalid)
+	}
+	mediaType, _, parseErr := mime.ParseMediaType(ct)
+	if parseErr != nil || mediaType != daemonv1.ContentTypeOctetStream {
+		return SandboxExecLogSlice{}, fmt.Errorf("%w: invalid log Content-Type", ErrSandboxIdentityInvalid)
+	}
+
+	gotStream, ok1 := singleRespHeader(resp.Header, daemonv1.HeaderStream)
+	gotSrc, ok2 := singleRespHeader(resp.Header, daemonv1.HeaderSource)
+	gotOffStr, ok3 := singleRespHeader(resp.Header, daemonv1.HeaderOffset)
+	gotNextStr, ok4 := singleRespHeader(resp.Header, daemonv1.HeaderNextOffset)
+	gotTotalStr, ok5 := singleRespHeader(resp.Header, daemonv1.HeaderTotalBytes)
+	gotEmitStr, ok6 := singleRespHeader(resp.Header, daemonv1.HeaderEmittedBytes)
+	gotTruncStr, ok7 := singleRespHeader(resp.Header, daemonv1.HeaderTruncated)
+	gotEOFStr, ok8 := singleRespHeader(resp.Header, daemonv1.HeaderEOF)
+	gotSHA, ok9 := singleRespHeader(resp.Header, daemonv1.HeaderSliceSHA256)
+	if !ok1 || !ok2 || !ok3 || !ok4 || !ok5 || !ok6 || !ok7 || !ok8 || !ok9 ||
+		gotStream != stream || gotSrc != daemonv1.SourceSandbox || !daemonv1.IsValidSHA256Hex(gotSHA) {
+		return SandboxExecLogSlice{}, fmt.Errorf("%w: missing or invalid log slice headers", ErrSandboxIdentityInvalid)
+	}
+
+	gotOff, err1 := strconv.ParseInt(gotOffStr, 10, 64)
+	gotNext, err2 := strconv.ParseInt(gotNextStr, 10, 64)
+	gotTotal, err3 := strconv.ParseInt(gotTotalStr, 10, 64)
+	gotEmit, err4 := strconv.ParseInt(gotEmitStr, 10, 64)
+	gotTrunc, err5 := strconv.ParseBool(gotTruncStr)
+	gotEOF, err6 := strconv.ParseBool(gotEOFStr)
+	if err1 != nil || err2 != nil || err3 != nil || err4 != nil || err5 != nil || err6 != nil {
+		return SandboxExecLogSlice{}, fmt.Errorf("%w: malformed log slice header integers/booleans", ErrSandboxIdentityInvalid)
+	}
+
+	data, err := io.ReadAll(io.LimitReader(resp.Body, maxBytes+1))
+	if err != nil {
+		return SandboxExecLogSlice{}, classifyDaemonTransportErr(err, callCtx)
+	}
+	if int64(len(data)) > maxBytes {
+		return SandboxExecLogSlice{}, fmt.Errorf("%w: daemon log slice exceeded requested maxBytes", ErrSandboxIdentityInvalid)
+	}
+	if gotOff != offset || gotNext != offset+int64(len(data)) || gotTotal < gotNext || gotEmit < gotTotal {
+		return SandboxExecLogSlice{}, fmt.Errorf("%w: inconsistent log slice offsets or totals", ErrSandboxIdentityInvalid)
+	}
+	sum := sha256.Sum256(data)
+	if hex.EncodeToString(sum[:]) != gotSHA {
+		return SandboxExecLogSlice{}, fmt.Errorf("%w: log slice SHA-256 digest mismatch", ErrSandboxIdentityInvalid)
+	}
+	return SandboxExecLogSlice{
+		Stream:       gotStream,
+		Offset:       gotOff,
+		NextOffset:   gotNext,
+		TotalBytes:   gotTotal,
+		EmittedBytes: gotEmit,
+		Truncated:    gotTrunc,
+		EOF:          gotEOF,
+		SliceSHA256:  gotSHA,
+		Source:       gotSrc,
+		Data:         data,
+	}, nil
 }
 
 // GetSandboxUpload queries GET /v1/uploads/{uploadKey} after re-verifying live K8s Pod UID and IP.
@@ -791,65 +1043,142 @@ func (e *exportStreamBody) Close() error {
 	return err
 }
 
+func validateExecStateWire(state daemonv1.ExecState, wantExecID string) error {
+	if state.ExecID != wantExecID {
+		return errors.New("execId mismatch")
+	}
+	if !daemonv1.IsValidKey(state.OpKey) {
+		return errors.New("invalid opKey")
+	}
+	if !daemonv1.IsValidRequestFingerprint(state.RequestFingerprint) {
+		return errors.New("invalid requestFingerprint")
+	}
+	if !daemonv1.IsValidDaemonExecStatus(state.Status) {
+		return errors.New("invalid exec status")
+	}
+	if state.Source != daemonv1.SourceSandbox {
+		return errors.New("invalid exec source")
+	}
+	if state.StdoutBytes < 0 || state.StdoutRetainedBytes < 0 || state.StdoutRetainedBytes > state.StdoutBytes ||
+		state.StderrBytes < 0 || state.StderrRetainedBytes < 0 || state.StderrRetainedBytes > state.StderrBytes {
+		return errors.New("invalid exec log byte counters")
+	}
+	if state.ExitCode != nil && *state.ExitCode < 0 {
+		return errors.New("negative exitCode")
+	}
+	if state.Signal != nil && *state.Signal <= 0 {
+		return errors.New("non-positive signal")
+	}
+	if state.ExitCode != nil && state.Signal != nil {
+		return errors.New("exec state cannot carry both exitCode and signal")
+	}
+	if state.TerminatedBy != nil && !daemonv1.IsValidTerminatedBy(*state.TerminatedBy) {
+		return errors.New("invalid terminatedBy")
+	}
+	if state.StartedAt != nil && !isValidRFC3339(*state.StartedAt) {
+		return errors.New("invalid startedAt")
+	}
+	if state.FinishedAt != nil && !isValidRFC3339(*state.FinishedAt) {
+		return errors.New("invalid finishedAt")
+	}
+	if daemonv1.IsTerminalDaemonExecStatus(state.Status) {
+		if state.FinishedAt == nil || state.ReapClean == nil {
+			return errors.New("terminal exec state missing finishedAt or reapClean")
+		}
+	} else {
+		if state.FinishedAt != nil || state.ReapClean != nil {
+			return errors.New("non-terminal exec state must not carry finishedAt or reapClean")
+		}
+	}
+	return nil
+}
+
 func (a *SandboxAdapter) callDaemonJSON(ctx context.Context, sandboxID, expectedPodUID string, useCleanupBudget bool, method, path string, reqBody any, out any) error {
+	_, err := a.callDaemonJSONWithOptions(ctx, sandboxID, expectedPodUID, useCleanupBudget, method, path, reqBody, sandboxControlRPCTimeout, sandboxControlRPCMaxBody, false, true, out)
+	return err
+}
+
+func (a *SandboxAdapter) callDaemonJSONWithOptions(ctx context.Context, sandboxID, expectedPodUID string, useCleanupBudget bool, method, path string, reqBody any, timeout time.Duration, maxRespBytes int64, tagPreDial bool, allowReplay bool, out any) (int, error) {
 	targetURL, trust, err := a.prepareDaemonDial(ctx, sandboxID, expectedPodUID, useCleanupBudget, path)
 	if err != nil {
-		return err
+		if tagPreDial {
+			return 0, preDialError{err: err}
+		}
+		return 0, err
 	}
 
 	var bodyReader io.Reader
+	var contentLen int64
 	if reqBody != nil {
 		encoded, err := json.Marshal(reqBody)
 		if err != nil {
-			return fmt.Errorf("marshal daemon request: %w", err)
+			return 0, fmt.Errorf("marshal daemon request: %w", err)
 		}
-		bodyReader = bytes.NewReader(encoded)
+		contentLen = int64(len(encoded))
+		if allowReplay {
+			bodyReader = bytes.NewReader(encoded)
+		} else {
+			// Wrap as io.ReadCloser with GetBody=nil so net/http never retries/replays mutating calls.
+			bodyReader = io.NopCloser(bytes.NewReader(encoded))
+		}
 	}
 
-	callCtx, cancel := context.WithTimeout(ctx, sandboxControlRPCTimeout)
+	callCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 
 	req, err := http.NewRequestWithContext(callCtx, method, targetURL, bodyReader)
 	if err != nil {
-		return fmt.Errorf("build daemon request: %w", err)
+		return 0, fmt.Errorf("build daemon request: %w", err)
 	}
 	if reqBody != nil {
 		req.Header.Set("Content-Type", "application/json")
+		if !allowReplay {
+			req.ContentLength = contentLen
+			req.GetBody = nil
+		}
 	}
 	setDaemonIdentityHeaders(req, sandboxID, expectedPodUID)
 
-	transport := newDaemonTransport(sandboxID, trust, sandboxControlRPCTimeout, nil, nil)
+	transport := newDaemonTransport(sandboxID, trust, timeout, nil, nil)
 	defer transport.CloseIdleConnections()
 
-	httpClient := newDaemonHTTPClient(transport, sandboxControlRPCTimeout)
+	httpClient := newDaemonHTTPClient(transport, timeout)
 
 	resp, err := httpClient.Do(req)
 	if err != nil {
-		// Distinguish TLS/identity failures from transient reachability without leaking Pod IP.
-		if isTLSIdentityError(err) {
-			return ErrSandboxTLSIdentity
-		}
-		return ErrSandboxDaemonUnreachable
+		return 0, classifyDaemonTransportErr(err, callCtx)
 	}
 	defer resp.Body.Close()
 
 	if err := verifyDaemonResponseHeaders(resp, sandboxID, expectedPodUID); err != nil {
-		return err
+		return resp.StatusCode, err
 	}
 
-	raw, err := io.ReadAll(io.LimitReader(resp.Body, sandboxControlRPCMaxBody+1))
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, maxRespBytes+1))
 	if err != nil {
-		return ErrSandboxDaemonUnreachable
+		return resp.StatusCode, classifyDaemonTransportErr(err, callCtx)
 	}
-	if len(raw) > sandboxControlRPCMaxBody {
-		return fmt.Errorf("%w: daemon response exceeded limit", ErrSandboxIdentityInvalid)
+	if int64(len(raw)) > maxRespBytes {
+		return resp.StatusCode, fmt.Errorf("%w: daemon response exceeded limit", ErrSandboxIdentityInvalid)
 	}
 
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return decodeDaemonErrorResponse(resp.StatusCode, raw)
+		return resp.StatusCode, decodeDaemonErrorResponse(resp.StatusCode, raw)
 	}
 
-	return decodeDaemonJSONObject(raw, out)
+	ct, ok := singleRespHeader(resp.Header, "Content-Type")
+	if !ok {
+		return resp.StatusCode, fmt.Errorf("%w: missing or duplicate JSON Content-Type", ErrSandboxIdentityInvalid)
+	}
+	mediaType, _, parseErr := mime.ParseMediaType(ct)
+	if parseErr != nil || mediaType != "application/json" {
+		return resp.StatusCode, fmt.Errorf("%w: expected application/json Content-Type", ErrSandboxIdentityInvalid)
+	}
+
+	if err := decodeDaemonJSONObject(raw, out); err != nil {
+		return resp.StatusCode, err
+	}
+	return resp.StatusCode, nil
 }
 
 func isTLSIdentityError(err error) bool {

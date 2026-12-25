@@ -20,6 +20,8 @@ import (
 const (
 	maxSandboxJSONBodyBytes  = 64 << 10
 	exportRequestReadTimeout = 10 * time.Second
+	execRequestReadTimeout   = 15 * time.Second
+	execLogWriteTimeout      = 15 * time.Second
 )
 
 type sandboxCallerIDKey struct{}
@@ -40,6 +42,11 @@ func (s *Server) sandboxRoutes() {
 	s.mux.Handle("/v1/sandboxes/{sandboxId}/uploads", s.requireSandboxAuth(methodHandler(http.MethodPost, s.handleUploadSandbox)))
 	s.mux.Handle("/v1/sandboxes/{sandboxId}/upload-keys/{uploadKey}", s.requireSandboxAuth(methodHandler(http.MethodGet, s.handleGetSandboxUploadByKey)))
 	s.mux.Handle("/v1/sandboxes/{sandboxId}/exports", s.requireSandboxAuth(methodHandler(http.MethodPost, s.handleExportSandbox)))
+	s.mux.Handle("/v1/sandboxes/{sandboxId}/execs", s.requireSandboxAuth(methodHandler(http.MethodPost, s.handleCreateSandboxExec)))
+	s.mux.Handle("/v1/sandboxes/{sandboxId}/execs/{execId}", s.requireSandboxAuth(methodHandler(http.MethodGet, s.handleGetSandboxExec)))
+	s.mux.Handle("/v1/sandboxes/{sandboxId}/exec-keys/{opKey}", s.requireSandboxAuth(methodHandler(http.MethodGet, s.handleGetSandboxExecByKey)))
+	s.mux.Handle("/v1/sandboxes/{sandboxId}/execs/{execId}/kill", s.requireSandboxAuth(methodHandler(http.MethodPost, s.handleKillSandboxExec)))
+	s.mux.Handle("/v1/sandboxes/{sandboxId}/execs/{execId}/logs", s.requireSandboxAuth(methodHandler(http.MethodGet, s.handleGetSandboxExecLogs)))
 }
 
 // requireSandboxAuth enforces uniform 503 when Sandbox is disabled and dedicated
@@ -788,6 +795,401 @@ func decodeStrictJSONStringMap(dec *json.Decoder) (map[string]string, error) {
 	return out, nil
 }
 
+func (s *Server) handleCreateSandboxExec(w http.ResponseWriter, r *http.Request) {
+	callerID := sandboxCallerID(r)
+	sandboxID := r.PathValue("sandboxId")
+
+	// Ownership/existence check MUST run first so cross-caller or missing sandbox
+	// always returns identical 404 SANDBOX_NOT_FOUND prior to header/body/state checks.
+	if err := s.sandboxes.VerifySandboxOwnership(r.Context(), callerID, sandboxID); err != nil {
+		abortUnreadRequestBody(w, r)
+		writeSandboxError(w, err)
+		return
+	}
+	if len(r.URL.RawQuery) > 0 {
+		abortUnreadRequestBody(w, r)
+		writeAPIError(w, http.StatusBadRequest, "INVALID_ARGUMENT", "query parameters are not supported on this endpoint")
+		return
+	}
+	if len(r.Header.Values("Content-Length")) > 1 || len(r.Header.Values("Content-Type")) > 1 {
+		abortUnreadRequestBody(w, r)
+		writeAPIError(w, http.StatusBadRequest, "INVALID_ARGUMENT", "duplicate request header")
+		return
+	}
+	opKey, ok := singleHeader(r.Header, "Idempotency-Key")
+	if !ok || !daemonv1.IsValidKey(opKey) {
+		abortUnreadRequestBody(w, r)
+		writeAPIError(w, http.StatusBadRequest, "INVALID_ARGUMENT", "single valid Idempotency-Key header is required")
+		return
+	}
+
+	rc := http.NewResponseController(w)
+	req, err := decodeSandboxExecRequest(w, r)
+	if err != nil {
+		writeSandboxError(w, err)
+		return
+	}
+
+	// Lift global WriteTimeout during the bounded 10s daemon acceptance call so
+	// an acceptance taking 5..10s is never cut off early, then restore before write.
+	_ = rc.SetWriteDeadline(time.Time{})
+	view, created, err := s.sandboxes.SubmitExec(r.Context(), callerID, sandboxID, opKey, req)
+	_ = rc.SetWriteDeadline(time.Now().Add(10 * time.Second))
+	if err != nil {
+		writeSandboxError(w, err)
+		return
+	}
+	if created {
+		w.Header().Set("Location", "/v1/sandboxes/"+sandboxID+"/execs/"+view.ExecID)
+		writeJSON(w, http.StatusAccepted, view)
+		return
+	}
+	writeJSON(w, http.StatusOK, view)
+}
+
+func (s *Server) handleGetSandboxExec(w http.ResponseWriter, r *http.Request) {
+	callerID := sandboxCallerID(r)
+	sandboxID := r.PathValue("sandboxId")
+	execID := r.PathValue("execId")
+
+	// Ownership & exec existence MUST run before query parameter validation.
+	if err := s.sandboxes.VerifyExecOwnership(r.Context(), callerID, sandboxID, execID); err != nil {
+		writeSandboxError(w, err)
+		return
+	}
+	q := r.URL.Query()
+	for k := range q {
+		if k != "waitMs" {
+			writeAPIError(w, http.StatusBadRequest, "INVALID_ARGUMENT", "unsupported query parameter")
+			return
+		}
+	}
+	waitMsRaw, ok := singleQueryParam(q, "waitMs")
+	if !ok {
+		writeAPIError(w, http.StatusBadRequest, "INVALID_ARGUMENT", "duplicate waitMs parameter")
+		return
+	}
+	waitMs := 0
+	if waitMsRaw != "" {
+		parsed, err := strconv.Atoi(waitMsRaw)
+		if err != nil || parsed < 0 || parsed > daemonv1.ExecMaxWaitMs {
+			writeAPIError(w, http.StatusBadRequest, "INVALID_ARGUMENT", "waitMs must be between 0 and 30000")
+			return
+		}
+		waitMs = parsed
+	}
+
+	rc := http.NewResponseController(w)
+	if waitMs > 0 {
+		// Per-request deadline only; clear both read (background close-detect) and write
+		// deadlines while waiting without ever relaxing CP global WriteTimeout.
+		_ = rc.SetReadDeadline(time.Time{})
+		_ = rc.SetWriteDeadline(time.Time{})
+	}
+	view, err := s.sandboxes.GetExec(r.Context(), callerID, sandboxID, execID, waitMs)
+	if waitMs > 0 {
+		_ = rc.SetWriteDeadline(time.Now().Add(10 * time.Second))
+	}
+	if err != nil {
+		if r.Context().Err() != nil {
+			return
+		}
+		writeSandboxError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, view)
+}
+
+func (s *Server) handleGetSandboxExecByKey(w http.ResponseWriter, r *http.Request) {
+	// Ownership & key existence MUST run before query parameter validation (pure SQLite read).
+	view, err := s.sandboxes.GetExecByKey(r.Context(), sandboxCallerID(r), r.PathValue("sandboxId"), r.PathValue("opKey"))
+	if err != nil {
+		writeSandboxError(w, err)
+		return
+	}
+	if len(r.URL.RawQuery) > 0 {
+		writeAPIError(w, http.StatusBadRequest, "INVALID_ARGUMENT", "query parameters are not supported on this endpoint")
+		return
+	}
+	writeJSON(w, http.StatusOK, view)
+}
+
+func (s *Server) handleKillSandboxExec(w http.ResponseWriter, r *http.Request) {
+	callerID := sandboxCallerID(r)
+	sandboxID := r.PathValue("sandboxId")
+	execID := r.PathValue("execId")
+
+	// Ownership & exec existence MUST run before query/body validation.
+	if err := s.sandboxes.VerifyExecOwnership(r.Context(), callerID, sandboxID, execID); err != nil {
+		abortUnreadRequestBody(w, r)
+		writeSandboxError(w, err)
+		return
+	}
+	if len(r.URL.RawQuery) > 0 {
+		abortUnreadRequestBody(w, r)
+		writeAPIError(w, http.StatusBadRequest, "INVALID_ARGUMENT", "query parameters are not supported on this endpoint")
+		return
+	}
+	if len(r.Header.Values("Content-Length")) > 1 || len(r.Header.Values("Content-Type")) > 1 {
+		abortUnreadRequestBody(w, r)
+		writeAPIError(w, http.StatusBadRequest, "INVALID_ARGUMENT", "duplicate request header")
+		return
+	}
+	raw, err := readSandboxExecBody(w, r, maxSandboxJSONBodyBytes)
+	if err != nil {
+		writeSandboxError(w, err)
+		return
+	}
+	graceSec, err := daemonv1.ParseStrictExecKillRequest(raw)
+	if err != nil {
+		writeAPIError(w, http.StatusBadRequest, "INVALID_ARGUMENT", err.Error())
+		return
+	}
+
+	view, status, err := s.sandboxes.KillExec(r.Context(), callerID, sandboxID, execID, graceSec)
+	if err != nil {
+		writeSandboxError(w, err)
+		return
+	}
+	writeJSON(w, status, view)
+}
+
+func (s *Server) handleGetSandboxExecLogs(w http.ResponseWriter, r *http.Request) {
+	callerID := sandboxCallerID(r)
+	sandboxID := r.PathValue("sandboxId")
+	execID := r.PathValue("execId")
+
+	// Ownership & exec existence MUST run before query parameter validation.
+	if err := s.sandboxes.VerifyExecOwnership(r.Context(), callerID, sandboxID, execID); err != nil {
+		writeSandboxError(w, err)
+		return
+	}
+	q := r.URL.Query()
+	for k := range q {
+		if k != "stream" && k != "offset" && k != "maxBytes" {
+			writeAPIError(w, http.StatusBadRequest, "INVALID_ARGUMENT", "unsupported query parameter")
+			return
+		}
+	}
+	streamVals, hasStream := q["stream"]
+	if !hasStream || len(streamVals) != 1 || !daemonv1.IsValidLogStream(streamVals[0]) {
+		writeAPIError(w, http.StatusBadRequest, "INVALID_ARGUMENT", "stream must be stdout or stderr")
+		return
+	}
+	streamName := streamVals[0]
+
+	offsetRaw, ok := singleQueryParam(q, "offset")
+	if !ok {
+		writeAPIError(w, http.StatusBadRequest, "INVALID_ARGUMENT", "duplicate offset parameter")
+		return
+	}
+	var offset int64
+	if offsetRaw != "" {
+		parsed, err := strconv.ParseInt(offsetRaw, 10, 64)
+		if err != nil || parsed < 0 {
+			writeAPIError(w, http.StatusBadRequest, "INVALID_ARGUMENT", "offset must be a non-negative integer")
+			return
+		}
+		offset = parsed
+	}
+
+	maxBytesRaw, ok := singleQueryParam(q, "maxBytes")
+	if !ok {
+		writeAPIError(w, http.StatusBadRequest, "INVALID_ARGUMENT", "duplicate maxBytes parameter")
+		return
+	}
+	maxBytes := daemonv1.LogDefaultSliceBytes
+	if maxBytesRaw != "" {
+		parsed, err := strconv.ParseInt(maxBytesRaw, 10, 64)
+		if err != nil || parsed < 1 || parsed > daemonv1.LogMaxSliceBytes {
+			writeAPIError(w, http.StatusBadRequest, "INVALID_ARGUMENT", "maxBytes must be between 1 and 4194304")
+			return
+		}
+		maxBytes = parsed
+	}
+
+	rc := http.NewResponseController(w)
+	_ = rc.SetWriteDeadline(time.Time{})
+	slice, err := s.sandboxes.ReadExecLogs(r.Context(), callerID, sandboxID, execID, streamName, offset, maxBytes)
+	_ = rc.SetWriteDeadline(time.Now().Add(execLogWriteTimeout))
+	if err != nil {
+		writeSandboxError(w, err)
+		return
+	}
+
+	w.Header().Set("Content-Type", daemonv1.ContentTypeOctetStream)
+	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set(daemonv1.HeaderStream, slice.Stream)
+	w.Header().Set(daemonv1.HeaderOffset, strconv.FormatInt(slice.Offset, 10))
+	w.Header().Set(daemonv1.HeaderNextOffset, strconv.FormatInt(slice.NextOffset, 10))
+	w.Header().Set(daemonv1.HeaderTotalBytes, strconv.FormatInt(slice.TotalBytes, 10))
+	w.Header().Set(daemonv1.HeaderEmittedBytes, strconv.FormatInt(slice.EmittedBytes, 10))
+	w.Header().Set(daemonv1.HeaderTruncated, strconv.FormatBool(slice.Truncated))
+	w.Header().Set(daemonv1.HeaderEOF, strconv.FormatBool(slice.EOF))
+	w.Header().Set(daemonv1.HeaderSliceSHA256, slice.SliceSHA256)
+	w.Header().Set(daemonv1.HeaderSource, slice.Source)
+	w.WriteHeader(http.StatusOK)
+	if len(slice.Data) > 0 {
+		_, _ = w.Write(slice.Data)
+	}
+}
+
+func readSandboxExecBody(w http.ResponseWriter, r *http.Request, limit int64) ([]byte, error) {
+	if r.ContentLength > limit {
+		abortUnreadRequestBody(w, r)
+		return nil, sandbox.ErrPayloadTooLarge
+	}
+	rc := http.NewResponseController(w)
+	_ = rc.SetReadDeadline(time.Now().Add(execRequestReadTimeout))
+	raw, err := io.ReadAll(http.MaxBytesReader(w, r.Body, limit))
+	if err != nil {
+		abortUnreadRequestBody(w, r)
+		var maxErr *http.MaxBytesError
+		if errors.As(err, &maxErr) {
+			return nil, sandbox.ErrPayloadTooLarge
+		}
+		return nil, &sandbox.ValidationError{Message: "invalid exec request body"}
+	}
+	_ = rc.SetReadDeadline(time.Time{})
+	return raw, nil
+}
+
+func decodeSandboxExecRequest(w http.ResponseWriter, r *http.Request) (sandbox.ExecRequest, error) {
+	raw, err := readSandboxExecBody(w, r, daemonv1.ExecMaxRequestBodyBytes)
+	if err != nil {
+		return sandbox.ExecRequest{}, err
+	}
+	if len(bytes.TrimSpace(raw)) == 0 || !utf8.Valid(raw) {
+		return sandbox.ExecRequest{}, &sandbox.ValidationError{Message: "exec request body must be valid UTF-8 JSON"}
+	}
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.UseNumber()
+
+	tok, err := dec.Token()
+	if err != nil || tok != json.Delim('{') {
+		return sandbox.ExecRequest{}, &sandbox.ValidationError{Message: "exec request body must be a JSON object"}
+	}
+
+	var req sandbox.ExecRequest
+	seen := make(map[string]struct{}, 6)
+	for dec.More() {
+		keyTok, err := dec.Token()
+		if err != nil {
+			return sandbox.ExecRequest{}, &sandbox.ValidationError{Message: "invalid exec JSON"}
+		}
+		key, ok := keyTok.(string)
+		if !ok {
+			return sandbox.ExecRequest{}, &sandbox.ValidationError{Message: "expected string JSON key"}
+		}
+		if _, dup := seen[key]; dup {
+			return sandbox.ExecRequest{}, &sandbox.ValidationError{Message: "duplicate JSON key"}
+		}
+		seen[key] = struct{}{}
+
+		var fieldErr error
+		switch key {
+		case "argv":
+			req.Argv, fieldErr = decodeStrictJSONStringArrayBounded(dec, daemonv1.ExecMaxArgvCount)
+		case "cwd":
+			req.Cwd, fieldErr = decodeStrictJSONStringPtr(dec)
+		case "env":
+			req.Env, fieldErr = decodeStrictJSONStringMapBounded(dec, daemonv1.ExecMaxEnvCount)
+		case "stdinBase64":
+			req.StdinBase64, fieldErr = decodeStrictJSONString(dec)
+		case "timeoutSeconds":
+			req.TimeoutSeconds, fieldErr = decodeStrictJSONIntPtr(dec)
+		case "injectGateway":
+			req.InjectGateway, fieldErr = decodeStrictJSONBoolPtr(dec)
+		default:
+			fieldErr = errors.New("unknown or mis-cased field")
+		}
+		if fieldErr != nil {
+			return sandbox.ExecRequest{}, &sandbox.ValidationError{Message: fieldErr.Error()}
+		}
+	}
+
+	endTok, err := dec.Token()
+	if err != nil || endTok != json.Delim('}') {
+		return sandbox.ExecRequest{}, &sandbox.ValidationError{Message: "expected closing brace"}
+	}
+	if _, err := dec.Token(); err != io.EOF {
+		return sandbox.ExecRequest{}, &sandbox.ValidationError{Message: "unexpected trailing tokens"}
+	}
+	if _, hasArgv := seen["argv"]; !hasArgv {
+		return sandbox.ExecRequest{}, &sandbox.ValidationError{Message: "missing required argv field"}
+	}
+	return req, nil
+}
+
+func decodeStrictJSONBoolPtr(dec *json.Decoder) (*bool, error) {
+	tok, err := dec.Token()
+	if err != nil {
+		return nil, err
+	}
+	b, ok := tok.(bool)
+	if !ok {
+		return nil, errors.New("expected boolean")
+	}
+	return &b, nil
+}
+
+func decodeStrictJSONStringArrayBounded(dec *json.Decoder, maxLen int) ([]string, error) {
+	tok, err := dec.Token()
+	if err != nil || tok != json.Delim('[') {
+		return nil, errors.New("expected string array")
+	}
+	out := make([]string, 0)
+	for dec.More() {
+		s, err := decodeStrictJSONString(dec)
+		if err != nil {
+			return nil, errors.New("array elements must be strings")
+		}
+		out = append(out, s)
+		if len(out) > maxLen {
+			return nil, errors.New("array exceeds maximum length")
+		}
+	}
+	endTok, err := dec.Token()
+	if err != nil || endTok != json.Delim(']') {
+		return nil, errors.New("expected closing array bracket")
+	}
+	return out, nil
+}
+
+func decodeStrictJSONStringMapBounded(dec *json.Decoder, maxLen int) (map[string]string, error) {
+	tok, err := dec.Token()
+	if err != nil || tok != json.Delim('{') {
+		return nil, errors.New("expected object")
+	}
+	out := make(map[string]string)
+	for dec.More() {
+		keyTok, err := dec.Token()
+		if err != nil {
+			return nil, err
+		}
+		k, ok := keyTok.(string)
+		if !ok {
+			return nil, errors.New("expected string map key")
+		}
+		if _, dup := out[k]; dup {
+			return nil, errors.New("duplicate JSON object key")
+		}
+		v, err := decodeStrictJSONString(dec)
+		if err != nil {
+			return nil, err
+		}
+		out[k] = v
+		if len(out) > maxLen {
+			return nil, errors.New("object exceeds maximum entries")
+		}
+	}
+	endTok, err := dec.Token()
+	if err != nil || endTok != json.Delim('}') {
+		return nil, errors.New("expected closing object brace")
+	}
+	return out, nil
+}
+
 func writeSandboxError(w http.ResponseWriter, err error) {
 	var valErr *sandbox.ValidationError
 	switch {
@@ -824,10 +1226,18 @@ func writeSandboxError(w http.ResponseWriter, err error) {
 		writeAPIError(w, http.StatusGone, "SANDBOX_CONTENT_UNAVAILABLE", "sandbox online content is no longer available")
 	case errors.Is(err, sandbox.ErrPayloadTooLarge):
 		writeAPIError(w, http.StatusRequestEntityTooLarge, "SANDBOX_PAYLOAD_TOO_LARGE", "sandbox request or archive exceeded size or entry limits")
+	case errors.Is(err, sandbox.ErrLogOffsetOutOfRange):
+		writeAPIError(w, http.StatusRequestedRangeNotSatisfiable, "SANDBOX_LOG_OFFSET_OUT_OF_RANGE", "requested log offset exceeds total retained bytes")
 	case errors.Is(err, sandbox.ErrDigestMismatch):
 		writeAPIError(w, http.StatusUnprocessableEntity, "SANDBOX_DIGEST_MISMATCH", "upload content SHA-256 did not match X-AP-Content-SHA256")
 	case errors.Is(err, sandbox.ErrArchiveInvalid):
 		writeAPIError(w, http.StatusUnprocessableEntity, "SANDBOX_ARCHIVE_INVALID", "archive or filesystem entry violated safety constraints")
+	case errors.Is(err, sandbox.ErrInjectGatewayDisallowed):
+		writeAPIError(w, http.StatusUnprocessableEntity, "SANDBOX_INJECT_GATEWAY_DISALLOWED", "injectGateway is not allowed on offline sandbox")
+	case errors.Is(err, sandbox.ErrExecCwdMissing):
+		writeAPIError(w, http.StatusUnprocessableEntity, "SANDBOX_EXEC_CWD_MISSING", "exec working directory does not exist in sandbox")
+	case errors.Is(err, sandbox.ErrExecLimitReached):
+		writeAPIError(w, http.StatusUnprocessableEntity, "SANDBOX_EXEC_LIMIT_REACHED", "sandbox reached maximum exec limit")
 	case errors.Is(err, sandbox.ErrModelCapabilityDisabled):
 		writeAPIError(w, http.StatusUnprocessableEntity, "SANDBOX_MODEL_CAPABILITY_DISABLED", "sandbox model capability is not enabled")
 	case errors.Is(err, sandbox.ErrQuotaExceeded):

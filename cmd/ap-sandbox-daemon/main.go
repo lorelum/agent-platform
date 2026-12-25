@@ -19,7 +19,7 @@ import (
 
 var daemonVersion = "0.1.0"
 
-const hardExitCap = 15 * time.Second
+const hardExitCap = 18 * time.Second
 
 func main() {
 	if len(os.Args) == 2 && os.Args[1] == "--version" {
@@ -34,6 +34,7 @@ func run() int {
 	podUID := os.Getenv(daemonv1.EnvPodUID)
 	deadlineRaw := os.Getenv(daemonv1.EnvDeadlineAt)
 	idleRaw := os.Getenv(daemonv1.EnvIdleTimeoutSeconds)
+	templateEnvRaw := os.Getenv(daemonv1.EnvTemplateEnvB64)
 
 	// Scrub contract control variables immediately so future child processes cannot inherit them.
 	for _, k := range []string{
@@ -41,8 +42,15 @@ func run() int {
 		daemonv1.EnvPodUID,
 		daemonv1.EnvDeadlineAt,
 		daemonv1.EnvIdleTimeoutSeconds,
+		daemonv1.EnvTemplateEnvB64,
 	} {
 		_ = os.Unsetenv(k)
+	}
+
+	templateEnv, err := daemonv1.DecodeTemplateEnvB64(templateEnvRaw)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "ap-sandbox-daemon: invalid template env configuration")
+		return 2
 	}
 
 	deadlineAt, err := time.Parse(time.RFC3339, deadlineRaw)
@@ -82,6 +90,9 @@ func run() int {
 		TLSDir:     daemonv1.MountTLSDir,
 		State:      sm,
 		Layout:     layout,
+		Exec: &sandboxdaemon.ExecConfig{
+			TemplateEnv: templateEnv,
+		},
 	})
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "ap-sandbox-daemon: TLS server initialization failed")
@@ -94,12 +105,6 @@ func run() int {
 		return 2
 	}
 	tlsLn := tls.NewListener(rawLn, srv.HTTPServer().TLSConfig)
-
-	// A2-only PID 1 orphan reaper (no managed child processes in A2; A5 MUST NOT
-	// reuse unconditional Wait4(-1) alongside active Exec cmd.Wait paths).
-	reaperDone := make(chan struct{})
-	defer close(reaperDone)
-	sandboxdaemon.StartZombieReaper(reaperDone)
 
 	sigCh := make(chan os.Signal, 2)
 	signal.Notify(sigCh, syscall.SIGTERM, syscall.SIGINT)
@@ -151,8 +156,9 @@ func run() int {
 			return daemonv1.ExitCodeGracefulStop
 		case ev := <-sm.ShutdownChan():
 			// http.Server.Shutdown waits for in-flight HTTP handlers (including
-			// POST /v1/lifecycle/stop) to finish flushing their response cleanly.
-			budget := ev.Grace + 2*time.Second
+			// POST /v1/lifecycle/stop) to finish flushing their response cleanly,
+			// then WaitActiveDone awaits bounded process-group/orphan reaping.
+			budget := ev.Grace + 6*time.Second
 			if budget > hardExitCap {
 				budget = hardExitCap
 			}

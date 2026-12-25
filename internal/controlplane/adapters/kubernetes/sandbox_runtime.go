@@ -199,6 +199,65 @@ func (r *SandboxRuntime) StreamExport(ctx context.Context, sandboxID, expectedPo
 	}, nil
 }
 
+func (r *SandboxRuntime) SubmitExec(ctx context.Context, sandboxID, expectedPodUID string, req daemonv1.ExecRequest) (daemonv1.ExecState, int, error) {
+	resp, status, err := r.adapter.SubmitSandboxExec(ctx, sandboxID, expectedPodUID, req)
+	if err != nil {
+		return daemonv1.ExecState{}, status, mapSandboxRuntimeError(err)
+	}
+	return resp, status, nil
+}
+
+func (r *SandboxRuntime) ListExecs(ctx context.Context, sandboxID, expectedPodUID string, useCleanupBudget bool) ([]daemonv1.ExecState, error) {
+	items, err := r.adapter.ListSandboxExecs(ctx, sandboxID, expectedPodUID, useCleanupBudget)
+	if err != nil {
+		return nil, mapSandboxRuntimeError(err)
+	}
+	return items, nil
+}
+
+func (r *SandboxRuntime) GetExec(ctx context.Context, sandboxID, expectedPodUID, execID string, waitMs int, useCleanupBudget bool) (daemonv1.ExecState, error) {
+	resp, err := r.adapter.GetSandboxExec(ctx, sandboxID, expectedPodUID, execID, waitMs, useCleanupBudget)
+	if err != nil {
+		return daemonv1.ExecState{}, mapSandboxRuntimeError(err)
+	}
+	return resp, nil
+}
+
+func (r *SandboxRuntime) FenceExecAbsent(ctx context.Context, sandboxID, expectedPodUID, execID string, useCleanupBudget bool) (daemonv1.ExecFenceAbsentResponse, error) {
+	resp, err := r.adapter.FenceSandboxExecAbsent(ctx, sandboxID, expectedPodUID, execID, useCleanupBudget)
+	if err != nil {
+		return daemonv1.ExecFenceAbsentResponse{}, mapSandboxRuntimeError(err)
+	}
+	return resp, nil
+}
+
+func (r *SandboxRuntime) KillExec(ctx context.Context, sandboxID, expectedPodUID, execID string, graceSec int) (daemonv1.ExecState, int, error) {
+	resp, status, err := r.adapter.KillSandboxExec(ctx, sandboxID, expectedPodUID, execID, graceSec)
+	if err != nil {
+		return daemonv1.ExecState{}, status, mapSandboxRuntimeError(err)
+	}
+	return resp, status, nil
+}
+
+func (r *SandboxRuntime) ReadExecLogs(ctx context.Context, sandboxID, expectedPodUID, execID, stream string, offset, maxBytes int64) (sandbox.ExecLogSlice, error) {
+	slice, err := r.adapter.ReadSandboxExecLogs(ctx, sandboxID, expectedPodUID, execID, stream, offset, maxBytes)
+	if err != nil {
+		return sandbox.ExecLogSlice{}, mapSandboxRuntimeError(err)
+	}
+	return sandbox.ExecLogSlice{
+		Stream:       slice.Stream,
+		Offset:       slice.Offset,
+		NextOffset:   slice.NextOffset,
+		TotalBytes:   slice.TotalBytes,
+		EmittedBytes: slice.EmittedBytes,
+		Truncated:    slice.Truncated,
+		EOF:          slice.EOF,
+		SliceSHA256:  slice.SliceSHA256,
+		Source:       slice.Source,
+		Data:         slice.Data,
+	}, nil
+}
+
 func mapObservedSecret(obs ObservedSecret) sandbox.ObservedSecret {
 	return sandbox.ObservedSecret{
 		Exists:     obs.Exists,

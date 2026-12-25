@@ -3418,6 +3418,452 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+  /v1/sandboxes/{sandboxId}/execs:
+    parameters:
+      - name: sandboxId
+        in: path
+        required: true
+        schema:
+          type: string
+          minLength: 1
+    post:
+      tags: [sandboxes]
+      operationId: createSandboxExec
+      summary: 在运行中 Sandbox 同步受理一条命令执行
+      description: >-
+        先认证并校验父沙箱归属（跨 Caller 或不存在优先返 404 SANDBOX_NOT_FOUND，先于头/体/状态校验）。
+        不支持任何查询参数；请求体严格 JSON（上限 2 MiB，解码后 stdinBase64 ≤ 1 MiB，argv ≤ 256 项/64 KiB，
+        env ≤ 64 项/32 KiB 且禁止覆盖 HOME、TMPDIR 与 AP_*）。
+        按 (callerId, sandboxId, Idempotency-Key) 先以补齐默认 cwd（创建时冻结的 templateSnapshot.defaultWorkdir）、
+        env、stdinSha256、timeoutSeconds、injectGateway 的规范 SHA-256 指纹查重；在保留期内，命中既有键优先于现场状态、
+        写封锁与能力检查（同指纹返 200 原 ExecView，不重发 daemon；异指纹返 409 SANDBOX_IDEMPOTENCY_CONFLICT）。
+        新键仅在 ready 且未写封锁时受理，同步向原 Pod UID daemon 提交（10s 受理预算）；确认后返 202 与 Location。
+        BUSY（409 附 Retry-After）与达 256 次上限（422 SANDBOX_EXEC_LIMIT_REACHED）不留键；
+        cwd 缺失记 not_started 返 422 SANDBOX_EXEC_CWD_MISSING；execve 失败带句柄返 202 status=failed。
+        CP 不保存原始 stdin、敏感 env、完整命令或日志正文。
+      security:
+        - sandboxBearer: []
+      parameters:
+        - name: Idempotency-Key
+          in: header
+          required: true
+          description: 执行幂等键 opKey（格式 ^[A-Za-z0-9._:-]{1,128}$，禁 "." / ".."）。
+          schema:
+            type: string
+            minLength: 1
+            maxLength: 128
+            pattern: '^[A-Za-z0-9._:-]{1,128}$'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SandboxExecRequest'
+      responses:
+        '200':
+          description: 同键同规范指纹幂等重放，返回原 ExecView（不重新启动）
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SandboxExecView'
+        '202':
+          description: 已被原 daemon 原子认领并启动（或带句柄记录启动失败）
+          headers:
+            Location:
+              description: 新建 Exec 的查询路径（/v1/sandboxes/{sandboxId}/execs/{execId}）
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SandboxExecView'
+        '400':
+          $ref: '#/components/responses/InvalidArgument'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          description: SANDBOX_NOT_FOUND
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '405':
+          $ref: '#/components/responses/MethodNotAllowed'
+        '409':
+          description: >-
+            SANDBOX_IDEMPOTENCY_CONFLICT / SANDBOX_BUSY（附 Retry-After）/
+            SANDBOX_INVALID_STATE / SANDBOX_WRITE_FENCED
+          headers:
+            Retry-After:
+              description: 当错误码为 SANDBOX_BUSY 时返回建议重试等待秒数。
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '413':
+          description: SANDBOX_PAYLOAD_TOO_LARGE（请求体超过 2 MiB）
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '422':
+          description: SANDBOX_INJECT_GATEWAY_DISALLOWED / SANDBOX_EXEC_CWD_MISSING / SANDBOX_EXEC_LIMIT_REACHED
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '500':
+          $ref: '#/components/responses/Internal'
+        '503':
+          description: SANDBOX_UNAVAILABLE 或 SANDBOX_OPERATION_UNKNOWN（已置 unknown 并写封锁，按 opKey GET 观察）
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '504':
+          description: SANDBOX_OPERATION_UNKNOWN（受理超时未确认，已置 unknown 并写封锁，按 opKey GET 观察）
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+  /v1/sandboxes/{sandboxId}/execs/{execId}:
+    parameters:
+      - name: sandboxId
+        in: path
+        required: true
+        schema:
+          type: string
+          minLength: 1
+      - name: execId
+        in: path
+        required: true
+        schema:
+          type: string
+          minLength: 1
+    get:
+      tags: [sandboxes]
+      operationId: getSandboxExec
+      summary: 按 execId 查询执行状态（支持有界 waitMs 长轮询）
+      description: >-
+        先校验归属与 execId 存在性（跨 Caller、不存在与过 24h 清理同返 404 SANDBOX_NOT_FOUND，先于参数校验）。
+        可选 waitMs（0..30000，默认 0）仅用于单请求有界等待，不改全局 WriteTimeout；等待超时返当前视图且 waitTimedOut=true，
+        与远端命令超时（timedOut=true）区分。断开本地等待不终止远端进程；查询不续期 idleTimeout。
+      security:
+        - sandboxBearer: []
+      parameters:
+        - name: waitMs
+          in: query
+          required: false
+          description: 有界等待毫秒数（0–30000，默认 0）。
+          schema:
+            type: integer
+            minimum: 0
+            maximum: 30000
+            default: 0
+      responses:
+        '200':
+          description: Exec 当前视图
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SandboxExecView'
+        '400':
+          $ref: '#/components/responses/InvalidArgument'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          description: SANDBOX_NOT_FOUND
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '405':
+          $ref: '#/components/responses/MethodNotAllowed'
+        '500':
+          $ref: '#/components/responses/Internal'
+        '503':
+          description: SANDBOX_UNAVAILABLE
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '504':
+          description: SANDBOX_OPERATION_UNKNOWN（查询等待远端响应超时）
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+  /v1/sandboxes/{sandboxId}/exec-keys/{opKey}:
+    parameters:
+      - name: sandboxId
+        in: path
+        required: true
+        schema:
+          type: string
+          minLength: 1
+      - name: opKey
+        in: path
+        required: true
+        description: 执行幂等键（格式 ^[A-Za-z0-9._:-]{1,128}$，禁 "." / ".."）。
+        schema:
+          type: string
+          minLength: 1
+          maxLength: 128
+    get:
+      tags: [sandboxes]
+      operationId: getSandboxExecByKey
+      summary: 按操作键纯只读查回 Exec 句柄与状态
+      description: >-
+        纯 SQLite 即时只读查询，不支持任何查询参数（含 waitMs），不重输 stdin、不派发、不访问 daemon、不续期 idleTimeout。
+        跨 Caller、沙箱或键不存在、过 24h 清理均同形返 404 SANDBOX_NOT_FOUND（先于参数校验）。
+      security:
+        - sandboxBearer: []
+      responses:
+        '200':
+          description: 对应 opKey 的持久 Exec 视图
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SandboxExecView'
+        '400':
+          $ref: '#/components/responses/InvalidArgument'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          description: SANDBOX_NOT_FOUND
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '405':
+          $ref: '#/components/responses/MethodNotAllowed'
+        '500':
+          $ref: '#/components/responses/Internal'
+        '503':
+          description: SANDBOX_UNAVAILABLE
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+  /v1/sandboxes/{sandboxId}/execs/{execId}/kill:
+    parameters:
+      - name: sandboxId
+        in: path
+        required: true
+        schema:
+          type: string
+          minLength: 1
+      - name: execId
+        in: path
+        required: true
+        schema:
+          type: string
+          minLength: 1
+    post:
+      tags: [sandboxes]
+      operationId: killSandboxExec
+      summary: 终止指定在途 Exec 并回收其进程组
+      description: >-
+        先校验归属与 execId 存在性（跨 Caller/不存在返 404 SANDBOX_NOT_FOUND）。
+        仅终止当前 Exec 进程组，不销毁沙箱（清场失败置 unhealthy 除外）。
+        已终态幂等返 200 OK（不改写既有终态原因）；在途返 202 Accepted（重复 kill 不重置宽限期）。
+      security:
+        - sandboxBearer: []
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SandboxExecKillRequest'
+      responses:
+        '200':
+          description: Exec 已处于终态（幂等返回当前视图）
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SandboxExecView'
+        '202':
+          description: 已受理终止请求
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SandboxExecView'
+        '400':
+          $ref: '#/components/responses/InvalidArgument'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          description: SANDBOX_NOT_FOUND
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '405':
+          $ref: '#/components/responses/MethodNotAllowed'
+        '409':
+          description: SANDBOX_INVALID_STATE
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '413':
+          description: SANDBOX_PAYLOAD_TOO_LARGE
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '500':
+          $ref: '#/components/responses/Internal'
+        '503':
+          description: SANDBOX_UNAVAILABLE
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '504':
+          description: SANDBOX_OPERATION_UNKNOWN
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+  /v1/sandboxes/{sandboxId}/execs/{execId}/logs:
+    parameters:
+      - name: sandboxId
+        in: path
+        required: true
+        schema:
+          type: string
+          minLength: 1
+      - name: execId
+        in: path
+        required: true
+        schema:
+          type: string
+          minLength: 1
+    get:
+      tags: [sandboxes]
+      operationId: getSandboxExecLogs
+      summary: 按流与字节偏移分页拉取 Exec 在线日志分片
+      description: >-
+        先校验归属与 execId 存在性（跨 Caller/不存在返 404 SANDBOX_NOT_FOUND，先于查询参数校验）。
+        在线从原 Pod UID daemon 读取单流日志分片（每流最多留存 16 MiB、全沙箱 192 MiB），不缓存在 CP、不续期 idleTimeout。
+        客户端须逐片核验 X-AP-Slice-SHA256，仅在 X-AP-EOF=true 且摘要通过后确认读完。
+        沙箱终结或 Pod 消失返 410 SANDBOX_CONTENT_UNAVAILABLE；offset > totalBytes 返 416 SANDBOX_LOG_OFFSET_OUT_OF_RANGE。
+      security:
+        - sandboxBearer: []
+      parameters:
+        - name: stream
+          in: query
+          required: true
+          schema:
+            $ref: '#/components/schemas/SandboxExecLogStream'
+        - name: offset
+          in: query
+          required: false
+          schema:
+            type: integer
+            format: int64
+            minimum: 0
+            default: 0
+        - name: maxBytes
+          in: query
+          required: false
+          description: 单片最大字节数（默认 1 MiB，上限 4 MiB）。
+          schema:
+            type: integer
+            format: int64
+            minimum: 1
+            maximum: 4194304
+            default: 1048576
+      responses:
+        '200':
+          description: 日志二进制分片及完整性响应头
+          headers:
+            X-AP-Stream:
+              required: true
+              schema:
+                $ref: '#/components/schemas/SandboxExecLogStream'
+            X-AP-Offset:
+              required: true
+              schema:
+                type: string
+            X-AP-Next-Offset:
+              required: true
+              schema:
+                type: string
+            X-AP-Total-Bytes:
+              required: true
+              schema:
+                type: string
+            X-AP-Emitted-Bytes:
+              required: true
+              schema:
+                type: string
+            X-AP-Truncated:
+              required: true
+              schema:
+                type: string
+                enum: ['true', 'false']
+            X-AP-EOF:
+              required: true
+              schema:
+                type: string
+                enum: ['true', 'false']
+            X-AP-Slice-SHA256:
+              required: true
+              schema:
+                type: string
+                pattern: '^[0-9a-f]{64}$'
+            X-AP-Source:
+              required: true
+              schema:
+                type: string
+                enum: [sandbox]
+          content:
+            application/octet-stream:
+              schema:
+                type: string
+                format: binary
+        '400':
+          $ref: '#/components/responses/InvalidArgument'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          description: SANDBOX_NOT_FOUND
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '405':
+          $ref: '#/components/responses/MethodNotAllowed'
+        '410':
+          description: SANDBOX_CONTENT_UNAVAILABLE
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '416':
+          description: SANDBOX_LOG_OFFSET_OUT_OF_RANGE
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '500':
+          $ref: '#/components/responses/Internal'
+        '503':
+          description: SANDBOX_UNAVAILABLE
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '504':
+          description: SANDBOX_OPERATION_UNKNOWN
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
   /v1/framework-images:
     get:
       tags: [framework-images]
@@ -5789,8 +6235,12 @@ components:
             - SANDBOX_WRITE_FENCED
             - SANDBOX_CONTENT_UNAVAILABLE
             - SANDBOX_PAYLOAD_TOO_LARGE
+            - SANDBOX_LOG_OFFSET_OUT_OF_RANGE
             - SANDBOX_DIGEST_MISMATCH
             - SANDBOX_ARCHIVE_INVALID
+            - SANDBOX_INJECT_GATEWAY_DISALLOWED
+            - SANDBOX_EXEC_CWD_MISSING
+            - SANDBOX_EXEC_LIMIT_REACHED
             - SANDBOX_MODEL_CAPABILITY_DISABLED
             - SANDBOX_QUOTA_EXCEEDED
             - SANDBOX_QUEUE_FULL
@@ -7364,3 +7814,138 @@ components:
         entries:
           type: array
           items: {$ref: '#/components/schemas/SandboxExportManifestEntry'}
+    SandboxExecStatus:
+      type: string
+      enum:
+        - starting
+        - running
+        - succeeded
+        - failed
+        - timed_out
+        - cancelled
+        - not_started
+        - unknown
+        - lost
+    SandboxExecTerminatedBy:
+      type: string
+      enum:
+        - caller_kill
+        - exec_timeout
+        - sandbox_deadline
+        - sandbox_stop
+    SandboxExecLogStream:
+      type: string
+      enum: [stdout, stderr]
+    SandboxExecRequest:
+      type: object
+      additionalProperties: false
+      required: [argv]
+      properties:
+        argv:
+          type: array
+          minItems: 1
+          maxItems: 256
+          description: 直接执行的命令与参数（不隐式套 shell；总字节数上限 64 KiB）。
+          items:
+            type: string
+        cwd:
+          type: string
+          minLength: 1
+          maxLength: 1024
+          description: /work 内规范工作目录（禁 /work/.staging）；省略时取创建时冻结的 templateSnapshot.defaultWorkdir。
+        env:
+          type: object
+          maxProperties: 64
+          description: 非保留请求环境变量（总字节数上限 32 KiB；禁止覆盖 HOME、TMPDIR 与 AP_*）。
+          additionalProperties:
+            type: string
+        stdinBase64:
+          type: string
+          description: 标准 Base64 编码的标准输入（解码上限 1 MiB；省略或空串等同空输入）。
+        timeoutSeconds:
+          type: integer
+          minimum: 1
+          maximum: 3600
+          default: 300
+        injectGateway:
+          type: boolean
+          default: false
+          description: 切片 A（network=none）固定仅允许 false；请求 true 返 422 SANDBOX_INJECT_GATEWAY_DISALLOWED。
+    SandboxExecKillRequest:
+      type: object
+      additionalProperties: false
+      properties:
+        gracePeriodSeconds:
+          type: integer
+          minimum: 0
+          maximum: 10
+          default: 2
+    SandboxExecView:
+      type: object
+      required:
+        - execId
+        - sandboxId
+        - opKey
+        - requestFingerprint
+        - cwd
+        - timeoutSeconds
+        - injectGateway
+        - status
+        - source
+        - exitCode
+        - signal
+        - timedOut
+        - terminatedBy
+        - stdoutBytes
+        - stdoutRetainedBytes
+        - stdoutTruncated
+        - stderrBytes
+        - stderrRetainedBytes
+        - stderrTruncated
+        - reapClean
+        - createdAt
+        - startedAt
+        - finishedAt
+        - errorCode
+        - contentAvailable
+        - waitTimedOut
+      properties:
+        execId: {type: string, format: uuid}
+        sandboxId: {type: string, format: uuid}
+        opKey: {type: string}
+        requestFingerprint: {type: string, pattern: '^sha256:[a-f0-9]{64}$'}
+        cwd: {type: string}
+        timeoutSeconds: {type: integer, minimum: 1, maximum: 3600}
+        injectGateway: {type: boolean}
+        status: {$ref: '#/components/schemas/SandboxExecStatus'}
+        source: {type: string, enum: [sandbox]}
+        exitCode:
+          type: [integer, 'null']
+          minimum: 0
+        signal:
+          type: [integer, 'null']
+          minimum: 1
+        timedOut: {type: boolean}
+        terminatedBy:
+          oneOf:
+            - {$ref: '#/components/schemas/SandboxExecTerminatedBy'}
+            - {type: 'null'}
+        stdoutBytes: {type: integer, format: int64, minimum: 0}
+        stdoutRetainedBytes: {type: integer, format: int64, minimum: 0}
+        stdoutTruncated: {type: boolean}
+        stderrBytes: {type: integer, format: int64, minimum: 0}
+        stderrRetainedBytes: {type: integer, format: int64, minimum: 0}
+        stderrTruncated: {type: boolean}
+        reapClean:
+          type: [boolean, 'null']
+        createdAt: {type: string, format: date-time}
+        startedAt:
+          type: [string, 'null']
+          format: date-time
+        finishedAt:
+          type: [string, 'null']
+          format: date-time
+        errorCode:
+          type: [string, 'null']
+        contentAvailable: {type: boolean}
+        waitTimedOut: {type: boolean}

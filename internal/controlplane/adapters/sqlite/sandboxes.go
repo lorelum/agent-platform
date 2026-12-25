@@ -490,10 +490,12 @@ func (s *Store) ClaimNextQueuedSandbox(ctx context.Context, now time.Time, globa
 func (s *Store) ListActiveSandboxes(ctx context.Context) ([]sandbox.ActiveSandboxRef, error) {
 	rows, err := s.db.QueryContext(ctx,
 		`SELECT id, state, COALESCE(unresolved_since, ''),
-		        EXISTS (SELECT 1 FROM sandbox_uploads u WHERE u.sandbox_id = sandboxes.id AND u.status IN (?, ?))
+		        EXISTS (SELECT 1 FROM sandbox_uploads u WHERE u.sandbox_id = sandboxes.id AND u.status IN (?, ?)),
+		        EXISTS (SELECT 1 FROM sandbox_execs e WHERE e.sandbox_id = sandboxes.id AND e.dispatch_confirmed = 0 AND e.status IN (?, ?))
 		 FROM sandboxes WHERE state IN (?, ?, ?)
 		 ORDER BY updated_at ASC, id ASC`,
 		sandbox.UploadStatusStarting, sandbox.UploadStatusUnknown,
+		sandbox.ExecStatusStarting, sandbox.ExecStatusUnknown,
 		sandbox.StateProvisioning, sandbox.StateReady, sandbox.StateTerminating)
 	if err != nil {
 		return nil, fmt.Errorf("list active sandboxes: %w", err)
@@ -502,11 +504,12 @@ func (s *Store) ListActiveSandboxes(ctx context.Context) ([]sandbox.ActiveSandbo
 	var out []sandbox.ActiveSandboxRef
 	for rows.Next() {
 		var ref sandbox.ActiveSandboxRef
-		var hasPending int
-		if err := rows.Scan(&ref.ID, &ref.State, &ref.UnresolvedSince, &hasPending); err != nil {
+		var hasPendingUpload, hasPendingExec int
+		if err := rows.Scan(&ref.ID, &ref.State, &ref.UnresolvedSince, &hasPendingUpload, &hasPendingExec); err != nil {
 			return nil, fmt.Errorf("scan active sandbox ref: %w", err)
 		}
-		ref.HasPendingUpload = hasPending == 1
+		ref.HasPendingUpload = hasPendingUpload == 1
+		ref.HasPendingExec = hasPendingExec == 1
 		out = append(out, ref)
 	}
 	return out, rows.Err()
@@ -686,6 +689,14 @@ func (s *Store) FinalizeSandboxTerminated(ctx context.Context, id string, now ti
 				 WHERE sandbox_id = ? AND status = ?`,
 				sandbox.UploadStatusUnknown, nowStr, id, sandbox.UploadStatusStarting); err != nil {
 				return fmt.Errorf("finalize remaining starting sandbox uploads: %w", err)
+			}
+			var termReason sql.NullString
+			if scanErr := q.QueryRowContext(ctx, `SELECT termination_reason FROM sandboxes WHERE id = ?`, id).Scan(&termReason); scanErr != nil {
+				return fmt.Errorf("read sandbox termination_reason for finalization: %w", scanErr)
+			}
+			includeUnknown := termReason.String == sandbox.ReasonPodLost || termReason.String == sandbox.ReasonOOMKilled
+			if err := finalizeSandboxExecsOnTerminationLocked(ctx, q, id, includeUnknown, nowStr); err != nil {
+				return err
 			}
 		}
 		return nil
