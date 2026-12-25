@@ -1,0 +1,38 @@
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: ap-sandbox-control-plane
+  namespace: ap-sandbox
+  labels:
+    app.kubernetes.io/part-of: agent-platform
+    app.kubernetes.io/component: sandbox-execution
+rules:
+  # Least-privilege execution-domain permissions for A2/A3:
+  # only the exact verbs consumed by the adapter (get/create/delete).
+  # NO list, NO watch, NO patch/update, NO pods/exec.
+  - apiGroups: [""]
+    resources: ["pods"]
+    verbs: ["get", "create", "delete"]
+  - apiGroups: [""]
+    resources: ["secrets"]
+    verbs: ["get", "create", "delete"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: ap-sandbox-control-plane
+  namespace: ap-sandbox
+  labels:
+    app.kubernetes.io/part-of: agent-platform
+    app.kubernetes.io/component: sandbox-execution
+subjects:
+  # Matches ServiceAccount `control-plane` in deploy/self-hosted/base/rbac.yaml.
+  # When deploying CP into a custom namespace, patch BOTH this subject namespace
+  # AND the NetworkPolicy namespaceSelector (see overlays/custom-cp-namespace-example).
+  - kind: ServiceAccount
+    name: control-plane
+    namespace: agent-platform
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: ap-sandbox-control-plane

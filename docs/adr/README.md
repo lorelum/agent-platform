@@ -49,3 +49,4 @@ ADR 记录当前架构、必要理由与安全/恢复边界；与实现同步修
 | 0035 | [外部连接授权与交付（GitHub OAuth 与 Lark 应用/用户授权）](./0035-external-connections-github-and-lark.md) | Accepted |
 | 0036 | [Paseo Central、Worker Bridge mTLS 与工作区/终端边界](./0036-worker-bridge-mtls-and-terminal.md) | Accepted |
 | 0037 | [MCP 显式注入与原生 Plugin/Hook 治理](./0037-mcp-and-native-plugin-governance.md) | Accepted |
+| 0038 | [临时隔离沙箱域（AP Sandbox）的信任、协议与交付边界](./0038-ephemeral-sandbox-domain.md) | Proposed |

@@ -65,6 +65,7 @@ jobs:
         steps.production-ci.outputs.rebuild == 'true') && 'true' || 'false' }}
       llm-gateway-v2: ${{ (steps.filter.outputs.llm-gateway-v2 == 'true' || steps.production-ci.outputs.rebuild == 'true') && 'true' || 'false' }}
       pi-runtime: ${{ (steps.filter.outputs.pi-runtime == 'true' || steps.production-ci.outputs.rebuild == 'true') && 'true' || 'false' }}
+      ap-sandbox-daemon: ${{ (steps.filter.outputs.ap-sandbox-daemon == 'true' || steps.production-ci.outputs.rebuild == 'true') && 'true' || 'false' }}
       paseo-central: ${{ steps.filter.outputs.paseo-central == 'true' && 'true' || 'false' }}
 
     steps:
@@ -118,6 +119,7 @@ jobs:
               # TS 已不进入 CP；IPC schema 也不是镜像内容输入，保留额外契约守卫。
               - contracts/ipc/**
               - contracts/agent-run/v1/*.go
+              - contracts/sandbox/daemon/v1/*.go
               # 控制台由 CP 镜像构建并同源提供，包含生成类型在内的 web 输入变更需重建。
               - web/**
               - '!web/test/**'
@@ -206,6 +208,16 @@ jobs:
             pi-runtime:
               - agents/pi/execution/**
               - '!**/*.md'
+            ap-sandbox-daemon:
+              - .dockerignore
+              - go.mod
+              - go.sum
+              - cmd/ap-sandbox-daemon/**
+              - internal/sandboxdaemon/**
+              - contracts/sandbox/daemon/v1/*.go
+              - deploy/platform/Dockerfile.ap-sandbox-daemon
+              - '!**/*_test.go'
+              - '!**/*.md'
             paseo-central:
               - deploy/paseo/**
               - '!**/*.md'
@@ -237,7 +249,7 @@ jobs:
         run: |
           jq -e '. as $flags | all(("go", "web", "production-ci", "control-plane", "resident-worker",
             "codex-assets", "omp-assets", "resident-smoke", "resident-identity", "plugin-matrix",
-            "connector-smoke", "llm-gateway-v2", "pi-runtime", "paseo-central");
+            "connector-smoke", "llm-gateway-v2", "pi-runtime", "ap-sandbox-daemon", "paseo-central");
             . as $key | $flags[$key] == "true" or $flags[$key] == "false")' <<< "$FLAGS" > /dev/null
 
   verify:
@@ -368,7 +380,8 @@ jobs:
       github.event_name == 'pull_request' && !github.event.pull_request.draft &&
       (needs.changes.outputs.control-plane == 'true' ||
       needs.changes.outputs.llm-gateway-v2 == 'true' ||
-      needs.changes.outputs.pi-runtime == 'true')
+      needs.changes.outputs.pi-runtime == 'true' ||
+      needs.changes.outputs.ap-sandbox-daemon == 'true')
     permissions:
       contents: read
     env:
@@ -468,11 +481,33 @@ jobs:
           docker ps -aq --filter "label=apsmoke=${APSMOKE_RUN}" | xargs -r docker rm -f
           docker network ls -q --filter "label=apsmoke=${APSMOKE_RUN}" | xargs -r docker network rm
           docker volume ls -q --filter "label=apsmoke=${APSMOKE_RUN}" | xargs -r docker volume rm -f
+      - name: Build ap-sandbox-daemon image
+        if: needs.changes.outputs.ap-sandbox-daemon == 'true'
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          file: deploy/platform/Dockerfile.ap-sandbox-daemon
+          platforms: linux/amd64
+          push: false
+          load: true
+          tags: agent-platform/ap-sandbox-daemon:ci
+          cache-from: ${{ runner.environment != 'self-hosted' && 'type=gha,scope=ap-sandbox-daemon' || '' }}
+
+      - name: Smoke ap-sandbox-daemon image
+        id: sandbox-daemon
+        if: needs.changes.outputs.ap-sandbox-daemon == 'true'
+        run: docker run --rm agent-platform/ap-sandbox-daemon:ci --version
+
+      - name: Reclaim ap-sandbox-daemon image on hosted runner
+        if: runner.environment != 'self-hosted' && needs.changes.outputs.ap-sandbox-daemon == 'true'
+        run: docker rmi -f agent-platform/ap-sandbox-daemon:ci || true
+
       - name: Require every selected image check
         run: |
           [[ '${{ needs.changes.outputs.control-plane }}' == false || '${{ steps.cp.outcome }}' == success ]]
           [[ '${{ needs.changes.outputs.llm-gateway-v2 }}' == false || '${{ steps.gateway.outcome }}' == success ]]
           [[ '${{ needs.changes.outputs.pi-runtime }}' == false || '${{ steps.pi.outcome }}' == success ]]
+          [[ '${{ needs.changes.outputs.ap-sandbox-daemon }}' == false || '${{ steps.sandbox-daemon.outcome }}' == success ]]
 
   resident-build:
     name: Resident composition (no push)
@@ -693,6 +728,7 @@ jobs:
           CP: ${{ needs.changes.outputs.control-plane }}
           GATEWAY: ${{ needs.changes.outputs.llm-gateway-v2 }}
           PI: ${{ needs.changes.outputs.pi-runtime }}
+          SANDBOX_DAEMON: ${{ needs.changes.outputs.ap-sandbox-daemon }}
           RESIDENT: ${{ needs.changes.outputs.resident-smoke }}
           PASEO: ${{ needs.changes.outputs.paseo-central }}
           VERIFY_RESULT: ${{ needs.verify.result }}
@@ -716,7 +752,7 @@ jobs:
             [[ "$result" == success || ( "$required" == false && "$result" == skipped ) ]]
           }
           require_group verify "$VERIFY_RESULT" "$GO" "$WEB" "$PI"
-          require_group images "$IMAGES_RESULT" "$CP" "$GATEWAY" "$PI"
+          require_group images "$IMAGES_RESULT" "$CP" "$GATEWAY" "$PI" "$SANDBOX_DAEMON"
           require_group resident "$RESIDENT_RESULT" "$RESIDENT"
           require_group paseo "$PASEO_RESULT" "$PASEO"
 
@@ -750,11 +786,12 @@ jobs:
           CP: ${{ needs.changes.outputs.control-plane }}
           GATEWAY: ${{ needs.changes.outputs.llm-gateway-v2 }}
           PI: ${{ needs.changes.outputs.pi-runtime }}
+          SANDBOX_DAEMON: ${{ needs.changes.outputs.ap-sandbox-daemon }}
         run: |
           bash scripts/ci-main-images.sh "${{ github.event.before }}" "ghcr.io/$IMAGE_REPOSITORY" \
-            control-plane "$CP" llm-gateway-v2 "$GATEWAY" pi-runtime "$PI"
+            control-plane "$CP" llm-gateway-v2 "$GATEWAY" pi-runtime "$PI" ap-sandbox-daemon "$SANDBOX_DAEMON"
       - name: Set up Docker Buildx
-        if: steps.images.outputs.build-control-plane == 'true' || steps.images.outputs.build-llm-gateway-v2 == 'true' || steps.images.outputs.build-pi-runtime == 'true'
+        if: steps.images.outputs.build-control-plane == 'true' || steps.images.outputs.build-llm-gateway-v2 == 'true' || steps.images.outputs.build-pi-runtime == 'true' || steps.images.outputs.build-ap-sandbox-daemon == 'true'
         uses: docker/setup-buildx-action@v4
         with:
           name: ${{ runner.environment == 'self-hosted' && 'agent-platform-ci' || '' }}
@@ -823,6 +860,27 @@ jobs:
           docker buildx imagetools create \
             -t "ghcr.io/${IMAGE_REPOSITORY}/pi-runtime:sha-${SHORT_SHA}" \
             "${{ steps.images.outputs.source-pi-runtime }}"
+
+      - name: Build and push ap-sandbox-daemon image
+        if: steps.images.outputs.build-ap-sandbox-daemon == 'true'
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          file: deploy/platform/Dockerfile.ap-sandbox-daemon
+          platforms: linux/amd64
+          push: true
+          tags: |
+            ghcr.io/${{ env.IMAGE_REPOSITORY }}/ap-sandbox-daemon:main
+            ghcr.io/${{ env.IMAGE_REPOSITORY }}/ap-sandbox-daemon:sha-${{ env.SHORT_SHA }}
+          cache-from: ${{ runner.environment != 'self-hosted' && 'type=gha,scope=ap-sandbox-daemon' || '' }}
+          cache-to: ${{ runner.environment != 'self-hosted' && 'type=gha,scope=ap-sandbox-daemon,mode=max' || '' }}
+
+      - name: Alias ap-sandbox-daemon sha tag (no rebuild)
+        if: steps.images.outputs.build-ap-sandbox-daemon == 'false'
+        run: |
+          docker buildx imagetools create \
+            -t "ghcr.io/${IMAGE_REPOSITORY}/ap-sandbox-daemon:sha-${SHORT_SHA}" \
+            "${{ steps.images.outputs.source-ap-sandbox-daemon }}"
 
   push-resident:
     name: Publish ${{ matrix.image }}
@@ -1101,7 +1159,7 @@ jobs:
             [[ -n "$image_name" ]] || continue
             retag_images+=("$image_name")
           done <<< "$manifest_image_names"
-          retag_images+=(llm-gateway-v2 pi-runtime paseo-central)
+          retag_images+=(llm-gateway-v2 pi-runtime paseo-central ap-sandbox-daemon)
           for img in "${retag_images[@]}"; do
             echo ">> ${img}:${RELEASE_TAG} <- sha-${SHORT_SHA}"
             docker buildx imagetools create \

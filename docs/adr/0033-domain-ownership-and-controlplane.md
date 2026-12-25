@@ -30,6 +30,7 @@
 | `controlplane/assembly/mcp` | 统一 stdio/HTTP 来源、Secret 敏感输入、精确接受快照/名字范围、显式应用、阶段结果与脱敏只读回读 | [ADR 0037](./0037-mcp-and-native-plugin-governance.md) |
 | `controlplane/assembly/plugins` | 原生 marketplace 清单发现、Plugin 显式应用/启停/更新及 Hook 审阅信任分离 | [ADR 0037](./0037-mcp-and-native-plugin-governance.md) |
 | `controlplane/execution` | 临时任务环境准入、生命周期、Pod 签名协议与运行/收集/交付 | [ADR 0020](./0020-pi-ephemeral-execution.md) |
+| `controlplane/sandbox` / `ap-sandbox-daemon` | 独立临时隔离沙箱域：Caller 归属与隔离、固定模板快照、三类操作键占位与只读查回、有界队列/预算与单写者回收、实例级 mTLS 与 Pod UID 校验、单活动互斥与原子空闲封锁、在线流式文件与串行 Exec（Proposed，替代旧 `execution`；并存期保留 ADR 0020） | [ADR 0038](./0038-ephemeral-sandbox-domain.md) |
 | `controlplane/agentrun` | 账号私有的 OMP 定义版本、一次性 C/R 受理、派发与汇报。SQLite 保存所用 revision 和目标 Pod，Worker 监管独立进程并保存 SDK 历史 | [ADR 0018](./0018-retire-cp-sessions.md#ap-自定义-omp-run) |
 | `controlplane/usecase` | 创建输入的原子受理、显式整组更新、首次装配及账号启停与 worker 的薄协调；GitHub 创建必选且固定，Lark 创建可选、运行中可显式注入 | 本文 |
 | `gateway` | 独立三协议服务、管理写与逐请求执行授权 | [ADR 0003](./0003-llm-gateway-v2.md)、[ADR 0021](./0021-gateway-protocol-groups-execution-auth.md) |

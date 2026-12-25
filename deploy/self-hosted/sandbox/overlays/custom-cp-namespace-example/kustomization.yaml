@@ -1,0 +1,27 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+
+# Example overlay when control-plane runs in a custom namespace (`custom-cp`).
+# Updates BOTH the RoleBinding subject namespace AND the NetworkPolicy
+# namespaceSelector so RBAC and CNI ingress rules stay strictly aligned.
+
+resources:
+  - ../../base
+
+patches:
+  - target:
+      kind: RoleBinding
+      name: ap-sandbox-control-plane
+      namespace: ap-sandbox
+    patch: |-
+      - op: replace
+        path: /subjects/0/namespace
+        value: custom-cp
+  - target:
+      kind: NetworkPolicy
+      name: ap-sandbox-allow-cp-4701
+      namespace: ap-sandbox
+    patch: |-
+      - op: replace
+        path: /spec/ingress/0/from/0/namespaceSelector/matchLabels/kubernetes.io~1metadata.name
+        value: custom-cp

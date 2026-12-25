@@ -21,6 +21,7 @@ import (
 
 	wire "github.com/lorelum/agent-platform/contracts/agent-run/v1"
 	k8s "github.com/lorelum/agent-platform/internal/controlplane/adapters/kubernetes"
+	"github.com/lorelum/agent-platform/internal/controlplane/adapters/sqlite"
 	"github.com/lorelum/agent-platform/internal/controlplane/agentrun"
 	"github.com/lorelum/agent-platform/internal/controlplane/environment"
 	"github.com/lorelum/agent-platform/internal/controlplane/usecase"
@@ -612,10 +613,45 @@ func TestPaseoConversationDeltaQueryParam(t *testing.T) {
 	}
 }
 
+type interceptedEventsStore struct {
+	*sqlite.Store
+	mu          sync.Mutex
+	onFinalRead func()
+	sawInitial  bool
+}
+
+func (s *interceptedEventsStore) setOnFinalRead(fn func()) {
+	s.mu.Lock()
+	s.onFinalRead = fn
+	s.sawInitial = false
+	s.mu.Unlock()
+}
+
+func (s *interceptedEventsStore) ConversationEvents(ctx context.Context, scope agentrun.Scope, cid string, after int64, through *int64) (agentrun.EventPage, error) {
+	s.mu.Lock()
+	fn := s.onFinalRead
+	if fn != nil {
+		if !s.sawInitial {
+			// Initial empty read inside WaitForEvents; let it proceed normally.
+			s.sawInitial = true
+			fn = nil
+		} else {
+			// Post-wait final read in the HTTP handler; fire once before entering SQLite.
+			s.onFinalRead = nil
+		}
+	}
+	s.mu.Unlock()
+	if fn != nil {
+		fn()
+	}
+	return s.Store.ConversationEvents(ctx, scope, cid, after, through)
+}
+
 func TestPaseoConversationEventsLongPollAndPostParkRevocation(t *testing.T) {
 	ctx := t.Context()
 	op := &httpFakeOperator{}
 	server, store := newCreatorTestServer(t, op, &httpFakeRegistrar{})
+	eventsStore := &interceptedEventsStore{Store: store}
 	owner := createSessionFixtureUser(t, server, ctx, "longpoll-owner")
 	const workerID = "ctr-000000000088"
 	const refs = `{"complete":true,"service":"worker","combination":{"agents":{"omp":{"repository":"fixture"}}}}`
@@ -633,7 +669,7 @@ func TestPaseoConversationEventsLongPollAndPostParkRevocation(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	runs := agentrun.New(store, pods, slog.New(slog.DiscardHandler))
+	runs := agentrun.New(eventsStore, pods, slog.New(slog.DiscardHandler))
 	admission.SetAgentConversations(runs)
 	if _, err := store.CreateProfile(ctx, owner.ID, "summary", "", agentrun.ProfileContent{
 		Name: "Summary", Model: "offline/smoke", SystemInstructions: "Summarize",
@@ -811,37 +847,60 @@ func TestPaseoConversationEventsLongPollAndPostParkRevocation(t *testing.T) {
 
 	// 6. Post-park revocation: account disabled, secret revoked/replaced, pod replaced, release -> 403/409, NEVER 200.
 	t.Run("post-park account disable returns 403", func(t *testing.T) {
-		ch, _ := startParkedLongPoll(t, ctx, workerID, "pod-88", receipt.ConversationID, "after="+strconv.FormatInt(high, 10)+"&waitMs=120")
-		u, err := store.GetAccount(ctx, owner.ID)
-		if err != nil {
-			t.Fatal(err)
-		}
-		origRev := u.Revision
-		u.Enabled = false
-		u.Revision++
-		if err := store.UpdateAccount(ctx, u, origRev); err != nil {
-			t.Fatal(err)
-		}
-		t.Cleanup(func() {
-			u2, _ := store.GetAccount(ctx, owner.ID)
-			rev := u2.Revision
-			u2.Enabled = true
-			u2.Revision++
-			_ = store.UpdateAccount(ctx, u2, rev)
+		var hookFired bool
+		var hookErr error
+		eventsStore.setOnFinalRead(func() {
+			hookFired = true
+			u, err := store.GetAccount(ctx, owner.ID)
+			if err != nil {
+				hookErr = err
+				return
+			}
+			origRev := u.Revision
+			u.Enabled = false
+			u.Revision++
+			hookErr = store.UpdateAccount(ctx, u, origRev)
 		})
-		res := <-ch
-		if res.w.Code != http.StatusForbidden {
-			t.Fatalf("after account disable: status=%d body=%s, want 403", res.w.Code, res.w.Body.String())
+		t.Cleanup(func() {
+			eventsStore.setOnFinalRead(nil)
+			u2, err := store.GetAccount(ctx, owner.ID)
+			if err != nil {
+				t.Fatalf("reload account for restore: %v", err)
+			}
+			if !u2.Enabled {
+				rev := u2.Revision
+				u2.Enabled = true
+				u2.Revision++
+				if err := store.UpdateAccount(ctx, u2, rev); err != nil {
+					t.Fatalf("restore account enabled: %v", err)
+				}
+			}
+		})
+		w := doReq(ctx, http.MethodGet, workerID, "pod-88", receipt.ConversationID, "after="+strconv.FormatInt(high, 10)+"&waitMs=20")
+		if !hookFired || hookErr != nil {
+			t.Fatalf("post-wait disable hook failed: fired=%v err=%v", hookFired, hookErr)
+		}
+		if w.Code != http.StatusForbidden {
+			t.Fatalf("after account disable: status=%d body=%s, want 403", w.Code, w.Body.String())
 		}
 	})
 
 	t.Run("post-park secret revoke returns 403", func(t *testing.T) {
-		ch, _ := startParkedLongPoll(t, ctx, workerID, "pod-88", receipt.ConversationID, "after="+strconv.FormatInt(high, 10)+"&waitMs=120")
-		pods.setPodUID(workerID, "")
-		t.Cleanup(func() { pods.setPodUID(workerID, "pod-88") })
-		res := <-ch
-		if res.w.Code != http.StatusForbidden {
-			t.Fatalf("after secret revoke: status=%d body=%s, want 403", res.w.Code, res.w.Body.String())
+		var hookFired bool
+		eventsStore.setOnFinalRead(func() {
+			hookFired = true
+			pods.setPodUID(workerID, "")
+		})
+		t.Cleanup(func() {
+			eventsStore.setOnFinalRead(nil)
+			pods.setPodUID(workerID, "pod-88")
+		})
+		w := doReq(ctx, http.MethodGet, workerID, "pod-88", receipt.ConversationID, "after="+strconv.FormatInt(high, 10)+"&waitMs=20")
+		if !hookFired {
+			t.Fatal("post-wait secret revoke hook did not fire")
+		}
+		if w.Code != http.StatusForbidden {
+			t.Fatalf("after secret revoke: status=%d body=%s, want 403", w.Code, w.Body.String())
 		}
 	})
 
@@ -885,12 +944,22 @@ func TestPaseoConversationEventsLongPollAndPostParkRevocation(t *testing.T) {
 	})
 
 	t.Run("post-park pod replacement returns 409", func(t *testing.T) {
-		ch, before := startParkedLongPoll(t, ctx, workerID, "pod-88", receipt.ConversationID, "after="+strconv.FormatInt(high, 10)+"&waitMs=120")
-		pods.setPodUID(workerID, "pod-88-replaced")
-		t.Cleanup(func() { pods.setPodUID(workerID, "pod-88") })
-		res := <-ch
-		if res.w.Code != http.StatusConflict {
-			t.Fatalf("after pod replacement: status=%d body=%s, want 409", res.w.Code, res.w.Body.String())
+		before := pods.historyChecks.Load()
+		var hookFired bool
+		eventsStore.setOnFinalRead(func() {
+			hookFired = true
+			pods.setPodUID(workerID, "pod-88-replaced")
+		})
+		t.Cleanup(func() {
+			eventsStore.setOnFinalRead(nil)
+			pods.setPodUID(workerID, "pod-88")
+		})
+		w := doReq(ctx, http.MethodGet, workerID, "pod-88", receipt.ConversationID, "after="+strconv.FormatInt(high, 10)+"&waitMs=20")
+		if !hookFired {
+			t.Fatal("post-wait pod replacement hook did not fire")
+		}
+		if w.Code != http.StatusConflict {
+			t.Fatalf("after pod replacement: status=%d body=%s, want 409", w.Code, w.Body.String())
 		}
 		if checks := pods.historyChecks.Load() - before; checks != 2 {
 			t.Fatalf("pod replacement ran %d history checks, want 2", checks)
