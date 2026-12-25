@@ -131,7 +131,111 @@ EOF
      - `AP_SANDBOX_TEMPLATE_IMAGE="...@sha256:..."`、`AP_SANDBOX_DAEMON_IMAGE="...@sha256:..."`
    - 完成后立即删除该临时测试 Pod，并核对 `kubectl -n ap-sandbox get pods,secrets` 无残留试验资源，常驻工作区不受影响。
 
-## 5. 回退顺序
+## 5. CP 启用配置、Caller 轮换、排空与未决人工核对（切片 A3）
+
+Sandbox 在 CP 侧默认关闭，独立于 `CONTROL_PLANE_EXECUTION_TOKEN`、旧 Pi 准入和 LLM 网关运行（纯 Sandbox 无网模式可无网关冷启动）。
+
+### 5.1 最小启用环境变量
+
+- `CONTROL_PLANE_SANDBOX_ENABLED=true`（需先配置 `CONTROL_PLANE_K8S_*`；执行域固定使用 `ap-sandbox`，不通过环境变量切换，且 CP/Worker 命名空间与准入命名空间不得为 `ap-sandbox`）
+- `CONTROL_PLANE_SANDBOX_SERVER_CA_SECRET` / `CONTROL_PLANE_SANDBOX_CLIENT_SECRET`（默认 `sandbox-server-ca` / `sandbox-cp-client`，位于 CP 命名空间）
+- `CONTROL_PLANE_SANDBOX_GLOBAL_MAX_ACTIVE`（默认 `8`）与 `CONTROL_PLANE_SANDBOX_GLOBAL_MAX_QUEUED`（默认 `32`）
+- `CONTROL_PLANE_SANDBOX_CALLERS_JSON`（**仅来自集群 Secret**，JSON 数组，不入 Git/日志；每项须显式给出 `callerId`、至少一个 ≥32 字节且不与管理/旧执行/网关 Token 重复的 `tokens`、`maxActive` 与 `maxQueued`，`0` 表示永久禁止新受理）：
+  ```json
+  [
+    {
+      "callerId": "caller-bench-a",
+      "tokens": ["<32+ byte secret token from cluster Secret>"],
+      "maxActive": 4,
+      "maxQueued": 16
+    }
+  ]
+  ```
+- `CONTROL_PLANE_SANDBOX_TEMPLATES_JSON`（严格 `@sha256:<64-hex>` 钉死 `linux/amd64` 模板镜像与 daemon 镜像，要求非 root 正整数 `uid`/`gid`，单档 `standard` 资源，离线 `none`）：
+  ```json
+  [
+    {
+      "name": "ubuntu-node-offline",
+      "platform": "linux/amd64",
+      "imageDigest": "registry.example.internal/sandbox/ubuntu-node@sha256:1111111111111111111111111111111111111111111111111111111111111111",
+      "daemonImageDigest": "registry.example.internal/ap/ap-sandbox-daemon@sha256:2222222222222222222222222222222222222222222222222222222222222222",
+      "uid": 1000,
+      "gid": 1000,
+      "defaultWorkdir": "/work/workspace",
+      "defaultEnv": { "LANG": "C.UTF-8" }
+    }
+  ]
+  ```
+
+### 5.2 Caller 密钥轮换与排空
+
+- **无损轮换（保留归属与幂等域）**：保持同一 `callerId` 不变，在集群 Secret 的 `tokens` 数组中先追加新密钥并重启 CP；调用方切至新密钥后，再移除旧密钥并重启 CP。原 Caller 的所有沙箱与 `createKey` 归属不变。
+- **排空（升级不兼容协议、轮换 CA 或关闭 Sandbox 前）**：将 `CONTROL_PLANE_SANDBOX_GLOBAL_MAX_ACTIVE=0`（或将相关 Caller 的 `maxActive` 置 `0`）并重启 CP 阻断新受理；等待既有 `queued`/`provisioning`/`ready`/`terminating` 实例全部收敛为 `terminated`/`cancelled`，并核对 `kubectl -n ap-sandbox get pods,secrets -l app.kubernetes.io/name=ap-sandbox` 清零后再执行轮换或关闭。不对运行库执行 `goose down`。
+
+### 5.3 未决清理记录（`unresolved_since`）安全人工核对与结案路径
+
+若发生以下任一异常：创建 Secret/Pod 结果 `unknown` 且反复观测为 404、同名资源被外部非归属对象占用、已知 UID 对象丢失归属标签或 `ap.sandbox/creation-id` 变更、删除卡在 finalizer 或持续集群观察报错，CP **不会自动超时放行、不会重建、不会盲删异 UID 或失标对象、也不会提前释放活跃配额**，且不提供公开管理 API 绕过清理；CP 会输出脱敏告警并在 SQLite `sandboxes` 表持久记录 `unresolved_since` 与 `unresolved_detail`，进入低频巡检。
+
+按以下顺序人工核对与结案（**严禁手动改 `state='terminated'` 释放预算，严禁跳过 `creation_id` 前置条件执行裸 SQL**）：
+
+1. **停 CP 并备份 SQLite**（避免并发写入与误操作不可逆）：
+   ```bash
+   kubectl -n <cp-namespace> scale deploy/control-plane --replicas=0
+   sqlite3 /data/control-plane.db ".backup '/data/control-plane.pre-disposition.db'"
+   ```
+2. **定位目标未决行并核对唯一 `id` 与精确 `creation_id`**（只读查询）：
+   ```sql
+   SELECT id, caller_id, state, pod_name, pod_op, pod_uid, pod_cleaned,
+          secret_name, secret_op, secret_uid, secret_cleaned,
+          creation_id, unresolved_since, unresolved_detail
+   FROM sandboxes
+   WHERE unresolved_since IS NOT NULL;
+   ```
+3. **核对集群现状与 apiserver 审计日志**：
+   ```bash
+   kubectl -n ap-sandbox get pod <pod_name> -o jsonpath='{.metadata.uid}{" "}{.metadata.labels}{"\n"}'
+   kubectl -n ap-sandbox get secret <secret_name> -o jsonpath='{.metadata.uid}{" "}{.metadata.labels}{"\n"}'
+   ```
+   - 若对象实际存在且匹配该 `creation_id`（例如仅因临时故障或 finalizer 阻塞），修复集群侧阻塞后直接重启 CP，由 CP 自动按原 UID 回收并结案。
+   - 若对象存在但不匹配归属标签/`creation_id`（外部冲突或同 UID 失标），严禁盲删；须先按集群安全事件流程核实归属后手工处理对象。
+   - **仅当**集群对象不存在且 K8s apiserver 审计日志已证明该次 `unknown` 创建从未落盘、且已过足够窗口不可能迟到时，才执行第 4 步。
+4. **仅将已证未创建的 `unknown` 项转为确定无资源（`rejected`），把后续清理与终结交还 CP**：
+   - Pod 确认从未创建（`pod_op='unknown' AND pod_uid IS NULL`）：
+     ```sql
+     BEGIN IMMEDIATE;
+     UPDATE sandboxes
+     SET pod_op = 'rejected', pod_cleaned = 1,
+         unresolved_since = NULL, unresolved_detail = NULL,
+         updated_at = strftime('%Y-%m-%dT%H:%M:%SZ', 'now')
+     WHERE id = '<sandbox_id>'
+       AND creation_id = '<exact_creation_id>'
+       AND state = 'terminating'
+       AND pod_op = 'unknown'
+       AND pod_uid IS NULL
+       AND pod_cleaned = 0;
+     -- 执行 SELECT changes(); 必须严格等于 1 才可 COMMIT，否则立即 ROLLBACK
+     COMMIT;
+     ```
+   - Secret 确认从未创建（须先确认 `pod_cleaned = 1`，`secret_op='unknown' AND secret_uid IS NULL`）：
+     ```sql
+     BEGIN IMMEDIATE;
+     UPDATE sandboxes
+     SET secret_op = 'rejected', secret_cleaned = 1,
+         unresolved_since = NULL, unresolved_detail = NULL,
+         updated_at = strftime('%Y-%m-%dT%H:%M:%SZ', 'now')
+     WHERE id = '<sandbox_id>'
+       AND creation_id = '<exact_creation_id>'
+       AND state = 'terminating'
+       AND pod_cleaned = 1
+       AND secret_op = 'unknown'
+       AND secret_uid IS NULL
+       AND secret_cleaned = 0;
+     -- 执行 SELECT changes(); 必须严格等于 1 才可 COMMIT，否则立即 ROLLBACK
+     COMMIT;
+     ```
+5. **拉起 CP 验证自动收尾**：恢复 `replicas=1` 后，CP 清理器将继续删除剩余已确认资源（如已知 `secret_uid`），确认清零后由 CP 自行置 `terminated`、起算 24h 保留并释放一次活跃配额。
+
+## 6. 回退顺序
 
 1. 停止 Sandbox 新接入；
 2. 清理 `ap-sandbox` 内所有由 CP 创建的 `sbx-*` Pod（确认消失后再清 `sbx-*-tls` Secret）；

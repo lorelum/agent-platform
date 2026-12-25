@@ -177,10 +177,11 @@ type ObjectCreateResult struct {
 
 // ObservedSecret reports ownership-checked observation of a sandbox instance Secret.
 type ObservedSecret struct {
-	Exists bool
-	Name   string
-	UID    string
-	Owned  bool
+	Exists     bool
+	Name       string
+	UID        string
+	Owned      bool
+	CreationID string
 }
 
 // ObservedPod reports ownership-checked observation of a sandbox Pod without leaking k8s.io types.
@@ -197,6 +198,7 @@ type ObservedPod struct {
 	TerminationReason   string
 	FinishedAt          time.Time
 	Owned               bool
+	CreationID          string
 }
 
 // DeleteResult distinguishes delete requested (Gone=false) from confirmed absent (Gone=true),
@@ -211,6 +213,19 @@ type DeleteResult struct {
 // CreateSandboxSecret issues a fresh per-sandbox TLS leaf and creates the Pod Secret
 // using the dedicated provision clientset.
 func (a *SandboxAdapter) CreateSandboxSecret(ctx context.Context, sandboxID string, deadlineAt time.Time) ObjectCreateResult {
+	return a.createSandboxSecret(ctx, sandboxID, "", deadlineAt)
+}
+
+// CreateSandboxSecretWithCreationID creates the per-sandbox TLS Secret carrying a
+// persisted creation token label so crash recovery can prove ownership before UID is saved.
+func (a *SandboxAdapter) CreateSandboxSecretWithCreationID(ctx context.Context, sandboxID, creationID string, deadlineAt time.Time) ObjectCreateResult {
+	if !IsValidSandboxCreationID(creationID) {
+		return ObjectCreateResult{Name: SandboxSecretName(sandboxID), Outcome: OutcomeNeverStarted, Err: errors.New("invalid sandbox creationId")}
+	}
+	return a.createSandboxSecret(ctx, sandboxID, creationID, deadlineAt)
+}
+
+func (a *SandboxAdapter) createSandboxSecret(ctx context.Context, sandboxID, creationID string, deadlineAt time.Time) ObjectCreateResult {
 	name := SandboxSecretName(sandboxID)
 	if !daemonv1.IsValidSandboxID(sandboxID) {
 		return ObjectCreateResult{Name: name, Outcome: OutcomeNeverStarted, Err: errors.New("invalid sandboxId")}
@@ -225,11 +240,15 @@ func (a *SandboxAdapter) CreateSandboxSecret(ctx context.Context, sandboxID stri
 	if err != nil {
 		return ObjectCreateResult{Name: name, Outcome: OutcomeNeverStarted, Err: err}
 	}
+	labels := SandboxOwnershipLabels(sandboxID)
+	if creationID != "" {
+		labels[LabelSandboxCreationID] = creationID
+	}
 	sec := &corev1.Secret{
 		ObjectMeta: metav1.ObjectMeta{
 			Name:      name,
 			Namespace: a.execNamespace,
-			Labels:    SandboxOwnershipLabels(sandboxID),
+			Labels:    labels,
 		},
 		Type: corev1.SecretTypeOpaque,
 		Data: data,
@@ -284,10 +303,11 @@ func (a *SandboxAdapter) getSandboxSecret(ctx context.Context, cs kubernetes.Int
 		return ObservedSecret{}, fmt.Errorf("get sandbox Secret: %w", err)
 	}
 	return ObservedSecret{
-		Exists: true,
-		Name:   sec.Name,
-		UID:    string(sec.UID),
-		Owned:  sandboxLabelsMatch(sec.Labels, SandboxOwnershipLabels(sandboxID)),
+		Exists:     true,
+		Name:       sec.Name,
+		UID:        string(sec.UID),
+		Owned:      sandboxLabelsMatch(sec.Labels, SandboxOwnershipLabels(sandboxID)),
+		CreationID: sec.Labels[LabelSandboxCreationID],
 	}, nil
 }
 
@@ -317,14 +337,15 @@ func (a *SandboxAdapter) getSandboxPod(ctx context.Context, cs kubernetes.Interf
 		return ObservedPod{}, fmt.Errorf("get sandbox Pod: %w", err)
 	}
 	obs := ObservedPod{
-		Exists:    true,
-		Name:      pod.Name,
-		UID:       string(pod.UID),
-		IP:        pod.Status.PodIP,
-		Phase:     SandboxPodPhase(pod.Status.Phase),
-		Deleting:  pod.DeletionTimestamp != nil,
-		PodReason: pod.Status.Reason,
-		Owned:     sandboxLabelsMatch(pod.Labels, SandboxOwnershipLabels(sandboxID)),
+		Exists:     true,
+		Name:       pod.Name,
+		UID:        string(pod.UID),
+		IP:         pod.Status.PodIP,
+		Phase:      SandboxPodPhase(pod.Status.Phase),
+		Deleting:   pod.DeletionTimestamp != nil,
+		PodReason:  pod.Status.Reason,
+		Owned:      sandboxLabelsMatch(pod.Labels, SandboxOwnershipLabels(sandboxID)),
+		CreationID: pod.Labels[LabelSandboxCreationID],
 	}
 	for _, cs := range pod.Status.ContainerStatuses {
 		if cs.Name == "sandbox" && cs.State.Terminated != nil {
