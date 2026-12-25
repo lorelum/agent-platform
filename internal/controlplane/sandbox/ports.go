@@ -28,7 +28,6 @@ type ActiveSandboxRef struct {
 	UnresolvedSince  string
 	HasPendingUpload bool
 	HasPendingExec   bool
-	HasActiveExec    bool
 }
 
 // DequeueDecision returns the caller's current authorization and active limit at dequeue time.

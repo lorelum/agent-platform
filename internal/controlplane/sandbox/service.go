@@ -490,7 +490,7 @@ func (s *Service) Step(ctx context.Context) {
 		var interval time.Duration
 		if ref.UnresolvedSince != "" {
 			interval = s.unresolvedPollInterval
-		} else if ref.State == StateReady && !ref.HasPendingUpload && !ref.HasPendingExec && !ref.HasActiveExec {
+		} else if ref.State == StateReady && !ref.HasPendingUpload && !ref.HasPendingExec {
 			interval = readyPollInterval
 		}
 		if interval > 0 {

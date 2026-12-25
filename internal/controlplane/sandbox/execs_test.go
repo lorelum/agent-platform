@@ -38,6 +38,67 @@ func (s *failExecStore) ApplyObservedExecStatesBatch(ctx context.Context, sandbo
 	return s.Store.ApplyObservedExecStatesBatch(ctx, sandboxID, states, clearFence, now)
 }
 
+func TestSandboxKillAfterLostReceipt(t *testing.T) {
+	for _, tc := range []struct {
+		name           string
+		before, during time.Duration
+	}{
+		{"confirmed in window", 0, 0},
+		{"expired before kill", 30 * time.Second, 0},
+		{"expired during kill", 29 * time.Second, time.Second},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := t.Context()
+			clock := newFakeClock(time.Date(2026, 12, 24, 12, 0, 0, 0, time.UTC))
+			store, _ := sqlitetest.New(t)
+			rt := newFakeRuntime(clock)
+			svc := newTestService(t, store, rt, clock, nil)
+			sb := createReadySandbox(t, svc, "caller-a", "kill-after-loss")
+			req := sandbox.ExecRequest{Argv: []string{"true"}}
+			rt.onSubmitExec = func(_ context.Context, _, _ string, r daemonv1.ExecRequest) (daemonv1.ExecState, int, error, bool) {
+				if r.OpKey == "lost" {
+					return daemonv1.ExecState{}, 0, sandbox.ErrRuntimeDaemonUnreachable, true
+				}
+				return daemonv1.ExecState{ExecID: r.ExecID, OpKey: r.OpKey, RequestFingerprint: r.RequestFingerprint, Status: daemonv1.ExecStatusRunning, Source: daemonv1.SourceSandbox}, http.StatusAccepted, nil, true
+			}
+			if _, _, err := svc.SubmitExec(ctx, "caller-a", sb.ID, "lost", req); !errors.Is(err, sandbox.ErrOperationUnknown) {
+				t.Fatal(err)
+			}
+			v, err := svc.GetExecByKey(ctx, "caller-a", sb.ID, "lost")
+			if err != nil {
+				t.Fatal(err)
+			}
+			rt.onKillExec = func(_ context.Context, _, _, id string, _ int) (daemonv1.ExecState, int, error, bool) {
+				if tc.before >= 30*time.Second {
+					t.Fatal("expired dispatch reached daemon")
+				}
+				clock.Advance(tc.during)
+				reason := daemonv1.TerminatedByCallerKill
+				return daemonv1.ExecState{ExecID: id, OpKey: v.OpKey, RequestFingerprint: v.RequestFingerprint, Status: daemonv1.ExecStatusCancelled, TerminatedBy: &reason, ReapClean: boolPtr(true), Source: daemonv1.SourceSandbox}, http.StatusOK, nil, true
+			}
+			clock.Advance(tc.before)
+			_, code, err := svc.KillExec(ctx, "caller-a", sb.ID, v.ExecID, 1)
+			if tc.before+tc.during >= 30*time.Second {
+				if !errors.Is(err, sandbox.ErrInvalidState) {
+					t.Fatalf("late kill: %v", err)
+				}
+				stepAndWait(ctx, svc, 2)
+				end, e := svc.Get(ctx, "caller-a", sb.ID)
+				if e != nil || end.TerminationReason == nil || *end.TerminationReason != sandbox.ReasonWriteFenceTimeout {
+					t.Fatalf("expired kill prevented recovery: %+v %v", end, e)
+				}
+				return
+			}
+			if err != nil || code != http.StatusOK {
+				t.Fatalf("kill: %d %v", code, err)
+			}
+			if _, created, e := svc.SubmitExec(ctx, "caller-a", sb.ID, "next", req); e != nil || !created {
+				t.Fatalf("next dispatch blocked: %v", e)
+			}
+		})
+	}
+}
+
 // Group 2: Concurrent same-key side-effect=1, same-key conflict (input & injectGateway),
 // lost receipt -> unknown + writeFenced (blocks writes, allows DELETE), CP restart before
 // and after dispatch, generic 404 vs EXEC_NOT_FOUND + fence-absent, late 202 vs fast-exit,
@@ -468,9 +529,21 @@ func TestSandboxExecGroup4UnpolledBackgroundAndPreDeleteSync(t *testing.T) {
 		rt.onGetExec = func(_ context.Context, _, _, _ string, _ int, _ bool) (daemonv1.ExecState, error, bool) {
 			return daemonv1.ExecState{}, sandbox.ErrRuntimeDaemonUnreachable, true
 		}
-		clock.Advance(2 * time.Second)
-		svc.Step(ctx)
-		svc.WaitIdle()
+		var probes atomic.Int32
+		rt.onGetPod = func(context.Context, string, bool) (sandbox.ObservedPod, error, bool) {
+			probes.Add(1)
+			return sandbox.ObservedPod{}, nil, false
+		}
+		clock.Advance(4 * time.Second)
+		stepAndWait(ctx, svc, 4)
+		if probes.Load() != 0 {
+			t.Fatal("confirmed exec bypassed ready throttle")
+		}
+		clock.Advance(time.Second)
+		stepAndWait(ctx, svc, 1)
+		if probes.Load() != 1 {
+			t.Fatal("ready poll did not refresh exec after interval")
+		}
 		if _, err := svc.GetExec(ctx, "caller-a", sb.ID, runExec.ExecID, 0); !errors.Is(err, sandbox.ErrUnavailable) {
 			t.Fatalf("expected ErrUnavailable when daemon unreachable, got %v", err)
 		}
@@ -491,7 +564,7 @@ func TestSandboxExecGroup4UnpolledBackgroundAndPreDeleteSync(t *testing.T) {
 		rt.mu.Lock()
 		delete(rt.pods, sb.ID)
 		rt.mu.Unlock()
-		clock.Advance(2 * time.Second)
+		clock.Advance(5 * time.Second)
 		svc.Step(ctx)
 		svc.WaitIdle()
 		svc.Step(ctx)

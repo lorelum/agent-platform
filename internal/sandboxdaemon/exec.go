@@ -108,8 +108,9 @@ func (r *execRunner) resolveWorkCwd(wireCwd string) (string, *daemonOpError) {
 		return "", opErr(http.StatusUnprocessableEntity, daemonv1.ErrCodeExecCwdMissing, "working directory cannot be resolved")
 	}
 	relReal, err := filepath.Rel(realRoot, realCwd)
-	if err != nil || relReal == ".." || strings.HasPrefix(relReal, ".."+string(os.PathSeparator)) {
-		return "", opErr(http.StatusUnprocessableEntity, daemonv1.ErrCodeExecCwdMissing, "working directory escapes /work")
+	if err != nil || relReal == ".." || strings.HasPrefix(relReal, ".."+string(os.PathSeparator)) ||
+		relReal == ".staging" || strings.HasPrefix(relReal, ".staging"+string(os.PathSeparator)) {
+		return "", opErr(http.StatusUnprocessableEntity, daemonv1.ErrCodeExecCwdMissing, "working directory is outside the allowed workspace")
 	}
 	return realCwd, nil
 }

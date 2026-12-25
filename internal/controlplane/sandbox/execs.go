@@ -526,6 +526,16 @@ func (s *Service) KillExec(ctx context.Context, callerID, sandboxID, execID stri
 		return ExecView{}, 0, ErrInvalidState
 	}
 
+	var convergeAt time.Time
+	if !rec.DispatchConfirmed {
+		deadline, err := parseTimestamp(sb.DeadlineAt)
+		convergeAt = s.execConvergeDeadline(rec, deadline)
+		if err != nil || !s.now().Before(convergeAt) {
+			s.nudge()
+			return ExecView{}, 0, ErrInvalidState
+		}
+	}
+
 	state, status, killErr := s.runtime.KillExec(ctx, sb.ID, sb.PodUID, execID, graceSec)
 	if killErr != nil {
 		var apiErr *DaemonAPIError
@@ -551,7 +561,16 @@ func (s *Service) KillExec(ctx context.Context, callerID, sandboxID, execID stri
 
 	persistCtx, cancelPersist := context.WithTimeout(context.Background(), detachedPersistTimeout)
 	defer cancelPersist()
-	updated, _, applyErr := s.store.ApplyObservedExecState(persistCtx, sb.ID, execID, state, false, s.now())
+	now := s.now()
+	if !rec.DispatchConfirmed && !now.Before(convergeAt) {
+		s.nudge()
+		return ExecView{}, 0, ErrInvalidState
+	}
+	updated, _, applyErr := s.store.ApplyObservedExecState(persistCtx, sb.ID, execID, state, !rec.DispatchConfirmed, now)
+	if errors.Is(applyErr, ErrInvalidState) {
+		s.nudge()
+		return ExecView{}, 0, ErrInvalidState
+	}
 	if applyErr != nil {
 		s.logger.Error("persist observed exec state on kill failed", "sandbox_id", sb.ID, "exec_id", execID, "err", applyErr)
 		if errors.Is(applyErr, ErrRuntimeIdentityInvalid) {

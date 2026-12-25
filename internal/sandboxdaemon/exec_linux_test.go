@@ -443,6 +443,15 @@ func TestDaemonExecLinuxGroup3LifecycleSignalsAndReapFailure(t *testing.T) {
 	if stMiss.Status != daemonv1.ExecStatusNotStarted {
 		t.Fatalf("expected not_started for missing cwd, got %+v", stMiss)
 	}
+	if err := os.Symlink("../.staging", filepath.Join(h.layout.Workspace, "hidden")); err != nil {
+		t.Fatal(err)
+	}
+	code, _, errResp = h.postExec(daemonv1.ExecRequest{
+		ExecID: "33333333-3333-4333-8333-333333333499", OpKey: "cwd-stage", Cwd: "/work/workspace/hidden", Argv: []string{"true"},
+	})
+	if code != http.StatusUnprocessableEntity || errResp.Code != daemonv1.ErrCodeExecCwdMissing {
+		t.Fatalf("staging alias: %d %+v", code, errResp)
+	}
 
 	// 2. fence-absent on unknown ID -> {existed:false, fenced:true}, late POST -> 409 EXEC_FENCED.
 	const idFenced = "33333333-3333-4333-8333-333333333402"
@@ -709,6 +718,15 @@ func TestDaemonExecLinuxPID1OrphanAndSetsidReap(t *testing.T) {
 	unshareBin, err := exec.LookPath("unshare")
 	if err != nil {
 		t.Skip("unshare binary not available")
+	}
+	probe := exec.CommandContext(t.Context(), unshareBin, "-Urpf", "--mount-proc", "--", "true")
+	probe.Env = append(os.Environ(), "LC_ALL=C")
+	if output, err := probe.CombinedOutput(); err != nil {
+		msg := strings.TrimSpace(string(output))
+		if strings.Contains(msg, "Operation not permitted") || strings.Contains(msg, "Permission denied") {
+			t.Skipf("namespace creation denied by host policy: %s", msg)
+		}
+		t.Fatalf("unshare preflight failed: %v: %s", err, msg)
 	}
 	exe, err := os.Executable()
 	if err != nil {

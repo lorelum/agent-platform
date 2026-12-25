@@ -426,6 +426,12 @@ func applyObservedExecStateLocked(ctx context.Context, q queryer, sandboxID, sbS
 	if sandbox.IsTerminalState(sbState) {
 		return cur, false, nil
 	}
+	// A late observation cannot reopen an expired dispatch. Cleanup can still
+	// record terminal evidence without clearing the fence.
+	if clearFence && !cur.DispatchConfirmed && (sbState != sandbox.StateReady ||
+		(cur.ConvergeDeadlineAt != "" && cur.ConvergeDeadlineAt <= nowStr)) {
+		return sandbox.ExecRecord{}, false, sandbox.ErrInvalidState
+	}
 
 	// Terminal exec state is irreversible: never overwrite terminal facts with late receipts.
 	if sandbox.IsTerminalExecStatus(cur.Status) {

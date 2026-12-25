@@ -491,13 +491,11 @@ func (s *Store) ListActiveSandboxes(ctx context.Context) ([]sandbox.ActiveSandbo
 	rows, err := s.db.QueryContext(ctx,
 		`SELECT id, state, COALESCE(unresolved_since, ''),
 		        EXISTS (SELECT 1 FROM sandbox_uploads u WHERE u.sandbox_id = sandboxes.id AND u.status IN (?, ?)),
-		        EXISTS (SELECT 1 FROM sandbox_execs e WHERE e.sandbox_id = sandboxes.id AND e.dispatch_confirmed = 0 AND e.status IN (?, ?)),
-		        EXISTS (SELECT 1 FROM sandbox_execs e WHERE e.sandbox_id = sandboxes.id AND e.dispatch_confirmed = 1 AND e.status IN (?, ?))
+		        EXISTS (SELECT 1 FROM sandbox_execs e WHERE e.sandbox_id = sandboxes.id AND e.dispatch_confirmed = 0 AND e.status IN (?, ?))
 		 FROM sandboxes WHERE state IN (?, ?, ?)
 		 ORDER BY updated_at ASC, id ASC`,
 		sandbox.UploadStatusStarting, sandbox.UploadStatusUnknown,
 		sandbox.ExecStatusStarting, sandbox.ExecStatusUnknown,
-		sandbox.ExecStatusStarting, sandbox.ExecStatusRunning,
 		sandbox.StateProvisioning, sandbox.StateReady, sandbox.StateTerminating)
 	if err != nil {
 		return nil, fmt.Errorf("list active sandboxes: %w", err)
@@ -506,13 +504,12 @@ func (s *Store) ListActiveSandboxes(ctx context.Context) ([]sandbox.ActiveSandbo
 	var out []sandbox.ActiveSandboxRef
 	for rows.Next() {
 		var ref sandbox.ActiveSandboxRef
-		var hasPendingUpload, hasPendingExec, hasActiveExec int
-		if err := rows.Scan(&ref.ID, &ref.State, &ref.UnresolvedSince, &hasPendingUpload, &hasPendingExec, &hasActiveExec); err != nil {
+		var hasPendingUpload, hasPendingExec int
+		if err := rows.Scan(&ref.ID, &ref.State, &ref.UnresolvedSince, &hasPendingUpload, &hasPendingExec); err != nil {
 			return nil, fmt.Errorf("scan active sandbox ref: %w", err)
 		}
 		ref.HasPendingUpload = hasPendingUpload == 1
 		ref.HasPendingExec = hasPendingExec == 1
-		ref.HasActiveExec = hasActiveExec == 1
 		out = append(out, ref)
 	}
 	return out, rows.Err()
