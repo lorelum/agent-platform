@@ -231,7 +231,6 @@ func (a *SandboxAdapter) StreamSandboxUpload(ctx context.Context, req SandboxUpl
 	defer cancel()
 
 	handshakeDone := &atomic.Bool{}
-	idleArmed := &atomic.Bool{}
 	absDeadline := time.Now().Add(callBudget)
 
 	var (
@@ -243,7 +242,6 @@ func (a *SandboxAdapter) StreamSandboxUpload(ctx context.Context, req SandboxUpl
 			Conn:          c,
 			mode:          connIdleUpload,
 			handshakeDone: handshakeDone,
-			idleArmed:     idleArmed,
 			idleTimeout:   idleTimeout,
 			absDeadline:   absDeadline,
 		}
@@ -263,15 +261,7 @@ func (a *SandboxAdapter) StreamSandboxUpload(ctx context.Context, req SandboxUpl
 		}
 	}
 
-	gBody := newGuardedUploadBody(req.Body, func() {
-		idleArmed.Store(true)
-		connMu.Lock()
-		ic := activeConn
-		connMu.Unlock()
-		if ic != nil && handshakeDone.Load() {
-			_ = ic.Conn.SetReadDeadline(ic.nextIdleDeadline())
-		}
-	})
+	gBody := newGuardedUploadBody(req.Body)
 	httpClient := newDaemonHTTPClient(transport, 0)
 	httpReq, err := http.NewRequestWithContext(callCtx, http.MethodPost, targetURL, gBody)
 	if err != nil {
@@ -688,18 +678,15 @@ type uploadReadAborter interface {
 // after the HTTP handler returns.
 type guardedUploadBody struct {
 	r         io.Reader
-	onEOF     func()
-	eofOnce   sync.Once
 	aborted   atomic.Bool
 	closed    atomic.Bool
 	closeOnce sync.Once
 	closedCh  chan struct{}
 }
 
-func newGuardedUploadBody(r io.Reader, onEOF func()) *guardedUploadBody {
+func newGuardedUploadBody(r io.Reader) *guardedUploadBody {
 	return &guardedUploadBody{
 		r:        r,
-		onEOF:    onEOF,
 		closedCh: make(chan struct{}),
 	}
 }
@@ -708,15 +695,7 @@ func (g *guardedUploadBody) Read(p []byte) (int, error) {
 	if g.aborted.Load() {
 		return 0, io.ErrClosedPipe
 	}
-	n, err := g.r.Read(p)
-	if errors.Is(err, io.EOF) {
-		g.eofOnce.Do(func() {
-			if g.onEOF != nil {
-				g.onEOF()
-			}
-		})
-	}
-	return n, err
+	return g.r.Read(p)
 }
 
 func (g *guardedUploadBody) Close() error {
@@ -736,11 +715,9 @@ func (g *guardedUploadBody) abortAndWait(cancel func(), closeConn func()) {
 	closeConn()
 	if aborter, ok := g.r.(uploadReadAborter); ok {
 		aborter.AbortRead()
-		<-g.closedCh
-		return
 	}
-	// If r does not support AbortRead (e.g. an in-memory test pipe), wait briefly
-	// for transport writeLoop to notice cancellation and invoke Close.
+	// Always bound the wait even when AbortRead is implemented, because underlying
+	// ResponseWriters (e.g. HTTP/2 or test recorders) may not support SetReadDeadline.
 	timer := time.NewTimer(500 * time.Millisecond)
 	defer timer.Stop()
 	select {
@@ -775,9 +752,9 @@ func (c *idleDeadlineConn) nextIdleDeadline() time.Time {
 
 func (c *idleDeadlineConn) Read(p []byte) (int, error) {
 	if c.handshakeDone.Load() {
-		if c.idleArmed != nil && !c.idleArmed.Load() {
-			// Before upload body EOF (upload) or before 200 response headers (export preflight),
-			// bound waiting reads by the total request budget, NOT the 30s streaming idle timeout.
+		if c.mode == connIdleUpload || (c.idleArmed != nil && !c.idleArmed.Load()) {
+			// Upload receipt wait (including post-EOF fsync/commit) and export preflight
+			// are bounded by the total request budget, NOT the 30s streaming idle timeout.
 			_ = c.Conn.SetReadDeadline(c.absDeadline)
 		} else {
 			_ = c.Conn.SetReadDeadline(c.nextIdleDeadline())

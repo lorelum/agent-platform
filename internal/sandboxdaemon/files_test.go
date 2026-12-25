@@ -724,3 +724,87 @@ func TestResolvePathInTreePOSIXComponentOrderAndLoops(t *testing.T) {
 		t.Fatalf("expected valid relative in-tree symlink to resolve to ok.txt, got %q err=%+v", resolved, err)
 	}
 }
+
+func TestExportOverlappingAncestorAndSymlinkDedupVsStandaloneEscape(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("POSIX symlink semantics require non-Windows OS")
+	}
+	const (
+		sandboxID = "55555555-5555-4555-8555-555555555555"
+		podUID    = "66666666-6666-4666-8666-666666666666"
+	)
+	pki := newTestPKI(t)
+	now := time.Now().UTC().Truncate(time.Second)
+	_, _, layout, addr := startTestServer(t, pki, sandboxID, podUID, func() time.Time { return now })
+	client := newTestClient(t, pki, sandboxID, pki.cpClientCert)
+
+	if err := os.MkdirAll(filepath.Join(layout.Workspace, "out", "sub"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(layout.Workspace, "out", "ok.txt"), []byte("inside-out"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("../ok.txt", filepath.Join(layout.Workspace, "out", "sub", "link")); err != nil {
+		t.Fatal(err)
+	}
+
+	hdrs := map[string]string{
+		daemonv1.HeaderProtocol:  daemonv1.ProtocolVersion,
+		daemonv1.HeaderSandboxID: sandboxID,
+		daemonv1.HeaderPodUID:    podUID,
+		"Content-Type":           "application/json",
+	}
+
+	// 1. Overlapping ancestor + descendant symlink: workspace/out validates link->../ok.txt
+	//    within workspace/out; workspace/out/sub/link is already in seen and MUST be skipped
+	//    (not re-evaluated under the narrower workspace/out/sub scope) and deduplicated once.
+	expOverlap := `{"paths":["workspace/out/sub/link","workspace/out"],"format":"tar+gzip"}`
+	resp, data := doReq(t, client, http.MethodPost, addr, daemonv1.PathExports, hdrs, expOverlap)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("overlapping ancestor+symlink export expected 200, got %d %s", resp.StatusCode, data)
+	}
+	_, params, err := mime.ParseMediaType(resp.Header.Get("Content-Type"))
+	if err != nil || params["boundary"] == "" {
+		t.Fatalf("invalid Content-Type %q err=%v", resp.Header.Get("Content-Type"), err)
+	}
+	mr := multipart.NewReader(bytes.NewReader(data), params["boundary"])
+	if _, err := mr.NextPart(); err != nil {
+		t.Fatalf("read archive part: %v", err)
+	}
+	p2, err := mr.NextPart()
+	if err != nil {
+		t.Fatalf("read manifest part: %v", err)
+	}
+	var manifest daemonv1.ExportManifest
+	if err := json.NewDecoder(p2).Decode(&manifest); err != nil {
+		t.Fatalf("decode manifest: %v", err)
+	}
+	linkCount := 0
+	for _, e := range manifest.Entries {
+		if e.Path == "workspace/out/sub/link" {
+			linkCount++
+			if e.Kind != daemonv1.ExportEntryKindSymlink || e.LinkTarget == nil || *e.LinkTarget != "../ok.txt" {
+				t.Fatalf("unexpected symlink manifest entry: %+v", e)
+			}
+		}
+	}
+	if linkCount != 1 {
+		t.Fatalf("expected workspace/out/sub/link exactly once in manifest, got %d (%+v)", linkCount, manifest.Entries)
+	}
+
+	// 2. Standalone narrower path without ancestor MUST still reject link->../ok.txt as escaping scope.
+	expStandalone := `{"paths":["workspace/out/sub/link"],"format":"tar+gzip"}`
+	resp, data = doReq(t, client, http.MethodPost, addr, daemonv1.PathExports, hdrs, expStandalone)
+	if resp.StatusCode != http.StatusUnprocessableEntity || !strings.Contains(string(data), daemonv1.ErrCodeSymlinkEscapesRoot) {
+		t.Fatalf("standalone out-of-scope symlink expected 422 SYMLINK_ESCAPES_ROOT, got %d %s", resp.StatusCode, data)
+	}
+
+	// 3. Overlapping ancestor with a truly escaping symlink MUST still be rejected.
+	if err := os.Symlink("../../outside.txt", filepath.Join(layout.Workspace, "out", "sub", "escape")); err != nil {
+		t.Fatal(err)
+	}
+	resp, data = doReq(t, client, http.MethodPost, addr, daemonv1.PathExports, hdrs, expOverlap)
+	if resp.StatusCode != http.StatusUnprocessableEntity || !strings.Contains(string(data), daemonv1.ErrCodeSymlinkEscapesRoot) {
+		t.Fatalf("truly escaping symlink under ancestor expected 422 SYMLINK_ESCAPES_ROOT, got %d %s", resp.StatusCode, data)
+	}
+}

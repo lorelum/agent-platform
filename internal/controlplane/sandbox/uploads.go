@@ -328,7 +328,7 @@ func (s *Service) Upload(ctx context.Context, params UploadParams) (UploadReceip
 		Body:             params.Body,
 	})
 	if streamErr != nil {
-		return s.handleUploadDispatchError(params.SandboxID, params.UploadKey, attemptID, streamErr, &needsReconcile)
+		return s.handleUploadDispatchError(params.CallerID, params.SandboxID, params.UploadKey, attemptID, streamErr, &needsReconcile)
 	}
 
 	if !isValidCommittedUploadReceipt(receiptWire, params.UploadKey, params.Mode, normTarget, params.ContentSHA256) {
@@ -349,7 +349,17 @@ func (s *Service) Upload(ctx context.Context, params UploadParams) (UploadReceip
 		return UploadReceipt{}, false, ErrOperationUnknown
 	}
 	if !applied {
-		// Row was already finalized, terminated, or superseded; never fake 201 success.
+		// If a concurrent terminating probe already persisted this exact attempt as
+		// committed, return the persisted receipt instead of falsely returning 503.
+		if rec, sb, ok := s.inspectFinalizedAttempt(params.CallerID, params.SandboxID, params.UploadKey, attemptID); ok {
+			if rec.Status == UploadStatusCommitted {
+				return rec.ToReceipt(sb.State == StateReady), statusCode == http.StatusCreated, nil
+			}
+			if sb.State == StateTerminated || sb.State == StateCancelled {
+				return UploadReceipt{}, false, ErrOperationUnknown
+			}
+		}
+		// Row was already finalized differently or superseded; never fake 201 success.
 		needsReconcile = true
 		return UploadReceipt{}, false, ErrOperationUnknown
 	}
@@ -373,68 +383,36 @@ func (s *Service) Upload(ctx context.Context, params UploadParams) (UploadReceip
 	return storedRec.ToReceipt(contentAvail), created, nil
 }
 
-func (s *Service) handleUploadDispatchError(sandboxID, uploadKey, attemptID string, err error, needsReconcile *bool) (UploadReceipt, bool, error) {
-	// Pre-dial K8s lookup/readiness error: guaranteed zero bytes sent to daemon.
-	// Roll back our own attempt placeholder without fencing or swallowing the key.
-	if errors.Is(err, ErrRuntimePreDialFailed) {
-		rolledBack, rbErr := s.rollbackDetached(sandboxID, uploadKey, attemptID)
-		if rbErr != nil || !rolledBack {
-			*needsReconcile = true
-			s.fenceUploadDetached(sandboxID, uploadKey, attemptID)
-			return UploadReceipt{}, false, ErrOperationUnknown
-		}
-		if errors.Is(err, ErrRuntimePodNotFound) ||
-			errors.Is(err, ErrRuntimePodNotRunning) ||
-			errors.Is(err, ErrRuntimePodUIDMismatch) ||
-			errors.Is(err, ErrRuntimeOwnershipMismatch) {
-			return UploadReceipt{}, false, ErrInvalidState
-		}
-		return UploadReceipt{}, false, ErrUnavailable
-	}
-
+func (s *Service) handleUploadDispatchError(callerID, sandboxID, uploadKey, attemptID string, err error, needsReconcile *bool) (UploadReceipt, bool, error) {
 	var apiErr *DaemonAPIError
-	if errors.As(err, &apiErr) {
+	var result, persistErr error
+	var applied bool
+	switch {
+	case errors.Is(err, ErrRuntimePreDialFailed):
+		result = ErrUnavailable
+		if errors.Is(err, ErrRuntimePodNotFound) || errors.Is(err, ErrRuntimePodNotRunning) ||
+			errors.Is(err, ErrRuntimePodUIDMismatch) || errors.Is(err, ErrRuntimeOwnershipMismatch) {
+			result = ErrInvalidState
+		}
+		applied, persistErr = s.rollbackDetached(sandboxID, uploadKey, attemptID)
+	case errors.As(err, &apiErr):
 		switch apiErr.Body.Code {
 		case daemonv1.ErrCodeBusy:
-			// Explicit daemon BUSY: roll back placeholder, do not retain key, do not fence.
-			rolledBack, rbErr := s.rollbackDetached(sandboxID, uploadKey, attemptID)
-			if rbErr != nil || !rolledBack {
-				*needsReconcile = true
-				s.fenceUploadDetached(sandboxID, uploadKey, attemptID)
-				return UploadReceipt{}, false, ErrOperationUnknown
-			}
-			return UploadReceipt{}, false, ErrBusy
-
-		case daemonv1.ErrCodeIdleFenced, daemonv1.ErrCodeStopping, daemonv1.ErrCodeDeadlineExpired, daemonv1.ErrCodeDaemonUnhealthy:
-			// Daemon refused before admitting upload: roll back placeholder, do not fence.
-			rolledBack, rbErr := s.rollbackDetached(sandboxID, uploadKey, attemptID)
-			if rbErr != nil || !rolledBack {
-				*needsReconcile = true
-				s.fenceUploadDetached(sandboxID, uploadKey, attemptID)
-				return UploadReceipt{}, false, ErrOperationUnknown
-			}
-			return UploadReceipt{}, false, ErrInvalidState
-
+			result = ErrBusy
+			applied, persistErr = s.rollbackDetached(sandboxID, uploadKey, attemptID)
 		case daemonv1.ErrCodeUploadFenced:
-			applied, pErr := s.completeFailedDetached(sandboxID, uploadKey, attemptID, "", UploadErrorNotReceived, false)
-			if pErr != nil || !applied {
-				*needsReconcile = true
-				s.fenceUploadDetached(sandboxID, uploadKey, attemptID)
-				return UploadReceipt{}, false, ErrOperationUnknown
-			}
-			return UploadReceipt{}, false, ErrUploadKeyFailed
-
+			result = ErrUploadKeyFailed
+			applied, persistErr = s.completeFailedDetached(sandboxID, uploadKey, attemptID, "", UploadErrorNotReceived, false)
 		default:
-			if pubCode, mappedErr, deterministic := mapDaemonUploadFailure(apiErr.Body.Code); deterministic {
-				applied, pErr := s.completeFailedDetached(sandboxID, uploadKey, attemptID, daemonv1.SourceSandbox, pubCode, false)
-				if pErr != nil || !applied {
-					*needsReconcile = true
-					s.fenceUploadDetached(sandboxID, uploadKey, attemptID)
-					return UploadReceipt{}, false, ErrOperationUnknown
-				}
-				return UploadReceipt{}, false, mappedErr
+			if code, mapped, known := mapDaemonUploadFailure(apiErr.Body.Code); known {
+				result = mapped
+				applied, persistErr = s.completeFailedDetached(sandboxID, uploadKey, attemptID, daemonv1.SourceSandbox, code, false)
 			}
 		}
+	}
+	// A terminating probe can close the same attempt before the HTTP response arrives.
+	if result != nil && persistErr == nil && (applied || s.isAttemptFinalizedOrTerminal(callerID, sandboxID, uploadKey, attemptID)) {
+		return UploadReceipt{}, false, result
 	}
 
 	// Unconfirmed disconnect, timeout, TLS/identity invalid, older daemon 404, or
@@ -445,6 +423,27 @@ func (s *Service) handleUploadDispatchError(sandboxID, uploadKey, attemptID stri
 		return UploadReceipt{}, false, ErrOperationUnknownTimeout
 	}
 	return UploadReceipt{}, false, ErrOperationUnknown
+}
+
+func (s *Service) inspectFinalizedAttempt(callerID, sandboxID, uploadKey, attemptID string) (UploadRecord, Sandbox, bool) {
+	pCtx, cancel := context.WithTimeout(context.Background(), detachedPersistTimeout)
+	defer cancel()
+	rec, sb, err := s.store.GetSandboxUpload(pCtx, callerID, sandboxID, uploadKey)
+	if err != nil || rec.AttemptID != attemptID {
+		return UploadRecord{}, Sandbox{}, false
+	}
+	return rec, sb, true
+}
+
+func (s *Service) isAttemptFinalizedOrTerminal(callerID, sandboxID, uploadKey, attemptID string) bool {
+	rec, sb, ok := s.inspectFinalizedAttempt(callerID, sandboxID, uploadKey, attemptID)
+	if !ok {
+		return false
+	}
+	if rec.Status == UploadStatusFailed {
+		return true
+	}
+	return rec.Status == UploadStatusUnknown && (sb.State == StateTerminated || sb.State == StateCancelled)
 }
 
 func mapDaemonUploadFailure(daemonCode string) (publicCode string, domainErr error, deterministic bool) {
@@ -461,6 +460,8 @@ func mapDaemonUploadFailure(daemonCode string) (publicCode string, domainErr err
 		return "SANDBOX_ARCHIVE_INVALID", ErrArchiveInvalid, true
 	case daemonv1.ErrCodePathNotFound:
 		return "SANDBOX_PATH_NOT_FOUND", ErrPathNotFound, true
+	case daemonv1.ErrCodeStopping, daemonv1.ErrCodeDeadlineExpired, daemonv1.ErrCodeIdleFenced, daemonv1.ErrCodeDaemonUnhealthy:
+		return "SANDBOX_INVALID_STATE", ErrInvalidState, true
 	default:
 		return "", nil, false
 	}
@@ -470,15 +471,8 @@ func mapDaemonUploadFailure(daemonCode string) (publicCode string, domainErr err
 // public error codes. Unknown/unrecognized codes return ok=false and MUST NOT be
 // defaulted to SANDBOX_ARCHIVE_INVALID.
 func mapRecognizedDaemonFailureForReceipt(daemonCode string) (string, bool) {
-	if pub, _, ok := mapDaemonUploadFailure(daemonCode); ok {
-		return pub, true
-	}
-	switch daemonCode {
-	case daemonv1.ErrCodeStopping, daemonv1.ErrCodeDeadlineExpired, daemonv1.ErrCodeIdleFenced, daemonv1.ErrCodeDaemonUnhealthy:
-		return "SANDBOX_INVALID_STATE", true
-	default:
-		return "", false
-	}
+	pub, _, ok := mapDaemonUploadFailure(daemonCode)
+	return pub, ok
 }
 
 func isValidCommittedUploadReceipt(state daemonv1.UploadState, wantKey, wantMode, wantTarget, wantSHA string) bool {

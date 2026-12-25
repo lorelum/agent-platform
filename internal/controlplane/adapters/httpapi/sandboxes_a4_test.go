@@ -2,6 +2,7 @@ package httpapi
 
 import (
 	"archive/tar"
+	"bufio"
 	"bytes"
 	"compress/gzip"
 	"context"
@@ -899,5 +900,236 @@ func TestWatchEndpointDeadlineWaitsForCallbackBeforeReturn(t *testing.T) {
 	<-stopDone
 	if !finished.Load() {
 		t.Fatal("expected onAbort callback to complete before stopWatch returned")
+	}
+}
+
+func TestUploadEarlyResponsesDoNotHangOnHalfOpenTCPAndReuseOnEOF(t *testing.T) {
+	srv := newTestServer(t, genTestBearer(t))
+	tokenA := genTestBearer(t)
+	srv.cfg.SandboxEnabled = true
+	srv.cfg.SandboxGlobalMaxActive = 4
+	srv.cfg.SandboxGlobalMaxQueued = 4
+	srv.cfg.SandboxCallers = []config.SandboxCaller{
+		{CallerPolicy: sandbox.CallerPolicy{CallerID: "caller-a", MaxActive: 2, MaxQueued: 2}, Tokens: []string{tokenA}},
+	}
+	rt := newLocalMTLSRuntime(t)
+	tmpl := sandbox.TemplateSpec{
+		Name: "ubuntu-node-offline", Platform: sandbox.PlatformLinuxAMD64,
+		ImageDigest:       "registry.example.internal/sandbox/ubuntu@sha256:1111111111111111111111111111111111111111111111111111111111111111",
+		DaemonImageDigest: "registry.example.internal/ap/ap-sandbox-daemon@sha256:2222222222222222222222222222222222222222222222222222222222222222",
+		UID:               1000, GID: 1000, DefaultWorkdir: "/work/workspace", DefaultNetwork: sandbox.NetworkNone, ResourceProfile: sandbox.ResourceProfileStandard,
+	}
+	svc, err := sandbox.New(fixtureStore(srv), rt, sandbox.Options{
+		GlobalMaxActive: 4, GlobalMaxQueued: 4,
+		Callers:   []sandbox.CallerPolicy{{CallerID: "caller-a", MaxActive: 2, MaxQueued: 2}},
+		Templates: []sandbox.TemplateSpec{tmpl},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv.sandboxes = svc
+
+	ts := httptest.NewServer(srv.Handler())
+	defer ts.Close()
+	addr := ts.Listener.Addr().String()
+
+	// Create and ready a sandbox, then seed one committed upload for key "k-conflict".
+	reqCreate, _ := http.NewRequest(http.MethodPost, ts.URL+"/v1/sandboxes", strings.NewReader(`{"template":"ubuntu-node-offline"}`))
+	reqCreate.Header.Set("Authorization", "Bearer "+tokenA)
+	reqCreate.Header.Set("Idempotency-Key", "ck-tcp-1")
+	reqCreate.Header.Set("Content-Type", "application/json")
+	respCreate, err := ts.Client().Do(reqCreate)
+	if err != nil || respCreate.StatusCode != http.StatusAccepted {
+		t.Fatalf("create sandbox failed: err=%v resp=%v", err, respCreate)
+	}
+	var view sandbox.SandboxView
+	_ = json.NewDecoder(respCreate.Body).Decode(&view)
+	respCreate.Body.Close()
+	for range 5 {
+		svc.Step(context.Background())
+		svc.WaitIdle()
+	}
+
+	// Seed /work/workspace via a directory upload for key "k-conflict" (which also creates /work/workspace).
+	seedArchive, seedSHA := makeTestTarGz(t, map[string]string{"seed.txt": "seed-data"}, "", "")
+	reqSeed, _ := http.NewRequest(http.MethodPost, ts.URL+"/v1/sandboxes/"+view.ID+"/uploads", bytes.NewReader(seedArchive))
+	reqSeed.Header.Set("Authorization", "Bearer "+tokenA)
+	reqSeed.Header.Set("Idempotency-Key", "k-conflict")
+	reqSeed.Header.Set(daemonv1.HeaderUploadMode, daemonv1.UploadModeDirectory)
+	reqSeed.Header.Set(daemonv1.HeaderUploadTarget, "/work/workspace")
+	reqSeed.Header.Set(daemonv1.HeaderContentSHA256, seedSHA)
+	reqSeed.Header.Set("Content-Type", daemonv1.ContentTypeGzip)
+	respSeed, err := ts.Client().Do(reqSeed)
+	if err != nil || respSeed.StatusCode != http.StatusCreated {
+		t.Fatalf("seed upload failed: err=%v resp=%v", err, respSeed)
+	}
+	respSeed.Body.Close()
+
+	// 1. Real TCP half-open chunked upload triggering CP SQLite 409 SANDBOX_IDEMPOTENCY_CONFLICT
+	//    WITHOUT closing the client write side: client MUST receive 409 + Connection: close,
+	//    and server MUST close the connection promptly (no finishRequest drain hang).
+	conn409, err := net.DialTimeout("tcp", addr, 2*time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn409.Close()
+	_ = conn409.SetDeadline(time.Now().Add(3 * time.Second))
+	rawReq409 := fmt.Sprintf(
+		"POST /v1/sandboxes/%s/uploads HTTP/1.1\r\n"+
+			"Host: %s\r\n"+
+			"Authorization: Bearer %s\r\n"+
+			"Idempotency-Key: k-conflict\r\n"+
+			"X-AP-Upload-Mode: file\r\n"+
+			"X-AP-Upload-Target: /work/workspace/other.txt\r\n"+
+			"X-AP-Content-SHA256: %s\r\n"+
+			"Content-Type: application/octet-stream\r\n"+
+			"Transfer-Encoding: chunked\r\n\r\n"+
+			"5\r\nhello\r\n", // intentionally omit terminating 0\r\n\r\n and keep write side open
+		view.ID, addr, tokenA, seedSHA,
+	)
+	if _, err := io.WriteString(conn409, rawReq409); err != nil {
+		t.Fatal(err)
+	}
+	br409 := bufio.NewReader(conn409)
+	httpResp409, err := http.ReadResponse(br409, &http.Request{Method: http.MethodPost})
+	if err != nil {
+		t.Fatalf("half-open 409 response read failed (possible drain hang): %v", err)
+	}
+	body409, _ := io.ReadAll(httpResp409.Body)
+	httpResp409.Body.Close()
+	if httpResp409.StatusCode != http.StatusConflict || !httpResp409.Close || !strings.Contains(string(body409), "SANDBOX_IDEMPOTENCY_CONFLICT") {
+		t.Fatalf("expected 409 SANDBOX_IDEMPOTENCY_CONFLICT with Connection: close, got status=%d close=%v body=%s", httpResp409.StatusCode, httpResp409.Close, body409)
+	}
+	// Verify server actually released/closed the TCP connection even while client kept write side open.
+	var probe [1]byte
+	if _, err := br409.Read(probe[:]); !errors.Is(err, io.EOF) {
+		t.Fatalf("expected server to close TCP connection after early 409, got err=%v", err)
+	}
+
+	// 2. Real TCP half-open upload hitting auth rejection (401) must also return promptly and close.
+	conn401, err := net.DialTimeout("tcp", addr, 2*time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn401.Close()
+	_ = conn401.SetDeadline(time.Now().Add(3 * time.Second))
+	rawReq401 := fmt.Sprintf(
+		"POST /v1/sandboxes/%s/uploads HTTP/1.1\r\n"+
+			"Host: %s\r\n"+
+			"Content-Length: 1024\r\n\r\npartial",
+		view.ID, addr,
+	)
+	if _, err := io.WriteString(conn401, rawReq401); err != nil {
+		t.Fatal(err)
+	}
+	br401 := bufio.NewReader(conn401)
+	httpResp401, err := http.ReadResponse(br401, &http.Request{Method: http.MethodPost})
+	if err != nil {
+		t.Fatalf("half-open 401 response read failed: %v", err)
+	}
+	_, _ = io.ReadAll(httpResp401.Body)
+	httpResp401.Body.Close()
+	if httpResp401.StatusCode != http.StatusUnauthorized || !httpResp401.Close {
+		t.Fatalf("expected 401 with Connection: close, got status=%d close=%v", httpResp401.StatusCode, httpResp401.Close)
+	}
+	if _, err := br401.Read(probe[:]); !errors.Is(err, io.EOF) {
+		t.Fatalf("expected server to close TCP connection after early 401, got err=%v", err)
+	}
+
+	// 3. Normal upload read to EOF MUST preserve HTTP/1.1 keep-alive connection reuse.
+	connKA, err := net.DialTimeout("tcp", addr, 2*time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer connKA.Close()
+	_ = connKA.SetDeadline(time.Now().Add(3 * time.Second))
+	kaData := []byte("keepalive-body")
+	kaSum := sha256.Sum256(kaData)
+	kaSHA := hex.EncodeToString(kaSum[:])
+	rawReqKA1 := fmt.Sprintf(
+		"POST /v1/sandboxes/%s/uploads HTTP/1.1\r\n"+
+			"Host: %s\r\n"+
+			"Authorization: Bearer %s\r\n"+
+			"Idempotency-Key: k-keepalive\r\n"+
+			"X-AP-Upload-Mode: file\r\n"+
+			"X-AP-Upload-Target: /work/workspace/ka.txt\r\n"+
+			"X-AP-Content-SHA256: %s\r\n"+
+			"Content-Type: application/octet-stream\r\n"+
+			"Content-Length: %d\r\n\r\n%s",
+		view.ID, addr, tokenA, kaSHA, len(kaData), string(kaData),
+	)
+	if _, err := io.WriteString(connKA, rawReqKA1); err != nil {
+		t.Fatal(err)
+	}
+	brKA := bufio.NewReader(connKA)
+	respKA1, err := http.ReadResponse(brKA, &http.Request{Method: http.MethodPost})
+	if err != nil {
+		t.Fatalf("keep-alive upload read failed: %v", err)
+	}
+	_, _ = io.ReadAll(respKA1.Body)
+	respKA1.Body.Close()
+	if respKA1.StatusCode != http.StatusCreated || respKA1.Close {
+		t.Fatalf("expected 201 with keep-alive preserved, got status=%d close=%v", respKA1.StatusCode, respKA1.Close)
+	}
+	// Send second request on the SAME TCP connection.
+	rawReqKA2 := fmt.Sprintf(
+		"GET /v1/sandboxes/%s/upload-keys/k-keepalive HTTP/1.1\r\nHost: %s\r\nAuthorization: Bearer %s\r\n\r\n",
+		view.ID, addr, tokenA,
+	)
+	if _, err := io.WriteString(connKA, rawReqKA2); err != nil {
+		t.Fatalf("write second request on reused connection failed: %v", err)
+	}
+	respKA2, err := http.ReadResponse(brKA, &http.Request{Method: http.MethodGet})
+	if err != nil {
+		t.Fatalf("read second response on reused connection failed: %v", err)
+	}
+	_, _ = io.ReadAll(respKA2.Body)
+	respKA2.Body.Close()
+	if respKA2.StatusCode != http.StatusOK {
+		t.Fatalf("expected 200 on reused keep-alive connection, got %d", respKA2.StatusCode)
+	}
+}
+
+type trackingDeadlineResponseWriter struct {
+	*httptest.ResponseRecorder
+	detached atomic.Bool
+	calls    atomic.Int32
+	lateCall atomic.Bool
+}
+
+func (w *trackingDeadlineResponseWriter) SetReadDeadline(time.Time) error {
+	w.calls.Add(1)
+	if w.detached.Load() {
+		w.lateCall.Store(true)
+	}
+	return nil
+}
+
+func TestCPDeadlineBodyReaderDetachPreventsLateResponseControllerAccess(t *testing.T) {
+	tw := &trackingDeadlineResponseWriter{ResponseRecorder: httptest.NewRecorder()}
+	rc := http.NewResponseController(tw)
+	rdr := &cpDeadlineBodyReader{
+		r:           strings.NewReader("abcdef"),
+		ctx:         context.Background(),
+		rc:          rc,
+		idleTimeout: time.Second,
+		absDeadline: time.Now().Add(time.Minute),
+	}
+
+	var buf [3]byte
+	n, err := rdr.Read(buf[:])
+	if err != nil || n != 3 || tw.calls.Load() != 1 {
+		t.Fatalf("initial Read failed: n=%d err=%v calls=%d", n, err, tw.calls.Load())
+	}
+
+	rdr.Detach()
+	tw.detached.Store(true)
+
+	if _, err := rdr.Read(buf[:]); !errors.Is(err, io.ErrClosedPipe) {
+		t.Fatalf("expected io.ErrClosedPipe after Detach, got %v", err)
+	}
+	rdr.AbortRead()
+	if tw.lateCall.Load() || tw.calls.Load() != 1 {
+		t.Fatalf("late Read/AbortRead touched ResponseController after Detach (calls=%d late=%v)", tw.calls.Load(), tw.lateCall.Load())
 	}
 }

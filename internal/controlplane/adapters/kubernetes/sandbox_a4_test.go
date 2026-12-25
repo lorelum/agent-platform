@@ -8,12 +8,14 @@ import (
 	"crypto/sha256"
 	"crypto/tls"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"io"
 	"net"
 	"net/http"
 	"os"
 	"path/filepath"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -525,4 +527,173 @@ func TestSandboxRuntimeExportPreflightExceedsIdleWithinTotalBudget(t *testing.T)
 	if readErr == nil {
 		t.Fatal("expected streaming read stall after 200 headers to fail on idleTimeout")
 	}
+}
+
+// TestSandboxRuntimeUploadPostEOFProcessingExceedsIdleWithinTotalBudget proves that
+// once an upload body finishes streaming (EOF), waiting for the daemon's final fsync/commit
+// receipt is bounded ONLY by the total upload budget, NOT shrunk to the 30s idle timeout.
+func TestSandboxRuntimeUploadPostEOFProcessingExceedsIdleWithinTotalBudget(t *testing.T) {
+	ctx := context.Background()
+	now := time.Now().UTC().Truncate(time.Second)
+	deadlineAt := now.Add(30 * time.Minute)
+
+	sSecret, cSecret := makeSandboxTrustSecretsWithTTL(t, "agents", false, 48*time.Hour, 48*time.Hour, 48*time.Hour)
+	cs := fake.NewSimpleClientset(sSecret, cSecret)
+	cs.PrependReactor("create", "secrets", func(a k8stesting.Action) (bool, runtime.Object, error) {
+		sec := a.(k8stesting.CreateAction).GetObject().(*corev1.Secret)
+		if sec.UID == "" {
+			sec.UID = "sec-uid-post-eof"
+		}
+		return false, nil, nil
+	})
+	adapter, err := newSandboxAdapter(cs, cs, "agents", "ap-sandbox")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := adapter.ConfigureSandboxTLS(ctx, SandboxTLSRefs{
+		ServerCASecret: sSecret.Name,
+		ClientSecret:   cSecret.Name,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	const cid = "fedcba9876543210fedcba9876543210"
+	secRes := adapter.CreateSandboxSecretWithCreationID(ctx, testSandboxID, cid, deadlineAt)
+	if secRes.Outcome != OutcomeSucceeded {
+		t.Fatalf("create secret: %+v", secRes)
+	}
+	instSec, err := cs.CoreV1().Secrets("ap-sandbox").Get(ctx, secRes.Name, metav1.GetOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	pair, err := tls.X509KeyPair(instSec.Data[daemonv1.TLSCertFile], instSec.Data[daemonv1.TLSKeyFile])
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	const shortIdle = 250 * time.Millisecond
+	payload := []byte("post-eof-slow-fsync-payload")
+	sum := sha256.Sum256(payload)
+	shaHex := hex.EncodeToString(sum[:])
+
+	srv := &http.Server{
+		Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			got, _ := io.ReadAll(r.Body)
+			// Simulate heavy fsync/commit work AFTER body EOF that exceeds idleTimeout (650ms > 250ms)
+			// while staying well inside the total upload budget (4s).
+			time.Sleep(650 * time.Millisecond)
+			committedAt := daemonv1.FormatTimestamp(time.Now().UTC())
+			w.Header().Set(daemonv1.HeaderProtocol, daemonv1.ProtocolVersion)
+			w.Header().Set(daemonv1.HeaderSandboxID, testSandboxID)
+			w.Header().Set(daemonv1.HeaderPodUID, testPodUID)
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusCreated)
+			_ = json.NewEncoder(w).Encode(daemonv1.UploadState{
+				UploadKey:         "up-post-eof-slow",
+				Mode:              daemonv1.UploadModeFile,
+				Target:            "/work/workspace/post-eof.bin",
+				ContentSHA256:     shaHex,
+				Status:            daemonv1.UploadStatusCommitted,
+				Source:            daemonv1.SourceSandbox,
+				CompressedBytes:   int64(len(got)),
+				UncompressedBytes: int64(len(got)),
+				EntryCount:        1,
+				CommittedAt:       &committedAt,
+			})
+		}),
+		TLSConfig: &tls.Config{
+			MinVersion:   tls.VersionTLS13,
+			Certificates: []tls.Certificate{pair},
+		},
+	}
+	rawLn, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	tlsLn := tls.NewListener(rawLn, srv.TLSConfig)
+	go func() { _ = srv.Serve(tlsLn) }()
+	t.Cleanup(func() {
+		sCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancel()
+		_ = srv.Shutdown(sCtx)
+	})
+	adapter.daemonPortOverride = rawLn.Addr().(*net.TCPAddr).Port
+
+	pod := &corev1.Pod{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      "sbx-" + testSandboxID,
+			Namespace: "ap-sandbox",
+			UID:       types.UID(testPodUID),
+			Labels:    SandboxOwnershipLabels(testSandboxID),
+		},
+		Status: corev1.PodStatus{Phase: corev1.PodRunning, PodIP: "127.0.0.1"},
+	}
+	if _, err := cs.CoreV1().Pods("ap-sandbox").Create(ctx, pod, metav1.CreateOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	rt, err := NewSandboxRuntime(adapter)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	receipt, code, err := rt.StreamUpload(ctx, sandbox.UploadStreamRequest{
+		SandboxID:        testSandboxID,
+		ExpectedPodUID:   testPodUID,
+		UploadKey:        "up-post-eof-slow",
+		Mode:             daemonv1.UploadModeFile,
+		Target:           "/work/workspace/post-eof.bin",
+		ContentSHA256:    shaHex,
+		ContentType:      daemonv1.ContentTypeOctetStream,
+		UploadDeadlineAt: deadlineAt,
+		MaxDuration:      4 * time.Second,
+		IdleTimeout:      shortIdle,
+		Body:             bytes.NewReader(payload),
+	})
+	if err != nil || code != http.StatusCreated || receipt.Status != daemonv1.UploadStatusCommitted {
+		t.Fatalf("expected 201 committed when post-EOF commit exceeds idleTimeout within total budget, got code=%d receipt=%+v err=%v", code, receipt, err)
+	}
+}
+
+type noopAbortBlockingReader struct {
+	release     chan struct{}
+	abortCalled atomic.Bool
+}
+
+func (r *noopAbortBlockingReader) Read([]byte) (int, error) {
+	<-r.release
+	return 0, io.EOF
+}
+
+func (r *noopAbortBlockingReader) AbortRead() {
+	r.abortCalled.Store(true)
+	// Intentionally does NOT unblock Read (simulating ResponseWriter where SetReadDeadline returns ErrNotSupported).
+}
+
+func TestGuardedUploadBodyAbortAndWaitBoundedWhenAbortReadDoesNotUnblock(t *testing.T) {
+	br := &noopAbortBlockingReader{release: make(chan struct{})}
+	g := newGuardedUploadBody(br)
+
+	readEntered := make(chan struct{})
+	readExited := make(chan struct{})
+	go func() {
+		defer close(readExited)
+		close(readEntered)
+		var buf [8]byte
+		_, _ = g.Read(buf[:])
+		_ = g.Close()
+	}()
+	<-readEntered
+	time.Sleep(20 * time.Millisecond)
+
+	start := time.Now()
+	g.abortAndWait(func() {}, func() {})
+	elapsed := time.Since(start)
+
+	if !br.abortCalled.Load() {
+		t.Fatal("expected AbortRead to be invoked")
+	}
+	if elapsed > 1500*time.Millisecond {
+		t.Fatalf("abortAndWait hung instead of bounding wait at ~500ms: elapsed=%v", elapsed)
+	}
+	close(br.release)
+	<-readExited
 }

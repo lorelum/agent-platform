@@ -1232,6 +1232,15 @@ func planExport(ctx context.Context, workRoot *os.Root, req daemonv1.ExportReque
 		mode := info.Mode()
 		switch {
 		case mode&os.ModeSymlink != 0:
+			// Ancestor paths are sorted first; if an ancestor directory export already
+			// validated and recorded this symlink under the broader ancestor scope, skip
+			// re-evaluating it under the narrower leaf scope (and close parentRoot).
+			if _, alreadySeen := seen[reqPath]; alreadySeen {
+				if closeParent {
+					_ = parentRoot.Close()
+				}
+				continue
+			}
 			linkTarget, linkErr := parentRoot.Readlink(leaf)
 			if closeParent {
 				_ = parentRoot.Close()

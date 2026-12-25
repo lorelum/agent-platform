@@ -47,11 +47,13 @@ func (s *Server) sandboxRoutes() {
 func (s *Server) requireSandboxAuth(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if s.sandboxes == nil || s.cfg == nil || !s.cfg.SandboxEnabled {
+			abortUnreadRequestBody(w, r)
 			writeAPIError(w, http.StatusServiceUnavailable, "SANDBOX_UNAVAILABLE", "sandbox service is not available")
 			return
 		}
 		tok, ok := strictBearerToken(r)
 		if !ok {
+			abortUnreadRequestBody(w, r)
 			writeAPIError(w, http.StatusUnauthorized, "UNAUTHORIZED", "unauthorized")
 			return
 		}
@@ -64,11 +66,25 @@ func (s *Server) requireSandboxAuth(next http.Handler) http.Handler {
 			}
 		}
 		if matchedCaller == "" {
+			abortUnreadRequestBody(w, r)
 			writeAPIError(w, http.StatusUnauthorized, "UNAUTHORIZED", "unauthorized")
 			return
 		}
 		next.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), sandboxCallerIDKey{}, matchedCaller)))
 	})
+}
+
+// abortUnreadRequestBody prevents net/http finishRequest from blocking indefinitely
+// while draining an unread HTTP/1.1 request body (small Content-Length or chunked)
+// on early rejection responses, while keeping keep-alive reuse for known-empty bodies.
+func abortUnreadRequestBody(w http.ResponseWriter, r *http.Request) {
+	if r.ContentLength == 0 {
+		return
+	}
+	w.Header().Set("Connection", "close")
+	rc := http.NewResponseController(w)
+	_ = rc.SetReadDeadline(time.Unix(1, 0))
+	_ = rc.SetWriteDeadline(time.Now().Add(10 * time.Second))
 }
 
 // strictBearerToken rejects missing or duplicate Authorization headers and requires
@@ -231,52 +247,62 @@ func singleHeader(h http.Header, name string) (string, bool) {
 }
 
 func (s *Server) handleUploadSandbox(w http.ResponseWriter, r *http.Request) {
+	status, payload, err, bodyEOF, bodyAborted := s.executeUploadSandbox(w, r)
+	rc := http.NewResponseController(w)
+	if (!bodyEOF && r.ContentLength != 0) || bodyAborted {
+		// Prevent net/http finishRequest from blocking while draining an unread HTTP/1.1
+		// request body (or reusing a connection whose read deadline was aborted).
+		w.Header().Set("Connection", "close")
+		_ = rc.SetReadDeadline(time.Unix(1, 0))
+	} else {
+		_ = rc.SetReadDeadline(time.Time{})
+	}
+	_ = rc.SetWriteDeadline(time.Now().Add(10 * time.Second))
+	if err != nil {
+		writeSandboxError(w, err)
+		return
+	}
+	writeJSON(w, status, payload)
+}
+
+func (s *Server) executeUploadSandbox(w http.ResponseWriter, r *http.Request) (status int, payload any, err error, bodyEOF bool, bodyAborted bool) {
 	callerID := sandboxCallerID(r)
 	sandboxID := r.PathValue("sandboxId")
 
 	// Ownership/existence check MUST run first so cross-caller or missing sandbox
 	// always returns identical 404 SANDBOX_NOT_FOUND prior to header/content/state checks.
 	if err := s.sandboxes.VerifySandboxOwnership(r.Context(), callerID, sandboxID); err != nil {
-		writeSandboxError(w, err)
-		return
+		return 0, nil, err, false, false
 	}
 	if len(r.URL.RawQuery) > 0 {
-		writeAPIError(w, http.StatusBadRequest, "INVALID_ARGUMENT", "query parameters are not supported on this endpoint")
-		return
+		return 0, nil, &sandbox.ValidationError{Message: "query parameters are not supported on this endpoint"}, false, false
 	}
 	if len(r.Header.Values("Content-Length")) > 1 {
-		writeAPIError(w, http.StatusBadRequest, "INVALID_ARGUMENT", "duplicate Content-Length header")
-		return
+		return 0, nil, &sandbox.ValidationError{Message: "duplicate Content-Length header"}, false, false
 	}
 	uploadKey, ok := singleHeader(r.Header, "Idempotency-Key")
 	if !ok || !daemonv1.IsValidKey(uploadKey) {
-		writeAPIError(w, http.StatusBadRequest, "INVALID_ARGUMENT", "single valid Idempotency-Key header is required")
-		return
+		return 0, nil, &sandbox.ValidationError{Message: "single valid Idempotency-Key header is required"}, false, false
 	}
 	mode, ok := singleHeader(r.Header, daemonv1.HeaderUploadMode)
 	if !ok || !daemonv1.IsValidUploadMode(mode) {
-		writeAPIError(w, http.StatusBadRequest, "INVALID_ARGUMENT", "single valid X-AP-Upload-Mode header is required")
-		return
+		return 0, nil, &sandbox.ValidationError{Message: "single valid X-AP-Upload-Mode header is required"}, false, false
 	}
 	rawTarget, ok := singleHeader(r.Header, daemonv1.HeaderUploadTarget)
 	if !ok {
-		writeAPIError(w, http.StatusBadRequest, "INVALID_ARGUMENT", "single X-AP-Upload-Target header is required")
-		return
+		return 0, nil, &sandbox.ValidationError{Message: "single X-AP-Upload-Target header is required"}, false, false
 	}
 	target, err := daemonv1.NormalizeUploadTarget(mode, rawTarget)
 	if err != nil {
-		writeAPIError(w, http.StatusBadRequest, "INVALID_ARGUMENT", "invalid X-AP-Upload-Target header")
-		return
+		return 0, nil, &sandbox.ValidationError{Message: "invalid X-AP-Upload-Target header"}, false, false
 	}
 	contentSHA, ok := singleHeader(r.Header, daemonv1.HeaderContentSHA256)
 	if !ok || !daemonv1.IsValidSHA256Hex(contentSHA) {
-		writeAPIError(w, http.StatusBadRequest, "INVALID_ARGUMENT", "single valid X-AP-Content-SHA256 header is required")
-		return
+		return 0, nil, &sandbox.ValidationError{Message: "single valid X-AP-Content-SHA256 header is required"}, false, false
 	}
 	ct, ok := singleHeader(r.Header, "Content-Type")
 	if !ok || ct != daemonv1.ExpectedUploadContentType(mode) {
-		writeAPIError(w, http.StatusUnsupportedMediaType, "UNSUPPORTED_MEDIA_TYPE", "Content-Type does not match X-AP-Upload-Mode")
-		return
+		return 0, nil, sandbox.ErrUnsupportedMediaType, false, false
 	}
 
 	rc := http.NewResponseController(w)
@@ -297,7 +323,11 @@ func (s *Server) handleUploadSandbox(w http.ResponseWriter, r *http.Request) {
 		absDeadline: absDeadline,
 	}
 	stopWatch := watchEndpointDeadline(r.Context(), absDeadline, bodyRdr.AbortRead)
-	defer stopWatch()
+	defer func() {
+		stopWatch()
+		bodyRdr.Detach()
+		bodyEOF, bodyAborted = bodyRdr.state()
+	}()
 
 	receipt, created, err := s.sandboxes.Upload(r.Context(), sandbox.UploadParams{
 		CallerID:      callerID,
@@ -311,22 +341,13 @@ func (s *Server) handleUploadSandbox(w http.ResponseWriter, r *http.Request) {
 		IdleTimeout:   idleTO,
 		Body:          bodyRdr,
 	})
-	stopWatch()
-	if bodyRdr.isAborted() {
-		// Inbound stream was aborted early (e.g. daemon returned 409 before reading body);
-		// close the connection cleanly so http.Server does not attempt to drain or reuse it.
-		w.Header().Set("Connection", "close")
-	}
-	_ = rc.SetWriteDeadline(time.Now().Add(10 * time.Second))
 	if err != nil {
-		writeSandboxError(w, err)
-		return
+		return 0, nil, err, false, false
 	}
 	if created {
-		writeJSON(w, http.StatusCreated, receipt)
-		return
+		return http.StatusCreated, receipt, nil, false, false
 	}
-	writeJSON(w, http.StatusOK, receipt)
+	return http.StatusOK, receipt, nil, false, false
 }
 
 func (s *Server) effectiveSandboxStreamIdle() time.Duration {
@@ -469,20 +490,35 @@ type cpDeadlineBodyReader struct {
 	absDeadline time.Time
 	mu          sync.Mutex
 	aborted     bool
+	detached    bool
+	eof         bool
 }
 
 func (c *cpDeadlineBodyReader) AbortRead() {
 	c.mu.Lock()
 	c.aborted = true
-	_ = c.rc.SetReadDeadline(time.Unix(1, 0))
+	if !c.detached && c.rc != nil {
+		_ = c.rc.SetReadDeadline(time.Unix(1, 0))
+	}
 	c.mu.Unlock()
 }
 
-func (c *cpDeadlineBodyReader) isAborted() bool {
+// Detach severs access to ResponseController before ServeHTTP returns so any late
+// Read or AbortRead from an exiting transport goroutine can never touch the server
+// ResponseController after the handler completes.
+func (c *cpDeadlineBodyReader) Detach() {
 	c.mu.Lock()
-	v := c.aborted
+	c.detached = true
+	c.rc = nil
 	c.mu.Unlock()
-	return v
+}
+
+func (c *cpDeadlineBodyReader) state() (eof bool, aborted bool) {
+	c.mu.Lock()
+	eof = c.eof
+	aborted = c.aborted
+	c.mu.Unlock()
+	return eof, aborted
 }
 
 func (c *cpDeadlineBodyReader) Read(p []byte) (int, error) {
@@ -498,13 +534,21 @@ func (c *cpDeadlineBodyReader) Read(p []byte) (int, error) {
 		step = rem
 	}
 	c.mu.Lock()
-	if c.aborted {
+	if c.aborted || c.detached {
 		c.mu.Unlock()
 		return 0, io.ErrClosedPipe
 	}
-	_ = c.rc.SetReadDeadline(time.Now().Add(step))
+	if c.rc != nil {
+		_ = c.rc.SetReadDeadline(time.Now().Add(step))
+	}
 	c.mu.Unlock()
-	return c.r.Read(p)
+	n, err := c.r.Read(p)
+	if errors.Is(err, io.EOF) {
+		c.mu.Lock()
+		c.eof = true
+		c.mu.Unlock()
+	}
+	return n, err
 }
 
 type cpDeadlineExportWriter struct {

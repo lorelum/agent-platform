@@ -586,3 +586,201 @@ func TestExpiredUploadNeverUnfencesOnLateCommittedAndStaleAttemptCannotTerminate
 		t.Fatalf("expected terminated sandbox preserving factual committed receipt with contentAvailable=false, sb=%+v rec=%+v err=%v", sbTerm, recTerm, err)
 	}
 }
+
+func TestUploadDaemonLifecycleErrorsPersistFailedAndHandleProbeInterleaving(t *testing.T) {
+	ctx := context.Background()
+	sha := strings.Repeat("d", 64)
+	newHarness := func(t *testing.T) (*sandbox.Service, sandbox.Store, *fakeRuntime, *fakeClock) {
+		t.Helper()
+		store, _ := sqlitetest.New(t)
+		clock := newFakeClock(time.Date(2026, 12, 24, 12, 0, 0, 0, time.UTC))
+		rt := newFakeRuntime(clock)
+		svc, err := sandbox.New(store, rt, sandbox.Options{
+			GlobalMaxActive: 4,
+			GlobalMaxQueued: 4,
+			Callers:         []sandbox.CallerPolicy{{CallerID: "caller-a", MaxActive: 2, MaxQueued: 2}},
+			Templates:       []sandbox.TemplateSpec{defaultTemplate()},
+			Now:             clock.Now,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return svc, store, rt, clock
+	}
+
+	// 1. STOPPING / DEADLINE_EXPIRED / IDLE_FENCED / DAEMON_UNHEALTHY MUST NOT delete
+	//    the SQLite row via RollbackStartingUpload; each persists deterministic failed
+	//    (SANDBOX_INVALID_STATE) and returns ErrInvalidState (409).
+	for _, daemonCode := range []string{
+		daemonv1.ErrCodeStopping,
+		daemonv1.ErrCodeDeadlineExpired,
+		daemonv1.ErrCodeIdleFenced,
+		daemonv1.ErrCodeDaemonUnhealthy,
+	} {
+		t.Run("deterministic_"+daemonCode, func(t *testing.T) {
+			svc, _, rt, _ := newHarness(t)
+			sb := createReadySandbox(t, svc, "caller-a", "ck-"+daemonCode)
+			rt.mu.Lock()
+			rt.onStreamUpload = func(_ context.Context, _ sandbox.UploadStreamRequest) (daemonv1.UploadState, int, error, bool) {
+				return daemonv1.UploadState{}, http.StatusConflict, &sandbox.DaemonAPIError{
+					StatusCode: http.StatusConflict,
+					Body:       daemonv1.ErrorResponse{Code: daemonCode, Message: "lifecycle refused"},
+				}, true
+			}
+			rt.mu.Unlock()
+
+			key := "up-" + daemonCode
+			_, _, err := svc.Upload(ctx, sandbox.UploadParams{
+				CallerID: "caller-a", SandboxID: sb.ID, UploadKey: key,
+				Mode: daemonv1.UploadModeFile, Target: "/work/workspace/f.txt",
+				ContentSHA256: sha, ContentType: daemonv1.ContentTypeOctetStream,
+				Body: strings.NewReader("abc"),
+			})
+			if !errors.Is(err, sandbox.ErrInvalidState) {
+				t.Fatalf("daemon %s expected ErrInvalidState (409), got %v", daemonCode, err)
+			}
+			// Row MUST be retained as failed SANDBOX_INVALID_STATE (NOT rolled back/deleted).
+			rec, getErr := svc.GetUploadByKey(ctx, "caller-a", sb.ID, key)
+			if getErr != nil || rec.Status != sandbox.UploadStatusFailed || rec.ErrorCode == nil || *rec.ErrorCode != "SANDBOX_INVALID_STATE" {
+				t.Fatalf("daemon %s expected persisted failed SANDBOX_INVALID_STATE, got rec=%+v err=%v", daemonCode, rec, getErr)
+			}
+			// Retrying same key MUST return ErrUploadKeyFailed (key is consumed).
+			_, _, retryErr := svc.Upload(ctx, sandbox.UploadParams{
+				CallerID: "caller-a", SandboxID: sb.ID, UploadKey: key,
+				Mode: daemonv1.UploadModeFile, Target: "/work/workspace/f.txt",
+				ContentSHA256: sha, ContentType: daemonv1.ContentTypeOctetStream,
+				Body: strings.NewReader("abc"),
+			})
+			if !errors.Is(retryErr, sandbox.ErrUploadKeyFailed) {
+				t.Fatalf("retry of failed key after %s expected ErrUploadKeyFailed, got %v", daemonCode, retryErr)
+			}
+		})
+	}
+
+	// 2. BUSY MUST keep rollback behavior so the caller can reuse the exact same key.
+	t.Run("busy_keeps_rollback", func(t *testing.T) {
+		svc, _, rt, clock := newHarness(t)
+		sb := createReadySandbox(t, svc, "caller-a", "ck-busy-keep")
+		var calls int
+		rt.mu.Lock()
+		rt.onStreamUpload = func(_ context.Context, req sandbox.UploadStreamRequest) (daemonv1.UploadState, int, error, bool) {
+			calls++
+			if calls == 1 {
+				return daemonv1.UploadState{}, http.StatusConflict, &sandbox.DaemonAPIError{
+					StatusCode: http.StatusConflict,
+					Body:       daemonv1.ErrorResponse{Code: daemonv1.ErrCodeBusy, Message: "busy"},
+				}, true
+			}
+			committedAt := daemonv1.FormatTimestamp(clock.Now())
+			return daemonv1.UploadState{
+				UploadKey: req.UploadKey, Mode: req.Mode, Target: req.Target,
+				ContentSHA256: req.ContentSHA256, Status: daemonv1.UploadStatusCommitted,
+				Source: daemonv1.SourceSandbox, CompressedBytes: 3, UncompressedBytes: 3,
+				EntryCount: 1, CommittedAt: &committedAt,
+			}, http.StatusCreated, nil, true
+		}
+		rt.mu.Unlock()
+
+		_, _, err := svc.Upload(ctx, sandbox.UploadParams{
+			CallerID: "caller-a", SandboxID: sb.ID, UploadKey: "up-busy-reuse",
+			Mode: daemonv1.UploadModeFile, Target: "/work/workspace/b.txt",
+			ContentSHA256: sha, ContentType: daemonv1.ContentTypeOctetStream,
+			Body: strings.NewReader("abc"),
+		})
+		if !errors.Is(err, sandbox.ErrBusy) {
+			t.Fatalf("expected ErrBusy, got %v", err)
+		}
+		if _, gErr := svc.GetUploadByKey(ctx, "caller-a", sb.ID, "up-busy-reuse"); !errors.Is(gErr, sandbox.ErrNotFound) {
+			t.Fatalf("expected BUSY placeholder rolled back (404), got %v", gErr)
+		}
+		rec, created, err := svc.Upload(ctx, sandbox.UploadParams{
+			CallerID: "caller-a", SandboxID: sb.ID, UploadKey: "up-busy-reuse",
+			Mode: daemonv1.UploadModeFile, Target: "/work/workspace/b.txt",
+			ContentSHA256: sha, ContentType: daemonv1.ContentTypeOctetStream,
+			Body: strings.NewReader("abc"),
+		})
+		if err != nil || !created || rec.Status != sandbox.UploadStatusCommitted {
+			t.Fatalf("expected reused key after BUSY rollback to succeed, got rec=%+v created=%v err=%v", rec, created, err)
+		}
+	})
+
+	// 3. Interleaving A: terminating probe already wrote failed (UPLOAD_NOT_RECEIVED) for
+	//    this attempt BEFORE StreamUpload returns 409 STOPPING -> MUST return ErrInvalidState
+	//    (NOT 503 ErrOperationUnknown) and MUST NOT overwrite the finalized errorCode.
+	t.Run("interleaved_probe_wrote_failed_first", func(t *testing.T) {
+		svc, store, rt, clock := newHarness(t)
+		sb := createReadySandbox(t, svc, "caller-a", "ck-interleave-failed")
+		rt.mu.Lock()
+		rt.onStreamUpload = func(_ context.Context, req sandbox.UploadStreamRequest) (daemonv1.UploadState, int, error, bool) {
+			pending, ok, err := store.GetPendingSandboxUpload(ctx, req.SandboxID)
+			if err != nil || !ok {
+				t.Fatalf("expected pending upload row during StreamUpload: ok=%v err=%v", ok, err)
+			}
+			applied, err := store.CompleteUploadFailed(ctx, req.SandboxID, req.UploadKey, pending.AttemptID, "", sandbox.UploadErrorNotReceived, false, clock.Now())
+			if err != nil || !applied {
+				t.Fatalf("probe CompleteUploadFailed failed: applied=%v err=%v", applied, err)
+			}
+			return daemonv1.UploadState{}, http.StatusConflict, &sandbox.DaemonAPIError{
+				StatusCode: http.StatusConflict,
+				Body:       daemonv1.ErrorResponse{Code: daemonv1.ErrCodeStopping, Message: "stopping"},
+			}, true
+		}
+		rt.mu.Unlock()
+
+		_, _, err := svc.Upload(ctx, sandbox.UploadParams{
+			CallerID: "caller-a", SandboxID: sb.ID, UploadKey: "up-interleave-failed",
+			Mode: daemonv1.UploadModeFile, Target: "/work/workspace/if.txt",
+			ContentSHA256: sha, ContentType: daemonv1.ContentTypeOctetStream,
+			Body: strings.NewReader("abc"),
+		})
+		if !errors.Is(err, sandbox.ErrInvalidState) {
+			t.Fatalf("expected ErrInvalidState (409) without false 503 when probe already wrote failed, got %v", err)
+		}
+		rec, getErr := svc.GetUploadByKey(ctx, "caller-a", sb.ID, "up-interleave-failed")
+		if getErr != nil || rec.Status != sandbox.UploadStatusFailed || rec.ErrorCode == nil || *rec.ErrorCode != sandbox.UploadErrorNotReceived {
+			t.Fatalf("finalized failed row must remain untouched (UPLOAD_NOT_RECEIVED), got rec=%+v err=%v", rec, getErr)
+		}
+	})
+
+	// 4. Interleaving B: FinalizeSandboxTerminated already finalized sandbox -> terminated and
+	//    froze starting -> unknown BEFORE StreamUpload returns 409 STOPPING -> MUST return
+	//    ErrInvalidState (NOT 503) and MUST NOT mutate the finalized terminal unknown row.
+	t.Run("interleaved_terminated_unknown_first", func(t *testing.T) {
+		svc, store, rt, clock := newHarness(t)
+		sb := createReadySandbox(t, svc, "caller-a", "ck-interleave-term")
+		rt.mu.Lock()
+		rt.onStreamUpload = func(_ context.Context, req sandbox.UploadStreamRequest) (daemonv1.UploadState, int, error, bool) {
+			if _, _, err := svc.Delete(ctx, "caller-a", req.SandboxID); err != nil {
+				t.Fatalf("Delete during upload failed: %v", err)
+			}
+			if err := store.MarkSandboxPodCleaned(ctx, req.SandboxID, clock.Now()); err != nil {
+				t.Fatalf("MarkSandboxPodCleaned failed: %v", err)
+			}
+			if err := store.MarkSandboxSecretCleaned(ctx, req.SandboxID, clock.Now()); err != nil {
+				t.Fatalf("MarkSandboxSecretCleaned failed: %v", err)
+			}
+			if applied, err := store.FinalizeSandboxTerminated(ctx, req.SandboxID, clock.Now()); err != nil || !applied {
+				t.Fatalf("FinalizeSandboxTerminated failed: applied=%v err=%v", applied, err)
+			}
+			return daemonv1.UploadState{}, http.StatusConflict, &sandbox.DaemonAPIError{
+				StatusCode: http.StatusConflict,
+				Body:       daemonv1.ErrorResponse{Code: daemonv1.ErrCodeStopping, Message: "stopping"},
+			}, true
+		}
+		rt.mu.Unlock()
+
+		_, _, err := svc.Upload(ctx, sandbox.UploadParams{
+			CallerID: "caller-a", SandboxID: sb.ID, UploadKey: "up-interleave-term",
+			Mode: daemonv1.UploadModeFile, Target: "/work/workspace/it.txt",
+			ContentSHA256: sha, ContentType: daemonv1.ContentTypeOctetStream,
+			Body: strings.NewReader("abc"),
+		})
+		if !errors.Is(err, sandbox.ErrInvalidState) {
+			t.Fatalf("expected ErrInvalidState (409) without false 503 when sandbox already terminated, got %v", err)
+		}
+		rec, getErr := svc.GetUploadByKey(ctx, "caller-a", sb.ID, "up-interleave-term")
+		if getErr != nil || rec.Status != sandbox.UploadStatusUnknown || rec.ContentAvailable {
+			t.Fatalf("finalized terminal unknown row must remain untouched, got rec=%+v err=%v", rec, getErr)
+		}
+	})
+}
