@@ -10,7 +10,7 @@
 | OMP、GitHub OAuth、Lark CLI、Skills、用户指令、MCP、原生 Plugin/Hook 与公共资源库 | [装配与外部集成运维](assembly-and-integrations.md) |
 | 本地账号初始化/恢复、管理 Bearer 轮换、用户启停与多用户资源归属迁移 | [账号与资源归属运维](accounts-and-access.md) |
 | LLM 网关三协议/预置组运维、Pi 临时执行环境准入与 Execution 限额/清理 | [网关与临时执行运维](gateway-and-executions.md) |
-| AP Sandbox 无网执行域部署、CP 启用配置、Caller 轮换、排空与未决人工核对 | [Sandbox 执行域与生命周期运维](../../deploy/self-hosted/sandbox/README.md) |
+| AP Sandbox 自托管部署、代理要求、黑盒验收与外部 HTTP 接入指南 | [AP Sandbox 部署与接入指南](sandbox.md)（执行域清单与现场探针见 [deploy/self-hosted/sandbox/README.md](../../deploy/self-hosted/sandbox/README.md)） |
 | CP SQLite 迁移演练、跨版本存储升级与备份回退 | [控制面存储升级与恢复](storage-upgrades.md) |
 
 ---

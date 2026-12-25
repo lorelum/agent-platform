@@ -342,6 +342,7 @@ func executeDirectoryUpload(
 	regularFiles := make(map[string]struct{})
 	symlinks := make(map[string]string)
 	createdDirs := make([]string, 0, 16)
+	var buf transferBuffer
 	var (
 		uncompressedBytes int64
 		entryCount        int
@@ -427,7 +428,7 @@ func executeDirectoryUpload(
 			if fErr != nil {
 				return daemonv1.UploadState{}, opErr(http.StatusUnprocessableEntity, daemonv1.ErrCodeArchiveInvalid, "failed to create staged file")
 			}
-			n, copyErr := copyWithCancel(session.OpCtx, f, tr, hdr.Size)
+			n, copyErr := buf.copyWithCancel(session.OpCtx, f, tr, hdr.Size)
 			if copyErr != nil {
 				_ = f.Close()
 				return daemonv1.UploadState{}, classifyUploadStreamErr(session, copyErr, daemonv1.ErrCodeArchiveInvalid, "failed to extract archive file")
@@ -628,7 +629,8 @@ func executeFileUpload(
 	}()
 
 	compressedRdr := newLimitedHashReader(body, limits.UploadFileMaxBytes)
-	n, copyErr := copyWithCancel(session.OpCtx, f, compressedRdr, -1)
+	var buf transferBuffer
+	n, copyErr := buf.copyWithCancel(session.OpCtx, f, compressedRdr, -1)
 	if copyErr != nil {
 		_ = f.Close()
 		return daemonv1.UploadState{}, classifyUploadStreamErr(session, copyErr, daemonv1.ErrCodeDigestMismatch, "upload stream interrupted")
@@ -913,14 +915,19 @@ func drainTarZeroPadding(session *UploadSession, r io.Reader) *daemonOpError {
 	}
 }
 
-func copyWithCancel(ctx context.Context, dst io.Writer, src io.Reader, exact int64) (int64, error) {
-	buf := make([]byte, 32*1024)
+// Each transfer processes its files sequentially. Never share their contents across requests.
+type transferBuffer []byte
+
+func (buf *transferBuffer) copyWithCancel(ctx context.Context, dst io.Writer, src io.Reader, exact int64) (int64, error) {
+	if *buf == nil && exact != 0 {
+		*buf = make([]byte, 32*1024)
+	}
 	var written int64
 	for {
 		if ctx.Err() != nil {
 			return written, ctx.Err()
 		}
-		chunk := buf
+		chunk := *buf
 		if exact >= 0 {
 			rem := exact - written
 			if rem <= 0 {
@@ -1445,6 +1452,7 @@ func streamExport(
 	tw := tar.NewWriter(gw)
 
 	manifestEntries := make([]daemonv1.ExportManifestEntry, 0, len(entries))
+	var buf transferBuffer
 	var actualUncompressed int64
 
 	for _, e := range entries {
@@ -1508,7 +1516,7 @@ func streamExport(
 				return err
 			}
 			fileHash := sha256.New()
-			n, copyErr := copyWithCancel(ctx, io.MultiWriter(tw, fileHash), io.LimitReader(f, size+1), -1)
+			n, copyErr := buf.copyWithCancel(ctx, io.MultiWriter(tw, fileHash), io.LimitReader(f, size+1), -1)
 			closeErr := f.Close()
 			if copyErr != nil {
 				return copyErr

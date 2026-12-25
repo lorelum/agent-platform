@@ -1,0 +1,199 @@
+# AP Sandbox 自托管部署与公开 HTTP 接入指南
+
+> **服务定位**：AgentPlatform（AP）是面向自托管场景的开源 Agent 云端运行平台，**不提供公共托管实例、账号、算力或模型额度**。部署者自行部署、配置并向调用方签发受限 Caller 凭据；外部程序唯一的编程入口为控制面公开 HTTP API（真源见 [contracts/http/control-plane.yaml](../../contracts/http/control-plane.yaml)）。AP 仓库不发布面向用户的 Sandbox CLI、SDK、Skill、MCP Server 或业务评测编排器。
+
+相关文档与真源：
+
+- 公开 HTTP 契约真源：[control-plane.yaml](../../contracts/http/control-plane.yaml)（跨端点语义与限额索引见 [slice-a-staging.md](../../contracts/sandbox/http/slice-a-staging.md)，正反例见 [slice-a-examples.md](../../contracts/sandbox/http/slice-a-examples.md)）
+- 执行域清单、证书引导与现场核验脚本：[deploy/self-hosted/sandbox/README.md](../../deploy/self-hosted/sandbox/README.md)
+- 平台运维总入口：[ops-runbook.md](ops-runbook.md)
+- 架构与信任边界决策：[ADR 0038](../adr/0038-ephemeral-sandbox-domain.md)
+
+当前无网切片仅开放 `network: "none"`，不依赖模型网关与旧 Pi 执行服务，不改变现有控制台、常驻 Worker 与旧 `execution` 入口。
+
+---
+
+## 一、部署者指南
+
+### 1. Kubernetes 与节点前置条件
+
+| 维度 | 要求与说明 |
+| --- | --- |
+| **架构与运行时** | 执行节点须为 `linux/amd64`，API Server、kubelet 与容器运行时原生支持只读 `ImageVolume` 且挂载不含 `noexec`。无运行时 `initContainer` 回退。 |
+| **安全基线** | 执行命名空间固定为 `ap-sandbox`（不可经环境变量改名），启用 PSA `restricted`。Pod 强制 `restartPolicy: Never`、非 root 数字 UID/GID、`fsGroup`、`readOnlyRootFilesystem: true`、`capabilities.drop: ["ALL"]`、`automountServiceAccountToken: false`。 |
+| **单 Pod 进程上限** | Kubernetes `ResourceQuota` 不限制单 Pod 进程数；生产/共享执行节点应在 kubelet 配置显式 `podPidsLimit`（例如 `512`–`2048`），防止失控派生进程耗尽宿主机 PID 表。 |
+| **执行域隔离与 CNI** | 集群 CNI 必须实际执行 Kubernetes `NetworkPolicy`（默认双向拒绝，仅放行 CP 命名空间中匹配 `app.kubernetes.io/name=control-plane` 标签的 Pod 访问 Sandbox TCP `4701`）。 |
+| **镜像拉取排障（按需）** | AP 不要求为公开镜像统一配置拉取凭据。若节点拉取返回 403，先检查该集群的运行时、镜像代理和仓库授权。确需认证时按本集群规范使用 `imagePullSecrets`，无需开启 Pod 的 ServiceAccount Token 自动挂载。 |
+
+> **信任边界提示**：单容器非 root `ap-sandbox-daemon`（PID 1）与被执行命令同 UID，所有命令退出码、日志与导出文件均标注 `source: "sandbox"`，适用于受控内网回归与可信研发负载，**不作为隔离恶意第三方多租户代码的防篡改审计边界**。
+
+### 2. 部署执行域与 `ImageVolume` 前置探针
+
+执行域清单独立于控制面主 Kustomize，避免命名空间改写冲突：
+
+1. **部署执行域**：
+   - CP 运行在默认 `agent-platform` 命名空间：`kubectl apply -k deploy/self-hosted/sandbox`
+   - CP 运行在自定义命名空间（例如 `custom-cp`）：参考 `deploy/self-hosted/sandbox/overlays/custom-cp-namespace-example`，**同步修改 `RoleBinding` 主体命名空间与 `NetworkPolicy` 的 `namespaceSelector`**。
+2. **先做 `ImageVolume` 真执行探针**：直接按 [deploy/self-hosted/sandbox/README.md](../../deploy/self-hosted/sandbox/README.md#2-目标节点-imagevolume-真实执行前置探针待目标集群联验) 创建 PSA `restricted` 探针 Pod，直接执行 `/opt/ap/ap-sandbox-daemon --version`（不经 `/bin/sh`，不以 `test -x` 代替内核 `execve`），确认退出码 `0` 且挂载选项只读无 `noexec`。若目标集群不支持可执行 `ImageVolume`，应停止启用 Sandbox，不擅自加特权或改运行时降级。
+3. **验证真实 CNI 正反隔离**：分别以已确认真实监听的数值 IP（DNS `:53`、K8s API `:443`、CP、网关或受控对照端口、公网端口）做正反探测，确认非沙箱对照 Pod 可通而 `ap-sandbox` 内 Pod 全部被 Egress 策略阻断；并从非授权命名空间及 CP 命名空间内无 `app.kubernetes.io/name=control-plane` 标签的 Pod 探测运行中沙箱 `:4701`，确认被 Ingress 策略阻断。
+
+### 3. 双 CA 引导、模板与 Caller 配置
+
+1. **独立双 CA 引导**（独立于常驻 Worker Bridge 的 `paseo-*` 证书）：
+   按 [deploy/self-hosted/sandbox/README.md#3-独立-sandbox-证书引导恢复与轮换](../../deploy/self-hosted/sandbox/README.md#3-独立-sandbox-证书引导恢复与轮换) 在私有临时目录运行 `deploy/self-hosted/sandbox/bootstrap-sandbox-certs.sh --cp-namespace <cp-ns> "$WORKDIR/certs"` 生成 `sandbox-server-ca` 与 `sandbox-cp-client` 两个独立 Secret，并通过 `kubectl create -f` 写入 CP 命名空间（严禁用 `kubectl apply -f` 覆盖已有 CA，完成后立即清理临时目录）。CP 所在命名空间的 `ServiceAccount` 须对这两个 Secret 具备 `get` 权限（CP 自身启动另需在其所属命名空间具备常规 `secrets` `list` 权限）。
+2. **固定 digest 模板**：
+   通过 `CONTROL_PLANE_SANDBOX_TEMPLATES_JSON` 声明 `linux/amd64` 模板，镜像与 daemon 均须为规范 `repository@sha256:<64-lower-hex>`（不含 tag，例如 Docker Hub 官方镜像使用 `index.docker.io/library/<repo>@sha256:...`），显式指定非 root `uid` / `gid` 与 `defaultWorkdir`（默认 `/work/workspace`）。模板镜像无需预装任何 AP 程序。
+3. **Caller 凭据与无损轮换**：
+   - `CONTROL_PLANE_SANDBOX_CALLERS_JSON` **仅来自集群 Secret**，严禁入 Git、ConfigMap 或日志。每个 Caller 显式指定 `callerId`、至少一个 ≥ 32 字节且不与管理 Token/旧执行 Token/网关 Token 重复的 `tokens`、`maxActive` 与 `maxQueued`。
+   - **无损轮换**：保持 `callerId` 不变，在 `tokens` 数组先追加新密钥并重启 CP → 调用方切换新密钥 → 移除旧密钥并重启 CP。资源归属与三类操作键作用域不变。
+4. **启用与关闭**：
+   - 启用：`CONTROL_PLANE_SANDBOX_ENABLED=true`（不依赖 `CONTROL_PLANE_EXECUTION_TOKEN` 或模型网关，无网关即可冷启动）。按节点可用 CPU/内存 Request 余量合理设置 `CONTROL_PLANE_SANDBOX_GLOBAL_MAX_ACTIVE` 与 `CONTROL_PLANE_SANDBOX_GLOBAL_MAX_QUEUED`（`standard` 档默认单实例请求 `1000m` CPU / `2048Mi` 内存）。
+   - 关闭/排空：先将 `CONTROL_PLANE_SANDBOX_GLOBAL_MAX_ACTIVE=0`（或将 Caller `maxActive` 置 `0`）并重启 CP 阻断新受理；待所有实例收敛至 `terminated`/`cancelled` 且 `kubectl -n ap-sandbox get pods,secrets -l app.kubernetes.io/name=ap-sandbox` 清零后再关闭开关或轮换 CA。
+
+### 4. 反向代理与 Ingress 传输要求
+
+Sandbox 数据面包含大文件流式上传、长轮询等待与流式导出，每一跳反向代理 / Ingress 必须满足：
+
+| 项目 | 最低要求 | 常见陷阱 |
+| --- | --- | --- |
+| **上传请求体大小** | 至少允许完整 **128 MiB** 单文件/目录上传 | Nginx 默认 `1m`（需针对 Sandbox 路由单独设 `proxy-body-size: 132m` 等，勿盲目放宽全局所有应用） |
+| **上传/响应缓冲** | 关闭上传整包预缓冲与导出/日志响应整包缓冲，禁用改写响应字节的压缩或转换 | 开启响应缓冲会导致导出延迟至整包结束才吐出，或破坏流式进度与内存预算；修改字节会令 `X-AP-Slice-SHA256` / `archiveSha256` 校验失败 |
+| **单请求读/写与上游等待超时** | 响应头等待 > **30s**（覆盖 `waitMs=30000` 及网络余量）；单请求读写总时长覆盖合法的 **120s**（单文件上传）与 **300s**（目录上传/导出）及返回开销 | **Traefik v3 默认 `respondingTimeouts.readTimeout` 为 `60s`**，持续推进但总时长超过 60s 的合法慢上传会在 60s 被提前断连，需在对应入口显式调大 `readTimeout`（例如 `>= 360s`） |
+| **导出响应体积** | 允许 **256 MiB** 压缩包之外的清单 JSON 与 `multipart/mixed` 分隔符开销 | 代理侧响应体硬截断会导致缺失结束边界 `--<boundary>--` |
+| **自动重试** | **禁止**对 `POST` / `DELETE` 等变更请求开启代理层自动重放 | 变更恢复由调用方凭操作键走只读 GET 完成 |
+
+### 5. 运行仓内黑盒验收程序（`cmd/sandbox-smoke`）
+
+`cmd/sandbox-smoke` 是仓库内部自验入口（纯 Go 标准库，零 CP/K8s/SQLite 内部依赖），显式指定目标实例与凭据，不自动探测集群：
+
+```bash
+export AP_SANDBOX_TOKEN="<caller-bearer-from-secret-vault>"
+go run ./cmd/sandbox-smoke \
+  -base-url "https://ap.example.internal" \
+  -template "node24-offline" \
+  -ca-file "/path/to/private-ca.crt" \
+  -timeout 5m
+```
+
+- 成功路径完成：能力/模板发现 → 创建与等待就绪 → 目录 `tar.gz` 上传与单文件替换 → 两轮 Exec（验证工作区与 `$HOME` 跨轮持久化及同一 Pod UID）→ 分流分片日志摘要与 EOF 校验 → `multipart/mixed` 导出与清单逐项校验并原子落盘 → `DELETE` 与终态确认 → 保留期内元数据 `200` 与在线内容 `410` 校验。
+- 失败路径保留关联诊断目录（`correlation.json`，不含凭据与敏感输入），**交付校验或落盘失败绝不自动发送 `DELETE`**。
+- 写请求断连、收到 502/504 或 `SANDBOX_OPERATION_UNKNOWN` 时，程序只按原键查回，不重发写请求。若输出 `ambiguous_responses`，即使最终交付成功，也应单独核查原请求和入口异常。`deleted=true` 表示已确认原现场按调用方意图终止，不等同于运维侧已完成资源清点。
+- 运行结束后，由运维侧独立核对 `kubectl -n ap-sandbox get pods,secrets,resourcequota` 无本次试验残留。
+
+### 6. 异常排查、排空与未决人工处置
+
+- **Sandbox 处于 `writeFenced: true`**：表示存在未确认结果的上传或 Exec，CP 后台协调器会自动按原 Pod UID 向 daemon 核对并在窗口内解封或按 `write_fence_timeout` 回收。调用方或运维无需也不应通过高频 `GET` 推进协调；如不再需要该现场，可直接调用 `DELETE` 立即回收。
+- **Pod 异常退出或丢失**：查看 `GET /v1/sandboxes/{sandboxId}` 的 `terminationReason`（`oom_killed`、`deadline_exceeded`、`pod_lost`、`daemon_unhealthy` 等）及 `kubectl -n ap-sandbox describe pod sbx-<id>`。CP 绝不会自动创建替身 Pod 重跑历史命令。
+- **未决清理记录（`unresolved_since`）**：若发生创建回执 `unknown` 后持续 404、同名非归属对象冲突或删 Pod 卡死，CP 会安全保底不盲删、不提前释放活跃配额。按 [deploy/self-hosted/sandbox/README.md#53-未决清理记录unresolved_since安全人工核对与结案路径](../../deploy/self-hosted/sandbox/README.md#53-未决清理记录unresolved_since安全人工核对与结案路径) 停 CP、备份 SQLite、核对集群审计日志后按精确 `creation_id` 结案，严禁直接手改 `state='terminated'`。
+
+---
+
+## 二、外部 HTTP 程序接入指南
+
+### 1. 认证与发现
+
+所有请求携带专用 Caller 凭据：`Authorization: Bearer $AP_SANDBOX_TOKEN`（管理 Token、网页 Cookie 与旧 `ExecutionToken` 均返回 `401 UNAUTHORIZED`）。跨 Caller 访问任何资源或操作键均返回与“不存在”完全同形的 `404 SANDBOX_NOT_FOUND`。
+
+```bash
+# 1. 查询能力、配额与限额
+curl -fsS -H "Authorization: Bearer $AP_SANDBOX_TOKEN" \
+  "https://ap.example.internal/v1/sandbox/capabilities"
+
+# 2. 查询可用固定 digest 模板
+curl -fsS -H "Authorization: Bearer $AP_SANDBOX_TOKEN" \
+  "https://ap.example.internal/v1/sandbox/templates"
+```
+
+确认 `modelCapabilityEnabled: false` 且 `allowedNetworks: ["none"]`；请求 `network: "gateway-only"` 或 `injectGateway: true` 会被明确拒绝（`422`）。
+
+### 2. 三类操作键纪律与断线恢复
+
+**核心规则**：发送任何创建、上传或执行写请求**之前**，客户端必须先生成并本地持久化对应的 `Idempotency-Key`（格式 `^[A-Za-z0-9._:-]{1,128}$，禁 `.` / `..`）。
+
+| 写操作 | 作用域 | 丢响应后的只读找回接口 | 纪律 |
+| --- | --- | --- | --- |
+| 创建 Sandbox | `(callerId, createKey)` | `GET /v1/sandbox/create-keys/{createKey}` | 先找回 `sandboxId`，不盲目换键新建 |
+| 上传目录/单文件 | `(callerId, sandboxId, uploadKey)` | `GET /v1/sandboxes/{sandboxId}/upload-keys/{uploadKey}` | 查回原提交回执，不重传文件、不覆盖后续修改 |
+| 提交 Exec | `(callerId, sandboxId, opKey)` | `GET /v1/sandboxes/{sandboxId}/exec-keys/{opKey}` | 查回原 `execId` 与状态，不重输 `stdin`、不凭“最新一条”猜测 |
+
+- 同键同规范指纹重放返回 `200` 原记录，不产生第二次副作用（其中上传端点仅在原上传已 `committed` 时返 `200`；若处于 `starting` 返 `409 SANDBOX_UPLOAD_IN_PROGRESS`、`unknown` 返 `409 SANDBOX_WRITE_FENCED`、`failed` 返 `409 SANDBOX_UPLOAD_KEY_FAILED`）；同键改参数返回 `409 SANDBOX_IDEMPOTENCY_CONFLICT`。
+- `404` 或超过 24 小时保留期清理不证明从未执行，**禁止把未查到或未知状态当成自动换键重跑的许可**。
+
+### 3. 典型生命周期调用（脱敏示例）
+
+```bash
+BASE="https://ap.example.internal"
+
+# 1) 创建并等待 ready（轮询 GET /v1/sandboxes/{id}，不使用 waitMs）
+CREATE_KEY="job-001-create"
+curl -fsS -X POST "$BASE/v1/sandboxes" \
+  -H "Authorization: Bearer $AP_SANDBOX_TOKEN" \
+  -H "Content-Type: application/json" \
+  -H "Idempotency-Key: $CREATE_KEY" \
+  -d '{"template":"node24-offline","network":"none","ttlSeconds":600,"idleTimeoutSeconds":300}'
+
+# 2) 上传初始目录（tar.gz）或替换单文件（application/octet-stream）
+UPLOAD_SHA="$(sha256sum project.tar.gz | awk '{print $1}')"
+curl -fsS -X POST "$BASE/v1/sandboxes/${SANDBOX_ID}/uploads" \
+  -H "Authorization: Bearer $AP_SANDBOX_TOKEN" \
+  -H "Idempotency-Key: job-001-upload-dir" \
+  -H "X-AP-Upload-Mode: directory" \
+  -H "X-AP-Upload-Target: /work/workspace" \
+  -H "X-AP-Content-SHA256: $UPLOAD_SHA" \
+  -H "Content-Type: application/gzip" \
+  --data-binary @project.tar.gz
+
+# 3) 提交 Exec（同步等待 daemon 受理，返回 202 + execId）
+curl -fsS -X POST "$BASE/v1/sandboxes/${SANDBOX_ID}/execs" \
+  -H "Authorization: Bearer $AP_SANDBOX_TOKEN" \
+  -H "Content-Type: application/json" \
+  -H "Idempotency-Key: job-001-exec-1" \
+  -d '{"argv":["/bin/sh","-c","ls -la /work/workspace"],"timeoutSeconds":120}'
+
+# 4) 有界等待完成（waitMs 0..30000；断开连接不会杀远端命令）
+curl -fsS -H "Authorization: Bearer $AP_SANDBOX_TOKEN" \
+  "$BASE/v1/sandboxes/${SANDBOX_ID}/execs/${EXEC_ID}?waitMs=30000"
+
+# 5) 主动终止在途命令（不销毁沙箱）
+curl -fsS -X POST "$BASE/v1/sandboxes/${SANDBOX_ID}/execs/${EXEC_ID}/kill" \
+  -H "Authorization: Bearer $AP_SANDBOX_TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{"gracePeriodSeconds":2}'
+```
+
+- 同一时刻只允许一个修改或要求稳定现场的活动（上传 / Exec / 导出）；并发竞争返回 `409 SANDBOX_BUSY` 并附 `Retry-After`，未占位时可原键退避重试。
+- 跨轮次保留 `/work` 与 `$HOME` 文件，**不承诺后台守护进程跨轮存活**（每轮结束按 PID 1 与进程组清场）。
+- 区分 `waitTimedOut: true`（本次 HTTP 查询等待达到 `waitMs`，命令仍在运行）与 `timedOut: true`（远端命令达到 `timeoutSeconds` 被终止）。
+
+### 4. 日志拉取、稳定导出校验与资源释放
+
+1. **分片读取日志**：分别调用 `GET /v1/sandboxes/{sandboxId}/execs/{execId}/logs?stream=stdout|stderr&offset=<n>&maxBytes=<m>`（默认 `1 MiB`，上限 `4 MiB`）。
+   - 逐片校验 `X-AP-Slice-SHA256` 与实际响应体 SHA-256 一致；
+   - 按 `X-AP-Next-Offset` 续读，**仅在 `X-AP-EOF: true` 且 `nextOffset == totalBytes` 时判定读完**；
+   - 检查 `X-AP-Truncated`、`X-AP-Emitted-Bytes` 与 `X-AP-Total-Bytes`（单流最多留存 16 MiB，全沙箱 192 MiB）；`offset > totalBytes` 返回 `416 SANDBOX_LOG_OFFSET_OUT_OF_RANGE`。
+2. **稳定导出与强制完整性核验**：调用 `POST /v1/sandboxes/{sandboxId}/exports`（请求体指定相对 `/work` 的 `paths` 与可选 `exclude`），响应为 `multipart/mixed`（`X-AP-Export-Format: multipart-tar-gzip-v1`、`X-AP-Source: sandbox`）：
+   - 流式将 Part 1（`archive`，`application/gzip`）写入临时文件并计算 SHA-256 与字节数；
+   - 读取 Part 2（`manifest`，`application/json`）并**确认流以 `--<boundary>--` 正常结束**；
+   - 校验 `manifest.complete === true`、`source === "sandbox"`、`sandboxId`、`podUid`、`archiveBytes`、`archiveSha256`、`uncompressedBytes` 与 `entryCount === entries.length`；
+   - 将下载物视为不可信输入：禁止自动执行，校验每个 tar 条目无前导 `/`、无 `..`、无重名、无越界符号链接，且路径/类型/大小/权限/文件 SHA-256/链接目标与 `entries[]` 一一对应。
+3. **交付落盘后再 `DELETE`**：
+   - **任何日志断片、导出截断、缺结束边界、摘要不符或本地写盘失败，严禁发起成功路径 `DELETE`**；应删除本地临时文件，在 `deadlineAt` 到期前按保存的 `sandboxId` / `execId` 重取，不重跑命令。
+   - 仅在全部必需结果校验通过并原子落盘后，调用 `DELETE /v1/sandboxes/{sandboxId}`。
+   - `DELETE` 返回 `202` 仅表示停止意图已持久化，需继续轮询 `GET /v1/sandboxes/{sandboxId}` 直至 `state: "terminated"`。
+   - 终态后元数据与三类键保留 **24 小时**（可查 `200`，`contentAvailable: false`），在线日志与导出返回 `410 SANDBOX_CONTENT_UNAVAILABLE`；超过保留期清理后返回 `404`。
+
+### 5. 常见错误分类与处理策略
+
+| HTTP / 错误码 | 含义 | 客户端建议动作 |
+| --- | --- | --- |
+| `401 UNAUTHORIZED` | 凭据缺失、无效或已轮换失效 | 检查 Caller Bearer，不重试旧密钥 |
+| `404 SANDBOX_NOT_FOUND` | 沙箱/键/Exec 不存在、跨 Caller 或已过 24h 清理 | 停止操作，绝不据此自动换键重跑 |
+| `409 SANDBOX_BUSY` | 已有在途上传/导出/Exec（附 `Retry-After`） | 按 `Retry-After` 退避，未占键可原键重试 |
+| `409 SANDBOX_WRITE_FENCED` | 存在结果未确认的遗留写操作 | 只读 GET 观察原操作键收敛，或直接 `DELETE` 放弃现场 |
+| `409 SANDBOX_IDEMPOTENCY_CONFLICT` | 同键参数/摘要不一致 | 修正请求或核对客户端键管理 bug，勿强行覆盖 |
+| `409 SANDBOX_UPLOAD_TARGET_EXISTS` | 目录目标已存在 | 改用单文件 `file` 模式或新目标路径 |
+| `410 SANDBOX_CONTENT_UNAVAILABLE` | 现场已终止或 Pod 已丢失，在线文件/日志不可用 | 仅读取保留期内的历史元数据，不再尝试下载内容 |
+| `413 SANDBOX_PAYLOAD_TOO_LARGE` | 超过 128 MiB 上传或 256 MiB 导出上限 | 缩减载荷或增加 `exclude` 规则 |
+| `422 SANDBOX_MODEL_CAPABILITY_DISABLED` / `SANDBOX_INJECT_GATEWAY_DISALLOWED` | 无网环境拒绝模型出口请求 | 使用 `network: "none"` 且 `injectGateway: false` |
+| `429 SANDBOX_QUEUE_FULL` | 全局或 Caller 排队已满（附 `Retry-After`） | 按 `Retry-After` 退避，复用原 `createKey` |
+| `503` / `504 SANDBOX_OPERATION_UNKNOWN` | CP 与 daemon 间派发结果未知（已写封锁） | **不要换键重发**；用原 `uploadKey` / `opKey` 只读 GET 观察后台收敛 |
