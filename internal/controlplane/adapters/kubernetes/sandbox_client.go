@@ -299,6 +299,25 @@ func (a *SandboxAdapter) KillSandboxExec(ctx context.Context, sandboxID, expecte
 	return resp, status, nil
 }
 
+// The caller bounds size by maxBytes. Check EOF even for empty or chunked responses.
+func readLogSliceBody(body io.Reader, size int64) ([]byte, error) {
+	data := make([]byte, size)
+	if _, err := io.ReadFull(body, data); err != nil {
+		if errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
+			return nil, fmt.Errorf("%w: short daemon log slice", ErrSandboxIdentityInvalid)
+		}
+		return nil, err
+	}
+	var extra [1]byte
+	if _, err := io.ReadFull(body, extra[:]); err != io.EOF {
+		if err != nil {
+			return nil, err
+		}
+		return nil, fmt.Errorf("%w: excess daemon log slice bytes", ErrSandboxIdentityInvalid)
+	}
+	return data, nil
+}
+
 // ReadSandboxExecLogs fetches a single bounded binary log slice (up to 4 MiB), verifying
 // mTLS identity, echoed headers, Content-Type, offset/total math, and X-AP-Slice-SHA256.
 func (a *SandboxAdapter) ReadSandboxExecLogs(ctx context.Context, sandboxID, expectedPodUID, execID, stream string, offset, maxBytes int64) (SandboxExecLogSlice, error) {
@@ -386,15 +405,15 @@ func (a *SandboxAdapter) ReadSandboxExecLogs(ctx context.Context, sandboxID, exp
 		return SandboxExecLogSlice{}, fmt.Errorf("%w: malformed log slice header integers/booleans", ErrSandboxIdentityInvalid)
 	}
 
-	data, err := io.ReadAll(io.LimitReader(resp.Body, maxBytes+1))
-	if err != nil {
-		return SandboxExecLogSlice{}, classifyDaemonTransportErr(err, callCtx)
-	}
-	if int64(len(data)) > maxBytes {
-		return SandboxExecLogSlice{}, fmt.Errorf("%w: daemon log slice exceeded requested maxBytes", ErrSandboxIdentityInvalid)
-	}
-	if gotOff != offset || gotNext != offset+int64(len(data)) || gotTotal < gotNext || gotEmit < gotTotal {
+	if gotOff != offset || gotNext < offset || gotNext-offset > maxBytes || gotTotal < gotNext || gotEmit < gotTotal {
 		return SandboxExecLogSlice{}, fmt.Errorf("%w: inconsistent log slice offsets or totals", ErrSandboxIdentityInvalid)
+	}
+	data, err := readLogSliceBody(resp.Body, gotNext-offset)
+	if err != nil {
+		if errors.Is(err, ErrSandboxIdentityInvalid) {
+			return SandboxExecLogSlice{}, err
+		}
+		return SandboxExecLogSlice{}, classifyDaemonTransportErr(err, callCtx)
 	}
 	sum := sha256.Sum256(data)
 	if hex.EncodeToString(sum[:]) != gotSHA {

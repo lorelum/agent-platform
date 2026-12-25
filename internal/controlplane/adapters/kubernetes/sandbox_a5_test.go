@@ -195,6 +195,24 @@ func TestSandboxAdapterA5ExecBudgetsAndLogSliceVerification(t *testing.T) {
 	}
 }
 
+func TestSandboxLogSliceBodyLength(t *testing.T) {
+	for _, tc := range []struct {
+		body string
+		size int64
+	}{
+		{"", 0}, {"x", 0}, {"ab", 3}, {"abcd", 3}, {"abc", 3},
+	} {
+		got, err := readLogSliceBody(bytes.NewBufferString(tc.body), tc.size)
+		if int64(len(tc.body)) != tc.size {
+			if !errors.Is(err, ErrSandboxIdentityInvalid) {
+				t.Errorf("accepted %q for declared size %d: %v", tc.body, tc.size, err)
+			}
+		} else if err != nil || string(got) != tc.body {
+			t.Errorf("read %q: got %q, %v", tc.body, got, err)
+		}
+	}
+}
+
 func newTestA4AdapterWithCustomDaemon(t *testing.T, sandboxID, podUID string, handler http.Handler) (*SandboxAdapter, func()) {
 	t.Helper()
 	ctx := context.Background()
