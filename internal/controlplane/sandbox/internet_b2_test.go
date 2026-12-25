@@ -284,7 +284,8 @@ func TestSandboxB2RevocationAcrossQueueProvisioningFastPathAndReady(t *testing.T
 		t.Fatal(err)
 	}
 	stepAndWait(ctx, svcOn, 4)
-	readyExec, _, err := svcOn.SubmitExec(ctx, "caller-both", readySB.ID, "op-before-rev", sandbox.ExecRequest{Argv: []string{"true"}})
+	injected := sandbox.ExecRequest{Argv: []string{"true"}, InjectGateway: boolPtr(true)}
+	readyExec, _, err := svcOn.SubmitExec(ctx, "caller-both", readySB.ID, "op-before-rev", injected)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -390,6 +391,25 @@ func TestSandboxB2RevocationAcrossQueueProvisioningFastPathAndReady(t *testing.T
 	stepAndWait(ctx, svcDisabled, 2)
 	if row, _ := store.GetSandboxInternal(ctx, queuedNetSB.ID); row.State != sandbox.StateCancelled || row.TerminationReason != sandbox.ReasonQueueTimeout {
 		t.Fatalf("expired queued internet sandbox = state:%s reason:%s", row.State, row.TerminationReason)
+	}
+
+	revoked := origCallers[0]
+	revoked.AllowInternet = false
+	svcRevoked := newB2Service(t, store, rt, gw, "203.0.113.82", true, clock, []sandbox.CallerPolicy{revoked}, tmpls)
+	for _, tc := range []struct {
+		svc  *sandbox.Service
+		want error
+	}{
+		{svcDisabled, sandbox.ErrInternetCapabilityDisabled},
+		{svcRevoked, sandbox.ErrCapabilityForbidden},
+	} {
+		got, created, err := tc.svc.SubmitExec(ctx, "caller-both", readySB.ID, "op-before-rev", injected)
+		if err != nil || created || got.ExecID != readyExec.ExecID {
+			t.Fatalf("replay after revocation: id=%s created=%v err=%v", got.ExecID, created, err)
+		}
+		if _, _, err := tc.svc.SubmitExec(ctx, "caller-both", readySB.ID, "op-after-rev", injected); !errors.Is(err, tc.want) {
+			t.Fatalf("new injection: got %v, want %v", err, tc.want)
+		}
 	}
 
 	// Already-Ready sandbox stays Ready (no auto-cut) and logs/export/delete all continue working cleanly.

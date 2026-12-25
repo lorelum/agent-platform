@@ -325,7 +325,7 @@ Sandbox 在 CP 侧默认关闭，独立于 `CONTROL_PLANE_EXECUTION_TOKEN`、旧
   ```
 - **新请求校验顺序与能力视图**：依次检查所需公网部署开关（`422 SANDBOX_INTERNET_CAPABILITY_DISABLED`）→ 所需模型部署能力（`422 SANDBOX_MODEL_CAPABILITY_DISABLED`）→ Caller 全部所需权限（`403 SANDBOX_CAPABILITY_FORBIDDEN`），绝不静默降级。`GET /v1/sandbox/capabilities` 保留 `modelCapabilityEnabled`（不另增公网布尔值），`allowedNetworks` 仅列出当前 Caller 实际可用的模式组合。
 - **模板默认与历史创建键兼容**：开发模板可将 `defaultNetwork` 设为 `internet` 或 `internet-gateway`，但**模板不授予权限**；部署关闭公网时，含新默认值的模板仍可正常启动、恢复，并接受调用方显式降级（如显式指定 `network: "none"` 或 `"gateway-only"`）。升级前已受理的 `createKey` 在模板默认值变化后仍按原 `RequestDefaults` 重放，变更有效模式同键返回 `409 SANDBOX_IDEMPOTENCY_CONFLICT`。
-- **撤权与重启语义**：排队出队、`provisioning` 建 Pod 前及标 `ready` 前均重新核对部署开关与 Caller 权限（已尝试建 Pod 时先保留原 Pod UID、OOM 及早于截止的 kubelet 终态事实，再拒绝失权现场进入 `ready` 并转清理）。已处于 `ready` 的现场不承诺在线切网，也不因关闭配置误阻塞日志读取、导出或删除；立即收回网络须显式 `DELETE`。
+- **撤权与重启语义**：排队出队、`provisioning` 建 Pod 前及标 `ready` 前均重新核对部署开关与 Caller 权限（已尝试建 Pod 时先保留原 Pod UID、OOM 及早于截止的 kubelet 终态事实，再拒绝失权现场进入 `ready` 并转清理）。已处于 `ready` 的 `internet-gateway` 现场在关闭公网或撤销 Caller 公网权限后拒绝新的凭据注入；旧键重放和普通 Exec 不受此限制。不在线切网或追溯收回已交付的凭据，也不因关闭配置误阻塞日志读取、导出或删除；立即收回网络须显式 `DELETE`。
 - **Daemon 版本配对**：旧版省略 `network` / `gatewayInjectionSupported` 的 daemon 仅兼容 `none`；`gateway-only`、`internet` 与 `internet-gateway` 均须使用支持对应 `/v1/ready` 声明的新版 `ap-sandbox-daemon` digest。
 
 ### 7.4 通用 Node 24 基座用户态安装、PATH 与临时目录约定
@@ -334,7 +334,7 @@ Sandbox 在 CP 侧默认关闭，独立于 `CONTROL_PLANE_EXECUTION_TOKEN`、旧
 
 1. **先核实通用基座依赖**：首次登记基座镜像前，先确认其中具备的 Node/npm、系统 CA 证书、Git、下载与解压工具（如 `curl`/`tar`/`gzip`）、Python、动态链接库、非 root 写入与可执行路径；不假定 `-slim` 镜像齐全，若缺基础系统依赖优先选择已有合适的通用开发基座。
 2. **工具目录与 `PATH` 约定（不改 daemon 自身 PATH 或旧模板）**：
-   - 工具安装到 `/work/tools`，命令入口放到 `/work/bin`（`npm install -g --prefix /work/tools` 的可执行入口在 `/work/tools/bin`，项目本地安装则在 `/work/tools/node_modules/.bin`）。
+   - 新版 daemon 启动时预建 `/work/bin`、`/work/tools` 和 `/work/cache`。网络模式不决定 PATH；若模板未配置下述路径，使用绝对路径或在每次 Exec 显式设置 `env.PATH`。工具安装到 `/work/tools`，命令入口放到 `/work/bin`（`npm install -g --prefix /work/tools` 的可执行入口在 `/work/tools/bin`，项目本地安装则在 `/work/tools/node_modules/.bin`）。
    - 在通用开发模板的 `defaultEnv` 中**写出完整系统路径后追加** `:/work/bin:/work/tools/bin`（**不展开 `$PATH`**，保持系统命令优先、不隐式搜索项目目录，且允许单次 Exec 用 `env.PATH` 显式覆盖），并将大缓存与工具数据导向 `/work`（减少 HOME 压力；`TMPDIR` 固定为 `/tmp`，解压仍可能触及 256 MiB）：
      ```json
      {
@@ -356,6 +356,7 @@ Sandbox 在 CP 侧默认关闭，独立于 `CONTROL_PLANE_EXECUTION_TOKEN`、旧
        }
      }
      ```
+   - 对大体积工具按需指定安装目录，例如 `UV_TOOL_BIN_DIR=/work/bin`、`GOPATH=/work/tools/go`（另设 `GOBIN=/work/bin`）、`BUN_INSTALL=/work/tools/bun`。检查实际命令入口，不能假定 XDG 变量覆盖所有工具。
    - `/work/tools`、`/work/bin`、`/work/cache` 不加入 Export 白名单，防止缓存与二进制污染导出结果；任务销毁时随 `/work` 卷一同释放，其他现场不可见。
    - 依赖与安全纪律：固定工具版本并核对发行包校验和；注意 CLI 安装本身不等于已完成第三方账号登录；安装阶段通过普通 Exec（`injectGateway: false`）执行，避免向安装脚本暴露模型令牌。
 
@@ -367,11 +368,11 @@ Sandbox 在 CP 侧默认关闭，独立于 `CONTROL_PLANE_EXECUTION_TOKEN`、旧
    - `gateway-only`：仅 `:8082` 通，公网与 DNS 不通；
    - `internet`：可正常下载公网固定版本包，但直连 `gateway-exec:8082` 被拒且 `injectGateway=true` 返 `422 SANDBOX_INJECT_GATEWAY_DISALLOWED`；
    - `internet-gateway`：普通 Exec 可下载且环境中无 `AP_GATEWAY_*`，仅 `injectGateway=true` Exec 注入凭据并可经 `:8082` 调用授权模型；确认无新增用户入站路径。
-3. **动态安装 Codex 与 PATH 验证（从未预装目标 CLI 的通用基座开始）**：
-   - 在 `network=internet-gateway` 现场先指定 `cwd: "/work"`（首次上传前 `/work/workspace` 尚不存在），创建目录并用**普通 Exec（`injectGateway: false`）**安装固定版本 Codex 到 `/work/tools`（示例：`npm install -g --prefix /work/tools @openai/codex@0.179.0`）；
-   - 发起**后续独立普通 Exec**直接按命令名 `argv=["codex","--version"]` 验证跨轮可用；再分别验证系统命令优先（`/work/bin` 同名脚本不覆盖 `/bin` 系统命令）以及单次 Exec 显式传 `env.PATH` 覆盖生效。
-4. **交付配置并让云端原生 Agent 按 Prompt 自行安装与使用额外工具**：
+3. **先上传项目和配置，再通过普通 Exec 安装 Codex**（从未预装目标 CLI 的 `internet-gateway` 现场开始）：
    - 通过 Upload 上传无密钥原生 `config.toml`（指向 `http://gateway-exec.example.internal:8082/v1`、`wire_api = "responses"`、`requires_openai_auth = false`、`env_key = "AP_GATEWAY_TOKEN"`）、Skill 与项目至 `/work/inputs/codex-home` 和 `/work/workspace`。
+   - 项目目录原子发布后可用默认 `cwd: "/work/workspace"`。以 `injectGateway: false` 执行 `npm install -g --prefix /work/tools @openai/codex@0.179.0`。如果必须先安装，请显式指定 `cwd: "/work"`，不要提前创建 `/work/workspace`，否则首次目录上传会因目标已存在而失败。
+   - 发起**后续独立普通 Exec**直接按命令名 `argv=["codex","--version"]` 验证跨轮可用；再分别验证系统命令优先（`/work/bin` 同名脚本不覆盖 `/bin` 系统命令）以及单次 Exec 显式传 `env.PATH` 覆盖生效。
+4. **让云端原生 Agent 按 Prompt 自行安装与使用额外工具**：
    - 通过 `injectGateway=true` 启动原生 Codex（`argv=["codex","exec","--json","--skip-git-repo-check","-"]`，`env.CODEX_HOME=/work/inputs/codex-home`）。Prompt 指定任务前置条件，例如「先在 `/work/bin` 或 `/work/tools` 安装固定版本 `uv`（校验发行包），再用它执行项目检查并输出报告」。
    - 通过分片日志中的原生工具调用事件、网关 `sandbox_exec_forward` 记录与 Export 导出成果交叉核验（**不以 `--version` 代替实际工具使用**）。
 5. **采集资源、耗时与清理收口**：

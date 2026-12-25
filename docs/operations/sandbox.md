@@ -105,7 +105,13 @@ curl -fsS -H "Authorization: Bearer $AP_SANDBOX_TOKEN" \
   "https://ap.example.internal/v1/sandbox/templates"
 ```
 
+模板列表展示的是配置，不是授权。创建前以当前 Caller 的 `allowedNetworks` 判断可选模式；若模板的 `defaultNetwork` 不在其中，请显式选择符合任务要求的可用模式。`modelCapabilityEnabled` 不能单独判断是否允许联网。
+
 查看 `modelCapabilityEnabled` 与 `allowedNetworks`（仅列出当前部署与该 Caller 实际可用的模式组合，取自 `none` / `gateway-only` / `internet` / `internet-gateway`）；默认未启用公网与模型能力时为 `modelCapabilityEnabled: false`、`allowedNetworks: ["none"]`，请求未开放或未授权的模式不会静默降级。
+
+`ready` 表示 CP 已确认运行环境就绪，不证明公网或 DNS 可达。联网超时先核对 Pod 的 `ap.sandbox/network` 标签和部署侧实际生效的 DNS、出站策略；同时用 `none` 做反向验证，排除其他策略意外放行。
+
+`internet-gateway` 现场即使已就绪，新请求注入模型凭据仍需同时具备公网和网关权限。关闭公网返回 `422 SANDBOX_INTERNET_CAPABILITY_DISABLED`，撤销 Caller 公网权限返回 `403 SANDBOX_CAPABILITY_FORBIDDEN`。旧键可查回；这不会切断已有连接或使已交付的令牌立即失效，紧急回收须删除现场。
 
 ### 2. 三类操作键纪律与断线恢复
 

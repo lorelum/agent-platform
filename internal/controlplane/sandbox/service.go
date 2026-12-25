@@ -217,30 +217,20 @@ func (s *Service) authorizeNetwork(callerID, network string) (CallerPolicy, erro
 	return caller, nil
 }
 
-// Check the current policy against the snapshot accepted for this sandbox.
-func (s *Service) provisioningPolicy(rec *Sandbox) (*CallerGatewayPolicy, bool) {
+// Both provisioning and new credential deliveries require the original grant
+// and current permission for every capability of the sandbox network.
+func (s *Service) authorizeExistingNetwork(rec *Sandbox) (*CallerGatewayPolicy, error) {
 	caller, err := s.authorizeNetwork(rec.CallerID, rec.Network)
 	if err != nil {
-		return nil, false
+		return nil, err
 	}
 	if !daemonv1.NetworkRequiresGateway(rec.Network) {
-		return nil, true
+		return nil, nil
 	}
-	return caller.Gateway, ComputeGatewayPolicyFingerprint(caller.Gateway) == rec.GatewayPolicyFingerprint
-}
-
-func (s *Service) callerGatewayPolicyMatches(callerID, wantFP string) (CallerGatewayPolicy, bool) {
-	if wantFP == "" {
-		return CallerGatewayPolicy{}, false
+	if ComputeGatewayPolicyFingerprint(caller.Gateway) != rec.GatewayPolicyFingerprint {
+		return nil, ErrCapabilityForbidden
 	}
-	c, ok := s.callers[callerID]
-	if !ok || c.Gateway == nil || len(c.Gateway.Models) == 0 {
-		return CallerGatewayPolicy{}, false
-	}
-	if ComputeGatewayPolicyFingerprint(c.Gateway) != wantFP {
-		return CallerGatewayPolicy{}, false
-	}
-	return *c.Gateway, true
+	return caller.Gateway, nil
 }
 
 func (s *Service) gatewayCleanupTimeout() time.Duration {
@@ -851,8 +841,8 @@ func (s *Service) reconcileProvisioning(ctx context.Context, rec Sandbox) bool {
 	if !now.Before(provDeadlineAt) {
 		return s.failProvisioning(ctx, rec.ID, ReasonProvisioningTimeout, false)
 	}
-	gwPolicy, allowed := s.provisioningPolicy(&rec)
-	if !allowed {
+	gwPolicy, authErr := s.authorizeExistingNetwork(&rec)
+	if authErr != nil {
 		return s.failProvisioning(ctx, rec.ID, ReasonProvisioningFailed, false)
 	}
 
@@ -1197,7 +1187,7 @@ func (s *Service) reconcileProvisioningPod(ctx context.Context, rec Sandbox, dea
 			if !now.Before(provDeadlineAt) {
 				return s.failProvisioning(ctx, rec.ID, ReasonProvisioningTimeout, false)
 			}
-			if _, allowed := s.provisioningPolicy(&rec); !allowed {
+			if _, err := s.authorizeExistingNetwork(&rec); err != nil {
 				return s.failProvisioning(ctx, rec.ID, ReasonProvisioningFailed, false)
 			}
 			return false
@@ -1238,7 +1228,7 @@ func (s *Service) reconcileProvisioningPod(ctx context.Context, rec Sandbox, dea
 	if !now.Before(provDeadlineAt) {
 		return s.failProvisioning(ctx, rec.ID, ReasonProvisioningTimeout, false)
 	}
-	if _, allowed := s.provisioningPolicy(&rec); !allowed {
+	if _, err := s.authorizeExistingNetwork(&rec); err != nil {
 		return s.failProvisioning(ctx, rec.ID, ReasonProvisioningFailed, false)
 	}
 	if obs.Phase != PodPhaseRunning || obs.IP == "" {

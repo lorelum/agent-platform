@@ -310,13 +310,8 @@ func (s *Service) SubmitExec(ctx context.Context, callerID, sandboxID, opKey str
 		TimeoutSeconds: timeoutSec,
 		InjectGateway:  injectGateway,
 		ValidateGatewayInject: func(sb Sandbox) error {
-			if !s.modelCapabilityEnabled() {
-				return ErrModelCapabilityDisabled
-			}
-			if _, ok := s.callerGatewayPolicyMatches(callerID, sb.GatewayPolicyFingerprint); !ok {
-				return ErrCapabilityForbidden
-			}
-			return nil
+			_, err := s.authorizeExistingNetwork(&sb)
+			return err
 		},
 		Now: s.now(),
 	})

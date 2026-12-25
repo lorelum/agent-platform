@@ -4430,7 +4430,7 @@ export interface components {
             /** @default 300 */
             timeoutSeconds: number;
             /**
-             * @description 默认 false（普通命令不注入网关凭据）。设为 true 时仅允许在含网关能力的沙箱（network=gateway-only 或 internet-gateway）且当前部署与 Caller 仍具网关权限时按轮 mTLS 注入 AP_GATEWAY_URL 与 AP_GATEWAY_TOKEN；在 network=none 或 internet 上返 422 SANDBOX_INJECT_GATEWAY_DISALLOWED，部署关闭模型能力返 422 SANDBOX_MODEL_CAPABILITY_DISABLED，Caller 无权返 403 SANDBOX_CAPABILITY_FORBIDDEN。
+             * @description 默认 false（普通命令不注入网关凭据）。设为 true 时仅允许在含网关能力的沙箱（network=gateway-only 或 internet-gateway）且当前部署与 Caller 仍具该模式所需的全部权限时按轮 mTLS 注入 AP_GATEWAY_URL 与 AP_GATEWAY_TOKEN；在 network=none 或 internet 上返 422 SANDBOX_INJECT_GATEWAY_DISALLOWED，internet-gateway 关闭公网后返 422 SANDBOX_INTERNET_CAPABILITY_DISABLED，部署关闭模型能力返 422 SANDBOX_MODEL_CAPABILITY_DISABLED，Caller 无权返 403 SANDBOX_CAPABILITY_FORBIDDEN。
              * @default false
              */
             injectGateway: boolean;
@@ -9074,7 +9074,7 @@ export interface operations {
             };
             400: components["responses"]["InvalidArgument"];
             401: components["responses"]["Unauthorized"];
-            /** @description SANDBOX_CAPABILITY_FORBIDDEN（请求 injectGateway=true 但当前 Caller 无网关权限） */
+            /** @description SANDBOX_CAPABILITY_FORBIDDEN（请求 injectGateway=true 但当前 Caller 缺少该网络模式所需的权限） */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -9113,7 +9113,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
-            /** @description SANDBOX_INJECT_GATEWAY_DISALLOWED / SANDBOX_MODEL_CAPABILITY_DISABLED / SANDBOX_EXEC_CWD_MISSING / SANDBOX_EXEC_LIMIT_REACHED */
+            /** @description SANDBOX_INJECT_GATEWAY_DISALLOWED / SANDBOX_INTERNET_CAPABILITY_DISABLED / SANDBOX_MODEL_CAPABILITY_DISABLED / SANDBOX_EXEC_CWD_MISSING / SANDBOX_EXEC_LIMIT_REACHED */
             422: {
                 headers: {
                     [name: string]: unknown;

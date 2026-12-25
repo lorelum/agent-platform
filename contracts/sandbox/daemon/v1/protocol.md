@@ -73,6 +73,7 @@ A2 在目标集群实测一次并冻结唯一 daemon 布局（`ImageVolume` 直�
 | `/work/workspace` | 位于 `/work` 内，**默认不预建** | 首次目录上传原子 `rename(2)` 目标与默认工作目录 | 上传 / 导出允许 |
 | `/work/inputs` | 启动预建空目录 | 配置与只读输入 | 上传 / 导出允许 |
 | `/work/outputs` | 启动预建空目录 | 工作负载输出 | 仅导出允许 |
+| `/work/bin`、`/work/tools`、`/work/cache` | 启动预建空目录 | 用户态工具与缓存；不自动加入 PATH | 上传 / 导出禁止 |
 | `/work/.staging` | 启动预建空目录（同文件系统） | 上传暂存目录，保障原子 `rename(2)` | **严禁** |
 | `/tmp`、`$HOME`（`/home/sandbox`） | 独立可写挂载 | 临时文件与家目录 | **严禁** |
 
