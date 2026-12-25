@@ -42,7 +42,10 @@ func (l Layout) CheckStartup() error {
 		return fmt.Errorf("state dir not writable: %w", err)
 	}
 	// Ensure required subdirs under /work exist and are writable.
-	for _, dir := range []string{l.Staging, l.Inputs, l.Outputs} {
+	for _, dir := range []string{
+		l.Staging, l.Inputs, l.Outputs,
+		filepath.Join(l.WorkRoot, "bin"), filepath.Join(l.WorkRoot, "tools"), filepath.Join(l.WorkRoot, "cache"),
+	} {
 		if err := os.MkdirAll(dir, 0o750); err != nil {
 			return fmt.Errorf("prepare %s: %w", filepath.Base(dir), err)
 		}

@@ -1763,7 +1763,7 @@ export interface paths {
         };
         /**
          * 查询当前 Sandbox Caller 的能力、固定资源档、配额与限额
-         * @description 仅接受专用 sandboxBearer；未启用 Sandbox 子系统时返 503 SANDBOX_UNAVAILABLE。按部署配置与当前 Caller 有效权限返回 modelCapabilityEnabled 与 allowedNetworks（none 或 none + gateway-only），零外部 Registry 或网关访问。
+         * @description 仅接受专用 sandboxBearer；未启用 Sandbox 子系统时返 503 SANDBOX_UNAVAILABLE。按部署配置与当前 Caller 有效权限返回 modelCapabilityEnabled 与 allowedNetworks（none、gateway-only、internet、internet-gateway 中当前 Caller 实际可用的组合），零外部 Registry 或网关访问。
          */
         get: operations["getSandboxCapabilities"];
         put?: never;
@@ -1782,7 +1782,7 @@ export interface paths {
             cookie?: never;
         };
         /**
-         * 列出当前已钉死的离线 Sandbox 模板
+         * 列出当前已钉死的 Sandbox 模板
          * @description 来自 CP 启动配置，零外部 Registry 访问。
          */
         get: operations["listSandboxTemplates"];
@@ -1804,7 +1804,7 @@ export interface paths {
             cookie?: never;
         };
         /**
-         * 查询单个已钉死的离线 Sandbox 模板
+         * 查询单个已钉死的 Sandbox 模板
          * @description 零外部 Registry 访问；不存在或未授权统一返回 404 SANDBOX_NOT_FOUND。
          */
         get: operations["getSandboxTemplate"];
@@ -3503,7 +3503,7 @@ export interface components {
              * @description control-plane 当前实际发射的错误码；不声明未来能力占位。
              * @enum {string}
              */
-            code: "INVALID_ARGUMENT" | "UNAUTHORIZED" | "RATE_LIMITED" | "FORBIDDEN" | "NOT_FOUND" | "CONFLICT" | "INVALID_STATE" | "MODEL_UNAVAILABLE" | "ENVIRONMENT_REGISTRY_DENIED" | "ENVIRONMENT_PLATFORM_UNSUPPORTED" | "ENVIRONMENT_RUNTIME_INCOMPATIBLE" | "ENVIRONMENT_PI_UNAVAILABLE" | "ENVIRONMENT_BASH_UNAVAILABLE" | "ENVIRONMENT_ADMISSION_FAILED" | "ENVIRONMENT_REGISTRY_UNAVAILABLE" | "ENVIRONMENT_ADMISSION_UNAVAILABLE" | "ENVIRONMENT_ADMISSION_TIMEOUT" | "ENVIRONMENT_NOT_ADMITTED" | "EXECUTION_UNAVAILABLE" | "EXECUTION_IDEMPOTENCY_CONFLICT" | "EXECUTION_CONCURRENCY_FULL" | "EXECUTION_STORAGE_FULL" | "EXECUTION_PROTOCOL_NOT_ALLOWED" | "EXECUTION_MODEL_NOT_ALLOWED" | "EXECUTION_REQUEST_LIMIT_EXCEEDED" | "EXECUTION_CONCURRENCY_LIMIT_EXCEEDED" | "EXECUTION_INPUT_INVALID" | "EXECUTION_INPUT_PATH_INVALID" | "EXECUTION_INPUT_TOO_MANY_ENTRIES" | "EXECUTION_INPUT_TOO_LARGE" | "EXECUTION_ARTIFACT_NOT_READY" | "EXECUTION_ARTIFACT_UNAVAILABLE" | "EXECUTION_ARTIFACT_EXPIRED" | "UNSUPPORTED_MEDIA_TYPE" | "SANDBOX_UNAVAILABLE" | "SANDBOX_NOT_FOUND" | "SANDBOX_PATH_NOT_FOUND" | "SANDBOX_CAPABILITY_FORBIDDEN" | "SANDBOX_UPLOAD_DEADLINE_EXCEEDED" | "SANDBOX_IDEMPOTENCY_CONFLICT" | "SANDBOX_BUSY" | "SANDBOX_UPLOAD_IN_PROGRESS" | "SANDBOX_UPLOAD_KEY_FAILED" | "SANDBOX_UPLOAD_TARGET_EXISTS" | "SANDBOX_INVALID_STATE" | "SANDBOX_WRITE_FENCED" | "SANDBOX_CONTENT_UNAVAILABLE" | "SANDBOX_PAYLOAD_TOO_LARGE" | "SANDBOX_LOG_OFFSET_OUT_OF_RANGE" | "SANDBOX_DIGEST_MISMATCH" | "SANDBOX_ARCHIVE_INVALID" | "SANDBOX_INJECT_GATEWAY_DISALLOWED" | "SANDBOX_EXEC_CWD_MISSING" | "SANDBOX_EXEC_LIMIT_REACHED" | "SANDBOX_MODEL_CAPABILITY_DISABLED" | "SANDBOX_QUOTA_EXCEEDED" | "SANDBOX_QUEUE_FULL" | "SANDBOX_OPERATION_UNKNOWN" | "SKILLS_LIMIT_EXCEEDED" | "CONFIG_INVALID" | "CONFIG_IN_USE" | "CREDENTIALS_UNAVAILABLE" | "RUNTIME_OBSERVATION_UNAVAILABLE" | "INTERNAL" | "CONFIRM_REQUIRED" | "UPSTREAM_ALIAS_NOT_FOUND" | "UPSTREAM_NOT_CONFIGURED" | "UPSTREAM_AUTH_FAILED" | "UPSTREAM_ENDPOINT_UNSUPPORTED" | "UPSTREAM_TIMEOUT" | "UPSTREAM_UNREACHABLE" | "GATEWAY_CONFIG_WRITE_REJECTED" | "GATEWAY_CONFIG_WRITE_UNKNOWN" | "GATEWAY_CONFIG_PUBLISH_FAILED" | "GATEWAY_CONFIG_APPLY_TIMEOUT" | "INVALID" | "UNAVAILABLE" | "PUBLIC_RESOURCE_UNCHANGED" | "WORKER_UNAVAILABLE" | "ARTIFACT_UNAVAILABLE" | "WEBHOOK_UNAVAILABLE" | "worker_tool_policy_overrides_unavailable";
+            code: "INVALID_ARGUMENT" | "UNAUTHORIZED" | "RATE_LIMITED" | "FORBIDDEN" | "NOT_FOUND" | "CONFLICT" | "INVALID_STATE" | "MODEL_UNAVAILABLE" | "ENVIRONMENT_REGISTRY_DENIED" | "ENVIRONMENT_PLATFORM_UNSUPPORTED" | "ENVIRONMENT_RUNTIME_INCOMPATIBLE" | "ENVIRONMENT_PI_UNAVAILABLE" | "ENVIRONMENT_BASH_UNAVAILABLE" | "ENVIRONMENT_ADMISSION_FAILED" | "ENVIRONMENT_REGISTRY_UNAVAILABLE" | "ENVIRONMENT_ADMISSION_UNAVAILABLE" | "ENVIRONMENT_ADMISSION_TIMEOUT" | "ENVIRONMENT_NOT_ADMITTED" | "EXECUTION_UNAVAILABLE" | "EXECUTION_IDEMPOTENCY_CONFLICT" | "EXECUTION_CONCURRENCY_FULL" | "EXECUTION_STORAGE_FULL" | "EXECUTION_PROTOCOL_NOT_ALLOWED" | "EXECUTION_MODEL_NOT_ALLOWED" | "EXECUTION_REQUEST_LIMIT_EXCEEDED" | "EXECUTION_CONCURRENCY_LIMIT_EXCEEDED" | "EXECUTION_INPUT_INVALID" | "EXECUTION_INPUT_PATH_INVALID" | "EXECUTION_INPUT_TOO_MANY_ENTRIES" | "EXECUTION_INPUT_TOO_LARGE" | "EXECUTION_ARTIFACT_NOT_READY" | "EXECUTION_ARTIFACT_UNAVAILABLE" | "EXECUTION_ARTIFACT_EXPIRED" | "UNSUPPORTED_MEDIA_TYPE" | "SANDBOX_UNAVAILABLE" | "SANDBOX_NOT_FOUND" | "SANDBOX_PATH_NOT_FOUND" | "SANDBOX_CAPABILITY_FORBIDDEN" | "SANDBOX_UPLOAD_DEADLINE_EXCEEDED" | "SANDBOX_IDEMPOTENCY_CONFLICT" | "SANDBOX_BUSY" | "SANDBOX_UPLOAD_IN_PROGRESS" | "SANDBOX_UPLOAD_KEY_FAILED" | "SANDBOX_UPLOAD_TARGET_EXISTS" | "SANDBOX_INVALID_STATE" | "SANDBOX_WRITE_FENCED" | "SANDBOX_CONTENT_UNAVAILABLE" | "SANDBOX_PAYLOAD_TOO_LARGE" | "SANDBOX_LOG_OFFSET_OUT_OF_RANGE" | "SANDBOX_DIGEST_MISMATCH" | "SANDBOX_ARCHIVE_INVALID" | "SANDBOX_INJECT_GATEWAY_DISALLOWED" | "SANDBOX_EXEC_CWD_MISSING" | "SANDBOX_EXEC_LIMIT_REACHED" | "SANDBOX_INTERNET_CAPABILITY_DISABLED" | "SANDBOX_MODEL_CAPABILITY_DISABLED" | "SANDBOX_QUOTA_EXCEEDED" | "SANDBOX_QUEUE_FULL" | "SANDBOX_OPERATION_UNKNOWN" | "SKILLS_LIMIT_EXCEEDED" | "CONFIG_INVALID" | "CONFIG_IN_USE" | "CREDENTIALS_UNAVAILABLE" | "RUNTIME_OBSERVATION_UNAVAILABLE" | "INTERNAL" | "CONFIRM_REQUIRED" | "UPSTREAM_ALIAS_NOT_FOUND" | "UPSTREAM_NOT_CONFIGURED" | "UPSTREAM_AUTH_FAILED" | "UPSTREAM_ENDPOINT_UNSUPPORTED" | "UPSTREAM_TIMEOUT" | "UPSTREAM_UNREACHABLE" | "GATEWAY_CONFIG_WRITE_REJECTED" | "GATEWAY_CONFIG_WRITE_UNKNOWN" | "GATEWAY_CONFIG_PUBLISH_FAILED" | "GATEWAY_CONFIG_APPLY_TIMEOUT" | "INVALID" | "UNAVAILABLE" | "PUBLIC_RESOURCE_UNCHANGED" | "WORKER_UNAVAILABLE" | "ARTIFACT_UNAVAILABLE" | "WEBHOOK_UNAVAILABLE" | "worker_tool_policy_overrides_unavailable";
             message: string;
             status: number;
             traceId: string;
@@ -4242,7 +4242,7 @@ export interface components {
             contractVersion: "v1";
             callerId: string;
             modelCapabilityEnabled: boolean;
-            allowedNetworks: ("none" | "gateway-only")[];
+            allowedNetworks: ("none" | "gateway-only" | "internet" | "internet-gateway")[];
             resourceProfiles: components["schemas"]["SandboxResourceProfile"][];
             quotas: components["schemas"]["SandboxQuotas"];
             limits: components["schemas"]["SandboxLimits"];
@@ -4259,7 +4259,7 @@ export interface components {
             gid: number;
             defaultWorkdir: string;
             /** @enum {string} */
-            defaultNetwork: "none" | "gateway-only";
+            defaultNetwork: "none" | "gateway-only" | "internet" | "internet-gateway";
             /** @enum {string} */
             resourceProfile: "standard";
             defaultEnv: {
@@ -4292,7 +4292,7 @@ export interface components {
             template: string;
             resourceProfile?: string;
             /** @enum {string} */
-            network?: "none" | "gateway-only";
+            network?: "none" | "gateway-only" | "internet" | "internet-gateway";
             queueTimeoutSeconds?: number;
             provisioningTimeoutSeconds?: number;
             idleTimeoutSeconds?: number;
@@ -4310,7 +4310,7 @@ export interface components {
             terminationReason: components["schemas"]["SandboxTerminationReason"] | null;
             writeFenced: boolean;
             /** @enum {string} */
-            network: "none" | "gateway-only";
+            network: "none" | "gateway-only" | "internet" | "internet-gateway";
             resourceProfile: string;
             templateSnapshot: components["schemas"]["SandboxTemplateSnapshot"];
             labels: {
@@ -4430,7 +4430,7 @@ export interface components {
             /** @default 300 */
             timeoutSeconds: number;
             /**
-             * @description 默认 false（普通命令不注入网关凭据）。设为 true 时仅允许在 network=gateway-only 且当前部署与 Caller 仍具网关权限的沙箱上按轮 mTLS 注入 AP_GATEWAY_URL 与 AP_GATEWAY_TOKEN；在 network=none 上返 422 SANDBOX_INJECT_GATEWAY_DISALLOWED，部署关闭模型能力返 422 SANDBOX_MODEL_CAPABILITY_DISABLED，Caller 无权返 403 SANDBOX_CAPABILITY_FORBIDDEN。
+             * @description 默认 false（普通命令不注入网关凭据）。设为 true 时仅允许在含网关能力的沙箱（network=gateway-only 或 internet-gateway）且当前部署与 Caller 仍具该模式所需的全部权限时按轮 mTLS 注入 AP_GATEWAY_URL 与 AP_GATEWAY_TOKEN；在 network=none 或 internet 上返 422 SANDBOX_INJECT_GATEWAY_DISALLOWED，internet-gateway 关闭公网后返 422 SANDBOX_INTERNET_CAPABILITY_DISABLED，部署关闭模型能力返 422 SANDBOX_MODEL_CAPABILITY_DISABLED，Caller 无权返 403 SANDBOX_CAPABILITY_FORBIDDEN。
              * @default false
              */
             injectGateway: boolean;
@@ -8639,7 +8639,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
-            /** @description SANDBOX_MODEL_CAPABILITY_DISABLED 或 SANDBOX_QUOTA_EXCEEDED */
+            /** @description SANDBOX_INTERNET_CAPABILITY_DISABLED、SANDBOX_MODEL_CAPABILITY_DISABLED 或 SANDBOX_QUOTA_EXCEEDED */
             422: {
                 headers: {
                     [name: string]: unknown;
@@ -9074,7 +9074,7 @@ export interface operations {
             };
             400: components["responses"]["InvalidArgument"];
             401: components["responses"]["Unauthorized"];
-            /** @description SANDBOX_CAPABILITY_FORBIDDEN（请求 injectGateway=true 但当前 Caller 无网关权限） */
+            /** @description SANDBOX_CAPABILITY_FORBIDDEN（请求 injectGateway=true 但当前 Caller 缺少该网络模式所需的权限） */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -9113,7 +9113,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
-            /** @description SANDBOX_INJECT_GATEWAY_DISALLOWED / SANDBOX_MODEL_CAPABILITY_DISABLED / SANDBOX_EXEC_CWD_MISSING / SANDBOX_EXEC_LIMIT_REACHED */
+            /** @description SANDBOX_INJECT_GATEWAY_DISALLOWED / SANDBOX_INTERNET_CAPABILITY_DISABLED / SANDBOX_MODEL_CAPABILITY_DISABLED / SANDBOX_EXEC_CWD_MISSING / SANDBOX_EXEC_LIMIT_REACHED */
             422: {
                 headers: {
                     [name: string]: unknown;

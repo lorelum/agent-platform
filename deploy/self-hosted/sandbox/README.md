@@ -151,7 +151,7 @@ Sandbox 在 CP 侧默认关闭，独立于 `CONTROL_PLANE_EXECUTION_TOKEN`、旧
     }
   ]
   ```
-- `CONTROL_PLANE_SANDBOX_TEMPLATES_JSON`（严格 `@sha256:<64-hex>` 钉死 `linux/amd64` 模板镜像与 daemon 镜像，要求非 root 正整数 `uid`/`gid`，单档 `standard` 资源，离线 `none`）：
+- `CONTROL_PLANE_SANDBOX_TEMPLATES_JSON`（严格 `@sha256:<64-hex>` 钉死 `linux/amd64` 模板镜像与 daemon 镜像，要求非 root 正整数 `uid`/`gid`，单档 `standard` 资源，`defaultNetwork` 支持 `none`（缺省）/ `gateway-only` / `internet` / `internet-gateway`）：
   ```json
   [
     {
@@ -241,7 +241,7 @@ Sandbox 在 CP 侧默认关闭，独立于 `CONTROL_PLANE_EXECUTION_TOKEN`、旧
 
 ### 6.1 启用前提与配置
 
-1. 应用包含 `gateway-exec` ClusterIP Service（仅 TCP `8082`）的 `deploy/self-hosted/base/llm-gateway.yaml`，以及包含 `ap-sandbox-allow-gateway-exec-8082` 的 `deploy/self-hosted/sandbox`（或自定义 CP 命名空间 overlay `deploy/self-hosted/sandbox/overlays/custom-cp-namespace-example`，同步替换 `RoleBinding` 与两条 `NetworkPolicy` 的 `namespaceSelector`）。
+1. 应用包含 `gateway-exec` ClusterIP Service（仅 TCP `8082`）的 `deploy/self-hosted/base/llm-gateway.yaml`，以及包含 `ap-sandbox-allow-gateway-exec-8082`（按 `app.kubernetes.io/name=ap-sandbox` 与 `ap.sandbox/network In [gateway-only, internet-gateway]` 选择器匹配）的 `deploy/self-hosted/sandbox`（或自定义 CP 命名空间 overlay `deploy/self-hosted/sandbox/overlays/custom-cp-namespace-example`，同步替换 `RoleBinding` 与两条 `NetworkPolicy` 的 `namespaceSelector`）。
 2. 为 CP 配置：
    - `CONTROL_PLANE_SANDBOX_GATEWAY_CLUSTER_IP=<gateway-exec ClusterIP>`（严格 IP 字面量；不开放 TCP/UDP 53，也不增加 Service 查询 RBAC。若 `gateway-exec` Service 更换 IP，需更新配置并重建受影响现场）
    - `CONTROL_PLANE_GATEWAY_ADMIN_URL`（默认 `http://gateway-admin-v2:8081`）与 `CONTROL_PLANE_GATEWAY_ADMIN_TOKEN`（来自集群 Secret）
@@ -259,8 +259,8 @@ Sandbox 在 CP 侧默认关闭，独立于 `CONTROL_PLANE_EXECUTION_TOKEN`、旧
        }
      }
      ```
-   - 模板可声明 `defaultNetwork: "none"`（缺省）或 `"gateway-only"`；调用方可显式覆盖，最终模式按部署与当前 Caller 有效权限校验。`gateway-only` 模板必须钉死支持 B1 `/v1/ready` 能力声明的新版 `ap-sandbox-daemon` digest（旧 daemon 仅兼容 `none`）。
-3. **关闭模型能力与存量清理**：移除 `CONTROL_PLANE_SANDBOX_GATEWAY_CLUSTER_IP` 即可阻断所有新建 `gateway-only` 沙箱、排队出队及新的 `injectGateway=true` 执行；只要保留 `CONTROL_PLANE_GATEWAY_ADMIN_TOKEN`，CP 仍可继续撤销并清理存量 `gateway-only` 现场。
+   - 模板可声明 `defaultNetwork` 为 `"none"`（缺省）、`"gateway-only"`、`"internet"` 或 `"internet-gateway"`；调用方可显式覆盖，最终模式按部署与当前 Caller 有效权限校验。非 `none` 模式均须钉死支持对应 `/v1/ready` 能力声明的 `ap-sandbox-daemon` digest（旧 daemon 仅兼容 `none`）。
+3. **关闭模型能力与存量清理**：移除 `CONTROL_PLANE_SANDBOX_GATEWAY_CLUSTER_IP` 即可阻断所有新建含网关模式（`gateway-only` / `internet-gateway`）沙箱、排队出队及新的 `injectGateway=true` 执行；只要保留 `CONTROL_PLANE_GATEWAY_ADMIN_TOKEN`，CP 仍可继续撤销并清理存量含网关模式的现场。
 4. **未决网关撤权**：若网关注册结果 `unknown` 或撤权暂时不可达，CP 不阻塞 Pod 与原 Secret 的物理清理，保留清理责任并在 `unresolved_since` 留痕，直至注册确认后撤权或到达 `deadlineAt`确认不再能准入后自动收口。
 
 ### 6.2 原生 Codex 联验（显式选择，不进入无网 smoke）
@@ -274,7 +274,112 @@ Sandbox 在 CP 侧默认关闭，独立于 `CONTROL_PLANE_EXECUTION_TOKEN`、旧
 5. 用可达对照验证 `gateway-only` 只通执行端口，拒绝真实管理/普通 Service 地址、公网和 TCP/UDP 53。对照 `none` 要直接测执行 Service IP，不能把无法解析当作端口隔离。
 6. 记录镜像版本、资源预留和上限、采样间隔。按 Ready 空闲、启动、等模型、工具执行、退出后空闲及销毁采样，前后建议各 60 秒。优先看已有 cgroup v2 `cpu.stat`、`memory.current`、`memory.peak`、`memory.stat` 的 anon/file、`pids.current`、`pids.peak`、`pids.max`，辅以 kubelet stats。分开记录 `/tmp`、HOME（各 256 MiB）、`/work` 及共享镜像；报告回落、残留和缺测项，采样最大值仅是峰值下界，不为采样增加节点权限。
 
-## 7. 回退顺序
+## 7. B2 受控公网出站与通用基座按任务装配（`internet` / `internet-gateway`，可选）
+
+默认关闭；未设置 `CONTROL_PLANE_SANDBOX_INTERNET_ENABLED=true` 时，升级不改变既有 `none` / `gateway-only` 行为。**AP 只决定谁能选哪种网络模式以及 Pod 标签，集群和部署者负责实际能连到哪里。**
+
+### 7.1 职责分工、Pod 标签契约与安全前提（先验证后启用）
+
+- **Pod 标签契约**：CP 为每个 Sandbox Pod 写入 `app.kubernetes.io/name=ap-sandbox` 与 `ap.sandbox/network=<最终模式>`（`none` / `gateway-only` / `internet` / `internet-gateway`）。
+- **AP 仓库基线不自带公网放行**：`deploy/self-hosted/sandbox/` 始终只保留默认双向拒绝、CP → daemon TCP `4701`、以及 `gateway-only` / `internet-gateway` → 指定 `llm-gateway-v2` TCP `8082`，不放行公网出站、不放行 DNS、不新增任何 Sandbox 用户 Ingress、NodePort 或宿主端口。
+- **部署侧前置核对（未证明隔离前保持公网关闭）**：
+  1. 先只读核对目标集群实际 CNI、地址族（IPv4/IPv6；**未防护的地址族绝不放行**）、Pod/Service CIDR、节点本地流量、DNS 路径、Ingress/VIP 与平台公网回流路径。
+  2. **不能只靠 RFC1918 排除表、Pod 标签或静态渲染声明安全**：标准 Kubernetes `NetworkPolicy` 对本机节点有特殊处理，且地址转换（NAT）前后的匹配时机依赖具体 CNI；若标准 `NetworkPolicy` 不足，由部署者与节点运维在节点防火墙、CNI 或路由层补齐防护，不放宽共享安全基线。
+  3. 仅放行必要 DNS 解析路径；若复用集群 CoreDNS，须评估并接受其隐含的集群内部名称可见性与 DNS 隧道外传风险。
+  4. **诚实风险边界**：允许公网出站即意味着工作区代码、配置与在途临时凭据均可外传，单容器同 UID 不是凭据隔离边界。只对受控可信负载开放，安装阶段使用普通 Exec（`injectGateway: false`）不主动注入模型令牌；两种联网模式都不能替代严格离线评测。
+
+### 7.2 目标集群前置对照验证（部署侧，启用开关前执行）
+
+在外部 GitOps 清单为 `app.kubernetes.io/name=ap-sandbox` + `ap.sandbox/network In [internet, internet-gateway]` 配置实际公网出站与受控 DNS 后，先用隔离测试 Pod 与经授权的专用对照端点完成正反验证（仅测授权目标，不扫描内网，不读取敏感数据；未验证项须明确标出）：
+
+1. **正向验证**：确认带 `internet` / `internet-gateway` 标签的隔离测试 Pod 可完成受控 DNS 解析并访问授权公网 HTTPS 端点。
+2. **反向与对照验证**：使用**直接数值地址 + 正向对照**区分「策略拒绝」「DNS 解析失败」和「端口未监听」，逐项验证无越权路径可达：集群内 Pod/Service（含非授权端口 `:8080`/`:8081`）、其他 Sandbox 实例、Kubernetes API、Pod 所在宿主机节点、局域网/VPN 网段、云元数据端点、平台公网入口回流路径，以及所有未防护地址族。
+3. **核对策略叠加**：核对集群中全部叠加生效的 `NetworkPolicy`（或 CNI 策略），确认 `none` 与 `gateway-only` 仍无公网与 DNS，且 `internet` 无法访问 `gateway-exec:8082`。
+
+### 7.3 CP 启用配置、四模式权限矩阵与重启/撤权语义
+
+目标集群前置验证通过后，再在 CP 开启配置：
+
+| 最终模式 | 公网与受控 DNS（部署侧） | AP 模型授权与 `:8082` | 所需部署开关与 Caller 权限 |
+| --- | --- | --- | --- |
+| `none` | 否 | 否 | 无 |
+| `gateway-only` | 否 | 是（沿用 B1 固定解析） | `CONTROL_PLANE_SANDBOX_GATEWAY_CLUSTER_IP` + Caller `gateway` |
+| `internet` | 是 | 否（不发令牌、无 `HostAliases`） | `CONTROL_PLANE_SANDBOX_INTERNET_ENABLED=true` + Caller `allowInternet: true` |
+| `internet-gateway` | 是 | 是 | 以上两项均启用且 Caller 同时具备 `allowInternet: true` 与 `gateway` |
+
+- **环境变量**：`CONTROL_PLANE_SANDBOX_INTERNET_ENABLED=true`（默认 `false`，非法布尔值 fail-closed 启动报错）。公网能力与 Gateway 独立，无 Gateway 部署可独立授权 `internet`。
+- **Caller 配置**：在 `CONTROL_PLANE_SANDBOX_CALLERS_JSON`（仅来自集群 Secret）中为授权 Caller 增加 `"allowInternet": true`（默认 `false`，独立于 `gateway`）：
+  ```json
+  {
+    "callerId": "caller-dev-b2",
+    "tokens": ["<32+ byte secret token from cluster Secret>"],
+    "maxActive": 2,
+    "maxQueued": 8,
+    "allowInternet": true,
+    "gateway": {
+      "models": ["gpt-5.4"],
+      "maxRequests": 100,
+      "maxConcurrent": 2
+    }
+  }
+  ```
+- **新请求校验顺序与能力视图**：依次检查所需公网部署开关（`422 SANDBOX_INTERNET_CAPABILITY_DISABLED`）→ 所需模型部署能力（`422 SANDBOX_MODEL_CAPABILITY_DISABLED`）→ Caller 全部所需权限（`403 SANDBOX_CAPABILITY_FORBIDDEN`），绝不静默降级。`GET /v1/sandbox/capabilities` 保留 `modelCapabilityEnabled`（不另增公网布尔值），`allowedNetworks` 仅列出当前 Caller 实际可用的模式组合。
+- **模板默认与历史创建键兼容**：开发模板可将 `defaultNetwork` 设为 `internet` 或 `internet-gateway`，但**模板不授予权限**；部署关闭公网时，含新默认值的模板仍可正常启动、恢复，并接受调用方显式降级（如显式指定 `network: "none"` 或 `"gateway-only"`）。升级前已受理的 `createKey` 在模板默认值变化后仍按原 `RequestDefaults` 重放，变更有效模式同键返回 `409 SANDBOX_IDEMPOTENCY_CONFLICT`。
+- **撤权与重启语义**：排队出队、`provisioning` 建 Pod 前及标 `ready` 前均重新核对部署开关与 Caller 权限（已尝试建 Pod 时先保留原 Pod UID、OOM 及早于截止的 kubelet 终态事实，再拒绝失权现场进入 `ready` 并转清理）。已处于 `ready` 的 `internet-gateway` 现场在关闭公网或撤销 Caller 公网权限后拒绝新的凭据注入；旧键重放和普通 Exec 不受此限制。不在线切网或追溯收回已交付的凭据，也不因关闭配置误阻塞日志读取、导出或删除；立即收回网络须显式 `DELETE`。
+- **Daemon 版本配对**：旧版省略 `network` / `gatewayInjectionSupported` 的 daemon 仅兼容 `none`；`gateway-only`、`internet` 与 `internet-gateway` 均须使用支持对应 `/v1/ready` 声明的新版 `ap-sandbox-daemon` digest。
+
+### 7.4 通用 Node 24 基座用户态安装、PATH 与临时目录约定
+
+不按任务构建专用镜像，不引入工具安装器或模板构建器，直接复用通用 Node 24 基座并在 `/work` 下用户态按需装配：
+
+1. **先核实通用基座依赖**：首次登记基座镜像前，先确认其中具备的 Node/npm、系统 CA 证书、Git、下载与解压工具（如 `curl`/`tar`/`gzip`）、Python、动态链接库、非 root 写入与可执行路径；不假定 `-slim` 镜像齐全，若缺基础系统依赖优先选择已有合适的通用开发基座。
+2. **工具目录与 `PATH` 约定（不改 daemon 自身 PATH 或旧模板）**：
+   - 新版 daemon 启动时预建 `/work/bin`、`/work/tools` 和 `/work/cache`。网络模式不决定 PATH；若模板未配置下述路径，使用绝对路径或在每次 Exec 显式设置 `env.PATH`。工具安装到 `/work/tools`，命令入口放到 `/work/bin`（`npm install -g --prefix /work/tools` 的可执行入口在 `/work/tools/bin`，项目本地安装则在 `/work/tools/node_modules/.bin`）。
+   - 在通用开发模板的 `defaultEnv` 中**写出完整系统路径后追加** `:/work/bin:/work/tools/bin`（**不展开 `$PATH`**，保持系统命令优先、不隐式搜索项目目录，且允许单次 Exec 用 `env.PATH` 显式覆盖），并将大缓存与工具数据导向 `/work`（减少 HOME 压力；`TMPDIR` 固定为 `/tmp`，解压仍可能触及 256 MiB）：
+     ```json
+     {
+       "name": "node24-dev-b2",
+       "platform": "linux/amd64",
+       "imageDigest": "registry.example.internal/sandbox/node24-dev@sha256:1111111111111111111111111111111111111111111111111111111111111111",
+       "daemonImageDigest": "registry.example.internal/ap/ap-sandbox-daemon@sha256:2222222222222222222222222222222222222222222222222222222222222222",
+       "uid": 1000,
+       "gid": 1000,
+       "defaultWorkdir": "/work/workspace",
+       "defaultNetwork": "internet-gateway",
+       "resourceProfile": "standard",
+       "defaultEnv": {
+         "LANG": "C.UTF-8",
+         "PATH": "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:/work/bin:/work/tools/bin",
+         "XDG_CACHE_HOME": "/work/cache",
+         "npm_config_cache": "/work/cache/npm",
+         "XDG_DATA_HOME": "/work/tools/share"
+       }
+     }
+     ```
+   - 对大体积工具按需指定安装目录，例如 `UV_TOOL_BIN_DIR=/work/bin`、`GOPATH=/work/tools/go`（另设 `GOBIN=/work/bin`）、`BUN_INSTALL=/work/tools/bun`。检查实际命令入口，不能假定 XDG 变量覆盖所有工具。
+   - `/work/tools`、`/work/bin`、`/work/cache` 不加入 Export 白名单，防止缓存与二进制污染导出结果；任务销毁时随 `/work` 卷一同释放，其他现场不可见。
+   - 依赖与安全纪律：固定工具版本并核对发行包校验和；注意 CLI 安装本身不等于已完成第三方账号登录；安装阶段通过普通 Exec（`injectGateway: false`）执行，避免向安装脚本暴露模型令牌。
+
+### 7.5 可重复联合实验步骤（B1 基线对照与 B2 动态装配）
+
+1. **留存 B1 无公网基线**：先用相同通用基座（在上传限额与兼容性允许时离线交付同版本资产；若环境不同须标明不可直接比较项）、固定 Codex 版本、相同模型和等价任务，按 §6.2 跑通一次 `network=gateway-only` 对照记录。
+2. **验证真实四模式网络矩阵**：分别创建 `none`、`gateway-only`、`internet`、`internet-gateway` 四个现场，核对：
+   - `none`：公网、DNS 与 `:8082` 均不通，`injectGateway=true` 返 `422 SANDBOX_INJECT_GATEWAY_DISALLOWED`；
+   - `gateway-only`：仅 `:8082` 通，公网与 DNS 不通；
+   - `internet`：可正常下载公网固定版本包，但直连 `gateway-exec:8082` 被拒且 `injectGateway=true` 返 `422 SANDBOX_INJECT_GATEWAY_DISALLOWED`；
+   - `internet-gateway`：普通 Exec 可下载且环境中无 `AP_GATEWAY_*`，仅 `injectGateway=true` Exec 注入凭据并可经 `:8082` 调用授权模型；确认无新增用户入站路径。
+3. **先上传项目和配置，再通过普通 Exec 安装 Codex**（从未预装目标 CLI 的 `internet-gateway` 现场开始）：
+   - 通过 Upload 上传无密钥原生 `config.toml`（指向 `http://gateway-exec.example.internal:8082/v1`、`wire_api = "responses"`、`requires_openai_auth = false`、`env_key = "AP_GATEWAY_TOKEN"`）、Skill 与项目至 `/work/inputs/codex-home` 和 `/work/workspace`。
+   - 项目目录原子发布后可用默认 `cwd: "/work/workspace"`。以 `injectGateway: false` 执行 `npm install -g --prefix /work/tools @openai/codex@0.179.0`。如果必须先安装，请显式指定 `cwd: "/work"`，不要提前创建 `/work/workspace`，否则首次目录上传会因目标已存在而失败。
+   - 发起**后续独立普通 Exec**直接按命令名 `argv=["codex","--version"]` 验证跨轮可用；再分别验证系统命令优先（`/work/bin` 同名脚本不覆盖 `/bin` 系统命令）以及单次 Exec 显式传 `env.PATH` 覆盖生效。
+4. **让云端原生 Agent 按 Prompt 自行安装与使用额外工具**：
+   - 通过 `injectGateway=true` 启动原生 Codex（`argv=["codex","exec","--json","--skip-git-repo-check","-"]`，`env.CODEX_HOME=/work/inputs/codex-home`）。Prompt 指定任务前置条件，例如「先在 `/work/bin` 或 `/work/tools` 安装固定版本 `uv`（校验发行包），再用它执行项目检查并输出报告」。
+   - 通过分片日志中的原生工具调用事件、网关 `sandbox_exec_forward` 记录与 Export 导出成果交叉核验（**不以 `--version` 代替实际工具使用**）。
+5. **采集资源、耗时与清理收口**：
+   - 单列下载、解压、安装耗时，以及 `HOME`、`/tmp`、`/work` 磁盘增量（实测确认 `HOME`/`/tmp` 256 MiB 额度是否充足）、CPU/内存峰值与退出后回落。
+   - 验证 Export 仅含工作区/产出，不包含 `/work/tools`、`/work/bin`、`/work/cache`；删除现场后核对 `kubectl -n ap-sandbox get pods,secrets` 无残留、网关授权已回收、集群无新任务镜像产生。
+
+## 8. 回退顺序
 
 1. 停止 Sandbox 新接入；
 2. 保留 CP 和网关管理权限，经 CP 删除现场，确认原 Pod、实例 Secret 和授权清理完成；

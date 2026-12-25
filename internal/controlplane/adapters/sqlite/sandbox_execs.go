@@ -189,7 +189,7 @@ func (s *Store) BeginSandboxExec(ctx context.Context, params sandbox.BeginExecPa
 			return sandbox.ErrWriteFenced
 		}
 		if params.InjectGateway {
-			if sb.Network != sandbox.NetworkGatewayOnly {
+			if !daemonv1.NetworkRequiresGateway(sb.Network) {
 				return sandbox.ErrInjectGatewayDisallowed
 			}
 			if params.ValidateGatewayInject != nil {

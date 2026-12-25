@@ -85,6 +85,43 @@ func TestSandboxB1PodRenderingSecretWhitelistAndTokenVerification(t *testing.T) 
 		}
 	})
 
+	for _, tc := range []struct{ mode, ip string }{{daemonv1.NetworkInternet, ""}, {daemonv1.NetworkInternetGateway, "203.0.113.82"}} {
+		t.Run(tc.mode, func(t *testing.T) {
+			spec := validTestSandboxSpec(now)
+			spec.Network = tc.mode
+			spec.GatewayClusterIP = tc.ip
+			pod, err := renderSandboxPod("ap-sandbox", spec, now)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if pod.Labels[LabelSandboxNetwork] != tc.mode {
+				t.Fatalf("wrong policy selector %v", pod.Labels)
+			}
+			assertStrictTLSVolumeItems(t, pod)
+			aliases := pod.Spec.HostAliases
+			if tc.ip == "" && len(aliases) != 0 || tc.ip != "" && (len(aliases) != 1 || aliases[0].IP != tc.ip || len(aliases[0].Hostnames) != 1 || aliases[0].Hostnames[0] != daemonv1.GatewayExecHostname) {
+				t.Fatalf("wrong gateway aliases: %v", aliases)
+			}
+			var mode string
+			for _, v := range pod.Spec.Containers[0].Env {
+				if v.Name == daemonv1.EnvNetwork {
+					mode = v.Value
+				}
+			}
+			if mode != tc.mode {
+				t.Fatalf("daemon network = %q", mode)
+			}
+			if tc.ip == "" {
+				spec.GatewayClusterIP = "203.0.113.82"
+			} else {
+				spec.GatewayClusterIP = ""
+			}
+			if err := spec.Validate(now); err == nil {
+				t.Fatal("accepted inconsistent gateway IP")
+			}
+		})
+	}
+
 	t.Run("ReadSandboxGatewayToken enforces original UID, labels, creationID, and SHA-256 digest", func(t *testing.T) {
 		caSec, clientSec := makeSandboxTrustSecrets(t, "agent-platform", false)
 		cs := fake.NewSimpleClientset(caSec, clientSec)
@@ -213,6 +250,65 @@ func TestSandboxB1ReadyCapabilityNegotiationAndPerExecMTLSHeaders(t *testing.T) 
 			SandboxID: sandboxID, PodUID: podUID, Network: daemonv1.NetworkGatewayOnly, DeadlineAt: deadline, IdleTimeoutSeconds: 300,
 		}); !errors.Is(err, ErrSandboxIdentityInvalid) {
 			t.Fatalf("old daemon MUST be rejected for network=gateway-only, got %v", err)
+		}
+		for _, mode := range []string{daemonv1.NetworkInternet, daemonv1.NetworkInternetGateway} {
+			if _, err := adapter.VerifySandboxReady(context.Background(), SandboxReadyExpectation{
+				SandboxID: sandboxID, PodUID: podUID, Network: mode, DeadlineAt: deadline, IdleTimeoutSeconds: 300,
+			}); !errors.Is(err, ErrSandboxIdentityInvalid) {
+				t.Fatalf("old daemon MUST be rejected for network=%s, got %v", mode, err)
+			}
+		}
+	})
+
+	t.Run("internet and internet-gateway ready handshake requires exact network and injection bit", func(t *testing.T) {
+		var reportedNet string
+		var reportedInj bool
+		mux := http.NewServeMux()
+		mux.HandleFunc(daemonv1.PathReady, func(w http.ResponseWriter, r *http.Request) {
+			echoHeaders(w)
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(daemonv1.ReadyResponse{
+				ProtocolVersion:           daemonv1.ProtocolVersion,
+				SandboxID:                 sandboxID,
+				PodUID:                    podUID,
+				DaemonVersion:             "0.2.0",
+				Lifecycle:                 daemonv1.LifecycleRunning,
+				DeadlineAt:                daemonv1.FormatTimestamp(deadline),
+				IdleTimeoutSeconds:        300,
+				IdleSince:                 daemonv1.FormatTimestamp(now),
+				ServerTime:                daemonv1.FormatTimestamp(now),
+				WorkRoot:                  daemonv1.MountWorkRoot,
+				Network:                   reportedNet,
+				GatewayInjectionSupported: reportedInj,
+			})
+		})
+		adapter, closeSrv := newTestA4AdapterWithCustomDaemon(t, sandboxID, podUID, mux)
+		defer closeSrv()
+
+		cases := []struct {
+			wantNet string
+			gotNet  string
+			gotInj  bool
+			wantOK  bool
+		}{
+			{daemonv1.NetworkInternet, daemonv1.NetworkInternet, false, true},
+			{daemonv1.NetworkInternet, daemonv1.NetworkInternet, true, false},
+			{daemonv1.NetworkInternet, daemonv1.NetworkNone, false, false},
+			{daemonv1.NetworkInternetGateway, daemonv1.NetworkInternetGateway, true, true},
+			{daemonv1.NetworkInternetGateway, daemonv1.NetworkInternetGateway, false, false},
+			{daemonv1.NetworkInternetGateway, daemonv1.NetworkGatewayOnly, true, false},
+		}
+		for _, tc := range cases {
+			reportedNet, reportedInj = tc.gotNet, tc.gotInj
+			_, err := adapter.VerifySandboxReady(context.Background(), SandboxReadyExpectation{
+				SandboxID: sandboxID, PodUID: podUID, Network: tc.wantNet, DeadlineAt: deadline, IdleTimeoutSeconds: 300,
+			})
+			if tc.wantOK && err != nil {
+				t.Fatalf("VerifySandboxReady(want=%s, got=%s/%v) unexpected err: %v", tc.wantNet, tc.gotNet, tc.gotInj, err)
+			}
+			if !tc.wantOK && !errors.Is(err, ErrSandboxIdentityInvalid) {
+				t.Fatalf("VerifySandboxReady(want=%s, got=%s/%v) err=%v, want ErrSandboxIdentityInvalid", tc.wantNet, tc.gotNet, tc.gotInj, err)
+			}
 		}
 	})
 

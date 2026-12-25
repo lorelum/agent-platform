@@ -116,16 +116,17 @@ func (a *SandboxAdapter) VerifySandboxReady(ctx context.Context, exp SandboxRead
 		!isValidRFC3339(resp.ServerTime) {
 		return daemonv1.ReadyResponse{}, fmt.Errorf("%w: ready payload violated frozen contract", ErrSandboxIdentityInvalid)
 	}
-	// Explicit B1 capability negotiation: gateway-only requires the daemon to
-	// explicitly declare network="gateway-only" and gatewayInjectionSupported=true;
-	// older daemons omitting these fields remain compatible ONLY with network="none".
-	if wantNet == daemonv1.NetworkGatewayOnly {
-		if resp.Network != daemonv1.NetworkGatewayOnly || !resp.GatewayInjectionSupported {
-			return daemonv1.ReadyResponse{}, fmt.Errorf("%w: daemon does not support gateway-only per-exec injection", ErrSandboxIdentityInvalid)
-		}
-	} else {
+	// Explicit B1/B2 capability negotiation: legacy A2-A5 daemons omitting
+	// network/gatewayInjectionSupported remain compatible ONLY with network="none";
+	// all other modes require exact network and gatewayInjectionSupported match.
+	wantGateway := daemonv1.NetworkRequiresGateway(wantNet)
+	if wantNet == daemonv1.NetworkNone {
 		if (resp.Network != "" && resp.Network != daemonv1.NetworkNone) || resp.GatewayInjectionSupported {
 			return daemonv1.ReadyResponse{}, fmt.Errorf("%w: daemon network capability mismatch for offline sandbox", ErrSandboxIdentityInvalid)
+		}
+	} else {
+		if resp.Network != wantNet || resp.GatewayInjectionSupported != wantGateway {
+			return daemonv1.ReadyResponse{}, fmt.Errorf("%w: daemon network or gateway injection capability mismatch", ErrSandboxIdentityInvalid)
 		}
 	}
 	return resp, nil

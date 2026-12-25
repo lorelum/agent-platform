@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	daemonv1 "github.com/lorelum/agent-platform/contracts/sandbox/daemon/v1"
 	"github.com/lorelum/agent-platform/internal/controlplane/sandbox"
 )
 
@@ -455,11 +456,14 @@ func (s *Store) ClaimNextQueuedSandbox(ctx context.Context, now time.Time, globa
 				queuedRows.Close()
 				return fmt.Errorf("scan queued sandbox candidate: %w", err)
 			}
+			if !daemonv1.IsValidNetwork(network) {
+				continue
+			}
 			decision := callerPolicy(cid, network)
 			if !decision.Authorized || decision.MaxActive <= 0 {
 				continue
 			}
-			if network == sandbox.NetworkGatewayOnly && (policyFP == "" || decision.GatewayPolicyFingerprint != policyFP) {
+			if daemonv1.NetworkRequiresGateway(network) && (policyFP == "" || decision.GatewayPolicyFingerprint != policyFP) {
 				continue
 			}
 			if perCallerActive[cid] >= decision.MaxActive {
@@ -542,9 +546,9 @@ func (s *Store) BeginGatewayAuthRegister(ctx context.Context, id, instanceID, to
 			gateway_token_sha256 = ?,
 			gateway_auth_cleaned = 0,
 			updated_at = ?
-		 WHERE id = ? AND state = ? AND network = ? AND gateway_auth_op = ?`,
+		 WHERE id = ? AND state = ? AND network IN (?, ?) AND gateway_auth_op = ?`,
 		sandbox.OpUnknown, instanceID, tokenSHA256, nowStr,
-		id, sandbox.StateProvisioning, sandbox.NetworkGatewayOnly, sandbox.OpNeverStarted)
+		id, sandbox.StateProvisioning, sandbox.NetworkGatewayOnly, sandbox.NetworkInternetGateway, sandbox.OpNeverStarted)
 	if err != nil {
 		return false, fmt.Errorf("begin sandbox gateway auth register: %w", err)
 	}
@@ -585,9 +589,13 @@ func (s *Store) BeginSecretCreate(ctx context.Context, id string, now time.Time)
 	res, err := s.db.ExecContext(ctx,
 		`UPDATE sandboxes SET secret_op = ?, updated_at = ?
 		 WHERE id = ? AND state = ? AND secret_op = ?
-		   AND (network = ? OR gateway_auth_op = ?)`,
+		   AND (
+		     network IN (?, ?)
+		     OR (network IN (?, ?) AND gateway_auth_op = ?)
+		   )`,
 		sandbox.OpUnknown, nowStr, id, sandbox.StateProvisioning, sandbox.OpNeverStarted,
-		sandbox.NetworkNone, sandbox.OpSucceeded)
+		sandbox.NetworkNone, sandbox.NetworkInternet,
+		sandbox.NetworkGatewayOnly, sandbox.NetworkInternetGateway, sandbox.OpSucceeded)
 	if err != nil {
 		return false, fmt.Errorf("begin sandbox secret create: %w", err)
 	}

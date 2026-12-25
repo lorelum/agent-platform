@@ -56,9 +56,11 @@ const (
 	PodPhaseFailed    = "Failed"
 	PodPhaseUnknown   = "Unknown"
 
-	NetworkNone        = daemonv1.NetworkNone
-	NetworkGatewayOnly = daemonv1.NetworkGatewayOnly
-	PlatformLinuxAMD64 = "linux/amd64"
+	NetworkNone            = daemonv1.NetworkNone
+	NetworkGatewayOnly     = daemonv1.NetworkGatewayOnly
+	NetworkInternet        = daemonv1.NetworkInternet
+	NetworkInternetGateway = daemonv1.NetworkInternetGateway
+	PlatformLinuxAMD64     = "linux/amd64"
 
 	GatewayProtocolResponses = "responses"
 	GatewayMaxRequestsMin    = 1
@@ -115,14 +117,15 @@ var (
 	labelKeyRe        = regexp.MustCompile(`^[a-z0-9._-]{1,32}$`)
 	resourceProfileRe = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]{0,63}$`)
 
-	ErrNotFound                = errors.New("sandbox not found")
-	ErrInvalidArgument         = errors.New("invalid sandbox request")
-	ErrCapabilityForbidden     = errors.New("sandbox capability forbidden")
-	ErrIdempotencyConflict     = errors.New("sandbox idempotency conflict")
-	ErrModelCapabilityDisabled = errors.New("sandbox model capability is not enabled")
-	ErrQuotaExceeded           = errors.New("sandbox quota permanently exceeded")
-	ErrQueueFull               = errors.New("sandbox queue is full")
-	ErrUnavailable             = errors.New("sandbox service unavailable")
+	ErrNotFound                   = errors.New("sandbox not found")
+	ErrInvalidArgument            = errors.New("invalid sandbox request")
+	ErrCapabilityForbidden        = errors.New("sandbox capability forbidden")
+	ErrIdempotencyConflict        = errors.New("sandbox idempotency conflict")
+	ErrInternetCapabilityDisabled = errors.New("sandbox internet capability is not enabled")
+	ErrModelCapabilityDisabled    = errors.New("sandbox model capability is not enabled")
+	ErrQuotaExceeded              = errors.New("sandbox quota permanently exceeded")
+	ErrQueueFull                  = errors.New("sandbox queue is full")
+	ErrUnavailable                = errors.New("sandbox service unavailable")
 )
 
 // ValidationError wraps ErrInvalidArgument with a sanitized client-facing message.
@@ -206,12 +209,13 @@ func ComputeGatewayPolicyFingerprint(p *CallerGatewayPolicy) string {
 
 func sandboxGatewayAuthID(sandboxID string) string { return "sbx-" + sandboxID }
 
-// CallerPolicy defines a configured caller's quotas and optional gateway model policy.
+// CallerPolicy defines a configured caller's quotas and optional network permissions.
 type CallerPolicy struct {
-	CallerID  string
-	MaxActive int
-	MaxQueued int
-	Gateway   *CallerGatewayPolicy
+	CallerID      string
+	MaxActive     int
+	MaxQueued     int
+	AllowInternet bool
+	Gateway       *CallerGatewayPolicy
 }
 
 // TemplateSpec defines a configured pinned Slice A template.
@@ -331,7 +335,7 @@ func (r CreateRequest) ValidateSyntax() error {
 		return invalidArg("invalid resourceProfile")
 	}
 	if r.Network != nil {
-		if *r.Network != NetworkNone && *r.Network != NetworkGatewayOnly {
+		if !daemonv1.IsValidNetwork(*r.Network) {
 			return invalidArg("invalid network")
 		}
 	}

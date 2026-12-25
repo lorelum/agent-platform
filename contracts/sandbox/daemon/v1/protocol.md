@@ -73,6 +73,7 @@ A2 在目标集群实测一次并冻结唯一 daemon 布局（`ImageVolume` 直�
 | `/work/workspace` | 位于 `/work` 内，**默认不预建** | 首次目录上传原子 `rename(2)` 目标与默认工作目录 | 上传 / 导出允许 |
 | `/work/inputs` | 启动预建空目录 | 配置与只读输入 | 上传 / 导出允许 |
 | `/work/outputs` | 启动预建空目录 | 工作负载输出 | 仅导出允许 |
+| `/work/bin`、`/work/tools`、`/work/cache` | 启动预建空目录 | 用户态工具与缓存；不自动加入 PATH | 上传 / 导出禁止 |
 | `/work/.staging` | 启动预建空目录（同文件系统） | 上传暂存目录，保障原子 `rename(2)` | **严禁** |
 | `/tmp`、`$HOME`（`/home/sandbox`） | 独立可写挂载 | 临时文件与家目录 | **严禁** |
 
@@ -174,7 +175,7 @@ A2 在目标集群实测一次并冻结唯一 daemon 布局（`ImageVolume` 直�
 
 ### 6.1 A2 端点
 
-- **`GET /v1/ready`**（CP 超时 `5s`）：daemon 启动自检时一次性确认 `/work/workspace` 尚未预建并记录 `workspacePreexisting: false`（后续上传或 Exec 创建 `/work/workspace` 后的重复 `/v1/ready` 探测**不得**判为布局错误）；每次探测均核验 `/work`、`/work/.staging`、`/run/ap-daemon` 可写且 `lifecycle == "running"`。B1 新增 `network`（`none` / `gateway-only`，来自启动时读取并立即清除的 `AP_DAEMON_NETWORK`）与 `gatewayInjectionSupported`（仅声明本 daemon 支持按轮 mTLS 注入，**不声称已预加载令牌**）；缺此声明的旧 daemon 仅兼容 `none`，CP 绝不将 `gateway-only` 沙箱发布为 `ready`。成功 `200 OK`：
+- **`GET /v1/ready`**（CP 超时 `5s`）：daemon 启动自检时一次性确认 `/work/workspace` 尚未预建并记录 `workspacePreexisting: false`（后续上传或 Exec 创建 `/work/workspace` 后的重复 `/v1/ready` 探测**不得**判为布局错误）；每次探测均核验 `/work`、`/work/.staging`、`/run/ap-daemon` 可写且 `lifecycle == "running"`。B1/B2 通过 `network`（`none` / `gateway-only` / `internet` / `internet-gateway`，来自启动时读取并立即清除的 `AP_DAEMON_NETWORK`）与 `gatewayInjectionSupported`（仅当 `network` 为 `gateway-only` 或 `internet-gateway` 时为 `true`，声明本 daemon 支持按轮 mTLS 注入，**不声称已预加载令牌**）完成版本配对；缺此声明的旧 daemon 仅兼容 `none`，其余三种模式必须精确匹配 `network` 且 `gatewayInjectionSupported` 与预期一致，否则 CP 绝不将其发布为 `ready`。成功 `200 OK`：
   ```json
   {
     "protocolVersion": "v1",
@@ -327,7 +328,7 @@ CP 同步受理超时 `10s`。公开请求体上限 `2 MiB`；daemon 内部接�
    - 检查 `fencedExecs[execId]` → 存在返 `409 EXEC_FENCED`。
    - 检查 `execs[execId]` → 同指纹返 `200 OK` 当前 `ExecState`（含 `starting` / `running` / 终态）；异指纹返 `409 EXEC_CONFLICT`。
    - 检查 `len(execs) >= 256` → `422 EXEC_LIMIT_REACHED`。
-   - 检查 `lifecycle == "running"` 且未过 `deadlineAt`、`activeOp == null`（忙返 `409 BUSY`，**不留 `execs[execId]`**）、`env` 不含 `AP_*`、`cwd` 路径合法；当 `injectGateway == false` 时严禁携带 `X-AP-Gateway-Token` 或 `X-AP-Gateway-URL` 内部头（出现即返 `400 INVALID_ARGUMENT`）；当 `injectGateway == true` 时，仅允许 `gateway-only` 模式且同时携带合法单值 `X-AP-Gateway-URL` 与 `X-AP-Gateway-Token` 内部 mTLS 头（凭据不进 JSON 体、指纹、SQLite 或日志），否则返 `422 INJECT_GATEWAY_DISALLOWED`。
+   - 检查 `lifecycle == "running"` 且未过 `deadlineAt`、`activeOp == null`（忙返 `409 BUSY`，**不留 `execs[execId]`**）、`env` 不含 `AP_*`、`cwd` 路径合法；当 `injectGateway == false` 时严禁携带 `X-AP-Gateway-Token` 或 `X-AP-Gateway-URL` 内部头（出现即返 `400 INVALID_ARGUMENT`）；当 `injectGateway == true` 时，仅允许含网关能力的模式（`gateway-only` / `internet-gateway`）且同时携带合法单值 `X-AP-Gateway-URL` 与 `X-AP-Gateway-Token` 内部 mTLS 头（凭据不进 JSON 体、指纹、SQLite 或日志），在 `none`、`internet` 或缺少合法凭据时返 `422 INJECT_GATEWAY_DISALLOWED`。
    - **原子写入 `execs[execId]`（`status: "starting"`，启动前即可由 `GET` 观察，绝不提前标 `running`）** 与 `activeOp = { kind: "exec", id: execId }`，**释放锁**。
 2. **锁外准备与受控 Spawn**：
    - 校验 `cwd` 为 `/work` 内受控安全路径（禁 `/work/.staging`、禁越界符号链接）下的已存在目录（缺失则锁内标 `not_started`、释放 `activeOp`、返 `422 EXEC_CWD_MISSING`）。

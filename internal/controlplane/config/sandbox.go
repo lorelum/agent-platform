@@ -52,11 +52,12 @@ type rawSandboxCallerGateway struct {
 }
 
 type rawSandboxCaller struct {
-	CallerID  string                   `json:"callerId"`
-	Tokens    []string                 `json:"tokens"`
-	MaxActive *int                     `json:"maxActive"`
-	MaxQueued *int                     `json:"maxQueued"`
-	Gateway   *rawSandboxCallerGateway `json:"gateway,omitempty"`
+	CallerID      string                   `json:"callerId"`
+	Tokens        []string                 `json:"tokens"`
+	MaxActive     *int                     `json:"maxActive"`
+	MaxQueued     *int                     `json:"maxQueued"`
+	AllowInternet bool                     `json:"allowInternet,omitempty"`
+	Gateway       *rawSandboxCallerGateway `json:"gateway,omitempty"`
 }
 
 type rawSandboxTemplate struct {
@@ -123,10 +124,11 @@ func parseSandboxCallersJSON(raw string) ([]SandboxCaller, error) {
 		}
 		out = append(out, SandboxCaller{
 			CallerPolicy: sandbox.CallerPolicy{
-				CallerID:  item.CallerID,
-				MaxActive: *item.MaxActive,
-				MaxQueued: *item.MaxQueued,
-				Gateway:   gwPolicy,
+				CallerID:      item.CallerID,
+				MaxActive:     *item.MaxActive,
+				MaxQueued:     *item.MaxQueued,
+				AllowInternet: item.AllowInternet,
+				Gateway:       gwPolicy,
 			},
 			Tokens: append([]string(nil), item.Tokens...),
 		})
@@ -340,8 +342,9 @@ func (c *Config) validateSandbox() error {
 		if err := validateSandboxWorkdir(tmpl.DefaultWorkdir); err != nil {
 			return fmt.Errorf("sandbox template %q: %w", tmpl.Name, err)
 		}
-		if tmpl.DefaultNetwork != sandbox.NetworkNone && tmpl.DefaultNetwork != sandbox.NetworkGatewayOnly {
-			return fmt.Errorf("sandbox template %q defaultNetwork must be %q or %q", tmpl.Name, sandbox.NetworkNone, sandbox.NetworkGatewayOnly)
+		if !daemonv1.IsValidNetwork(tmpl.DefaultNetwork) {
+			return fmt.Errorf("sandbox template %q defaultNetwork must be one of %q, %q, %q, %q",
+				tmpl.Name, sandbox.NetworkNone, sandbox.NetworkGatewayOnly, sandbox.NetworkInternet, sandbox.NetworkInternetGateway)
 		}
 		if tmpl.ResourceProfile != sandbox.ResourceProfileStandard {
 			return fmt.Errorf("sandbox template %q resourceProfile must be %q in Slice A", tmpl.Name, sandbox.ResourceProfileStandard)

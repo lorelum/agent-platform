@@ -120,13 +120,13 @@ func (s SandboxPodSpec) Validate(now time.Time) error {
 	if !daemonv1.IsValidNetwork(network) {
 		return errors.New("invalid sandbox network mode")
 	}
-	if network == daemonv1.NetworkNone {
+	if !daemonv1.NetworkRequiresGateway(network) {
 		if s.GatewayClusterIP != "" {
-			return errors.New("gatewayClusterIP must be empty when network is none")
+			return errors.New("gatewayClusterIP must be empty when network does not require gateway")
 		}
 	} else {
 		if s.GatewayClusterIP == "" || strings.TrimSpace(s.GatewayClusterIP) != s.GatewayClusterIP {
-			return errors.New("valid gatewayClusterIP is required when network is gateway-only")
+			return errors.New("valid gatewayClusterIP is required for gateway-enabled network modes")
 		}
 		addr, err := netip.ParseAddr(s.GatewayClusterIP)
 		if err != nil || addr.Zone() != "" || addr.IsUnspecified() || addr.IsLoopback() || addr.IsMulticast() {
@@ -204,8 +204,8 @@ func renderSandboxPod(execNamespace string, spec SandboxPodSpec, now time.Time) 
 		corev1.EnvVar{Name: daemonv1.EnvDeadlineAt, Value: daemonv1.FormatTimestamp(spec.DeadlineAt)},
 		corev1.EnvVar{Name: daemonv1.EnvIdleTimeoutSeconds, Value: strconv.Itoa(spec.IdleTimeoutSeconds)},
 	)
-	if network == daemonv1.NetworkGatewayOnly {
-		env = append(env, corev1.EnvVar{Name: daemonv1.EnvNetwork, Value: daemonv1.NetworkGatewayOnly})
+	if network != daemonv1.NetworkNone {
+		env = append(env, corev1.EnvVar{Name: daemonv1.EnvNetwork, Value: network})
 	}
 	if len(spec.TemplateEnv) > 0 {
 		encodedEnv, err := daemonv1.EncodeTemplateEnvB64(spec.TemplateEnv)
@@ -228,7 +228,7 @@ func renderSandboxPod(execNamespace string, spec SandboxPodSpec, now time.Time) 
 	}
 
 	var hostAliases []corev1.HostAlias
-	if network == daemonv1.NetworkGatewayOnly {
+	if daemonv1.NetworkRequiresGateway(network) {
 		hostAliases = []corev1.HostAlias{
 			{
 				IP:        spec.GatewayClusterIP,

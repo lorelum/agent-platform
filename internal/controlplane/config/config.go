@@ -60,11 +60,14 @@ type Config struct {
 	PaseoExposureEnabled bool
 	PaseoDomainSuffix    string // hostname = ctr-<hex12>.<suffix>，多标签域，如 agent.example.internal
 
-	// Sandbox (Slice A/B1 ephemeral Sandbox lifecycle) is independently disabled by default,
+	// Sandbox (Slice A/B1/B2 ephemeral Sandbox lifecycle) is independently disabled by default,
 	// uses the fixed execution namespace ap-sandbox, and does not depend on
 	// ExecutionToken or legacy Pi admission. Setting SandboxGatewayClusterIP enables
-	// gateway-only model access backed by the existing llm-gateway admin client.
+	// gateway model access backed by the existing llm-gateway admin client; setting
+	// SandboxInternetEnabled enables controlled public internet egress modes (Pod-labeled
+	// for deployer-managed egress/DNS policies).
 	SandboxEnabled          bool
+	SandboxInternetEnabled  bool
 	SandboxServerCASecret   string
 	SandboxClientSecret     string
 	SandboxGatewayClusterIP string
@@ -90,6 +93,10 @@ func Load() (*Config, error) {
 		return nil, err
 	}
 	sandboxEnabled, err := boolEnvOr("CONTROL_PLANE_SANDBOX_ENABLED", false)
+	if err != nil {
+		return nil, err
+	}
+	sandboxInternetEnabled, err := boolEnvOr("CONTROL_PLANE_SANDBOX_INTERNET_ENABLED", false)
 	if err != nil {
 		return nil, err
 	}
@@ -135,6 +142,7 @@ func Load() (*Config, error) {
 		PaseoExposureEnabled:   paseoExposure,
 		PaseoDomainSuffix:      os.Getenv("CONTROL_PLANE_PASEO_DOMAIN_SUFFIX"),
 		SandboxEnabled:          sandboxEnabled,
+		SandboxInternetEnabled:  sandboxInternetEnabled,
 		SandboxServerCASecret:   envOr("CONTROL_PLANE_SANDBOX_SERVER_CA_SECRET", DefaultSandboxServerCASecret),
 		SandboxClientSecret:     envOr("CONTROL_PLANE_SANDBOX_CLIENT_SECRET", DefaultSandboxClientSecret),
 		SandboxGatewayClusterIP: os.Getenv("CONTROL_PLANE_SANDBOX_GATEWAY_CLUSTER_IP"),

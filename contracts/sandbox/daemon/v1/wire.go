@@ -41,8 +41,10 @@ const (
 	HeaderGatewayToken   = "X-AP-Gateway-Token"
 	HeaderGatewayURL     = "X-AP-Gateway-URL"
 
-	NetworkNone        = "none"
-	NetworkGatewayOnly = "gateway-only"
+	NetworkNone            = "none"
+	NetworkGatewayOnly     = "gateway-only"
+	NetworkInternet        = "internet"
+	NetworkInternetGateway = "internet-gateway"
 
 	GatewayExecHostname = "gateway-exec.example.internal"
 	GatewayExecPort     = 8082
@@ -486,7 +488,22 @@ func IsValidLogStream(s string) bool {
 
 // IsValidNetwork reports whether n is a supported Sandbox network mode.
 func IsValidNetwork(n string) bool {
-	return n == NetworkNone || n == NetworkGatewayOnly
+	switch n {
+	case NetworkNone, NetworkGatewayOnly, NetworkInternet, NetworkInternetGateway:
+		return true
+	default:
+		return false
+	}
+}
+
+// NetworkRequiresInternet reports whether n grants controlled public internet egress.
+func NetworkRequiresInternet(n string) bool {
+	return n == NetworkInternet || n == NetworkInternetGateway
+}
+
+// NetworkRequiresGateway reports whether n grants AP execution-plane model gateway access.
+func NetworkRequiresGateway(n string) bool {
+	return n == NetworkGatewayOnly || n == NetworkInternetGateway
 }
 
 // ValidateGatewayExecCredentials validates per-exec mTLS gateway injection headers

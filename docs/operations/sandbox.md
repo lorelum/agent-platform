@@ -9,7 +9,7 @@
 - 平台运维总入口：[ops-runbook.md](ops-runbook.md)
 - 架构与信任边界决策：[ADR 0038](../adr/0038-ephemeral-sandbox-domain.md)
 
-当前无网切片仅开放 `network: "none"`，不依赖模型网关与旧 Pi 执行服务，不改变现有控制台、常驻 Worker 与旧 `execution` 入口。
+默认仅开放无网模式 `network: "none"`，不依赖模型网关、公网出站或旧 Pi 执行服务，不改变现有控制台、常驻 Worker 与旧 `execution` 入口。可选的 B1 模型网关出口（`gateway-only`）与 B2 受控公网出站（`internet` / `internet-gateway`）均默认关闭，启用与前置安全验证见 [deploy/self-hosted/sandbox/README.md](../../deploy/self-hosted/sandbox/README.md#6-b1-模型网关出口gateway-only可选)。
 
 ---
 
@@ -48,6 +48,7 @@
    - **无损轮换**：保持 `callerId` 不变，在 `tokens` 数组先追加新密钥并重启 CP → 调用方切换新密钥 → 移除旧密钥并重启 CP。资源归属与三类操作键作用域不变。
 4. **启用与关闭**：
    - 启用：`CONTROL_PLANE_SANDBOX_ENABLED=true`（不依赖 `CONTROL_PLANE_EXECUTION_TOKEN` 或模型网关，无网关即可冷启动）。按节点可用 CPU/内存 Request 余量合理设置 `CONTROL_PLANE_SANDBOX_GLOBAL_MAX_ACTIVE` 与 `CONTROL_PLANE_SANDBOX_GLOBAL_MAX_QUEUED`（`standard` 档默认单实例请求 `1000m` CPU / `2048Mi` 内存）。
+   - 可选网络能力（默认均关闭）：模型网关能力由 `CONTROL_PLANE_SANDBOX_GATEWAY_CLUSTER_IP` 与 Caller `gateway` 控制；受控公网出站由 `CONTROL_PLANE_SANDBOX_INTERNET_ENABLED=true` 与 Caller `allowInternet: true` 独立控制（须先在部署侧完成 CNI、DNS、节点与回流隔离实测，再开启开关，详见 [deploy/self-hosted/sandbox/README.md](../../deploy/self-hosted/sandbox/README.md#7-b2-受控公网出站与通用基座按任务装配internet--internet-gateway可选)）。
    - 关闭/排空：先将 `CONTROL_PLANE_SANDBOX_GLOBAL_MAX_ACTIVE=0`（或将 Caller `maxActive` 置 `0`）并重启 CP 阻断新受理；待所有实例收敛至 `terminated`/`cancelled` 且 `kubectl -n ap-sandbox get pods,secrets -l app.kubernetes.io/name=ap-sandbox` 清零后再关闭开关或轮换 CA。
 
 ### 4. 反向代理与 Ingress 传输要求
@@ -104,7 +105,13 @@ curl -fsS -H "Authorization: Bearer $AP_SANDBOX_TOKEN" \
   "https://ap.example.internal/v1/sandbox/templates"
 ```
 
-确认 `modelCapabilityEnabled: false` 且 `allowedNetworks: ["none"]`；请求 `network: "gateway-only"` 或 `injectGateway: true` 会被明确拒绝（`422`）。
+模板列表展示的是配置，不是授权。创建前以当前 Caller 的 `allowedNetworks` 判断可选模式；若模板的 `defaultNetwork` 不在其中，请显式选择符合任务要求的可用模式。`modelCapabilityEnabled` 不能单独判断是否允许联网。
+
+查看 `modelCapabilityEnabled` 与 `allowedNetworks`（仅列出当前部署与该 Caller 实际可用的模式组合，取自 `none` / `gateway-only` / `internet` / `internet-gateway`）；默认未启用公网与模型能力时为 `modelCapabilityEnabled: false`、`allowedNetworks: ["none"]`，请求未开放或未授权的模式不会静默降级。
+
+`ready` 表示 CP 已确认运行环境就绪，不证明公网或 DNS 可达。联网超时先核对 Pod 的 `ap.sandbox/network` 标签和部署侧实际生效的 DNS、出站策略；同时用 `none` 做反向验证，排除其他策略意外放行。
+
+`internet-gateway` 现场即使已就绪，新请求注入模型凭据仍需同时具备公网和网关权限。关闭公网返回 `422 SANDBOX_INTERNET_CAPABILITY_DISABLED`，撤销 Caller 公网权限返回 `403 SANDBOX_CAPABILITY_FORBIDDEN`。旧键可查回；这不会切断已有连接或使已交付的令牌立即失效，紧急回收须删除现场。
 
 ### 2. 三类操作键纪律与断线恢复
 
@@ -194,6 +201,6 @@ curl -fsS -X POST "$BASE/v1/sandboxes/${SANDBOX_ID}/execs/${EXEC_ID}/kill" \
 | `409 SANDBOX_UPLOAD_TARGET_EXISTS` | 目录目标已存在 | 改用单文件 `file` 模式或新目标路径 |
 | `410 SANDBOX_CONTENT_UNAVAILABLE` | 现场已终止或 Pod 已丢失，在线文件/日志不可用 | 仅读取保留期内的历史元数据，不再尝试下载内容 |
 | `413 SANDBOX_PAYLOAD_TOO_LARGE` | 超过 128 MiB 上传或 256 MiB 导出上限 | 缩减载荷或增加 `exclude` 规则 |
-| `422 SANDBOX_MODEL_CAPABILITY_DISABLED` / `SANDBOX_INJECT_GATEWAY_DISALLOWED` | 无网环境拒绝模型出口请求 | 使用 `network: "none"` 且 `injectGateway: false` |
+| `422 SANDBOX_INTERNET_CAPABILITY_DISABLED` / `SANDBOX_MODEL_CAPABILITY_DISABLED` / `SANDBOX_INJECT_GATEWAY_DISALLOWED` | 部署未启用公网或模型能力，或在无网关模式（`none` / `internet`）请求 `injectGateway: true` | 按 `/v1/sandbox/capabilities` 返回的 `allowedNetworks` 选择已开放模式，普通命令保持 `injectGateway: false` |
 | `429 SANDBOX_QUEUE_FULL` | 全局或 Caller 排队已满（附 `Retry-After`） | 按 `Retry-After` 退避，复用原 `createKey` |
 | `503` / `504 SANDBOX_OPERATION_UNKNOWN` | CP 与 daemon 间派发结果未知（已写封锁） | **不要换键重发**；用原 `uploadKey` / `opKey` 只读 GET 观察后台收敛 |

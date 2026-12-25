@@ -1238,6 +1238,8 @@ func writeSandboxError(w http.ResponseWriter, err error) {
 		writeAPIError(w, http.StatusUnprocessableEntity, "SANDBOX_EXEC_CWD_MISSING", "exec working directory does not exist in sandbox")
 	case errors.Is(err, sandbox.ErrExecLimitReached):
 		writeAPIError(w, http.StatusUnprocessableEntity, "SANDBOX_EXEC_LIMIT_REACHED", "sandbox reached maximum exec limit")
+	case errors.Is(err, sandbox.ErrInternetCapabilityDisabled):
+		writeAPIError(w, http.StatusUnprocessableEntity, "SANDBOX_INTERNET_CAPABILITY_DISABLED", "sandbox internet capability is not enabled")
 	case errors.Is(err, sandbox.ErrModelCapabilityDisabled):
 		writeAPIError(w, http.StatusUnprocessableEntity, "SANDBOX_MODEL_CAPABILITY_DISABLED", "sandbox model capability is not enabled")
 	case errors.Is(err, sandbox.ErrQuotaExceeded):
