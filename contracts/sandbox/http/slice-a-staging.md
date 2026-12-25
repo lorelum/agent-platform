@@ -1,6 +1,6 @@
 # AP Sandbox 公开 HTTP 暂存合同（切片 A · 无网现场）
 
-> **暂存与移交说明（零双份真源）**：本文在切片 A1（[#577](https://github.com/lorelum/agent-platform/issues/577)）冻结切片 A 公开无网 HTTP 合同。按 [契约导航](../README.md) 约定，**A3（[#579](https://github.com/lorelum/agent-platform/issues/579)）与 A4（[#582](https://github.com/lorelum/agent-platform/issues/582)）的路径、操作、Schema 与错误码均已移交正式 [control-plane.yaml](../../http/control-plane.yaml) 并生成 `web/src/api/types.ts`**；本文仅保留跨端点共享规则及尚未实现的 A5 暂存段，后续 A5 合入时同 PR 移交并删除对应字段定义段。
+> **暂存与移交说明（零双份真源）**：本文在切片 A1（[#577](https://github.com/lorelum/agent-platform/issues/577)）冻结切片 A 公开无网 HTTP 合同。按 [契约导航](../README.md) 约定，**A3（[#579](https://github.com/lorelum/agent-platform/issues/579)）、A4（[#582](https://github.com/lorelum/agent-platform/issues/582)）与 A5（[#583](https://github.com/lorelum/agent-platform/issues/583)）的全部路径、操作、Schema、响应头与错误码均已移交正式 [control-plane.yaml](../../http/control-plane.yaml) 并生成 `web/src/api/types.ts`**；本文仅保留跨端点共享语义、规范指纹算法与切片 A 限额摘要（零重复字段定义）。
 
 - **适用范围**：仅离线（`network: "none"`）；拒绝模型能力与 `injectGateway: true`；不发布批次、网关或私有镜像直传假路由。
 - **关联合同**：[CP ↔ daemon 协议 v1](../daemon/v1/protocol.md)、[切片 A 正反例](./slice-a-examples.md)、[ADR 0038](../../../docs/adr/0038-ephemeral-sandbox-domain.md)。
@@ -139,70 +139,18 @@
 
 ---
 
-## A5 Exec 同步受理、操作键查回、有界等待与日志流
+## A5 Exec 同步受理、操作键查回、有界等待与日志流（已移交正式 OpenAPI）
 
-> **移交归属**：随 **A5** 合入 `contracts/http/control-plane.yaml` 并生成 `web/src/api/types.ts`，同 PR 删除本节字段定义改链正式 OpenAPI。Exec **不是持久化命令队列**；CP 不保存原始 `stdin`、敏感 `env` 与完整命令正文；`waitMs` 仅用单请求截止，**不改全局 `WriteTimeout`**。
+> **正式真源**：A5（[#583](https://github.com/lorelum/agent-platform/issues/583)）已将下列 5 路径 / 5 操作与全部请求体、响应头、Schema（`SandboxExecRequest`、`SandboxExecKillRequest`、`SandboxExecView`、`SandboxExecStatus`、`SandboxExecTerminatedBy`、`SandboxExecLogStream`）及错误码移交至 [contracts/http/control-plane.yaml](../../http/control-plane.yaml) 并生成 `web/src/api/types.ts`（零双份真源，此处不再保留重复字段定义表）：
+>
+> - `POST /v1/sandboxes/{sandboxId}/execs`（`createSandboxExec`）
+> - `GET /v1/sandboxes/{sandboxId}/execs/{execId}`（`getSandboxExec`）
+> - `GET /v1/sandboxes/{sandboxId}/exec-keys/{opKey}`（`getSandboxExecByKey`）
+> - `POST /v1/sandboxes/{sandboxId}/execs/{execId}/kill`（`killSandboxExec`）
+> - `GET /v1/sandboxes/{sandboxId}/execs/{execId}/logs`（`getSandboxExecLogs`）
 
-### A5.1 `POST /v1/sandboxes/{sandboxId}/execs`
-
-必填头 `Idempotency-Key: <opKey>`；请求体（`additionalProperties: false`，上限 `2 MiB`）：
-
-```json
-{
-  "argv": ["sh", "-c", "cat /work/inputs/task.txt && echo done"],
-  "cwd": "/work/workspace",
-  "env": {
-    "CI": "1"
-  },
-  "stdinBase64": "",
-  "timeoutSeconds": 300,
-  "injectGateway": false
-}
-```
-
-- **执行与受理流程**：
-  1. 先校归属（`404` 优先），再查 `(callerId, sandboxId, opKey)`：同指纹返回 `200 OK` 原 `ExecView`（不双启）；异指纹返 `409 SANDBOX_IDEMPOTENCY_CONFLICT`（含仅切换 `injectGateway`）。
-  2. 校 `sandbox.state == "ready"`、`!sandbox.writeFenced`、`injectGateway == false`（`true` 返 `422 SANDBOX_INJECT_GATEWAY_DISALLOWED`）。
-  3. 短事务先原子抢占沙箱派发围栏（`!writeFenced` 且无在途派发；已有在途派发返 `409 SANDBOX_BUSY`、不留键）并落最小意图（`execId`、`opKey`、`requestFingerprint`、`cwd`、`timeoutSeconds`、`injectGateway`、`status: "starting"`），随后同步调 K8s 核验后的原 Pod UID daemon `POST /v1/execs`（`10s` 超时）。
-  4. daemon 原子 claim + 启动后立即返回 `202`（不等 `stdin` 消费完；若 `execve` 失败则带终态 `status: "failed", errorCode: "EXEC_SPAWN_FAILED"`）：CP 用**单调条件更新**（`WHERE status = 'starting'`，防止迟到回执覆盖快速退出已落库的终态）推进状态并释放派发围栏，向调用方返回 **`202 Accepted`**（`Location: /v1/sandboxes/{sandboxId}/execs/{execId}`）与 `ExecView`。
-  5. daemon 明确启动前拒绝：`409 BUSY` 回滚占位与派发围栏、返 `409 SANDBOX_BUSY`（不留键，可原键重试）；`422 EXEC_LIMIT_REACHED` 回滚占位与派发围栏、返 `422 SANDBOX_EXEC_LIMIT_REACHED`（不留键，须新建沙箱）；`422 EXEC_CWD_MISSING` 记 `not_started`、释放派发围栏、返 `422 SANDBOX_EXEC_CWD_MISSING`。
-  6. 派发断连、超时或 CP 崩溃：保留 `starting`/`unknown`（**绝不冒充 `running`**）与 `sandbox.writeFenced = true`，返 `503`/`504 SANDBOX_OPERATION_UNKNOWN`（**不阻塞显式 `DELETE`**）。**CP 后台协调器**在 `30s` 收敛窗内向原 Pod UID 调 `POST /v1/execs/{execId}/fence-absent`：确认存在则同步真实状态并解除受理写封锁；确认 `existed: false, fenced: true` 方标 `not_started` 并解封；K8s 确认原 Pod 终止/消失则标 `lost`；超时仍无法证实则标 `unknown` 并以 `write_fence_timeout` 回收沙箱。**绝不在替身 Pod 重放。**
-
-### A5.2 `ExecView`、查询、停止与日志
-
-```json
-{
-  "execId": "33333333-3333-4333-8333-333333333333",
-  "sandboxId": "11111111-1111-4111-8111-111111111111",
-  "opKey": "run-01:step-1",
-  "requestFingerprint": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
-  "cwd": "/work/workspace",
-  "timeoutSeconds": 300,
-  "injectGateway": false,
-  "status": "succeeded",
-  "source": "sandbox",
-  "exitCode": 0,
-  "signal": null,
-  "timedOut": false,
-  "terminatedBy": null,
-  "stdoutBytes": 128,
-  "stdoutRetainedBytes": 128,
-  "stdoutTruncated": false,
-  "stderrBytes": 0,
-  "stderrRetainedBytes": 0,
-  "stderrTruncated": false,
-  "reapClean": true,
-  "createdAt": "2026-12-24T12:02:00Z",
-  "startedAt": "2026-12-24T12:02:00Z",
-  "finishedAt": "2026-12-24T12:02:03Z",
-  "errorCode": null,
-  "contentAvailable": true,
-  "waitTimedOut": false
-}
-```
-
-- `status`：`starting` / `running` / `succeeded` / `failed` / `timed_out` / `cancelled` / `not_started` / `unknown` / `lost`。`exitCode: 0` 标 `source: "sandbox"`，绝不等于评测通过；`waitTimedOut: true` 仅表本地等待超时，区别于 `timedOut: true`（远端命令超时）。
-- **`GET /v1/sandboxes/{sandboxId}/execs/{execId}`**：可选 `waitMs`（`0..30000`，默认 `0`；越界 `400`）。断开本地 `GET` 绝不触发远端 `kill`；不续期 `idleTimeout`。
-- **`GET /v1/sandboxes/{sandboxId}/exec-keys/{opKey}`**：即时只读观察（无 `waitMs`），不重输 `stdin`、不派发、不续期 `idleTimeout`。
-- **`POST /v1/sandboxes/{sandboxId}/execs/{execId}/kill`**：可选 `{ "gracePeriodSeconds": 2 }`（`0..10`）。已终态返 `200 OK`，在途返 `202 Accepted`；仅杀该 Exec 进程组，不销毁沙箱（清场失败置 `unhealthy` 除外）。
-- **`GET /v1/sandboxes/{sandboxId}/execs/{execId}/logs`**：必填 `stream=stdout|stderr`，可选 `offset`（默认 `0`）、`maxBytes`（默认 `1 MiB`，上限 `4 MiB`）。响应 `200 OK` `application/octet-stream`，透传 `X-AP-Stream`、`X-AP-Offset`、`X-AP-Next-Offset`、`X-AP-Total-Bytes`、`X-AP-Emitted-Bytes`、`X-AP-Truncated`、`X-AP-EOF`、`X-AP-Slice-SHA256`、`X-AP-Source: sandbox`。客户端须逐片校验 `X-AP-Slice-SHA256`，仅在 `X-AP-EOF: true` 且校验通过后确认读完。Pod 消失返 `410 SANDBOX_CONTENT_UNAVAILABLE`，偏移越界返 `416 SANDBOX_LOG_OFFSET_OUT_OF_RANGE`。
+**跨端点语义与恢复补充**：
+- **键优先与受理边界**：Exec **不是持久化命令队列**，CP 不保存原始 `stdin`、敏感 `env`、完整命令或日志正文。在保留期内，命中既有 `(callerId, sandboxId, opKey)` 优先于沙箱状态、`writeFenced` 与能力检查（同指纹返 `200` 原 `ExecView` 不再调用 daemon，异指纹返 `409 SANDBOX_IDEMPOTENCY_CONFLICT`）。与上传共享派发围栏；`BUSY`（`409`）与达单沙箱 256 次上限（`422 SANDBOX_EXEC_LIMIT_REACHED`）回滚占位不留键；`cwd` 缺失保留 `not_started`（`422 SANDBOX_EXEC_CWD_MISSING`）；`execve` 失败带句柄返 `202`（`status: "failed", errorCode: "EXEC_SPAWN_FAILED"`）。
+- **模板环境与白名单**：按 `基础固定项（PATH/HOME=/home/sandbox/TMPDIR=/tmp/LANG） → 创建时冻结的合法模板 defaultEnv → 合法请求 env` 顺序合并，禁止覆盖 `HOME`、`TMPDIR` 与 `AP_*`；模板项不混入调用方 `env` 指纹，也不因后续模板更新改变旧现场。
+- **后台收敛与无人轮询保结果**：CP 启动前将遗留未确认 `starting` 升为 `unknown` 并置 `writeFenced=true`（不把已确认 `running` 误判为未发起）；未决派发在 `30s` 窗（服从更早 `sandbox.deadlineAt`）内向原 Pod UID 查回并原子 `fence-absent`（仅确认不存在方标 `not_started` 并解封；超时按 `write_fence_timeout` 回收）。已确认未终结轮次即使无人轮询也会后台核对，且空闲回收、`DELETE` 或重启后立即 `DELETE` 在停止 daemon / 删 Pod **之前**有界补查原 daemon 可读结果；临时失联不判 `lost`，仅原 Pod UID 消失且确无终态事实时判 `lost`。
+- **有界等待与日志完整性**：`waitMs`（`0..30000`）仅作用于 `GET /execs/{execId}` 单请求截止，不改 CP 全局 `WriteTimeout`；本地等待断开绝不杀远端进程；`waitTimedOut: true` 与远端 `timedOut: true` 分开表达。日志按 `offset` 分片（默认 `1 MiB`、上限 `4 MiB`），客户端须逐片校验 `X-AP-Slice-SHA256` 并在 `X-AP-EOF: true` 时确认读完；`exitCode: 0` 标 `source: "sandbox"`，绝不等于业务判分通过。

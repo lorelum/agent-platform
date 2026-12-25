@@ -210,6 +210,13 @@ func TestLoadSandboxRejectsInvalidAndNeverEchoesSecrets(t *testing.T) {
 				"uid":               1000, "gid": 1000,
 				"defaultEnv": map[string]string{"AP_DAEMON_SANDBOX_ID": "forged"},
 			},
+			{
+				"name":              "oversized-env-over-32kib",
+				"imageDigest":       "registry.example.internal/sandbox/ubuntu@sha256:1111111111111111111111111111111111111111111111111111111111111111",
+				"daemonImageDigest": "registry.example.internal/ap/daemon@sha256:2222222222222222222222222222222222222222222222222222222222222222",
+				"uid":               1000, "gid": 1000,
+				"defaultEnv": map[string]string{"BIG": strings.Repeat("A", (32<<10)+1)},
+			},
 		}
 		for _, tmpl := range badTemplates {
 			setValidSandboxEnv(t)

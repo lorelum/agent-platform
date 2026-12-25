@@ -337,9 +337,9 @@ func TestServerMTLSIdentityAndProtocolValidation(t *testing.T) {
 	}
 
 	// 3. Unknown route -> 404; wrong method -> 405; unknown JSON field -> 400.
-	resp, _ = doReq(t, goodClient, http.MethodPost, addr, "/v1/execs", goodHeaders, "{}")
+	resp, _ = doReq(t, goodClient, http.MethodPost, addr, "/v1/unknown-route", goodHeaders, "{}")
 	if resp.StatusCode != http.StatusNotFound {
-		t.Fatalf("expected 404 for unimplemented A5 route, got %d", resp.StatusCode)
+		t.Fatalf("expected 404 for unknown route, got %d", resp.StatusCode)
 	}
 	resp, _ = doReq(t, goodClient, http.MethodPost, addr, daemonv1.PathStatus, goodHeaders, "")
 	if resp.StatusCode != http.StatusMethodNotAllowed {

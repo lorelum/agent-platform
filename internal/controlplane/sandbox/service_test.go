@@ -67,6 +67,12 @@ type fakeRuntime struct {
 	onGetUpload         func(ctx context.Context, sandboxID, expectedPodUID, uploadKey string, useCleanupBudget bool) (daemonv1.UploadState, error, bool)
 	onFenceUploadAbsent func(ctx context.Context, sandboxID, expectedPodUID, uploadKey string, useCleanupBudget bool) (daemonv1.UploadFenceAbsentResponse, error, bool)
 	onStreamExport      func(ctx context.Context, sandboxID, expectedPodUID string, req daemonv1.ExportRequest, maxDuration, idleTimeout time.Duration) (*sandbox.ExportStream, error, bool)
+	onSubmitExec        func(ctx context.Context, sandboxID, expectedPodUID string, req daemonv1.ExecRequest) (daemonv1.ExecState, int, error, bool)
+	onListExecs         func(ctx context.Context, sandboxID, expectedPodUID string, useCleanupBudget bool) ([]daemonv1.ExecState, error, bool)
+	onGetExec           func(ctx context.Context, sandboxID, expectedPodUID, execID string, waitMs int, useCleanupBudget bool) (daemonv1.ExecState, error, bool)
+	onFenceExecAbsent   func(ctx context.Context, sandboxID, expectedPodUID, execID string, useCleanupBudget bool) (daemonv1.ExecFenceAbsentResponse, error, bool)
+	onKillExec          func(ctx context.Context, sandboxID, expectedPodUID, execID string, graceSec int) (daemonv1.ExecState, int, error, bool)
+	onReadExecLogs      func(ctx context.Context, sandboxID, expectedPodUID, execID, stream string, offset, maxBytes int64) (sandbox.ExecLogSlice, error, bool)
 
 	clock *fakeClock
 }
@@ -359,6 +365,78 @@ func (f *fakeRuntime) StreamExport(ctx context.Context, sandboxID, expectedPodUI
 		}
 	}
 	return nil, sandbox.ErrRuntimeDaemonUnreachable
+}
+
+func (f *fakeRuntime) SubmitExec(ctx context.Context, sandboxID, expectedPodUID string, req daemonv1.ExecRequest) (daemonv1.ExecState, int, error) {
+	f.mu.Lock()
+	hook := f.onSubmitExec
+	f.mu.Unlock()
+	if hook != nil {
+		if resp, status, err, handled := hook(ctx, sandboxID, expectedPodUID, req); handled {
+			return resp, status, err
+		}
+	}
+	return daemonv1.ExecState{}, 0, sandbox.ErrRuntimeDaemonUnreachable
+}
+
+func (f *fakeRuntime) ListExecs(ctx context.Context, sandboxID, expectedPodUID string, useCleanupBudget bool) ([]daemonv1.ExecState, error) {
+	f.mu.Lock()
+	hook := f.onListExecs
+	f.mu.Unlock()
+	if hook != nil {
+		if items, err, handled := hook(ctx, sandboxID, expectedPodUID, useCleanupBudget); handled {
+			return items, err
+		}
+	}
+	return nil, sandbox.ErrRuntimeDaemonUnreachable
+}
+
+func (f *fakeRuntime) GetExec(ctx context.Context, sandboxID, expectedPodUID, execID string, waitMs int, useCleanupBudget bool) (daemonv1.ExecState, error) {
+	f.mu.Lock()
+	hook := f.onGetExec
+	f.mu.Unlock()
+	if hook != nil {
+		if resp, err, handled := hook(ctx, sandboxID, expectedPodUID, execID, waitMs, useCleanupBudget); handled {
+			return resp, err
+		}
+	}
+	return daemonv1.ExecState{}, sandbox.ErrRuntimeDaemonUnreachable
+}
+
+func (f *fakeRuntime) FenceExecAbsent(ctx context.Context, sandboxID, expectedPodUID, execID string, useCleanupBudget bool) (daemonv1.ExecFenceAbsentResponse, error) {
+	f.mu.Lock()
+	hook := f.onFenceExecAbsent
+	f.mu.Unlock()
+	if hook != nil {
+		if resp, err, handled := hook(ctx, sandboxID, expectedPodUID, execID, useCleanupBudget); handled {
+			return resp, err
+		}
+	}
+	return daemonv1.ExecFenceAbsentResponse{}, sandbox.ErrRuntimeDaemonUnreachable
+}
+
+func (f *fakeRuntime) KillExec(ctx context.Context, sandboxID, expectedPodUID, execID string, graceSec int) (daemonv1.ExecState, int, error) {
+	f.mu.Lock()
+	hook := f.onKillExec
+	f.mu.Unlock()
+	if hook != nil {
+		if resp, status, err, handled := hook(ctx, sandboxID, expectedPodUID, execID, graceSec); handled {
+			return resp, status, err
+		}
+	}
+	return daemonv1.ExecState{}, 0, sandbox.ErrRuntimeDaemonUnreachable
+}
+
+func (f *fakeRuntime) ReadExecLogs(ctx context.Context, sandboxID, expectedPodUID, execID, stream string, offset, maxBytes int64) (sandbox.ExecLogSlice, error) {
+	f.mu.Lock()
+	hook := f.onReadExecLogs
+	f.mu.Unlock()
+	if hook != nil {
+		if slice, err, handled := hook(ctx, sandboxID, expectedPodUID, execID, stream, offset, maxBytes); handled {
+			return slice, err
+		}
+	}
+	return sandbox.ExecLogSlice{}, sandbox.ErrRuntimeDaemonUnreachable
 }
 
 func defaultTemplate() sandbox.TemplateSpec {

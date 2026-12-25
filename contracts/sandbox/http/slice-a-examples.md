@@ -1,6 +1,6 @@
 # AP Sandbox 切片 A 正反例与故障收敛样例
 
-本文件配套正式 [CP OpenAPI（A3 生命周期 / A4 文件上传与导出）](../../http/control-plane.yaml)、[公开 HTTP 暂存合同（A5）](./slice-a-staging.md) 与 [CP ↔ daemon 协议 v1](../daemon/v1/protocol.md)，逐条对照 [总体设计 #576](https://github.com/lorelum/agent-platform/issues/576) §4.3 的 **`1A`、`2`、`3`、`4`、`5A`、`8A`** 及 [#577](https://github.com/lorelum/agent-platform/issues/577) 验收边界。所有地址、凭据与摘要均为占位符；A3/A4 正式字段定义见 OpenAPI，A5 暂存字段见暂存合同，此处仅给可互通样例与精确判据。
+本文件配套正式 [CP OpenAPI（A3 生命周期 / A4 文件上传与导出 / A5 Exec 与日志）](../../http/control-plane.yaml)、[跨端点语义索引](./slice-a-staging.md) 与 [CP ↔ daemon 协议 v1](../daemon/v1/protocol.md)，逐条对照 [总体设计 #576](https://github.com/lorelum/agent-platform/issues/576) §4.3 的 **`1A`、`2`、`3`、`4`、`5A`、`8A`** 及 [#577](https://github.com/lorelum/agent-platform/issues/577) 验收边界。所有地址、凭据与摘要均为占位符；A3/A4/A5 正式字段定义均见 OpenAPI，此处仅给可互通样例与精确判据。
 
 ---
 
@@ -243,7 +243,8 @@ Content-Type: application/json
 | **快速退出早于 `POST /v1/execs` 回执写库** | `GET` 已把 SQLite 推进到 `succeeded`；迟到的 `202 running` 回执执行 `WHERE status = 'starting'` 条件更新被忽略，**绝不覆盖终态** |
 | **daemon 不可达超 `30s` 收敛窗（Pod 未确认消失）** | 失联不直接标 `lost`；超 `30s` 保持 `status: "unknown"`，沙箱转 `terminating (write_fence_timeout)` 回收 |
 | **K8s 确认原 Pod 终止/消失** | Exec 收敛为 `lost`，沙箱归因 `pod_lost`/`oom_killed`/`deadline_exceeded`，绝不在新 Pod 重放 |
-| **同 `opKey` 仅改 `injectGateway: true`** | 命中同键异指纹，返 `409 SANDBOX_IDEMPOTENCY_CONFLICT`；换另一沙箱使用 `step-eval-01` 独立受理 |
+| **同 `opKey` 仅改 `injectGateway: true`** | 命中同键异指纹，返 `409 SANDBOX_IDEMPOTENCY_CONFLICT`（即使沙箱已封锁或已终止）；换另一沙箱使用 `step-eval-01` 独立受理 |
+| **模板默认 env 与请求 env 合并** | 按 `基础 PATH/HOME/TMPDIR/LANG → 实例冻结模板 defaultEnv → 合法请求 env` 合并，模板项不进入指纹且不受后续模板更新影响；请求或模板覆盖 `HOME`、`TMPDIR` 或 `AP_*` 均返 `400 INVALID_ARGUMENT` |
 
 ---
 

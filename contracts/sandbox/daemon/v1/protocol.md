@@ -50,7 +50,7 @@ daemon 启动时从 Downward API（`metadata.uid`）读取 `podUid`，从启动�
   - `X-AP-Sandbox-ID` 不匹配 → `409 Conflict`（`code: "INSTANCE_MISMATCH"`）
   - `X-AP-Pod-UID` 不匹配 → `409 Conflict`（`code: "POD_UID_MISMATCH"`）
 - **在途升级与版本配对策略**：禁止静默降级或协商。
-  - 同一主版本 `v1` 增量交付端点（如 A2 → A4 新增 `/v1/uploads/*` 与 `/v1/exports`）升级时，应先排空旧 daemon 镜像的在途实例（或待其自然终结）后再将新模板钉定到含 A4 端点的 daemon digest；若 CP 在过渡期接触到尚未实现 A4 的旧 daemon，旧路由统一返回 `404 NOT_FOUND`，CP **绝不得**把通用路由 `404 NOT_FOUND` 误判为业务缺失（如 `404 UPLOAD_NOT_FOUND` 或 `404 PATH_NOT_FOUND`），避免触发误封锁或误结案。
+  - 同一主版本 `v1` 增量交付端点（如 A2 → A4 新增 `/v1/uploads/*` 与 `/v1/exports`，A4 → A5 新增 `/v1/execs*`）升级时，应先排空旧 daemon 镜像的在途实例（或待其自然终结）后再将新模板钉定到含新端点的 daemon digest；若 CP 在过渡期接触到尚未实现对应切片的旧 daemon，旧路由统一返回 `404 NOT_FOUND`，CP **绝不得**把通用路由 `404 NOT_FOUND` 误判为业务缺失（如 `404 UPLOAD_NOT_FOUND`、`404 PATH_NOT_FOUND` 或 `404 EXEC_NOT_FOUND`），避免触发误封锁或误结案。
   - 破坏性升级至 `v2` 仅允许二选一：（1）CP 同时兼容 `v1`（已固定 `v1` daemon digest 的在途沙箱）与 `v2`（新出队沙箱）；（2）停受理并排空所有在途 `v1` 沙箱后再升级 CP 与固定 daemon digest。
 
 ---
@@ -166,6 +166,7 @@ A2 在目标集群实测一次并冻结唯一 daemon 布局（`ImageVolume` 直�
 | **A4** | `POST /v1/uploads/{uploadKey}/fence-absent` | 原子核验 `uploadKey` 是否存在；不存在则落内存拒绝围栏 | 否 |
 | **A4** | `POST /v1/exports` | 占锁稳定导出（`multipart/mixed` 归档 + 末尾完成清单） | 释放 `activeOp` 时重置 |
 | **A5** | `POST /v1/execs` | 同步受理（原子 claim + 锁外 spawn + 异步泵） | 释放 `activeOp` 时重置 |
+| **A5** | `GET /v1/execs` | 内部只读批量快照（每沙箱至多 256 条元数据，不含输入/日志） | 否 |
 | **A5** | `GET /v1/execs/{execId}` | 只读查询 Exec 状态（支持有界 `waitMs`） | 否 |
 | **A5** | `POST /v1/execs/{execId}/fence-absent` | 原子核验 `execId` 是否存在；不存在则落内存拒绝围栏 | 否 |
 | **A5** | `POST /v1/execs/{execId}/kill` | 终止在途 Exec 并回收进程组 | 否（由释放触发） |
@@ -299,7 +300,7 @@ A2 在目标集群实测一次并冻结唯一 daemon 布局（`ImageVolume` 直�
 
 #### `POST /v1/execs`
 
-CP 同步受理超时 `10s`。请求体（`application/json`，最大 `2 MiB`）：
+CP 同步受理超时 `10s`。公开请求体上限 `2 MiB`；daemon 内部接收体允许在 `2 MiB` 之上保留 `4 KiB` 协议元数据余量（`execId`、`opKey`、`requestFingerprint`、`effectiveDeadlineAt`），避免因内部追加字段误拒满足公开合同上限的合法输入。请求体（`application/json`）：
 
 ```json
 {
@@ -312,10 +313,12 @@ CP 同步受理超时 `10s`。请求体（`application/json`，最大 `2 MiB`）
     "CI": "1"
   },
   "stdinBase64": "",
-  "effectiveDeadlineAt": "2026-12-24T12:10:00Z",
+  "effectiveDeadlineAt": "2026-12-24T12:10:00.250Z",
   "injectGateway": false
 }
 ```
+
+- `effectiveDeadlineAt` 支持 `RFC3339Nano` 亚秒精度（同时兼容秒级 `RFC3339`），确保 `timeoutSeconds=1` 等短超时不因截断到秒被压缩，且始终受沙箱绝对 `deadlineAt` 封顶。
 
 **两阶段执行流（短锁内零 I/O，并发停止与迟到启动不可穿透）**：
 1. **短锁原子 Claim**：
@@ -325,9 +328,9 @@ CP 同步受理超时 `10s`。请求体（`application/json`，最大 `2 MiB`）
    - 检查 `lifecycle == "running"` 且未过 `deadlineAt`、`activeOp == null`（忙返 `409 BUSY`，**不留 `execs[execId]`**）、`injectGateway == false`（否则 `422 INJECT_GATEWAY_DISALLOWED`）、`env` 不含 `AP_*`、`cwd` 路径合法。
    - **原子写入 `execs[execId]`（`status: "starting"`，启动前即可由 `GET` 观察，绝不提前标 `running`）** 与 `activeOp = { kind: "exec", id: execId }`，**释放锁**。
 2. **锁外准备与受控 Spawn**：
-   - 校验 `cwd` 为已存在目录（缺失则锁内标 `not_started`、释放 `activeOp`、返 `422 EXEC_CWD_MISSING`）。
-   - 构造白名单环境（固定基础 `PATH`、`$HOME`、`TMPDIR`、`LANG` + 请求 `env`，**不含任何控制/TLS/Downward 变量**）。
-   - **可执行程序解析**：若 `argv[0]` 不含 `/`，按上述白名单 `PATH` 做标准 POSIX `LookPath` 解析（与 `["sh", "-c", ...]`、`["python3", "run.py"]` 示例一致）；若含 `/`，直接执行该路径；**绝不隐式套 shell**。
+   - 校验 `cwd` 为 `/work` 内受控安全路径（禁 `/work/.staging`、禁越界符号链接）下的已存在目录（缺失则锁内标 `not_started`、释放 `activeOp`、返 `422 EXEC_CWD_MISSING`）。
+   - 构造白名单环境（**不遍历继承 daemon 进程环境，也不依赖镜像自带 `ENV`**）：按 `基础固定项（PATH、HOME=/home/sandbox、TMPDIR=/tmp、LANG=C.UTF-8） → 创建时冻结并经受控变量 AP_DAEMON_TEMPLATE_ENV_B64（Base64 JSON，daemon 启动解析后立即 unset，规避 K8s $(...) 展开）传入的合法模板默认项 → 合法请求 env` 顺序合并，同名非保留项后者优先。平台固定 `HOME`、`TMPDIR`，禁止模板或请求覆盖 `HOME`、`TMPDIR` 与 `AP_*`，且绝不向子进程透传任何控制/TLS/Downward 变量。模板项不混入调用方 `env` 指纹。
+   - **可执行程序解析**：若 `argv[0]` 不含 `/`，按上述最终合并后的 `PATH` 与 `cwd` 做标准 POSIX `LookPath` 解析（不隐式使用 daemon 进程 `PATH`，与 `["sh", "-c", ...]`、`["python3", "run.py"]` 示例一致）；若含 `/`，按 `cwd`（相对路径）或直接（绝对路径）执行该路径；**绝不隐式套 shell**。
    - 预创建 `/run/ap-daemon/execs/<execId>/{stdout,stderr}.log`（受总量预算约束）。
    - **启动决定线性化点与取消交接（消除锁外 spawn 的 kill 竞态）**：
      - 获取短锁提交启动决定（线性化点）：若在此前已触发 `effectiveDeadlineAt`（超时）、`kill` 或 `stop`/`deadline_expired`（取消），则**不执行 `execve`**，按原因区分原子落终态（超时：`status: "timed_out"`, `timedOut: true`, `terminatedBy: "exec_timeout"` / `"sandbox_deadline"`；取消：`status: "cancelled"`, `terminatedBy: "caller_kill"` / `"sandbox_stop"`）、释放 `activeOp`、解锁并返回；否则原子置内部 `spawning = true`（对外仍呈 `status: "starting"`）并释放锁。
@@ -377,10 +380,11 @@ CP 同步受理超时 `10s`。请求体（`application/json`，最大 `2 MiB`）
 - **日志总预算与截断**：
   - `/run/ap-daemon` 卷容量 `256 MiB`：预留 `64 MiB` 运行余量，全沙箱跨所有 Exec 的持久化日志总量上限为 **`192 MiB`**；单条 Exec 的 `stdout`、`stderr` 各自独立上限 **`16 MiB`**（同时受全沙箱剩余 `192 MiB` 预算约束）。
   - 任一上限耗尽时，置对应 `Truncated = true`，停止继续写盘但**持续排空管道直至 EOF**（防止子进程阻塞），准确累加 `stdoutBytes`/`stderrBytes`（总产出）与 `RetainedBytes`（已留存）。
-- **进程组清场**：子进程退出、到 `effectiveDeadlineAt` 或 `kill` 后，向进程组及孤儿后代发 `SIGTERM`（超时/kill 时）→ 宽限期 → `SIGKILL` 并完整 `wait`（参考 `internal/workerbridge/pgreap/pgreap_linux.go`）。清场干净置 `reapClean: true` 并释放 `activeOp`（重置 `idleSince`）；若 `5s` 清场上限内无法确认干净，记录 `reapClean: false`、`errorCode: "REAP_FAILED"`，置 `lifecycle = "unhealthy"` 拒绝后续新 Exec，交由 CP 回收沙箱。
+- **进程组清场**：子进程退出、到 `effectiveDeadlineAt` 或 `kill` 后，向进程组及被 PID 1 领养的孤儿后代（在 leader `cmd.Wait` 回收后，仅扫描 `/proc/self/task/*/children` 逐一处理，**严禁调用 `kill(-1)` 广播无关进程**）发 `SIGTERM`（超时/kill 时）→ 宽限期 → `SIGKILL` 并完整 `wait` 直至无残余子进程。清场干净置 `reapClean: true` 并释放 `activeOp`（重置 `idleSince`）；若 `5s` 清场上限内无法确认干净，记录 `reapClean: false`、`errorCode: "REAP_FAILED"`（且自然退出不得标为 `succeeded`），置 `lifecycle = "unhealthy"` 拒绝后续新 Exec，交由 CP 回收沙箱。
 
-#### `GET /v1/execs/{execId}`、`POST /v1/execs/{execId}/fence-absent`、`POST /v1/execs/{execId}/kill`、`GET /v1/execs/{execId}/logs`
+#### `GET /v1/execs`、`GET /v1/execs/{execId}`、`POST /v1/execs/{execId}/fence-absent`、`POST /v1/execs/{execId}/kill`、`GET /v1/execs/{execId}/logs`
 
+- **`GET /v1/execs`**（仅 CP 内部使用，不暴露公开端点；CP 超时 `5s`，独立响应上限 `512 KiB`）：短锁只读返回 `{ "items": [<ExecState>, ...] }`，包含本实例内存 `execs` 表中全部记录（至多 `256` 条元数据，零输入与日志正文）。供 CP 在 `ready` 后台换轮/空闲核对与 `terminating` 删 Pod 前以**一次 K8s 核验 + 一次 RPC** 完整补查全部未终结轮次，不重置 `idleSince`。
 - **`GET /v1/execs/{execId}`**：可选 `waitMs`（`0..30000`，默认 `0`；越界 `400`）。`starting`/`running` 时阻塞等待至终态或到期，返回 `200 OK` `ExecState`；不存在返 `404 EXEC_NOT_FOUND`。不重置 `idleSince`。
 - **`POST /v1/execs/{execId}/fence-absent`**（CP 超时 `5s`）：与 `POST /v1/execs` 共用同一短锁严格互斥——若 `execs[execId]` 已存在（含 `starting`），返回 `200 OK { "existed": true, "fenced": false, "exec": <ExecState> }`；若不存在，将 `execId` 写入内存 `fencedExecs` 并返回 `200 OK { "existed": false, "fenced": true, "exec": null }`，任何迟到 `POST /v1/execs` 一律返回 `409 EXEC_FENCED`。
 - **`POST /v1/execs/{execId}/kill`**（CP 超时 `5s`）：请求 `{ "gracePeriodSeconds": 2 }`（`0..10`）。已终态幂等返 `200 OK`（保留既有 `timed_out` / `cancelled` / `failed` 等归因）；`starting` 且位于启动线性化点之前则标记取消阻断 `execve`（`cancelled`, `terminatedBy: "caller_kill"`）并返 `202`；`starting` 且已进入 `spawning`（PID 尚未发布）则在短锁内记录 `pendingCancel`（`caller_kill`, `gracePeriodSeconds`）交由 `execve` 返回时原子交接终止并返 `202`（不丢取消、不提前释放 `activeOp`）；`running` 则向 `pgid` 发 `SIGTERM`→宽限→`SIGKILL` 并返 `202`；不存在返 `404 EXEC_NOT_FOUND`。

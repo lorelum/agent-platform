@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net/http"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	daemonv1 "github.com/lorelum/agent-platform/contracts/sandbox/daemon/v1"
@@ -62,6 +63,8 @@ type StateMachine struct {
 	activeDone    chan struct{}
 	uploads       map[string]*uploadRecord
 	fencedUploads map[string]struct{}
+	execs         map[string]*execRecord
+	fencedExecs   map[string]struct{}
 }
 
 type uploadRecord struct {
@@ -164,6 +167,8 @@ func NewStateMachine(cfg StateConfig) (*StateMachine, error) {
 		timerWakeCh:   make(chan struct{}, 1),
 		uploads:       make(map[string]*uploadRecord),
 		fencedUploads: make(map[string]struct{}),
+		execs:         make(map[string]*execRecord),
+		fencedExecs:   make(map[string]struct{}),
 	}, nil
 }
 
@@ -281,6 +286,21 @@ func (s *StateMachine) beginShutdownLocked(now time.Time, nextLifecycle, fenceRe
 	}
 	s.notifyTimerLocked()
 	if s.activeOp != nil {
+		if s.activeOp.kind == daemonv1.ActiveOpKindExec {
+			if rec, ok := s.execs[s.activeOp.id]; ok {
+				termBy := daemonv1.TerminatedBySandboxStop
+				timedOut := false
+				if nextLifecycle == daemonv1.LifecycleDeadlineExpired {
+					termBy = daemonv1.TerminatedBySandboxDeadline
+					timedOut = true
+				}
+				s.requestExecCancelLocked(rec, execCancelIntent{
+					terminatedBy: termBy,
+					timedOut:     timedOut,
+					grace:        grace,
+				})
+			}
+		}
 		return s.activeOp.cancel
 	}
 	return nil
@@ -772,8 +792,8 @@ func (s *StateMachine) Stop(reason string, grace time.Duration) (daemonv1.StopRe
 			return cancel
 		}
 		// Never fabricate a successful HTTP stop receipt after an unrequested signal
-		// already transitioned the daemon to unhealthy.
-		if s.lifecycle == daemonv1.LifecycleUnhealthy {
+		// already initiated shutdown into unhealthy state.
+		if s.lifecycle == daemonv1.LifecycleUnhealthy && s.shutdown != nil {
 			errResp, code = s.lifecycleRejectionLocked()
 			return cancel
 		}
@@ -827,4 +847,534 @@ func (s *StateMachine) CheckLocalTimers() {
 		}
 		return nil
 	})
+}
+
+// ---- A5 Exec state machine (short-lock, zero I/O under mu) ----
+
+type execLogStream struct {
+	emittedBytes  atomic.Int64
+	retainedBytes atomic.Int64
+	truncated     atomic.Bool
+}
+
+// snapshot loads counters in reverse of pumpLogStream's write order
+// (emitted.Add -> retained.Store -> truncated.Store) so emitted >= retained
+// holds for every concurrent read.
+func (l *execLogStream) snapshot() (emitted, retained int64, truncated bool) {
+	truncated = l.truncated.Load()
+	retained = l.retainedBytes.Load()
+	emitted = l.emittedBytes.Load()
+	return emitted, retained, truncated
+}
+
+type execCancelIntent struct {
+	terminatedBy string
+	timedOut     bool
+	grace        time.Duration
+}
+
+type execRecord struct {
+	execID             string
+	opKey              string
+	requestFingerprint string
+	effectiveDeadline  time.Time
+
+	status       string
+	exitCode     *int
+	signal       *int
+	timedOut     bool
+	terminatedBy string
+	reapClean    *bool
+	startedAt    *time.Time
+	finishedAt   *time.Time
+	errorCode    string
+
+	spawning      bool
+	pgid          int
+	pendingCancel *execCancelIntent
+	cancelSent    bool
+	cancelCh      chan execCancelIntent
+	doneCh        chan struct{}
+
+	stdout *execLogStream
+	stderr *execLogStream
+}
+
+func (e *execRecord) toWire() daemonv1.ExecState {
+	var exitCode *int
+	if e.exitCode != nil {
+		v := *e.exitCode
+		exitCode = &v
+	}
+	var sig *int
+	if e.signal != nil {
+		v := *e.signal
+		sig = &v
+	}
+	var termBy *string
+	if e.terminatedBy != "" {
+		v := e.terminatedBy
+		termBy = &v
+	}
+	var reapClean *bool
+	if e.reapClean != nil {
+		v := *e.reapClean
+		reapClean = &v
+	}
+	var startedAt *string
+	if e.startedAt != nil {
+		v := daemonv1.FormatTimestamp(*e.startedAt)
+		startedAt = &v
+	}
+	var finishedAt *string
+	if e.finishedAt != nil {
+		v := daemonv1.FormatTimestamp(*e.finishedAt)
+		finishedAt = &v
+	}
+	var errCode *string
+	if e.errorCode != "" {
+		v := e.errorCode
+		errCode = &v
+	}
+	outEmitted, outRetained, outTrunc := e.stdout.snapshot()
+	errEmitted, errRetained, errTrunc := e.stderr.snapshot()
+	return daemonv1.ExecState{
+		ExecID:              e.execID,
+		OpKey:               e.opKey,
+		RequestFingerprint:  e.requestFingerprint,
+		Status:              e.status,
+		Source:              daemonv1.SourceSandbox,
+		ExitCode:            exitCode,
+		Signal:              sig,
+		TimedOut:            e.timedOut,
+		TerminatedBy:        termBy,
+		StdoutBytes:         outEmitted,
+		StdoutRetainedBytes: outRetained,
+		StdoutTruncated:     outTrunc,
+		StderrBytes:         errEmitted,
+		StderrRetainedBytes: errRetained,
+		StderrTruncated:     errTrunc,
+		ReapClean:           reapClean,
+		StartedAt:           startedAt,
+		FinishedAt:          finishedAt,
+		ErrorCode:           errCode,
+	}
+}
+
+// ExecSession holds an admitted in-flight Exec that owns the single daemon activity slot.
+type ExecSession struct {
+	ExecID            string
+	EffectiveDeadline time.Time
+	SandboxDeadline   time.Time
+	rec               *execRecord
+	release           func()
+	sm                *StateMachine
+}
+
+// ExecBeginParams supplies validated exec metadata for atomic in-memory admission.
+type ExecBeginParams struct {
+	ExecID             string
+	OpKey              string
+	RequestFingerprint string
+	EffectiveDeadline  time.Time
+	InjectGateway      bool
+}
+
+// BeginExec atomically arbitrates fence-absent tombstones, dedup/replay, 256-exec cap,
+// lifecycle, injectGateway, and single-activity slot ownership under the short mutex.
+func (s *StateMachine) BeginExec(params ExecBeginParams) (session *ExecSession, replay *daemonv1.ExecState, errResp *daemonv1.ErrorResponse, code int) {
+	code = http.StatusOK
+	s.withLock(func(now time.Time) context.CancelFunc {
+		cancelPending := s.checkDeadlineLocked(now)
+		if _, fenced := s.fencedExecs[params.ExecID]; fenced {
+			errResp = &daemonv1.ErrorResponse{
+				Code:    daemonv1.ErrCodeExecFenced,
+				Message: "exec ID was fenced as absent",
+			}
+			code = http.StatusConflict
+			return cancelPending
+		}
+		if existing, ok := s.execs[params.ExecID]; ok {
+			if existing.requestFingerprint != params.RequestFingerprint || existing.opKey != params.OpKey {
+				errResp = &daemonv1.ErrorResponse{
+					Code:    daemonv1.ErrCodeExecConflict,
+					Message: "exec ID already exists with different parameters",
+				}
+				code = http.StatusConflict
+				return cancelPending
+			}
+			w := existing.toWire()
+			replay = &w
+			code = http.StatusOK
+			return cancelPending
+		}
+		if len(s.execs) >= daemonv1.ExecMaxPerSandbox {
+			errResp = &daemonv1.ErrorResponse{
+				Code:    daemonv1.ErrCodeExecLimitReached,
+				Message: "maximum exec count reached for this sandbox",
+			}
+			code = http.StatusUnprocessableEntity
+			return cancelPending
+		}
+		if s.lifecycle != daemonv1.LifecycleRunning {
+			errResp, code = s.lifecycleRejectionLocked()
+			return cancelPending
+		}
+		if params.InjectGateway {
+			errResp = &daemonv1.ErrorResponse{
+				Code:    daemonv1.ErrCodeInjectGatewayDisallowed,
+				Message: "injectGateway is not allowed on offline sandbox",
+			}
+			code = http.StatusUnprocessableEntity
+			return cancelPending
+		}
+		_, release, actErr, actCode := s.acquireActivityLocked(context.Background(), daemonv1.ActiveOpKindExec, params.ExecID, now)
+		if actErr != nil {
+			errResp, code = actErr, actCode
+			return cancelPending
+		}
+		effDeadline := params.EffectiveDeadline.UTC()
+		if s.deadlineAt.Before(effDeadline) {
+			effDeadline = s.deadlineAt
+		}
+		rec := &execRecord{
+			execID:             params.ExecID,
+			opKey:              params.OpKey,
+			requestFingerprint: params.RequestFingerprint,
+			effectiveDeadline:  effDeadline,
+			status:             daemonv1.ExecStatusStarting,
+			cancelCh:           make(chan execCancelIntent, 1),
+			doneCh:             make(chan struct{}),
+			stdout:             &execLogStream{},
+			stderr:             &execLogStream{},
+		}
+		s.execs[params.ExecID] = rec
+		session = &ExecSession{
+			ExecID:            params.ExecID,
+			EffectiveDeadline: effDeadline,
+			SandboxDeadline:   s.deadlineAt,
+			rec:               rec,
+			release:           release,
+			sm:                s,
+		}
+		return cancelPending
+	})
+	return session, replay, errResp, code
+}
+
+// requestExecCancelLocked records the first cancel/timeout/stop decision on rec.
+// Repeated kills never overwrite the first decision or reset grace period.
+func (s *StateMachine) requestExecCancelLocked(rec *execRecord, intent execCancelIntent) {
+	if daemonv1.IsTerminalDaemonExecStatus(rec.status) {
+		return
+	}
+	if rec.pendingCancel != nil || rec.cancelSent {
+		return
+	}
+	if rec.pgid > 0 {
+		rec.cancelSent = true
+		select {
+		case rec.cancelCh <- intent:
+		default:
+		}
+		return
+	}
+	cp := intent
+	rec.pendingCancel = &cp
+}
+
+// FailNotStarted records a pre-spawn rejection (e.g. EXEC_CWD_MISSING), closes doneCh,
+// and releases the single activity slot.
+func (e *ExecSession) FailNotStarted(errorCode string) daemonv1.ExecState {
+	var wire daemonv1.ExecState
+	e.sm.withLock(func(now time.Time) context.CancelFunc {
+		t := now.UTC()
+		clean := true
+		e.rec.status = daemonv1.ExecStatusNotStarted
+		e.rec.reapClean = &clean
+		e.rec.finishedAt = &t
+		e.rec.errorCode = errorCode
+		close(e.rec.doneCh)
+		wire = e.rec.toWire()
+		return nil
+	})
+	e.release()
+	return wire
+}
+
+// LinearizeSpawn checks under the short lock whether cancel, stop, sandbox deadline,
+// or command effectiveDeadline already fired before execve. If so, it finalizes the
+// exec without spawning, releases activeOp, and returns (false, finalState). Otherwise
+// it sets spawning=true (status stays "starting") and returns (true, zero).
+func (e *ExecSession) LinearizeSpawn() (proceed bool, terminalState daemonv1.ExecState) {
+	var aborted bool
+	e.sm.withLock(func(now time.Time) context.CancelFunc {
+		cancelPending := e.sm.checkDeadlineLocked(now)
+		if e.rec.pendingCancel == nil && !now.Before(e.rec.effectiveDeadline) {
+			termBy := daemonv1.TerminatedByExecTimeout
+			if !now.Before(e.sm.deadlineAt) {
+				termBy = daemonv1.TerminatedBySandboxDeadline
+			}
+			e.rec.pendingCancel = &execCancelIntent{
+				terminatedBy: termBy,
+				timedOut:     true,
+				grace:        time.Duration(daemonv1.DefaultGraceSeconds) * time.Second,
+			}
+		}
+		if e.rec.pendingCancel != nil {
+			intent := *e.rec.pendingCancel
+			t := now.UTC()
+			clean := true
+			if intent.timedOut {
+				e.rec.status = daemonv1.ExecStatusTimedOut
+				e.rec.timedOut = true
+			} else {
+				e.rec.status = daemonv1.ExecStatusCancelled
+				e.rec.timedOut = false
+			}
+			e.rec.terminatedBy = intent.terminatedBy
+			e.rec.reapClean = &clean
+			e.rec.startedAt = nil
+			e.rec.finishedAt = &t
+			close(e.rec.doneCh)
+			terminalState = e.rec.toWire()
+			aborted = true
+			return cancelPending
+		}
+		e.rec.spawning = true
+		proceed = true
+		return cancelPending
+	})
+	if aborted {
+		e.release()
+	}
+	return proceed, terminalState
+}
+
+// FailSpawn atomically finalizes an exec whose execve failed with status=failed,
+// errorCode=EXEC_SPAWN_FAILED, reapClean=true, and releases activeOp.
+func (e *ExecSession) FailSpawn() daemonv1.ExecState {
+	var wire daemonv1.ExecState
+	e.sm.withLock(func(now time.Time) context.CancelFunc {
+		t := now.UTC()
+		clean := true
+		e.rec.spawning = false
+		e.rec.status = daemonv1.ExecStatusFailed
+		e.rec.errorCode = daemonv1.ErrCodeExecSpawnFailed
+		e.rec.reapClean = &clean
+		e.rec.startedAt = nil
+		e.rec.finishedAt = &t
+		close(e.rec.doneCh)
+		wire = e.rec.toWire()
+		return nil
+	})
+	e.release()
+	return wire
+}
+
+// CompleteSpawn publishes pgid and transitions status starting -> running atomically.
+// If a cancel/stop/deadline arrived while spawning==true, it returns that pendingCancel
+// to the sole runner goroutine and marks cancelSent=true so the runner terminates pgid
+// immediately without losing the cancel or releasing activeOp early.
+func (e *ExecSession) CompleteSpawn(pgid int) (ackState daemonv1.ExecState, immediateCancel *execCancelIntent) {
+	e.sm.withLock(func(now time.Time) context.CancelFunc {
+		cancelPending := e.sm.checkDeadlineLocked(now)
+		t := now.UTC()
+		e.rec.spawning = false
+		e.rec.pgid = pgid
+		e.rec.startedAt = &t
+		e.rec.status = daemonv1.ExecStatusRunning
+		if e.rec.pendingCancel == nil && !now.Before(e.rec.effectiveDeadline) {
+			termBy := daemonv1.TerminatedByExecTimeout
+			if !now.Before(e.sm.deadlineAt) {
+				termBy = daemonv1.TerminatedBySandboxDeadline
+			}
+			e.rec.pendingCancel = &execCancelIntent{
+				terminatedBy: termBy,
+				timedOut:     true,
+				grace:        time.Duration(daemonv1.DefaultGraceSeconds) * time.Second,
+			}
+		}
+		if e.rec.pendingCancel != nil {
+			cp := *e.rec.pendingCancel
+			immediateCancel = &cp
+			e.rec.cancelSent = true
+		}
+		ackState = e.rec.toWire()
+		return cancelPending
+	})
+	return ackState, immediateCancel
+}
+
+// ExecOutcome captures the sole runner's finalized process/reap outcome.
+type ExecOutcome struct {
+	Status       string
+	ExitCode     *int
+	Signal       *int
+	TimedOut     bool
+	TerminatedBy string
+	ReapClean    bool
+	ErrorCode    string
+}
+
+// Finish atomically commits the terminal ExecOutcome after pipes are drained and
+// reaping completes, marks daemon unhealthy if !ReapClean, closes doneCh, and
+// releases the single activity slot (resetting idleSince).
+func (e *ExecSession) Finish(out ExecOutcome) {
+	e.sm.withLock(func(now time.Time) context.CancelFunc {
+		t := now.UTC()
+		clean := out.ReapClean
+		e.rec.status = out.Status
+		e.rec.exitCode = out.ExitCode
+		e.rec.signal = out.Signal
+		e.rec.timedOut = out.TimedOut
+		e.rec.terminatedBy = out.TerminatedBy
+		e.rec.reapClean = &clean
+		e.rec.finishedAt = &t
+		e.rec.errorCode = out.ErrorCode
+		if !out.ReapClean && e.sm.shutdown == nil && (e.sm.lifecycle == daemonv1.LifecycleRunning || e.sm.lifecycle == daemonv1.LifecycleIdleFenced) {
+			reason := daemonv1.FenceReasonDaemonUnhealthy
+			e.sm.lifecycle = daemonv1.LifecycleUnhealthy
+			e.sm.fencedAt = &t
+			e.sm.fenceReason = &reason
+		}
+		close(e.rec.doneCh)
+		return nil
+	})
+	e.release()
+}
+
+// ListExecs returns a read-only metadata snapshot of all in-memory exec records
+// (bounded by ExecMaxPerSandbox = 256). Never resets idleSince.
+func (s *StateMachine) ListExecs() daemonv1.ExecListResponse {
+	var items []daemonv1.ExecState
+	s.withLock(func(now time.Time) context.CancelFunc {
+		cancel := s.checkDeadlineLocked(now)
+		items = make([]daemonv1.ExecState, 0, len(s.execs))
+		for _, rec := range s.execs {
+			items = append(items, rec.toWire())
+		}
+		return cancel
+	})
+	return daemonv1.ExecListResponse{Items: items}
+}
+
+// GetExec performs a read-only in-memory lookup of execID. Never resets idleSince.
+func (s *StateMachine) GetExec(execID string) (daemonv1.ExecState, <-chan struct{}, *daemonv1.ErrorResponse, int) {
+	var (
+		wire    daemonv1.ExecState
+		doneCh  <-chan struct{}
+		errResp *daemonv1.ErrorResponse
+		code    = http.StatusOK
+	)
+	s.withLock(func(now time.Time) context.CancelFunc {
+		cancel := s.checkDeadlineLocked(now)
+		rec, ok := s.execs[execID]
+		if !ok {
+			errResp = &daemonv1.ErrorResponse{
+				Code:    daemonv1.ErrCodeExecNotFound,
+				Message: "exec ID not found",
+			}
+			code = http.StatusNotFound
+			return cancel
+		}
+		wire = rec.toWire()
+		doneCh = rec.doneCh
+		return cancel
+	})
+	return wire, doneCh, errResp, code
+}
+
+// GetExecLogHandle returns the log stream handle and terminal flag for execID without resetting idleSince.
+func (s *StateMachine) GetExecLogHandle(execID, streamName string) (*execLogStream, bool, *daemonv1.ErrorResponse, int) {
+	var (
+		stream   *execLogStream
+		terminal bool
+		errResp  *daemonv1.ErrorResponse
+		code     = http.StatusOK
+	)
+	s.withLock(func(now time.Time) context.CancelFunc {
+		cancel := s.checkDeadlineLocked(now)
+		rec, ok := s.execs[execID]
+		if !ok {
+			errResp = &daemonv1.ErrorResponse{
+				Code:    daemonv1.ErrCodeExecNotFound,
+				Message: "exec ID not found",
+			}
+			code = http.StatusNotFound
+			return cancel
+		}
+		if streamName == daemonv1.LogStreamStdout {
+			stream = rec.stdout
+		} else {
+			stream = rec.stderr
+		}
+		terminal = daemonv1.IsTerminalDaemonExecStatus(rec.status)
+		return cancel
+	})
+	return stream, terminal, errResp, code
+}
+
+// FenceExecAbsent atomically checks whether execID exists; if absent, records an
+// in-memory rejection tombstone so no late POST /v1/execs can penetrate.
+// Never resets idleSince.
+func (s *StateMachine) FenceExecAbsent(execID string) daemonv1.ExecFenceAbsentResponse {
+	var resp daemonv1.ExecFenceAbsentResponse
+	s.withLock(func(now time.Time) context.CancelFunc {
+		cancel := s.checkDeadlineLocked(now)
+		if rec, ok := s.execs[execID]; ok {
+			w := rec.toWire()
+			resp = daemonv1.ExecFenceAbsentResponse{
+				Existed: true,
+				Fenced:  false,
+				Exec:    &w,
+			}
+			return cancel
+		}
+		s.fencedExecs[execID] = struct{}{}
+		resp = daemonv1.ExecFenceAbsentResponse{
+			Existed: false,
+			Fenced:  true,
+			Exec:    nil,
+		}
+		return cancel
+	})
+	return resp
+}
+
+// KillExec requests termination of execID without resetting grace period or overwriting
+// an existing cancellation/timeout reason. Returns 200 OK if already terminal, 202 Accepted
+// if in-flight (starting or running), or 404 EXEC_NOT_FOUND.
+func (s *StateMachine) KillExec(execID string, grace time.Duration) (daemonv1.ExecState, *daemonv1.ErrorResponse, int) {
+	var (
+		wire    daemonv1.ExecState
+		errResp *daemonv1.ErrorResponse
+		code    = http.StatusOK
+	)
+	s.withLock(func(now time.Time) context.CancelFunc {
+		cancel := s.checkDeadlineLocked(now)
+		rec, ok := s.execs[execID]
+		if !ok {
+			errResp = &daemonv1.ErrorResponse{
+				Code:    daemonv1.ErrCodeExecNotFound,
+				Message: "exec ID not found",
+			}
+			code = http.StatusNotFound
+			return cancel
+		}
+		if daemonv1.IsTerminalDaemonExecStatus(rec.status) {
+			wire = rec.toWire()
+			code = http.StatusOK
+			return cancel
+		}
+		s.requestExecCancelLocked(rec, execCancelIntent{
+			terminatedBy: daemonv1.TerminatedByCallerKill,
+			timedOut:     false,
+			grace:        grace,
+		})
+		wire = rec.toWire()
+		code = http.StatusAccepted
+		return cancel
+	})
+	return wire, errResp, code
 }

@@ -3,9 +3,7 @@ package k8s
 import (
 	"errors"
 	"fmt"
-	"maps"
 	"math"
-	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -143,14 +141,8 @@ func (s SandboxPodSpec) Validate(now time.Time) error {
 	if s.CPURequestMillis > s.CPULimitMillis || s.MemoryRequestMiB > s.MemoryLimitMiB || s.EphemeralStorageRequestMiB > s.EphemeralStorageLimitMiB {
 		return errors.New("resource requests must not exceed limits")
 	}
-	for k, v := range s.TemplateEnv {
-		if k == "" || strings.ContainsAny(k, "=\x00\r\n") || strings.ContainsRune(v, 0) {
-			return fmt.Errorf("invalid template env entry %q", k)
-		}
-		upper := strings.ToUpper(k)
-		if strings.HasPrefix(upper, "AP_") || upper == "HOME" || upper == "TMPDIR" {
-			return fmt.Errorf("template env key %q is reserved", k)
-		}
+	if err := daemonv1.ValidateExecEnv(s.TemplateEnv); err != nil {
+		return fmt.Errorf("invalid template env: %w", err)
 	}
 	return nil
 }
@@ -170,13 +162,10 @@ func renderSandboxPod(execNamespace string, spec SandboxPodSpec, now time.Time) 
 	remaining := spec.DeadlineAt.Sub(now)
 	activeDeadline := int64(math.Ceil(remaining.Seconds())) + sandboxActiveDeadlinePad
 
-	env := make([]corev1.EnvVar, 0, len(spec.TemplateEnv)+6)
-	for _, k := range slices.Sorted(maps.Keys(spec.TemplateEnv)) {
-		env = append(env, corev1.EnvVar{Name: k, Value: spec.TemplateEnv[k]})
-	}
+	env := make([]corev1.EnvVar, 0, 7)
 	env = append(env,
-		corev1.EnvVar{Name: "HOME", Value: "/home/sandbox"},
-		corev1.EnvVar{Name: "TMPDIR", Value: "/tmp"},
+		corev1.EnvVar{Name: "HOME", Value: daemonv1.DefaultBaseHome},
+		corev1.EnvVar{Name: "TMPDIR", Value: daemonv1.DefaultBaseTmpDir},
 		corev1.EnvVar{Name: daemonv1.EnvSandboxID, Value: spec.SandboxID},
 		corev1.EnvVar{
 			Name: daemonv1.EnvPodUID,
@@ -187,6 +176,13 @@ func renderSandboxPod(execNamespace string, spec SandboxPodSpec, now time.Time) 
 		corev1.EnvVar{Name: daemonv1.EnvDeadlineAt, Value: daemonv1.FormatTimestamp(spec.DeadlineAt)},
 		corev1.EnvVar{Name: daemonv1.EnvIdleTimeoutSeconds, Value: strconv.Itoa(spec.IdleTimeoutSeconds)},
 	)
+	if len(spec.TemplateEnv) > 0 {
+		encodedEnv, err := daemonv1.EncodeTemplateEnvB64(spec.TemplateEnv)
+		if err != nil {
+			return nil, fmt.Errorf("encode template env: %w", err)
+		}
+		env = append(env, corev1.EnvVar{Name: daemonv1.EnvTemplateEnvB64, Value: encodedEnv})
+	}
 
 	scratchLimit := mibQuantity(256)
 	workLimit := mibQuantity(spec.WorkVolumeMiB)

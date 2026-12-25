@@ -198,18 +198,24 @@ func (s *Service) VerifySandboxOwnership(ctx context.Context, callerID, sandboxI
 	return err
 }
 
-// RecoverOnStartup atomically promotes any leftover starting uploads from a prior CP
-// process into unknown and sets sandboxes.write_fenced=true before HTTP routes open.
+// RecoverOnStartup atomically promotes any leftover starting uploads and unconfirmed
+// starting execs from a prior CP process into unknown and sets sandboxes.write_fenced=true
+// before HTTP routes open. Already-confirmed running execs are NOT treated as uninitiated.
 // Callers MUST refuse startup if this returns an error.
 func (s *Service) RecoverOnStartup(ctx context.Context) (int64, error) {
-	n, err := s.store.RecoverPendingUploadsOnStartup(ctx, s.now())
+	nUploads, err := s.store.RecoverPendingUploadsOnStartup(ctx, s.now())
 	if err != nil {
 		return 0, fmt.Errorf("recover pending sandbox uploads on startup: %w", err)
 	}
-	if n > 0 {
+	nExecs, err := s.store.RecoverPendingExecsOnStartup(ctx, s.now())
+	if err != nil {
+		return 0, fmt.Errorf("recover pending sandbox execs on startup: %w", err)
+	}
+	total := nUploads + nExecs
+	if total > 0 {
 		s.nudge()
 	}
-	return n, nil
+	return total, nil
 }
 
 // GetUploadByKey performs a pure SQLite read-only lookup of an upload key.
@@ -549,6 +555,14 @@ func (s *Service) Export(ctx context.Context, params ExportParams) (ExportResult
 		return ExportResult{}, err
 	} else if ok {
 		if pending.Status == UploadStatusUnknown {
+			return ExportResult{}, ErrWriteFenced
+		}
+		return ExportResult{}, ErrBusy
+	}
+	if pendingExec, ok, err := s.store.GetPendingUnconfirmedExec(ctx, sb.ID); err != nil {
+		return ExportResult{}, err
+	} else if ok {
+		if pendingExec.Status == ExecStatusUnknown {
 			return ExportResult{}, ErrWriteFenced
 		}
 		return ExportResult{}, ErrBusy

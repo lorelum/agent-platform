@@ -27,6 +27,8 @@ type ActiveSandboxRef struct {
 	State            string
 	UnresolvedSince  string
 	HasPendingUpload bool
+	HasPendingExec   bool
+	HasActiveExec    bool
 }
 
 // DequeueDecision returns the caller's current authorization and active limit at dequeue time.
@@ -88,6 +90,21 @@ type Store interface {
 	MarkUploadUnknownAndFence(ctx context.Context, sandboxID, uploadKey, attemptID string, now time.Time) (bool, error)
 	ExpirePendingUploadAndTerminate(ctx context.Context, sandboxID, uploadKey, attemptID, reason string, now time.Time) (bool, error)
 	MarkSandboxStartingUploadsUnknown(ctx context.Context, sandboxID string, now time.Time) error
+
+	// A5 exec persistence, idempotent dispatch fencing, monotonic sync & crash recovery.
+	RecoverPendingExecsOnStartup(ctx context.Context, now time.Time) (int64, error)
+	BeginSandboxExec(ctx context.Context, params BeginExecParams) (BeginExecResult, error)
+	GetSandboxExecByID(ctx context.Context, callerID, sandboxID, execID string) (ExecRecord, Sandbox, error)
+	GetSandboxExecByKey(ctx context.Context, callerID, sandboxID, opKey string) (ExecRecord, Sandbox, error)
+	GetPendingUnconfirmedExec(ctx context.Context, sandboxID string) (ExecRecord, bool, error)
+	ListNonTerminalSandboxExecs(ctx context.Context, sandboxID string, limit int) ([]ExecRecord, error)
+	RollbackStartingExec(ctx context.Context, sandboxID, execID string) (bool, error)
+	ApplyObservedExecState(ctx context.Context, sandboxID, execID string, state daemonv1.ExecState, clearFence bool, now time.Time) (ExecRecord, bool, error)
+	ApplyObservedExecStatesBatch(ctx context.Context, sandboxID string, states []daemonv1.ExecState, clearFence bool, now time.Time) (int, error)
+	MarkExecNotStarted(ctx context.Context, sandboxID, execID, errorCode string, clearFence bool, now time.Time) (ExecRecord, bool, error)
+	MarkExecUnknownAndFence(ctx context.Context, sandboxID, execID string, now time.Time) (bool, error)
+	ExpirePendingExecAndTerminate(ctx context.Context, sandboxID, execID, reason string, now time.Time) (bool, error)
+	MarkSandboxExecsLostOnPodLoss(ctx context.Context, sandboxID string, includeUnknown bool, now time.Time) error
 }
 
 // Runtime errors mapped from the Kubernetes/daemon adapter without leaking k8s.io types.
@@ -243,4 +260,12 @@ type Runtime interface {
 	GetUpload(ctx context.Context, sandboxID, expectedPodUID, uploadKey string, useCleanupBudget bool) (daemonv1.UploadState, error)
 	FenceUploadAbsent(ctx context.Context, sandboxID, expectedPodUID, uploadKey string, useCleanupBudget bool) (daemonv1.UploadFenceAbsentResponse, error)
 	StreamExport(ctx context.Context, sandboxID, expectedPodUID string, req daemonv1.ExportRequest, maxDuration, idleTimeout time.Duration) (*ExportStream, error)
+
+	// A5 daemon exec operations.
+	SubmitExec(ctx context.Context, sandboxID, expectedPodUID string, req daemonv1.ExecRequest) (daemonv1.ExecState, int, error)
+	ListExecs(ctx context.Context, sandboxID, expectedPodUID string, useCleanupBudget bool) ([]daemonv1.ExecState, error)
+	GetExec(ctx context.Context, sandboxID, expectedPodUID, execID string, waitMs int, useCleanupBudget bool) (daemonv1.ExecState, error)
+	FenceExecAbsent(ctx context.Context, sandboxID, expectedPodUID, execID string, useCleanupBudget bool) (daemonv1.ExecFenceAbsentResponse, error)
+	KillExec(ctx context.Context, sandboxID, expectedPodUID, execID string, graceSec int) (daemonv1.ExecState, int, error)
+	ReadExecLogs(ctx context.Context, sandboxID, expectedPodUID, execID, stream string, offset, maxBytes int64) (ExecLogSlice, error)
 }

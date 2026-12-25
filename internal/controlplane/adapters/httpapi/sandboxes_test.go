@@ -75,6 +75,24 @@ func (noopSandboxRuntime) FenceUploadAbsent(context.Context, string, string, str
 func (noopSandboxRuntime) StreamExport(context.Context, string, string, daemonv1.ExportRequest, time.Duration, time.Duration) (*sandbox.ExportStream, error) {
 	return nil, sandbox.ErrRuntimeDaemonUnreachable
 }
+func (noopSandboxRuntime) SubmitExec(context.Context, string, string, daemonv1.ExecRequest) (daemonv1.ExecState, int, error) {
+	return daemonv1.ExecState{}, 0, sandbox.ErrRuntimeDaemonUnreachable
+}
+func (noopSandboxRuntime) ListExecs(context.Context, string, string, bool) ([]daemonv1.ExecState, error) {
+	return nil, sandbox.ErrRuntimeDaemonUnreachable
+}
+func (noopSandboxRuntime) GetExec(context.Context, string, string, string, int, bool) (daemonv1.ExecState, error) {
+	return daemonv1.ExecState{}, sandbox.ErrRuntimeDaemonUnreachable
+}
+func (noopSandboxRuntime) FenceExecAbsent(context.Context, string, string, string, bool) (daemonv1.ExecFenceAbsentResponse, error) {
+	return daemonv1.ExecFenceAbsentResponse{}, sandbox.ErrRuntimeDaemonUnreachable
+}
+func (noopSandboxRuntime) KillExec(context.Context, string, string, string, int) (daemonv1.ExecState, int, error) {
+	return daemonv1.ExecState{}, 0, sandbox.ErrRuntimeDaemonUnreachable
+}
+func (noopSandboxRuntime) ReadExecLogs(context.Context, string, string, string, string, int64, int64) (sandbox.ExecLogSlice, error) {
+	return sandbox.ExecLogSlice{}, sandbox.ErrRuntimeDaemonUnreachable
+}
 
 func newSandboxHTTPServer(t *testing.T) (srv *Server, tokenA, tokenB, tokenZero string) {
 	t.Helper()

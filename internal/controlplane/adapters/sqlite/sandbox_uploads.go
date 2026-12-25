@@ -129,6 +129,20 @@ func (s *Store) BeginSandboxUpload(ctx context.Context, params sandbox.BeginUplo
 			return fmt.Errorf("check pending sandbox uploads: %w", pErr)
 		}
 
+		// Cross-check unconfirmed exec dispatch placeholder so upload and exec never double-dispatch.
+		var pendingExecStatus string
+		eErr := q.QueryRowContext(ctx,
+			`SELECT status FROM sandbox_execs WHERE sandbox_id = ? AND dispatch_confirmed = 0 AND status IN (?, ?) LIMIT 1`,
+			params.SandboxID, sandbox.ExecStatusStarting, sandbox.ExecStatusUnknown).Scan(&pendingExecStatus)
+		if eErr == nil {
+			if pendingExecStatus == sandbox.ExecStatusUnknown {
+				return sandbox.ErrWriteFenced
+			}
+			return sandbox.ErrBusy
+		} else if !errors.Is(eErr, sql.ErrNoRows) {
+			return fmt.Errorf("check pending sandbox execs: %w", eErr)
+		}
+
 		if params.MaxPayloadBytes > 0 && params.ContentLength > params.MaxPayloadBytes {
 			return sandbox.ErrPayloadTooLarge
 		}
@@ -266,10 +280,7 @@ func (s *Store) CompleteUploadCommitted(ctx context.Context, sandboxID, uploadKe
 		}
 		applied = true
 		if clearFence {
-			if _, err := q.ExecContext(ctx, `UPDATE sandboxes SET write_fenced = 0, updated_at = ?
-				WHERE id = ? AND state = ? AND write_fenced = 1
-				  AND NOT EXISTS (SELECT 1 FROM sandbox_uploads WHERE sandbox_id = ? AND status IN (?, ?))`,
-				nowStr, sandboxID, sandbox.StateReady, sandboxID, sandbox.UploadStatusStarting, sandbox.UploadStatusUnknown); err != nil {
+			if err := clearSandboxWriteFenceIfCleanLocked(ctx, q, sandboxID, nowStr); err != nil {
 				return fmt.Errorf("clear sandbox write fence after upload commit: %w", err)
 			}
 		}
@@ -308,10 +319,7 @@ func (s *Store) CompleteUploadFailed(ctx context.Context, sandboxID, uploadKey, 
 		}
 		applied = true
 		if clearFence {
-			if _, err := q.ExecContext(ctx, `UPDATE sandboxes SET write_fenced = 0, updated_at = ?
-				WHERE id = ? AND state = ? AND write_fenced = 1
-				  AND NOT EXISTS (SELECT 1 FROM sandbox_uploads WHERE sandbox_id = ? AND status IN (?, ?))`,
-				nowStr, sandboxID, sandbox.StateReady, sandboxID, sandbox.UploadStatusStarting, sandbox.UploadStatusUnknown); err != nil {
+			if err := clearSandboxWriteFenceIfCleanLocked(ctx, q, sandboxID, nowStr); err != nil {
 				return fmt.Errorf("clear sandbox write fence after upload failure: %w", err)
 			}
 		}

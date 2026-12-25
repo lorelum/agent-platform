@@ -14,6 +14,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/google/go-containerregistry/pkg/name"
+	daemonv1 "github.com/lorelum/agent-platform/contracts/sandbox/daemon/v1"
 	"github.com/lorelum/agent-platform/internal/controlplane/sandbox"
 )
 
@@ -271,17 +272,8 @@ func (c *Config) validateSandbox() error {
 		if tmpl.ResourceProfile != sandbox.ResourceProfileStandard {
 			return fmt.Errorf("sandbox template %q resourceProfile must be %q in Slice A", tmpl.Name, sandbox.ResourceProfileStandard)
 		}
-		if len(tmpl.DefaultEnv) > 64 {
-			return fmt.Errorf("sandbox template %q defaultEnv exceeds 64 entries", tmpl.Name)
-		}
-		for k, v := range tmpl.DefaultEnv {
-			if k == "" || strings.ContainsAny(k, "=\x00\r\n") || strings.ContainsRune(v, 0) {
-				return fmt.Errorf("sandbox template %q has invalid defaultEnv key", tmpl.Name)
-			}
-			upper := strings.ToUpper(k)
-			if strings.HasPrefix(upper, "AP_") || upper == "HOME" || upper == "TMPDIR" {
-				return fmt.Errorf("sandbox template %q defaultEnv key %q is reserved", tmpl.Name, k)
-			}
+		if err := daemonv1.ValidateExecEnv(tmpl.DefaultEnv); err != nil {
+			return fmt.Errorf("sandbox template %q defaultEnv invalid: %w", tmpl.Name, err)
 		}
 	}
 	return nil

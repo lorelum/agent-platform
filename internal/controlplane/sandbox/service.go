@@ -490,7 +490,7 @@ func (s *Service) Step(ctx context.Context) {
 		var interval time.Duration
 		if ref.UnresolvedSince != "" {
 			interval = s.unresolvedPollInterval
-		} else if ref.State == StateReady && !ref.HasPendingUpload {
+		} else if ref.State == StateReady && !ref.HasPendingUpload && !ref.HasPendingExec && !ref.HasActiveExec {
 			interval = readyPollInterval
 		}
 		if interval > 0 {
@@ -1046,7 +1046,9 @@ func (s *Service) reconcileReady(ctx context.Context, rec Sandbox) bool {
 		if !s.now().Before(deadlineAt) {
 			return s.transitionReadyTerminating(ctx, rec.ID, "", false)
 		}
-		return s.checkPendingUploadDeadlineOnK8sError(ctx, rec, deadlineAt)
+		uNudge := s.checkPendingUploadDeadlineOnK8sError(ctx, rec, deadlineAt)
+		eNudge := s.checkPendingExecDeadlineOnK8sError(ctx, rec, deadlineAt)
+		return uNudge || eNudge
 	}
 	presence := classifyObjectPresence(
 		objectObservation{Exists: obs.Exists, UID: obs.UID, Owned: obs.Owned, CreationID: obs.CreationID},
@@ -1057,6 +1059,9 @@ func (s *Service) reconcileReady(ctx context.Context, rec Sandbox) bool {
 		applied := s.transitionReadyTerminating(ctx, rec.ID, ReasonPodLost, true)
 		if err := s.store.MarkSandboxStartingUploadsUnknown(ctx, rec.ID, s.now()); err != nil {
 			s.logger.Error("mark starting uploads unknown on pod loss failed", "sandbox_id", rec.ID, "err", err)
+		}
+		if err := s.store.MarkSandboxExecsLostOnPodLoss(ctx, rec.ID, true, s.now()); err != nil {
+			s.logger.Error("mark non-terminal execs lost on pod loss failed", "sandbox_id", rec.ID, "err", err)
 		}
 		return applied
 	case presenceTamperedSameUID:
@@ -1074,6 +1079,9 @@ func (s *Service) reconcileReady(ctx context.Context, rec Sandbox) bool {
 		if err := s.store.MarkSandboxStartingUploadsUnknown(ctx, rec.ID, s.now()); err != nil {
 			s.logger.Error("mark starting uploads unknown on container exit failed", "sandbox_id", rec.ID, "err", err)
 		}
+		if err := s.store.MarkSandboxExecsLostOnPodLoss(ctx, rec.ID, true, s.now()); err != nil {
+			s.logger.Error("mark non-terminal execs lost on container exit failed", "sandbox_id", rec.ID, "err", err)
+		}
 		return applied
 	}
 	if obs.Deleting {
@@ -1085,9 +1093,12 @@ func (s *Service) reconcileReady(ctx context.Context, rec Sandbox) bool {
 		return s.transitionReadyTerminating(ctx, rec.ID, ReasonDeadlineExceeded, false)
 	}
 
-	// 2b. Reconcile any pending (starting/unknown) upload before idle checks so
-	// recovery/convergence is never delayed by idle polling or ready intervals.
+	// 2b. Reconcile any pending (starting/unknown) upload or unconfirmed exec before idle
+	// checks so recovery/convergence is never delayed by idle polling or ready intervals.
 	if handled, shouldNudge := s.reconcilePendingUploadOnReady(ctx, rec, deadlineAt); handled {
+		return shouldNudge
+	}
+	if handled, shouldNudge := s.reconcilePendingExecOnReady(ctx, rec, deadlineAt); handled {
 		return shouldNudge
 	}
 
@@ -1098,6 +1109,12 @@ func (s *Service) reconcileReady(ctx context.Context, rec Sandbox) bool {
 		if errors.As(err, &apiErr) && apiErr.Body.Code == daemonv1.ErrCodeDaemonUnhealthy {
 			return s.transitionReadyTerminating(ctx, rec.ID, ReasonDaemonUnhealthy, false)
 		}
+		return false
+	}
+
+	// 3b. Sync ALL confirmed non-terminal execs via one batch snapshot before evaluating
+	// idle fence or unhealthy transitions; on DB error wait for retry instead of advancing.
+	if !s.syncConfirmedActiveExecsOnReady(ctx, rec, status.ActiveOp) {
 		return false
 	}
 
@@ -1170,12 +1187,22 @@ func (s *Service) reconcileTerminating(ctx context.Context, id string) bool {
 
 	if !rec.PodCleaned {
 		s.probeUploadBeforeDelete(ctx, rec)
+		if !s.probeExecsBeforeDelete(ctx, rec) {
+			if s.pastUnresolvedWindow(rec) {
+				s.flagUnresolved(ctx, rec, "unable to persist observed exec results before Pod deletion; manual verification required")
+			}
+			return false
+		}
 		if !s.cleanupResource(ctx, rec, s.podHandle(rec, true), s.tryGracefulStopPod) {
 			return false
 		}
 		rec.PodCleaned = true
 		if err := s.store.MarkSandboxStartingUploadsUnknown(ctx, rec.ID, s.now()); err != nil {
 			s.logger.Error("mark starting uploads unknown after pod cleanup failed", "sandbox_id", rec.ID, "err", err)
+		}
+		includeUnknownLost := rec.TerminationReason == ReasonPodLost || rec.TerminationReason == ReasonOOMKilled
+		if err := s.store.MarkSandboxExecsLostOnPodLoss(ctx, rec.ID, includeUnknownLost, s.now()); err != nil {
+			s.logger.Error("mark non-terminal execs lost after pod cleanup failed", "sandbox_id", rec.ID, "err", err)
 		}
 		rec.resetCleanupWindow(s.now())
 	}

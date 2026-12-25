@@ -28,6 +28,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -172,6 +173,9 @@ func (r *localMTLSRuntime) startDaemon(spec sandbox.PodSpec) *localDaemonInst {
 		TLSDir:     tlsDir,
 		State:      sm,
 		Layout:     layout,
+		Exec: &sandboxdaemon.ExecConfig{
+			TemplateEnv: spec.TemplateEnv,
+		},
 	})
 	if err != nil {
 		r.t.Fatal(err)
@@ -421,6 +425,185 @@ func (r *localMTLSRuntime) StreamExport(ctx context.Context, sandboxID, _ string
 		ExportFormat: resp.Header.Get(daemonv1.HeaderExportFormat),
 		Source:       resp.Header.Get(daemonv1.HeaderSource),
 		Body:         body,
+	}, nil
+}
+
+func (r *localMTLSRuntime) SubmitExec(ctx context.Context, sandboxID, _ string, req daemonv1.ExecRequest) (daemonv1.ExecState, int, error) {
+	inst, err := r.getInst(sandboxID)
+	if err != nil {
+		return daemonv1.ExecState{}, 0, sandbox.WrapPreDialError(err)
+	}
+	encoded, _ := json.Marshal(req)
+	httpReq, _ := http.NewRequestWithContext(ctx, http.MethodPost, "https://"+inst.addr+daemonv1.PathExecs, bytes.NewReader(encoded))
+	httpReq.Header.Set(daemonv1.HeaderProtocol, daemonv1.ProtocolVersion)
+	httpReq.Header.Set(daemonv1.HeaderSandboxID, sandboxID)
+	httpReq.Header.Set(daemonv1.HeaderPodUID, inst.podUID)
+	httpReq.Header.Set("Content-Type", "application/json")
+	resp, err := r.httpClient(sandboxID).Do(httpReq)
+	if err != nil {
+		if errors.Is(err, context.DeadlineExceeded) {
+			return daemonv1.ExecState{}, 0, sandbox.ErrRuntimeDaemonTimeout
+		}
+		return daemonv1.ExecState{}, 0, sandbox.ErrRuntimeDaemonUnreachable
+	}
+	defer resp.Body.Close()
+	raw, _ := io.ReadAll(resp.Body)
+	if resp.StatusCode != http.StatusAccepted && resp.StatusCode != http.StatusOK {
+		var apiErr daemonv1.ErrorResponse
+		_ = json.Unmarshal(raw, &apiErr)
+		return daemonv1.ExecState{}, resp.StatusCode, &sandbox.DaemonAPIError{StatusCode: resp.StatusCode, Body: apiErr}
+	}
+	var st daemonv1.ExecState
+	_ = json.Unmarshal(raw, &st)
+	return st, resp.StatusCode, nil
+}
+
+func (r *localMTLSRuntime) ListExecs(ctx context.Context, sandboxID, _ string, _ bool) ([]daemonv1.ExecState, error) {
+	inst, err := r.getInst(sandboxID)
+	if err != nil {
+		return nil, err
+	}
+	httpReq, _ := http.NewRequestWithContext(ctx, http.MethodGet, "https://"+inst.addr+daemonv1.PathExecs, nil)
+	httpReq.Header.Set(daemonv1.HeaderProtocol, daemonv1.ProtocolVersion)
+	httpReq.Header.Set(daemonv1.HeaderSandboxID, sandboxID)
+	httpReq.Header.Set(daemonv1.HeaderPodUID, inst.podUID)
+	resp, err := r.httpClient(sandboxID).Do(httpReq)
+	if err != nil {
+		return nil, sandbox.ErrRuntimeDaemonUnreachable
+	}
+	defer resp.Body.Close()
+	raw, _ := io.ReadAll(resp.Body)
+	if resp.StatusCode != http.StatusOK {
+		var apiErr daemonv1.ErrorResponse
+		_ = json.Unmarshal(raw, &apiErr)
+		return nil, &sandbox.DaemonAPIError{StatusCode: resp.StatusCode, Body: apiErr}
+	}
+	var out daemonv1.ExecListResponse
+	_ = json.Unmarshal(raw, &out)
+	return out.Items, nil
+}
+
+func (r *localMTLSRuntime) GetExec(ctx context.Context, sandboxID, _, execID string, waitMs int, _ bool) (daemonv1.ExecState, error) {
+	inst, err := r.getInst(sandboxID)
+	if err != nil {
+		return daemonv1.ExecState{}, err
+	}
+	path := daemonv1.ExecPath(execID)
+	if waitMs > 0 {
+		path += "?waitMs=" + strconv.Itoa(waitMs)
+	}
+	httpReq, _ := http.NewRequestWithContext(ctx, http.MethodGet, "https://"+inst.addr+path, nil)
+	httpReq.Header.Set(daemonv1.HeaderProtocol, daemonv1.ProtocolVersion)
+	httpReq.Header.Set(daemonv1.HeaderSandboxID, sandboxID)
+	httpReq.Header.Set(daemonv1.HeaderPodUID, inst.podUID)
+	resp, err := r.httpClient(sandboxID).Do(httpReq)
+	if err != nil {
+		if errors.Is(err, context.DeadlineExceeded) {
+			return daemonv1.ExecState{}, sandbox.ErrRuntimeDaemonTimeout
+		}
+		return daemonv1.ExecState{}, sandbox.ErrRuntimeDaemonUnreachable
+	}
+	defer resp.Body.Close()
+	raw, _ := io.ReadAll(resp.Body)
+	if resp.StatusCode != http.StatusOK {
+		var apiErr daemonv1.ErrorResponse
+		_ = json.Unmarshal(raw, &apiErr)
+		return daemonv1.ExecState{}, &sandbox.DaemonAPIError{StatusCode: resp.StatusCode, Body: apiErr}
+	}
+	var st daemonv1.ExecState
+	_ = json.Unmarshal(raw, &st)
+	return st, nil
+}
+
+func (r *localMTLSRuntime) FenceExecAbsent(ctx context.Context, sandboxID, _, execID string, _ bool) (daemonv1.ExecFenceAbsentResponse, error) {
+	inst, err := r.getInst(sandboxID)
+	if err != nil {
+		return daemonv1.ExecFenceAbsentResponse{}, err
+	}
+	httpReq, _ := http.NewRequestWithContext(ctx, http.MethodPost, "https://"+inst.addr+daemonv1.ExecFenceAbsentPath(execID), nil)
+	httpReq.Header.Set(daemonv1.HeaderProtocol, daemonv1.ProtocolVersion)
+	httpReq.Header.Set(daemonv1.HeaderSandboxID, sandboxID)
+	httpReq.Header.Set(daemonv1.HeaderPodUID, inst.podUID)
+	resp, err := r.httpClient(sandboxID).Do(httpReq)
+	if err != nil {
+		return daemonv1.ExecFenceAbsentResponse{}, sandbox.ErrRuntimeDaemonUnreachable
+	}
+	defer resp.Body.Close()
+	var out daemonv1.ExecFenceAbsentResponse
+	_ = json.NewDecoder(resp.Body).Decode(&out)
+	return out, nil
+}
+
+func (r *localMTLSRuntime) KillExec(ctx context.Context, sandboxID, _, execID string, graceSec int) (daemonv1.ExecState, int, error) {
+	inst, err := r.getInst(sandboxID)
+	if err != nil {
+		return daemonv1.ExecState{}, 0, err
+	}
+	g := graceSec
+	encoded, _ := json.Marshal(daemonv1.ExecKillRequest{GracePeriodSeconds: &g})
+	httpReq, _ := http.NewRequestWithContext(ctx, http.MethodPost, "https://"+inst.addr+daemonv1.ExecKillPath(execID), bytes.NewReader(encoded))
+	httpReq.Header.Set(daemonv1.HeaderProtocol, daemonv1.ProtocolVersion)
+	httpReq.Header.Set(daemonv1.HeaderSandboxID, sandboxID)
+	httpReq.Header.Set(daemonv1.HeaderPodUID, inst.podUID)
+	httpReq.Header.Set("Content-Type", "application/json")
+	resp, err := r.httpClient(sandboxID).Do(httpReq)
+	if err != nil {
+		return daemonv1.ExecState{}, 0, sandbox.ErrRuntimeDaemonUnreachable
+	}
+	defer resp.Body.Close()
+	raw, _ := io.ReadAll(resp.Body)
+	if resp.StatusCode != http.StatusOK && resp.StatusCode != http.StatusAccepted {
+		var apiErr daemonv1.ErrorResponse
+		_ = json.Unmarshal(raw, &apiErr)
+		return daemonv1.ExecState{}, resp.StatusCode, &sandbox.DaemonAPIError{StatusCode: resp.StatusCode, Body: apiErr}
+	}
+	var st daemonv1.ExecState
+	_ = json.Unmarshal(raw, &st)
+	return st, resp.StatusCode, nil
+}
+
+func (r *localMTLSRuntime) ReadExecLogs(ctx context.Context, sandboxID, _, execID, stream string, offset, maxBytes int64) (sandbox.ExecLogSlice, error) {
+	inst, err := r.getInst(sandboxID)
+	if err != nil {
+		return sandbox.ExecLogSlice{}, err
+	}
+	q := url.Values{}
+	q.Set("stream", stream)
+	q.Set("offset", strconv.FormatInt(offset, 10))
+	q.Set("maxBytes", strconv.FormatInt(maxBytes, 10))
+	httpReq, _ := http.NewRequestWithContext(ctx, http.MethodGet, "https://"+inst.addr+daemonv1.ExecLogsPath(execID)+"?"+q.Encode(), nil)
+	httpReq.Header.Set(daemonv1.HeaderProtocol, daemonv1.ProtocolVersion)
+	httpReq.Header.Set(daemonv1.HeaderSandboxID, sandboxID)
+	httpReq.Header.Set(daemonv1.HeaderPodUID, inst.podUID)
+	resp, err := r.httpClient(sandboxID).Do(httpReq)
+	if err != nil {
+		return sandbox.ExecLogSlice{}, sandbox.ErrRuntimeDaemonUnreachable
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		raw, _ := io.ReadAll(resp.Body)
+		var apiErr daemonv1.ErrorResponse
+		_ = json.Unmarshal(raw, &apiErr)
+		return sandbox.ExecLogSlice{}, &sandbox.DaemonAPIError{StatusCode: resp.StatusCode, Body: apiErr}
+	}
+	data, _ := io.ReadAll(resp.Body)
+	gotOff, _ := strconv.ParseInt(resp.Header.Get(daemonv1.HeaderOffset), 10, 64)
+	gotNext, _ := strconv.ParseInt(resp.Header.Get(daemonv1.HeaderNextOffset), 10, 64)
+	gotTotal, _ := strconv.ParseInt(resp.Header.Get(daemonv1.HeaderTotalBytes), 10, 64)
+	gotEmit, _ := strconv.ParseInt(resp.Header.Get(daemonv1.HeaderEmittedBytes), 10, 64)
+	gotTrunc, _ := strconv.ParseBool(resp.Header.Get(daemonv1.HeaderTruncated))
+	gotEOF, _ := strconv.ParseBool(resp.Header.Get(daemonv1.HeaderEOF))
+	return sandbox.ExecLogSlice{
+		Stream:       resp.Header.Get(daemonv1.HeaderStream),
+		Offset:       gotOff,
+		NextOffset:   gotNext,
+		TotalBytes:   gotTotal,
+		EmittedBytes: gotEmit,
+		Truncated:    gotTrunc,
+		EOF:          gotEOF,
+		SliceSHA256:  resp.Header.Get(daemonv1.HeaderSliceSHA256),
+		Source:       resp.Header.Get(daemonv1.HeaderSource),
+		Data:         data,
 	}, nil
 }
 

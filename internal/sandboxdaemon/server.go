@@ -15,6 +15,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -39,14 +40,16 @@ type ServerConfig struct {
 	Layout     Layout
 	Now        func() time.Time
 	Limits     *StreamLimits
+	Exec       *ExecConfig
 }
 
-// Server wraps the configured TLS 1.3 http.Server for the A2 and A4 daemon endpoints.
+// Server wraps the configured TLS 1.3 http.Server for the A2, A4, and A5 daemon endpoints.
 type Server struct {
 	httpServer *http.Server
 	state      *StateMachine
 	layout     Layout
 	limits     StreamLimits
+	execRunner *execRunner
 	sandboxID  string
 	podUID     string
 }
@@ -72,12 +75,17 @@ func NewServer(cfg ServerConfig) (*Server, error) {
 	if cfg.Limits != nil {
 		limits = *cfg.Limits
 	}
+	var execCfg ExecConfig
+	if cfg.Exec != nil {
+		execCfg = *cfg.Exec
+	}
 	srv := &Server{
-		state:     cfg.State,
-		layout:    cfg.Layout,
-		limits:    limits.withDefaults(),
-		sandboxID: cfg.State.sandboxID,
-		podUID:    cfg.State.podUID,
+		state:      cfg.State,
+		layout:     cfg.Layout,
+		limits:     limits.withDefaults(),
+		execRunner: newExecRunner(cfg.State, cfg.Layout, execCfg),
+		sandboxID:  cfg.State.sandboxID,
+		podUID:     cfg.State.podUID,
 	}
 	mux := http.NewServeMux()
 	mux.HandleFunc(daemonv1.PathReady, srv.handleReady)
@@ -86,6 +94,8 @@ func NewServer(cfg ServerConfig) (*Server, error) {
 	mux.HandleFunc(daemonv1.PathStop, srv.handleStop)
 	mux.HandleFunc(daemonv1.PathUploadsPrefix, srv.handleUploads)
 	mux.HandleFunc(daemonv1.PathExports, srv.handleExports)
+	mux.HandleFunc(daemonv1.PathExecs, srv.handleExecsRoot)
+	mux.HandleFunc(daemonv1.PathExecsPrefix, srv.handleExecsSub)
 	mux.HandleFunc("/", srv.handleNotFound)
 
 	srv.httpServer = &http.Server{
@@ -296,6 +306,362 @@ func (s *Server) handleNotFound(w http.ResponseWriter, _ *http.Request) {
 		Code:    daemonv1.ErrCodeNotFound,
 		Message: "endpoint not found",
 	})
+}
+
+func (s *Server) handleExecsRoot(w http.ResponseWriter, r *http.Request) {
+	if r.URL.Path != daemonv1.PathExecs {
+		s.handleNotFound(w, r)
+		return
+	}
+	switch r.Method {
+	case http.MethodGet:
+		if len(r.URL.RawQuery) > 0 {
+			writeError(w, http.StatusBadRequest, daemonv1.ErrorResponse{
+				Code:    daemonv1.ErrCodeInvalidArgument,
+				Message: "query parameters are not allowed on GET /v1/execs",
+			})
+			return
+		}
+		writeJSON(w, http.StatusOK, s.state.ListExecs())
+		return
+	case http.MethodPost:
+	default:
+		writeMethodNotAllowed(w)
+		return
+	}
+	if len(r.URL.RawQuery) > 0 {
+		writeError(w, http.StatusBadRequest, daemonv1.ErrorResponse{
+			Code:    daemonv1.ErrCodeInvalidArgument,
+			Message: "query parameters are not allowed on POST /v1/execs",
+		})
+		return
+	}
+	if r.ContentLength > daemonv1.ExecInternalMaxRequestBodyBytes {
+		writeError(w, http.StatusRequestEntityTooLarge, daemonv1.ErrorResponse{
+			Code:    daemonv1.ErrCodePayloadTooLarge,
+			Message: "exec request body too large",
+		})
+		return
+	}
+	r.Body = http.MaxBytesReader(w, r.Body, daemonv1.ExecInternalMaxRequestBodyBytes)
+	raw, err := io.ReadAll(r.Body)
+	if err != nil {
+		var maxErr *http.MaxBytesError
+		if errors.As(err, &maxErr) {
+			writeError(w, http.StatusRequestEntityTooLarge, daemonv1.ErrorResponse{
+				Code:    daemonv1.ErrCodePayloadTooLarge,
+				Message: "exec request body too large",
+			})
+			return
+		}
+		writeError(w, http.StatusBadRequest, daemonv1.ErrorResponse{
+			Code:    daemonv1.ErrCodeInvalidArgument,
+			Message: "failed to read exec request body",
+		})
+		return
+	}
+	req, stdinBytes, parseErr := daemonv1.ParseStrictDaemonExecRequest(raw)
+	if parseErr != nil {
+		writeError(w, http.StatusBadRequest, daemonv1.ErrorResponse{
+			Code:    daemonv1.ErrCodeInvalidArgument,
+			Message: parseErr.Error(),
+		})
+		return
+	}
+	effDeadline, err := time.Parse(time.RFC3339Nano, req.EffectiveDeadlineAt)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, daemonv1.ErrorResponse{
+			Code:    daemonv1.ErrCodeInvalidArgument,
+			Message: "invalid effectiveDeadlineAt",
+		})
+		return
+	}
+
+	session, replay, errResp, code := s.state.BeginExec(ExecBeginParams{
+		ExecID:             req.ExecID,
+		OpKey:              req.OpKey,
+		RequestFingerprint: req.RequestFingerprint,
+		EffectiveDeadline:  effDeadline,
+		InjectGateway:      req.InjectGateway,
+	})
+	if replay != nil {
+		writeJSON(w, http.StatusOK, replay)
+		return
+	}
+	if errResp != nil {
+		writeError(w, code, *errResp)
+		return
+	}
+
+	state, opError := s.execRunner.StartAndRun(session, req, stdinBytes)
+	if opError != nil {
+		writeError(w, opError.status, daemonv1.ErrorResponse{
+			Code:    opError.code,
+			Message: opError.message,
+		})
+		return
+	}
+	writeJSON(w, http.StatusAccepted, state)
+}
+
+func (s *Server) handleExecsSub(w http.ResponseWriter, r *http.Request) {
+	rest := strings.TrimPrefix(r.URL.Path, daemonv1.PathExecsPrefix)
+	if rest == "" {
+		s.handleNotFound(w, r)
+		return
+	}
+	parts := strings.Split(rest, "/")
+	execID := parts[0]
+	if len(parts) == 1 {
+		if r.Method != http.MethodGet {
+			writeMethodNotAllowed(w)
+			return
+		}
+		s.handleGetExec(w, r, execID)
+		return
+	}
+	if len(parts) != 2 {
+		s.handleNotFound(w, r)
+		return
+	}
+	switch parts[1] {
+	case "fence-absent":
+		if r.Method != http.MethodPost {
+			writeMethodNotAllowed(w)
+			return
+		}
+		if len(r.URL.RawQuery) > 0 || !daemonv1.IsValidExecID(execID) {
+			writeError(w, http.StatusBadRequest, daemonv1.ErrorResponse{
+				Code:    daemonv1.ErrCodeInvalidArgument,
+				Message: "invalid execId",
+			})
+			return
+		}
+		var empty struct{}
+		if !decodeJSONBody(w, r, &empty, true) {
+			return
+		}
+		writeJSON(w, http.StatusOK, s.state.FenceExecAbsent(execID))
+	case "kill":
+		if r.Method != http.MethodPost {
+			writeMethodNotAllowed(w)
+			return
+		}
+		s.handleKillExec(w, r, execID)
+	case "logs":
+		if r.Method != http.MethodGet {
+			writeMethodNotAllowed(w)
+			return
+		}
+		s.handleExecLogs(w, r, execID)
+	default:
+		s.handleNotFound(w, r)
+	}
+}
+
+func (s *Server) handleGetExec(w http.ResponseWriter, r *http.Request, execID string) {
+	if !daemonv1.IsValidExecID(execID) {
+		writeError(w, http.StatusBadRequest, daemonv1.ErrorResponse{
+			Code:    daemonv1.ErrCodeInvalidArgument,
+			Message: "invalid execId",
+		})
+		return
+	}
+	q := r.URL.Query()
+	for k := range q {
+		if k != "waitMs" {
+			writeError(w, http.StatusBadRequest, daemonv1.ErrorResponse{
+				Code:    daemonv1.ErrCodeInvalidArgument,
+				Message: "unsupported query parameter",
+			})
+			return
+		}
+	}
+	waitMs := 0
+	if vals, ok := q["waitMs"]; ok {
+		if len(vals) != 1 {
+			writeError(w, http.StatusBadRequest, daemonv1.ErrorResponse{
+				Code:    daemonv1.ErrCodeInvalidArgument,
+				Message: "duplicate waitMs parameter",
+			})
+			return
+		}
+		parsed, err := strconv.Atoi(vals[0])
+		if err != nil || parsed < 0 || parsed > daemonv1.ExecMaxWaitMs {
+			writeError(w, http.StatusBadRequest, daemonv1.ErrorResponse{
+				Code:    daemonv1.ErrCodeInvalidArgument,
+				Message: "waitMs must be between 0 and 30000",
+			})
+			return
+		}
+		waitMs = parsed
+	}
+
+	state, doneCh, errResp, code := s.state.GetExec(execID)
+	if errResp != nil {
+		writeError(w, code, *errResp)
+		return
+	}
+
+	if waitMs > 0 && !daemonv1.IsTerminalDaemonExecStatus(state.Status) {
+		rc := http.NewResponseController(w)
+		_ = rc.SetReadDeadline(time.Time{})
+		_ = rc.SetWriteDeadline(time.Time{})
+		timer := time.NewTimer(time.Duration(waitMs) * time.Millisecond)
+		select {
+		case <-doneCh:
+		case <-timer.C:
+		case <-r.Context().Done():
+			timer.Stop()
+			return
+		}
+		timer.Stop()
+		_ = rc.SetWriteDeadline(time.Now().Add(serverWriteTO))
+		state, _, errResp, code = s.state.GetExec(execID)
+		if errResp != nil {
+			writeError(w, code, *errResp)
+			return
+		}
+	}
+
+	writeJSON(w, http.StatusOK, state)
+}
+
+func (s *Server) handleKillExec(w http.ResponseWriter, r *http.Request, execID string) {
+	if len(r.URL.RawQuery) > 0 || !daemonv1.IsValidExecID(execID) {
+		writeError(w, http.StatusBadRequest, daemonv1.ErrorResponse{
+			Code:    daemonv1.ErrCodeInvalidArgument,
+			Message: "invalid kill request",
+		})
+		return
+	}
+	r.Body = http.MaxBytesReader(w, r.Body, maxControlBodyBytes)
+	raw, err := io.ReadAll(r.Body)
+	if err != nil {
+		var maxErr *http.MaxBytesError
+		if errors.As(err, &maxErr) {
+			writeError(w, http.StatusRequestEntityTooLarge, daemonv1.ErrorResponse{
+				Code:    daemonv1.ErrCodePayloadTooLarge,
+				Message: "kill request body too large",
+			})
+			return
+		}
+		writeError(w, http.StatusBadRequest, daemonv1.ErrorResponse{
+			Code:    daemonv1.ErrCodeInvalidArgument,
+			Message: "failed to read kill request body",
+		})
+		return
+	}
+	graceSec, err := daemonv1.ParseStrictExecKillRequest(raw)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, daemonv1.ErrorResponse{
+			Code:    daemonv1.ErrCodeInvalidArgument,
+			Message: err.Error(),
+		})
+		return
+	}
+	state, errResp, code := s.state.KillExec(execID, time.Duration(graceSec)*time.Second)
+	if errResp != nil {
+		writeError(w, code, *errResp)
+		return
+	}
+	writeJSON(w, code, state)
+}
+
+func (s *Server) handleExecLogs(w http.ResponseWriter, r *http.Request, execID string) {
+	if !daemonv1.IsValidExecID(execID) {
+		writeError(w, http.StatusBadRequest, daemonv1.ErrorResponse{
+			Code:    daemonv1.ErrCodeInvalidArgument,
+			Message: "invalid execId",
+		})
+		return
+	}
+	q := r.URL.Query()
+	for k := range q {
+		if k != "stream" && k != "offset" && k != "maxBytes" {
+			writeError(w, http.StatusBadRequest, daemonv1.ErrorResponse{
+				Code:    daemonv1.ErrCodeInvalidArgument,
+				Message: "unsupported query parameter",
+			})
+			return
+		}
+	}
+	streamVals, ok := q["stream"]
+	if !ok || len(streamVals) != 1 || !daemonv1.IsValidLogStream(streamVals[0]) {
+		writeError(w, http.StatusBadRequest, daemonv1.ErrorResponse{
+			Code:    daemonv1.ErrCodeInvalidArgument,
+			Message: "stream must be stdout or stderr",
+		})
+		return
+	}
+	streamName := streamVals[0]
+
+	var offset int64
+	if offVals, ok := q["offset"]; ok {
+		if len(offVals) != 1 {
+			writeError(w, http.StatusBadRequest, daemonv1.ErrorResponse{
+				Code:    daemonv1.ErrCodeInvalidArgument,
+				Message: "duplicate offset parameter",
+			})
+			return
+		}
+		parsed, err := strconv.ParseInt(offVals[0], 10, 64)
+		if err != nil || parsed < 0 {
+			writeError(w, http.StatusBadRequest, daemonv1.ErrorResponse{
+				Code:    daemonv1.ErrCodeInvalidArgument,
+				Message: "offset must be a non-negative integer",
+			})
+			return
+		}
+		offset = parsed
+	}
+
+	maxBytes := daemonv1.LogDefaultSliceBytes
+	if maxVals, ok := q["maxBytes"]; ok {
+		if len(maxVals) != 1 {
+			writeError(w, http.StatusBadRequest, daemonv1.ErrorResponse{
+				Code:    daemonv1.ErrCodeInvalidArgument,
+				Message: "duplicate maxBytes parameter",
+			})
+			return
+		}
+		parsed, err := strconv.ParseInt(maxVals[0], 10, 64)
+		if err != nil || parsed < 1 || parsed > daemonv1.LogMaxSliceBytes {
+			writeError(w, http.StatusBadRequest, daemonv1.ErrorResponse{
+				Code:    daemonv1.ErrCodeInvalidArgument,
+				Message: "maxBytes must be between 1 and 4194304",
+			})
+			return
+		}
+		maxBytes = parsed
+	}
+
+	slice, opError := s.execRunner.readLogSlice(execID, streamName, offset, maxBytes)
+	if opError != nil {
+		writeError(w, opError.status, daemonv1.ErrorResponse{
+			Code:    opError.code,
+			Message: opError.message,
+		})
+		return
+	}
+
+	rc := http.NewResponseController(w)
+	_ = rc.SetWriteDeadline(time.Now().Add(15 * time.Second))
+
+	w.Header().Set("Content-Type", daemonv1.ContentTypeOctetStream)
+	w.Header().Set(daemonv1.HeaderStream, slice.Stream)
+	w.Header().Set(daemonv1.HeaderOffset, strconv.FormatInt(slice.Offset, 10))
+	w.Header().Set(daemonv1.HeaderNextOffset, strconv.FormatInt(slice.NextOffset, 10))
+	w.Header().Set(daemonv1.HeaderTotalBytes, strconv.FormatInt(slice.TotalBytes, 10))
+	w.Header().Set(daemonv1.HeaderEmittedBytes, strconv.FormatInt(slice.EmittedBytes, 10))
+	w.Header().Set(daemonv1.HeaderTruncated, strconv.FormatBool(slice.Truncated))
+	w.Header().Set(daemonv1.HeaderEOF, strconv.FormatBool(slice.EOF))
+	w.Header().Set(daemonv1.HeaderSliceSHA256, slice.SliceSHA256)
+	w.Header().Set(daemonv1.HeaderSource, daemonv1.SourceSandbox)
+	w.WriteHeader(http.StatusOK)
+	if len(slice.Data) > 0 {
+		_, _ = w.Write(slice.Data)
+	}
 }
 
 func (s *Server) handleReady(w http.ResponseWriter, r *http.Request) {
