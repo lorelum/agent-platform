@@ -1,6 +1,6 @@
 # AP Sandbox 切片 A 正反例与故障收敛样例
 
-本文件配套正式 [CP OpenAPI（A3 生命周期）](../../http/control-plane.yaml)、[公开 HTTP 暂存合同（A4/A5）](./slice-a-staging.md) 与 [CP ↔ daemon 协议 v1](../daemon/v1/protocol.md)，逐条对照 [总体设计 #576](https://github.com/lorelum/agent-platform/issues/576) §4.3 的 **`1A`、`2`、`3`、`4`、`5A`、`8A`** 及 [#577](https://github.com/lorelum/agent-platform/issues/577) 验收边界。所有地址、凭据与摘要均为占位符；A3 正式字段定义见 OpenAPI，A4/A5 暂存字段见暂存合同，此处仅给可互通样例与精确判据。
+本文件配套正式 [CP OpenAPI（A3 生命周期 / A4 文件上传与导出）](../../http/control-plane.yaml)、[公开 HTTP 暂存合同（A5）](./slice-a-staging.md) 与 [CP ↔ daemon 协议 v1](../daemon/v1/protocol.md)，逐条对照 [总体设计 #576](https://github.com/lorelum/agent-platform/issues/576) §4.3 的 **`1A`、`2`、`3`、`4`、`5A`、`8A`** 及 [#577](https://github.com/lorelum/agent-platform/issues/577) 验收边界。所有地址、凭据与摘要均为占位符；A3/A4 正式字段定义见 OpenAPI，A5 暂存字段见暂存合同，此处仅给可互通样例与精确判据。
 
 ---
 
@@ -116,7 +116,7 @@ Content-Type: application/gzip
 <tar.gz 二进制流>
 ```
 
-成功返回 `201 Created`（完整结构见暂存合同 A4.1）。
+成功返回 `201 Created`（`SandboxUploadReceipt` 完整结构见正式 [control-plane.yaml](../../http/control-plane.yaml)）。
 
 ### 2-2 上传正反例矩阵（含在途/失败 GET、回执写失败、断流与换沙箱复用）
 
@@ -125,7 +125,8 @@ Content-Type: application/gzip
 | 换新键向已有 `/work/workspace` 再次目录上传 | daemon 预检拒收 → `409 SANDBOX_UPLOAD_TARGET_EXISTS`（不做目录合并）；该新键落 `failed`，修正后须再换新键 |
 | 复用 `up-workspace-01` 改目标或内容摘要 | `409 SANDBOX_IDEMPOTENCY_CONFLICT`（零字节写入） |
 | Exec 改写 `/work/workspace` 后丢回执，调 `GET .../upload-keys/up-workspace-01` | 返回 `200 OK` 原 `committed` 回执（不重传、不重扫目录）；同键换另一沙箱 `4444...` 独立受理不冲突 |
-| 上传传输进行中调 `GET .../upload-keys/up-big` | 返回 `200 OK` `status: "starting"`；并发同键 `POST` 返 `409 SANDBOX_UPLOAD_IN_PROGRESS` |
+| 上传传输进行中调 `GET .../upload-keys/up-big` | 返回 `200 OK` `status: "starting"`；并发同键 `POST` 返 `409 SANDBOX_UPLOAD_IN_PROGRESS`；异键 `POST` 返 `409 SANDBOX_BUSY`（附 `Retry-After`）；CP 重启接管遗留 `starting` 为 `unknown` 并置 `writeFenced: true`，此后新写与导出均返 `409 SANDBOX_WRITE_FENCED` |
+| 后台协调核对 `GET /v1/uploads/{key}` 命中精确 `404 UPLOAD_NOT_FOUND` | 调 `POST /v1/uploads/{key}/fence-absent` 确认 `{ existed: false, fenced: true }` 后，CP 合成 `status: "failed"`、`errorCode: "UPLOAD_NOT_RECEIVED"` 并解除 `writeFenced`；GET 返 `200 OK`，同键再 POST 返 `409 SANDBOX_UPLOAD_KEY_FAILED`；旧不支持 A4 的 daemon 路由 `404 NOT_FOUND` 绝不误判为不存在 |
 | 并发上传与 Exec 竞态 | 后到者获 `409 SANDBOX_BUSY`（附 `Retry-After`）；CP **不保留该未受理键**，待忙结束可用原键重试 |
 | 上传中途客户端断流（TCP 重置/截断） | **不保证客户端收到 `422`**（客户端可能直接见连接复位/EOF）；daemon 中止并清理 `/work/.staging/...`，`/work/workspace` 保持原状（任务绝看不到半份输入）；CP 后台核对后 `GET .../upload-keys/...` 收敛为 `failed`（或超时为 `unknown`） |
 | daemon 已 `201` 提交，但 CP 写 SQLite 回执失败或崩溃 | CP 保持 `starting`/`unknown` 与 `writeFenced: true`（**不阻塞显式 `DELETE`**）；CP 后台协调器按原 K8s Pod UID 查 daemon `GET /v1/uploads/{uploadKey}` 补落 `committed` 并解封；无需调用方重试上传 |
@@ -162,6 +163,14 @@ Content-Type: application/gzip
 ```
 
 **客户端必须**：判定下载失败 → 删除临时文件 → **严禁发送 `DELETE /v1/sandboxes/{id}`** → 在 `deadlineAt` 前重调 `POST /exports`（不重跑已完成的 Exec）。
+
+**导出预检与门禁错误对照（提交 200 头前）**：
+- 跨 Caller / 不存在沙箱 → `404 SANDBOX_NOT_FOUND`（优先于 JSON 校验）
+- 已终止且处于 24h 保留期 → `410 SANDBOX_CONTENT_UNAVAILABLE`
+- 存活但 `writeFenced: true` → `409 SANDBOX_WRITE_FENCED`（不扫描目录）
+- 存活沙箱中请求路径缺失 → daemon `404 PATH_NOT_FOUND` → CP `404 SANDBOX_PATH_NOT_FOUND`
+- 越界符号链接或特殊文件（FIFO/设备） → daemon `422 SYMLINK_ESCAPES_ROOT` / `UNSUPPORTED_FILE_TYPE` → CP `422 SANDBOX_ARCHIVE_INVALID`
+- 体积、单文件或条目超限 → daemon `413 PAYLOAD_TOO_LARGE` → CP `413 SANDBOX_PAYLOAD_TOO_LARGE`
 
 ---
 

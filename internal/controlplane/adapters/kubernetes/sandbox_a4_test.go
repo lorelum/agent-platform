@@ -1,0 +1,528 @@
+package k8s
+
+import (
+	"archive/tar"
+	"bytes"
+	"compress/gzip"
+	"context"
+	"crypto/sha256"
+	"crypto/tls"
+	"encoding/hex"
+	"errors"
+	"io"
+	"net"
+	"net/http"
+	"os"
+	"path/filepath"
+	"testing"
+	"time"
+
+	daemonv1 "github.com/lorelum/agent-platform/contracts/sandbox/daemon/v1"
+	"github.com/lorelum/agent-platform/internal/controlplane/sandbox"
+	"github.com/lorelum/agent-platform/internal/sandboxdaemon"
+	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/client-go/kubernetes/fake"
+	k8stesting "k8s.io/client-go/testing"
+)
+
+func setupLiveA4AdapterAndDaemon(t *testing.T, limits *sandboxdaemon.StreamLimits) (*SandboxRuntime, *SandboxAdapter, *fake.Clientset, sandboxdaemon.Layout, time.Time) {
+	t.Helper()
+	ctx := context.Background()
+	now := time.Now().UTC().Truncate(time.Second)
+	deadlineAt := now.Add(30 * time.Minute)
+
+	sSecret, cSecret := makeSandboxTrustSecretsWithTTL(t, "agents", false, 48*time.Hour, 48*time.Hour, 48*time.Hour)
+	cs := fake.NewSimpleClientset(sSecret, cSecret)
+	cs.PrependReactor("create", "secrets", func(a k8stesting.Action) (bool, runtime.Object, error) {
+		sec := a.(k8stesting.CreateAction).GetObject().(*corev1.Secret)
+		if sec.UID == "" {
+			sec.UID = "sec-uid-a4"
+		}
+		return false, nil, nil
+	})
+	adapter, err := newSandboxAdapter(cs, cs, "agents", "ap-sandbox")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := adapter.ConfigureSandboxTLS(ctx, SandboxTLSRefs{
+		ServerCASecret: sSecret.Name,
+		ClientSecret:   cSecret.Name,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	const testCreationID = "0123456789abcdef0123456789abcdef"
+	secRes := adapter.CreateSandboxSecretWithCreationID(ctx, testSandboxID, testCreationID, deadlineAt)
+	if secRes.Outcome != OutcomeSucceeded {
+		t.Fatalf("create instance secret: %+v", secRes)
+	}
+	instSec, err := cs.CoreV1().Secrets("ap-sandbox").Get(ctx, secRes.Name, metav1.GetOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	tlsDir := t.TempDir()
+	for _, k := range []string{daemonv1.TLSCertFile, daemonv1.TLSKeyFile, daemonv1.TLSClientCAFile} {
+		if err := os.WriteFile(filepath.Join(tlsDir, k), instSec.Data[k], 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	workRoot := filepath.Join(t.TempDir(), "work")
+	stateDir := filepath.Join(t.TempDir(), "state")
+	if err := os.MkdirAll(workRoot, 0o750); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(stateDir, 0o750); err != nil {
+		t.Fatal(err)
+	}
+	layout := sandboxdaemon.NewLayout(workRoot, stateDir)
+	if err := layout.CheckStartup(); err != nil {
+		t.Fatal(err)
+	}
+	sm, err := sandboxdaemon.NewStateMachine(sandboxdaemon.StateConfig{
+		SandboxID:   testSandboxID,
+		PodUID:      testPodUID,
+		WorkRoot:    workRoot,
+		DeadlineAt:  deadlineAt,
+		IdleTimeout: 5 * time.Minute,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv, err := sandboxdaemon.NewServer(sandboxdaemon.ServerConfig{
+		ListenAddr: "127.0.0.1:0",
+		TLSDir:     tlsDir,
+		State:      sm,
+		Layout:     layout,
+		Limits:     limits,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	rawLn, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	tlsLn := tls.NewListener(rawLn, srv.HTTPServer().TLSConfig)
+	go func() { _ = srv.HTTPServer().Serve(tlsLn) }()
+	t.Cleanup(func() {
+		sCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancel()
+		_ = srv.HTTPServer().Shutdown(sCtx)
+	})
+	adapter.daemonPortOverride = rawLn.Addr().(*net.TCPAddr).Port
+
+	pod := &corev1.Pod{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      "sbx-" + testSandboxID,
+			Namespace: "ap-sandbox",
+			UID:       types.UID(testPodUID),
+			Labels:    SandboxOwnershipLabels(testSandboxID),
+		},
+		Status: corev1.PodStatus{
+			Phase: corev1.PodRunning,
+			PodIP: "127.0.0.1",
+		},
+	}
+	if _, err := cs.CoreV1().Pods("ap-sandbox").Create(ctx, pod, metav1.CreateOptions{}); err != nil {
+		t.Fatal(err)
+	}
+
+	rt, err := NewSandboxRuntime(adapter)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return rt, adapter, cs, layout, deadlineAt
+}
+
+type trickleReader struct {
+	data     []byte
+	offset   int
+	chunkSz  int
+	interval time.Duration
+	first    bool
+}
+
+func (r *trickleReader) Read(p []byte) (int, error) {
+	if r.offset >= len(r.data) {
+		return 0, io.EOF
+	}
+	if r.first {
+		r.first = false
+	} else {
+		time.Sleep(r.interval)
+	}
+	n := r.chunkSz
+	if n > len(p) {
+		n = len(p)
+	}
+	if rem := len(r.data) - r.offset; n > rem {
+		n = rem
+	}
+	copy(p[:n], r.data[r.offset:r.offset+n])
+	r.offset += n
+	return n, nil
+}
+
+func TestSandboxRuntimeStreamingExceedsOld5s10sTimeoutsWithoutBlockingControlRPC(t *testing.T) {
+	rt, _, cs, layout, deadlineAt := setupLiveA4AdapterAndDaemon(t, nil)
+	ctx := context.Background()
+
+	// Build a valid tar.gz directory archive (~22 chunks * 500ms = ~11s > old 5s K8s AND > old 10s daemon timeouts).
+	var buf bytes.Buffer
+	gw := gzip.NewWriter(&buf)
+	tw := tar.NewWriter(gw)
+	payload := bytes.Repeat([]byte("slow-stream-progress-payload-0123456789\n"), 200)
+	if err := tw.WriteHeader(&tar.Header{
+		Name:     "data.txt",
+		Typeflag: tar.TypeReg,
+		Mode:     0o644,
+		Size:     int64(len(payload)),
+		ModTime:  time.Now().UTC(),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tw.Write(payload); err != nil {
+		t.Fatal(err)
+	}
+	if err := tw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := gw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	archive := buf.Bytes()
+	sum := sha256.Sum256(archive)
+	archiveSHA := hex.EncodeToString(sum[:])
+
+	chunks := 22
+	chunkSz := (len(archive) + chunks - 1) / chunks
+	tr := &trickleReader{data: archive, chunkSz: chunkSz, interval: 500 * time.Millisecond, first: true}
+
+	type uploadRes struct {
+		state  daemonv1.UploadState
+		status int
+		err    error
+	}
+	resCh := make(chan uploadRes, 1)
+	start := time.Now()
+	go func() {
+		st, code, err := rt.StreamUpload(ctx, sandbox.UploadStreamRequest{
+			SandboxID:        testSandboxID,
+			ExpectedPodUID:   testPodUID,
+			UploadKey:        "up-slow-11s",
+			Mode:             daemonv1.UploadModeDirectory,
+			Target:           "/work/workspace",
+			ContentSHA256:    archiveSHA,
+			ContentType:      daemonv1.ContentTypeGzip,
+			UploadDeadlineAt: deadlineAt,
+			MaxDuration:      30 * time.Second,
+			IdleTimeout:      30 * time.Second,
+			Body:             tr,
+		})
+		resCh <- uploadRes{st, code, err}
+	}()
+
+	// Wait until upload is actively streaming, then verify control RPC /v1/status stays fast (<1s).
+	time.Sleep(1500 * time.Millisecond)
+	rpcStart := time.Now()
+	stResp, err := rt.GetDaemonStatus(ctx, testSandboxID, testPodUID)
+	rpcDur := time.Since(rpcStart)
+	if err != nil {
+		t.Fatalf("control RPC GetDaemonStatus failed during slow upload: %v", err)
+	}
+	if rpcDur > 2*time.Second {
+		t.Fatalf("slow upload stalled control RPC: took %v", rpcDur)
+	}
+	if stResp.ActiveOp == nil || stResp.ActiveOp.Kind != daemonv1.ActiveOpKindUpload {
+		t.Fatalf("expected active upload in control status, got %+v", stResp.ActiveOp)
+	}
+
+	res := <-resCh
+	elapsed := time.Since(start)
+	if res.err != nil || res.status != http.StatusCreated || res.state.Status != daemonv1.UploadStatusCommitted {
+		t.Fatalf("slow streaming upload across >10s failed after %v: status=%d state=%+v err=%v", elapsed, res.status, res.state, res.err)
+	}
+	if elapsed < 10*time.Second {
+		t.Fatalf("expected streaming transfer >10s to prove old 5s/10s limits are bypassed, elapsed=%v", elapsed)
+	}
+
+	gotBytes, err := os.ReadFile(filepath.Join(layout.Workspace, "data.txt"))
+	if err != nil || !bytes.Equal(gotBytes, payload) {
+		t.Fatalf("uploaded file mismatch after slow transfer: err=%v len=%d", err, len(gotBytes))
+	}
+
+	// Verify GetUpload & FenceUploadAbsent over real mTLS.
+	gotUp, err := rt.GetUpload(ctx, testSandboxID, testPodUID, "up-slow-11s", true)
+	if err != nil || gotUp.Status != daemonv1.UploadStatusCommitted {
+		t.Fatalf("GetUpload failed: %+v err=%v", gotUp, err)
+	}
+	fenceExisted, err := rt.FenceUploadAbsent(ctx, testSandboxID, testPodUID, "up-slow-11s", true)
+	if err != nil || !fenceExisted.Existed || fenceExisted.Fenced {
+		t.Fatalf("FenceUploadAbsent for existing upload failed: %+v err=%v", fenceExisted, err)
+	}
+
+	// Verify streaming export over real mTLS and full body read lifecycle.
+	expStream, err := rt.StreamExport(ctx, testSandboxID, testPodUID, daemonv1.ExportRequest{
+		Paths:  []string{"workspace/data.txt"},
+		Format: daemonv1.ExportFormatTarGzip,
+	}, 30*time.Second, 30*time.Second)
+	if err != nil {
+		t.Fatalf("StreamExport failed: %v", err)
+	}
+	expBytes, err := io.ReadAll(expStream.Body)
+	closeErr := expStream.Body.Close()
+	if err != nil || closeErr != nil || !bytes.Contains(expBytes, []byte(`"complete":true`)) {
+		t.Fatalf("StreamExport body read failed: len=%d err=%v closeErr=%v", len(expBytes), err, closeErr)
+	}
+
+	// Verify UID mismatch in K8s is rejected before dialing daemon.
+	podObj, _ := cs.CoreV1().Pods("ap-sandbox").Get(ctx, "sbx-"+testSandboxID, metav1.GetOptions{})
+	podObj.UID = types.UID(testOtherPodUID)
+	_, _ = cs.CoreV1().Pods("ap-sandbox").Update(ctx, podObj, metav1.UpdateOptions{})
+
+	if _, _, err := rt.StreamUpload(ctx, sandbox.UploadStreamRequest{
+		SandboxID: testSandboxID, ExpectedPodUID: testPodUID, UploadKey: "up-wrong-uid",
+		Mode: daemonv1.UploadModeFile, Target: "/work/workspace/x.txt",
+		ContentSHA256: archiveSHA, ContentType: daemonv1.ContentTypeOctetStream,
+		UploadDeadlineAt: deadlineAt, Body: bytes.NewReader([]byte("x")),
+	}); !errors.Is(err, sandbox.ErrRuntimePodUIDMismatch) || !errors.Is(err, sandbox.ErrRuntimePreDialFailed) {
+		t.Fatalf("expected pre-dial ErrRuntimePodUIDMismatch before dial, got %v", err)
+	}
+}
+
+// TestSandboxRuntimeDirectionalUploadIdleMultiplesAndStall directly verifies the root-cause
+// fix for long-running uploads (e.g. 32s upload sending chunks every 8s > 30s idle):
+//   - Sustained upload taking ~5x IdleTimeout (2.0s vs 400ms idle) MUST succeed (201 Created),
+//     proving read-direction response wait does NOT falsely trigger 1x IdleTimeout while body writes progress.
+//   - A stalled upload exceeding IdleTimeout (650ms > 400ms) MUST fail cleanly.
+//   - An early 409 response while body is still streaming MUST return cleanly without leaking writeLoop.
+func TestSandboxRuntimeDirectionalUploadIdleMultiplesAndStall(t *testing.T) {
+	const shortIdle = 400 * time.Millisecond
+	rt, _, _, layout, deadlineAt := setupLiveA4AdapterAndDaemon(t, &sandboxdaemon.StreamLimits{
+		UploadIdleTimeout: shortIdle,
+		ExportIdleTimeout: shortIdle,
+	})
+	ctx := context.Background()
+
+	// 1. Sustained upload lasting ~2.0s (= 5x shortIdle) with chunks every 200ms (< 400ms idle) MUST succeed!
+	var buf bytes.Buffer
+	gw := gzip.NewWriter(&buf)
+	tw := tar.NewWriter(gw)
+	payload := bytes.Repeat([]byte("sustained-multi-idle-upload-chunk\n"), 150)
+	if err := tw.WriteHeader(&tar.Header{
+		Name: "multi.txt", Typeflag: tar.TypeReg, Mode: 0o644, Size: int64(len(payload)), ModTime: time.Now().UTC(),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	_, _ = tw.Write(payload)
+	_ = tw.Close()
+	_ = gw.Close()
+	archive := buf.Bytes()
+	sum := sha256.Sum256(archive)
+	archiveSHA := hex.EncodeToString(sum[:])
+
+	chunks := 11
+	chunkSz := (len(archive) + chunks - 1) / chunks
+	start := time.Now()
+	st, code, err := rt.StreamUpload(ctx, sandbox.UploadStreamRequest{
+		SandboxID:        testSandboxID,
+		ExpectedPodUID:   testPodUID,
+		UploadKey:        "up-multi-idle",
+		Mode:             daemonv1.UploadModeDirectory,
+		Target:           "/work/workspace",
+		ContentSHA256:    archiveSHA,
+		ContentType:      daemonv1.ContentTypeGzip,
+		UploadDeadlineAt: deadlineAt,
+		MaxDuration:      15 * time.Second,
+		IdleTimeout:      shortIdle,
+		Body:             &trickleReader{data: archive, chunkSz: chunkSz, interval: 200 * time.Millisecond, first: true},
+	})
+	elapsed := time.Since(start)
+	if err != nil || code != http.StatusCreated || st.Status != daemonv1.UploadStatusCommitted {
+		t.Fatalf("sustained upload spanning ~5x idleTimeout failed after %v: code=%d st=%+v err=%v", elapsed, code, st, err)
+	}
+	if elapsed < 4*shortIdle {
+		t.Fatalf("expected upload duration >= 4x idleTimeout (%v), got %v", 4*shortIdle, elapsed)
+	}
+	got, err := os.ReadFile(filepath.Join(layout.Workspace, "multi.txt"))
+	if err != nil || !bytes.Equal(got, payload) {
+		t.Fatalf("multi-idle uploaded content mismatch: err=%v", err)
+	}
+
+	// 2. Stalled upload pausing > shortIdle MUST fail cleanly (408 or timeout) and release slot.
+	pr, pw := io.Pipe()
+	go func() {
+		_, _ = pw.Write([]byte("head"))
+		time.Sleep(shortIdle + 350*time.Millisecond)
+		_ = pw.Close()
+	}()
+	_, stallCode, stallErr := rt.StreamUpload(ctx, sandbox.UploadStreamRequest{
+		SandboxID:        testSandboxID,
+		ExpectedPodUID:   testPodUID,
+		UploadKey:        "up-stall-fail",
+		Mode:             daemonv1.UploadModeFile,
+		Target:           "/work/workspace/stalled.txt",
+		ContentSHA256:    archiveSHA,
+		ContentType:      daemonv1.ContentTypeOctetStream,
+		UploadDeadlineAt: deadlineAt,
+		MaxDuration:      15 * time.Second,
+		IdleTimeout:      shortIdle,
+		Body:             pr,
+	})
+	if stallErr == nil {
+		t.Fatalf("expected stalled upload > idleTimeout to fail, got code=%d", stallCode)
+	}
+
+	// 3. Early 409 UPLOAD_TARGET_EXISTS while client body is still open must return 409 promptly
+	//    without hanging or racing writeLoop.
+	earlyPR, earlyPW := io.Pipe()
+	defer earlyPW.Close()
+	_, earlyCode, earlyErr := rt.StreamUpload(ctx, sandbox.UploadStreamRequest{
+		SandboxID:        testSandboxID,
+		ExpectedPodUID:   testPodUID,
+		UploadKey:        "up-early-409",
+		Mode:             daemonv1.UploadModeDirectory,
+		Target:           "/work/workspace", // already exists!
+		ContentSHA256:    archiveSHA,
+		ContentType:      daemonv1.ContentTypeGzip,
+		UploadDeadlineAt: deadlineAt,
+		MaxDuration:      15 * time.Second,
+		IdleTimeout:      shortIdle,
+		Body:             earlyPR,
+	})
+	var apiErr *sandbox.DaemonAPIError
+	if !errors.As(earlyErr, &apiErr) || earlyCode != http.StatusConflict || apiErr.Body.Code != daemonv1.ErrCodeUploadTargetExists {
+		t.Fatalf("expected early 409 UPLOAD_TARGET_EXISTS, got code=%d err=%v", earlyCode, earlyErr)
+	}
+}
+
+// TestSandboxRuntimeExportPreflightExceedsIdleWithinTotalBudget proves that daemon
+// export preflight (before first response header) is bounded by the total export
+// budget, NOT the 30s streaming idle timeout, while post-header streaming stalls
+// still time out at idleTimeout.
+func TestSandboxRuntimeExportPreflightExceedsIdleWithinTotalBudget(t *testing.T) {
+	ctx := context.Background()
+	now := time.Now().UTC().Truncate(time.Second)
+	deadlineAt := now.Add(30 * time.Minute)
+
+	sSecret, cSecret := makeSandboxTrustSecretsWithTTL(t, "agents", false, 48*time.Hour, 48*time.Hour, 48*time.Hour)
+	cs := fake.NewSimpleClientset(sSecret, cSecret)
+	cs.PrependReactor("create", "secrets", func(a k8stesting.Action) (bool, runtime.Object, error) {
+		sec := a.(k8stesting.CreateAction).GetObject().(*corev1.Secret)
+		if sec.UID == "" {
+			sec.UID = "sec-uid-exp-preflight"
+		}
+		return false, nil, nil
+	})
+	adapter, err := newSandboxAdapter(cs, cs, "agents", "ap-sandbox")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := adapter.ConfigureSandboxTLS(ctx, SandboxTLSRefs{
+		ServerCASecret: sSecret.Name,
+		ClientSecret:   cSecret.Name,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	const cid = "0123456789abcdef0123456789abcdef"
+	secRes := adapter.CreateSandboxSecretWithCreationID(ctx, testSandboxID, cid, deadlineAt)
+	if secRes.Outcome != OutcomeSucceeded {
+		t.Fatalf("create secret: %+v", secRes)
+	}
+	instSec, err := cs.CoreV1().Secrets("ap-sandbox").Get(ctx, secRes.Name, metav1.GetOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	pair, err := tls.X509KeyPair(instSec.Data[daemonv1.TLSCertFile], instSec.Data[daemonv1.TLSKeyFile])
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	const shortIdle = 300 * time.Millisecond
+	var stallAfterHeaders bool
+	srv := &http.Server{
+		Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set(daemonv1.HeaderProtocol, daemonv1.ProtocolVersion)
+			w.Header().Set(daemonv1.HeaderSandboxID, testSandboxID)
+			w.Header().Set(daemonv1.HeaderPodUID, testPodUID)
+			// Simulate slow preflight > 2x shortIdle (650ms) before writing 200 headers.
+			time.Sleep(650 * time.Millisecond)
+			w.Header().Set("Content-Type", "multipart/mixed; boundary=ap-test-b")
+			w.Header().Set(daemonv1.HeaderExportFormat, daemonv1.ExportHeaderFormatV1)
+			w.Header().Set(daemonv1.HeaderSource, daemonv1.SourceSandbox)
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte("--ap-test-b\r\n"))
+			if fl, ok := w.(http.Flusher); ok {
+				fl.Flush()
+			}
+			if stallAfterHeaders {
+				time.Sleep(shortIdle + 350*time.Millisecond)
+			}
+			_, _ = w.Write([]byte("payload\r\n--ap-test-b--\r\n"))
+		}),
+		TLSConfig: &tls.Config{
+			MinVersion:   tls.VersionTLS13,
+			Certificates: []tls.Certificate{pair},
+		},
+	}
+	rawLn, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	tlsLn := tls.NewListener(rawLn, srv.TLSConfig)
+	go func() { _ = srv.Serve(tlsLn) }()
+	t.Cleanup(func() {
+		sCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancel()
+		_ = srv.Shutdown(sCtx)
+	})
+	adapter.daemonPortOverride = rawLn.Addr().(*net.TCPAddr).Port
+
+	pod := &corev1.Pod{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      "sbx-" + testSandboxID,
+			Namespace: "ap-sandbox",
+			UID:       types.UID(testPodUID),
+			Labels:    SandboxOwnershipLabels(testSandboxID),
+		},
+		Status: corev1.PodStatus{Phase: corev1.PodRunning, PodIP: "127.0.0.1"},
+	}
+	if _, err := cs.CoreV1().Pods("ap-sandbox").Create(ctx, pod, metav1.CreateOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	rt, err := NewSandboxRuntime(adapter)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. Slow preflight (650ms > 300ms idle, < 3s total budget) MUST succeed!
+	stream, err := rt.StreamExport(ctx, testSandboxID, testPodUID, daemonv1.ExportRequest{
+		Paths: []string{"workspace"}, Format: daemonv1.ExportFormatTarGzip,
+	}, 3*time.Second, shortIdle)
+	if err != nil {
+		t.Fatalf("export with preflight > idleTimeout within total budget failed: %v", err)
+	}
+	got, err := io.ReadAll(stream.Body)
+	_ = stream.Body.Close()
+	if err != nil || !bytes.Contains(got, []byte("--ap-test-b--")) {
+		t.Fatalf("expected complete export body after slow preflight, got %q err=%v", got, err)
+	}
+
+	// 2. Post-header streaming stall (> shortIdle) MUST time out!
+	stallAfterHeaders = true
+	stream2, err := rt.StreamExport(ctx, testSandboxID, testPodUID, daemonv1.ExportRequest{
+		Paths: []string{"workspace"}, Format: daemonv1.ExportFormatTarGzip,
+	}, 3*time.Second, shortIdle)
+	if err != nil {
+		t.Fatalf("expected headers before post-header stall: %v", err)
+	}
+	_, readErr := io.ReadAll(stream2.Body)
+	_ = stream2.Body.Close()
+	if readErr == nil {
+		t.Fatal("expected streaming read stall after 200 headers to fail on idleTimeout")
+	}
+}

@@ -80,6 +80,8 @@ type Server struct {
 	// Browser sessions are process-local; account credential validity belongs to accounts.
 	sessions *sessionStore
 	accounts *accounts.Service
+	// sandboxStreamIdle overrides the 30s stream idle timeout in package-internal tests only.
+	sandboxStreamIdle time.Duration
 }
 
 // ServerDeps collects external dependencies and narrow repositories for Server.

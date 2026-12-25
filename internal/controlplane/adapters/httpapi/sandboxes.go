@@ -9,12 +9,18 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"sync"
+	"time"
 	"unicode/utf8"
 
+	daemonv1 "github.com/lorelum/agent-platform/contracts/sandbox/daemon/v1"
 	"github.com/lorelum/agent-platform/internal/controlplane/sandbox"
 )
 
-const maxSandboxJSONBodyBytes = 64 << 10
+const (
+	maxSandboxJSONBodyBytes  = 64 << 10
+	exportRequestReadTimeout = 10 * time.Second
+)
 
 type sandboxCallerIDKey struct{}
 
@@ -31,6 +37,9 @@ func (s *Server) sandboxRoutes() {
 		http.MethodGet:    s.handleGetSandbox,
 		http.MethodDelete: s.handleDeleteSandbox,
 	})))
+	s.mux.Handle("/v1/sandboxes/{sandboxId}/uploads", s.requireSandboxAuth(methodHandler(http.MethodPost, s.handleUploadSandbox)))
+	s.mux.Handle("/v1/sandboxes/{sandboxId}/upload-keys/{uploadKey}", s.requireSandboxAuth(methodHandler(http.MethodGet, s.handleGetSandboxUploadByKey)))
+	s.mux.Handle("/v1/sandboxes/{sandboxId}/exports", s.requireSandboxAuth(methodHandler(http.MethodPost, s.handleExportSandbox)))
 }
 
 // requireSandboxAuth enforces uniform 503 when Sandbox is disabled and dedicated
@@ -213,6 +222,364 @@ func (s *Server) handleDeleteSandbox(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, status, view)
 }
 
+func singleHeader(h http.Header, name string) (string, bool) {
+	vals := h.Values(name)
+	if len(vals) != 1 || !utf8.ValidString(vals[0]) {
+		return "", false
+	}
+	return vals[0], true
+}
+
+func (s *Server) handleUploadSandbox(w http.ResponseWriter, r *http.Request) {
+	callerID := sandboxCallerID(r)
+	sandboxID := r.PathValue("sandboxId")
+
+	// Ownership/existence check MUST run first so cross-caller or missing sandbox
+	// always returns identical 404 SANDBOX_NOT_FOUND prior to header/content/state checks.
+	if err := s.sandboxes.VerifySandboxOwnership(r.Context(), callerID, sandboxID); err != nil {
+		writeSandboxError(w, err)
+		return
+	}
+	if len(r.URL.RawQuery) > 0 {
+		writeAPIError(w, http.StatusBadRequest, "INVALID_ARGUMENT", "query parameters are not supported on this endpoint")
+		return
+	}
+	if len(r.Header.Values("Content-Length")) > 1 {
+		writeAPIError(w, http.StatusBadRequest, "INVALID_ARGUMENT", "duplicate Content-Length header")
+		return
+	}
+	uploadKey, ok := singleHeader(r.Header, "Idempotency-Key")
+	if !ok || !daemonv1.IsValidKey(uploadKey) {
+		writeAPIError(w, http.StatusBadRequest, "INVALID_ARGUMENT", "single valid Idempotency-Key header is required")
+		return
+	}
+	mode, ok := singleHeader(r.Header, daemonv1.HeaderUploadMode)
+	if !ok || !daemonv1.IsValidUploadMode(mode) {
+		writeAPIError(w, http.StatusBadRequest, "INVALID_ARGUMENT", "single valid X-AP-Upload-Mode header is required")
+		return
+	}
+	rawTarget, ok := singleHeader(r.Header, daemonv1.HeaderUploadTarget)
+	if !ok {
+		writeAPIError(w, http.StatusBadRequest, "INVALID_ARGUMENT", "single X-AP-Upload-Target header is required")
+		return
+	}
+	target, err := daemonv1.NormalizeUploadTarget(mode, rawTarget)
+	if err != nil {
+		writeAPIError(w, http.StatusBadRequest, "INVALID_ARGUMENT", "invalid X-AP-Upload-Target header")
+		return
+	}
+	contentSHA, ok := singleHeader(r.Header, daemonv1.HeaderContentSHA256)
+	if !ok || !daemonv1.IsValidSHA256Hex(contentSHA) {
+		writeAPIError(w, http.StatusBadRequest, "INVALID_ARGUMENT", "single valid X-AP-Content-SHA256 header is required")
+		return
+	}
+	ct, ok := singleHeader(r.Header, "Content-Type")
+	if !ok || ct != daemonv1.ExpectedUploadContentType(mode) {
+		writeAPIError(w, http.StatusUnsupportedMediaType, "UNSUPPORTED_MEDIA_TYPE", "Content-Type does not match X-AP-Upload-Mode")
+		return
+	}
+
+	rc := http.NewResponseController(w)
+	_ = rc.SetWriteDeadline(time.Time{})
+
+	idleTO := s.effectiveSandboxStreamIdle()
+	maxTO := sandbox.DefaultUploadDirTimeout
+	if mode == daemonv1.UploadModeFile {
+		maxTO = sandbox.DefaultUploadFileTimeout
+	}
+	absDeadline := time.Now().Add(maxTO)
+
+	bodyRdr := &cpDeadlineBodyReader{
+		r:           r.Body,
+		ctx:         r.Context(),
+		rc:          rc,
+		idleTimeout: idleTO,
+		absDeadline: absDeadline,
+	}
+	stopWatch := watchEndpointDeadline(r.Context(), absDeadline, bodyRdr.AbortRead)
+	defer stopWatch()
+
+	receipt, created, err := s.sandboxes.Upload(r.Context(), sandbox.UploadParams{
+		CallerID:      callerID,
+		SandboxID:     sandboxID,
+		UploadKey:     uploadKey,
+		Mode:          mode,
+		Target:        target,
+		ContentSHA256: contentSHA,
+		ContentType:   ct,
+		ContentLength: r.ContentLength,
+		IdleTimeout:   idleTO,
+		Body:          bodyRdr,
+	})
+	stopWatch()
+	if bodyRdr.isAborted() {
+		// Inbound stream was aborted early (e.g. daemon returned 409 before reading body);
+		// close the connection cleanly so http.Server does not attempt to drain or reuse it.
+		w.Header().Set("Connection", "close")
+	}
+	_ = rc.SetWriteDeadline(time.Now().Add(10 * time.Second))
+	if err != nil {
+		writeSandboxError(w, err)
+		return
+	}
+	if created {
+		writeJSON(w, http.StatusCreated, receipt)
+		return
+	}
+	writeJSON(w, http.StatusOK, receipt)
+}
+
+func (s *Server) effectiveSandboxStreamIdle() time.Duration {
+	if s.sandboxStreamIdle > 0 {
+		return s.sandboxStreamIdle
+	}
+	return sandbox.DefaultStreamIdleTimeout
+}
+
+func (s *Server) handleGetSandboxUploadByKey(w http.ResponseWriter, r *http.Request) {
+	// Ownership & key existence lookup MUST run first (pure SQLite read, zero side effects).
+	receipt, err := s.sandboxes.GetUploadByKey(r.Context(), sandboxCallerID(r), r.PathValue("sandboxId"), r.PathValue("uploadKey"))
+	if err != nil {
+		writeSandboxError(w, err)
+		return
+	}
+	if len(r.URL.RawQuery) > 0 {
+		writeAPIError(w, http.StatusBadRequest, "INVALID_ARGUMENT", "query parameters are not supported on this endpoint")
+		return
+	}
+	writeJSON(w, http.StatusOK, receipt)
+}
+
+func (s *Server) handleExportSandbox(w http.ResponseWriter, r *http.Request) {
+	callerID := sandboxCallerID(r)
+	sandboxID := r.PathValue("sandboxId")
+
+	// Ownership/existence check MUST run first prior to JSON body or state checks.
+	if err := s.sandboxes.VerifySandboxOwnership(r.Context(), callerID, sandboxID); err != nil {
+		writeSandboxError(w, err)
+		return
+	}
+	if len(r.URL.RawQuery) > 0 {
+		writeAPIError(w, http.StatusBadRequest, "INVALID_ARGUMENT", "query parameters are not supported on this endpoint")
+		return
+	}
+	if len(r.Header.Values("Content-Length")) > 1 || len(r.Header.Values("Content-Type")) > 1 {
+		writeAPIError(w, http.StatusBadRequest, "INVALID_ARGUMENT", "duplicate request header")
+		return
+	}
+
+	rc := http.NewResponseController(w)
+	_ = rc.SetReadDeadline(time.Now().Add(exportRequestReadTimeout))
+	req, err := decodeSandboxExportRequest(w, r)
+	_ = rc.SetReadDeadline(time.Time{})
+	if err != nil {
+		writeSandboxError(w, err)
+		return
+	}
+
+	// Start the total export budget BEFORE calling Export (which includes daemon preflight)
+	// so preflight time counts against the single 300s/deadlineAt budget rather than resetting.
+	exportStart := time.Now()
+	res, err := s.sandboxes.Export(r.Context(), sandbox.ExportParams{
+		CallerID:    callerID,
+		SandboxID:   sandboxID,
+		IdleTimeout: s.effectiveSandboxStreamIdle(),
+		Request:     req,
+	})
+	if err != nil {
+		writeSandboxError(w, err)
+		return
+	}
+	defer res.Stream.Body.Close()
+
+	absDeadline := exportStart.Add(res.MaxDuration)
+	if time.Until(absDeadline) <= 0 {
+		writeSandboxError(w, sandbox.ErrOperationUnknownTimeout)
+		return
+	}
+
+	// Forward ONLY prescribed verified export headers and commit HTTP 200.
+	w.Header().Set("Content-Type", res.Stream.ContentType)
+	w.Header().Set(daemonv1.HeaderExportFormat, res.Stream.ExportFormat)
+	w.Header().Set(daemonv1.HeaderSource, res.Stream.Source)
+	w.Header().Set("Cache-Control", "no-store")
+	w.WriteHeader(http.StatusOK)
+
+	ew := &cpDeadlineExportWriter{
+		w:           w,
+		rc:          rc,
+		idleTimeout: res.IdleTimeout,
+		absDeadline: absDeadline,
+	}
+	stopWatch := watchEndpointDeadline(r.Context(), absDeadline, func() {
+		ew.AbortWrite()
+		_ = res.Stream.Body.Close()
+	})
+	defer stopWatch()
+
+	buf := make([]byte, 32*1024)
+	for {
+		if r.Context().Err() != nil {
+			stopWatch()
+			panic(http.ErrAbortHandler)
+		}
+		nr, rErr := res.Stream.Body.Read(buf)
+		if nr > 0 {
+			if _, wErr := ew.Write(buf[:nr]); wErr != nil {
+				stopWatch()
+				panic(http.ErrAbortHandler)
+			}
+		}
+		if rErr != nil {
+			if errors.Is(rErr, io.EOF) {
+				return
+			}
+			// Stream aborted after 200 OK headers were sent: never append JSON or fake manifest.
+			stopWatch()
+			panic(http.ErrAbortHandler)
+		}
+	}
+}
+
+func decodeSandboxExportRequest(w http.ResponseWriter, r *http.Request) (daemonv1.ExportRequest, error) {
+	if r.ContentLength > daemonv1.ExportMaxRequestBodyBytes {
+		return daemonv1.ExportRequest{}, sandbox.ErrPayloadTooLarge
+	}
+	defer r.Body.Close()
+	raw, err := io.ReadAll(http.MaxBytesReader(w, r.Body, daemonv1.ExportMaxRequestBodyBytes))
+	if err != nil {
+		var maxErr *http.MaxBytesError
+		if errors.As(err, &maxErr) {
+			return daemonv1.ExportRequest{}, sandbox.ErrPayloadTooLarge
+		}
+		return daemonv1.ExportRequest{}, &sandbox.ValidationError{Message: "invalid sandbox export request"}
+	}
+	req, parseErr := daemonv1.ParseStrictExportRequest(raw)
+	if parseErr != nil {
+		return daemonv1.ExportRequest{}, &sandbox.ValidationError{Message: parseErr.Error()}
+	}
+	return req, nil
+}
+
+type cpDeadlineBodyReader struct {
+	r           io.Reader
+	ctx         context.Context
+	rc          *http.ResponseController
+	idleTimeout time.Duration
+	absDeadline time.Time
+	mu          sync.Mutex
+	aborted     bool
+}
+
+func (c *cpDeadlineBodyReader) AbortRead() {
+	c.mu.Lock()
+	c.aborted = true
+	_ = c.rc.SetReadDeadline(time.Unix(1, 0))
+	c.mu.Unlock()
+}
+
+func (c *cpDeadlineBodyReader) isAborted() bool {
+	c.mu.Lock()
+	v := c.aborted
+	c.mu.Unlock()
+	return v
+}
+
+func (c *cpDeadlineBodyReader) Read(p []byte) (int, error) {
+	if c.ctx.Err() != nil {
+		return 0, c.ctx.Err()
+	}
+	rem := time.Until(c.absDeadline)
+	if rem <= 0 {
+		return 0, context.DeadlineExceeded
+	}
+	step := c.idleTimeout
+	if rem < step {
+		step = rem
+	}
+	c.mu.Lock()
+	if c.aborted {
+		c.mu.Unlock()
+		return 0, io.ErrClosedPipe
+	}
+	_ = c.rc.SetReadDeadline(time.Now().Add(step))
+	c.mu.Unlock()
+	return c.r.Read(p)
+}
+
+type cpDeadlineExportWriter struct {
+	w           io.Writer
+	rc          *http.ResponseController
+	idleTimeout time.Duration
+	absDeadline time.Time
+	mu          sync.Mutex
+	aborted     bool
+}
+
+func (c *cpDeadlineExportWriter) AbortWrite() {
+	c.mu.Lock()
+	c.aborted = true
+	_ = c.rc.SetWriteDeadline(time.Unix(1, 0))
+	c.mu.Unlock()
+}
+
+func (c *cpDeadlineExportWriter) Write(p []byte) (int, error) {
+	rem := time.Until(c.absDeadline)
+	if rem <= 0 {
+		return 0, context.DeadlineExceeded
+	}
+	step := c.idleTimeout
+	if rem < step {
+		step = rem
+	}
+	c.mu.Lock()
+	if c.aborted {
+		c.mu.Unlock()
+		return 0, io.ErrClosedPipe
+	}
+	_ = c.rc.SetWriteDeadline(time.Now().Add(step))
+	c.mu.Unlock()
+	n, err := c.w.Write(p)
+	if err != nil {
+		return n, err
+	}
+	if n != len(p) {
+		return n, io.ErrShortWrite
+	}
+	if flushErr := c.rc.Flush(); flushErr != nil && !errors.Is(flushErr, http.ErrNotSupported) {
+		return n, flushErr
+	}
+	return n, nil
+}
+
+func watchEndpointDeadline(ctx context.Context, absDeadline time.Time, onAbort func()) func() {
+	done := make(chan struct{})
+	exited := make(chan struct{})
+	var once sync.Once
+	rem := time.Until(absDeadline)
+	if rem < 0 {
+		rem = 0
+	}
+	timer := time.NewTimer(rem)
+	go func() {
+		defer close(exited)
+		defer timer.Stop()
+		select {
+		case <-done:
+		case <-ctx.Done():
+			onAbort()
+		case <-timer.C:
+			onAbort()
+		}
+	}()
+	return func() {
+		once.Do(func() {
+			close(done)
+			<-exited
+		})
+	}
+}
+
 func singleQueryParam(q map[string][]string, name string) (string, bool) {
 	vals, exists := q[name]
 	if !exists {
@@ -382,14 +749,41 @@ func writeSandboxError(w http.ResponseWriter, err error) {
 	switch {
 	case errors.Is(err, sandbox.ErrNotFound):
 		writeAPIError(w, http.StatusNotFound, "SANDBOX_NOT_FOUND", "sandbox not found")
+	case errors.Is(err, sandbox.ErrPathNotFound):
+		writeAPIError(w, http.StatusNotFound, "SANDBOX_PATH_NOT_FOUND", "sandbox path not found")
 	case errors.As(err, &valErr):
 		writeAPIError(w, http.StatusBadRequest, "INVALID_ARGUMENT", valErr.Message)
 	case errors.Is(err, sandbox.ErrInvalidArgument):
 		writeAPIError(w, http.StatusBadRequest, "INVALID_ARGUMENT", "invalid sandbox request")
+	case errors.Is(err, sandbox.ErrUnsupportedMediaType):
+		writeAPIError(w, http.StatusUnsupportedMediaType, "UNSUPPORTED_MEDIA_TYPE", "Content-Type does not match upload mode")
 	case errors.Is(err, sandbox.ErrCapabilityForbidden):
 		writeAPIError(w, http.StatusForbidden, "SANDBOX_CAPABILITY_FORBIDDEN", "caller is not authorized for the requested sandbox capability")
+	case errors.Is(err, sandbox.ErrUploadDeadlineExceeded):
+		writeAPIError(w, http.StatusRequestTimeout, "SANDBOX_UPLOAD_DEADLINE_EXCEEDED", "sandbox upload deadline exceeded before publish")
 	case errors.Is(err, sandbox.ErrIdempotencyConflict):
 		writeAPIError(w, http.StatusConflict, "SANDBOX_IDEMPOTENCY_CONFLICT", "Idempotency-Key was already used with different request parameters")
+	case errors.Is(err, sandbox.ErrBusy):
+		w.Header().Set("Retry-After", strconv.Itoa(sandbox.BusyRetryAfterSeconds))
+		writeAPIError(w, http.StatusConflict, "SANDBOX_BUSY", "sandbox is busy with another operation")
+	case errors.Is(err, sandbox.ErrUploadInProgress):
+		writeAPIError(w, http.StatusConflict, "SANDBOX_UPLOAD_IN_PROGRESS", "upload with this Idempotency-Key is currently in progress")
+	case errors.Is(err, sandbox.ErrUploadKeyFailed):
+		writeAPIError(w, http.StatusConflict, "SANDBOX_UPLOAD_KEY_FAILED", "upload key already terminated with a failure; retry with a new key")
+	case errors.Is(err, sandbox.ErrUploadTargetExists):
+		writeAPIError(w, http.StatusConflict, "SANDBOX_UPLOAD_TARGET_EXISTS", "upload target already exists")
+	case errors.Is(err, sandbox.ErrInvalidState):
+		writeAPIError(w, http.StatusConflict, "SANDBOX_INVALID_STATE", "sandbox is not ready for this operation")
+	case errors.Is(err, sandbox.ErrWriteFenced):
+		writeAPIError(w, http.StatusConflict, "SANDBOX_WRITE_FENCED", "sandbox write operations are fenced pending recovery")
+	case errors.Is(err, sandbox.ErrContentUnavailable):
+		writeAPIError(w, http.StatusGone, "SANDBOX_CONTENT_UNAVAILABLE", "sandbox online content is no longer available")
+	case errors.Is(err, sandbox.ErrPayloadTooLarge):
+		writeAPIError(w, http.StatusRequestEntityTooLarge, "SANDBOX_PAYLOAD_TOO_LARGE", "sandbox request or archive exceeded size or entry limits")
+	case errors.Is(err, sandbox.ErrDigestMismatch):
+		writeAPIError(w, http.StatusUnprocessableEntity, "SANDBOX_DIGEST_MISMATCH", "upload content SHA-256 did not match X-AP-Content-SHA256")
+	case errors.Is(err, sandbox.ErrArchiveInvalid):
+		writeAPIError(w, http.StatusUnprocessableEntity, "SANDBOX_ARCHIVE_INVALID", "archive or filesystem entry violated safety constraints")
 	case errors.Is(err, sandbox.ErrModelCapabilityDisabled):
 		writeAPIError(w, http.StatusUnprocessableEntity, "SANDBOX_MODEL_CAPABILITY_DISABLED", "sandbox model capability is not enabled")
 	case errors.Is(err, sandbox.ErrQuotaExceeded):
@@ -397,6 +791,10 @@ func writeSandboxError(w http.ResponseWriter, err error) {
 	case errors.Is(err, sandbox.ErrQueueFull):
 		w.Header().Set("Retry-After", strconv.Itoa(sandbox.QueueFullRetryAfterSeconds))
 		writeAPIError(w, http.StatusTooManyRequests, "SANDBOX_QUEUE_FULL", "sandbox queue is full")
+	case errors.Is(err, sandbox.ErrOperationUnknownTimeout):
+		writeAPIError(w, http.StatusGatewayTimeout, "SANDBOX_OPERATION_UNKNOWN", "sandbox operation timed out with unknown outcome; query by key")
+	case errors.Is(err, sandbox.ErrOperationUnknown):
+		writeAPIError(w, http.StatusServiceUnavailable, "SANDBOX_OPERATION_UNKNOWN", "sandbox operation outcome is unknown; query by key")
 	case errors.Is(err, sandbox.ErrUnavailable):
 		writeAPIError(w, http.StatusServiceUnavailable, "SANDBOX_UNAVAILABLE", "sandbox service is not available")
 	default:

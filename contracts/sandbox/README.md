@@ -7,8 +7,8 @@
 | 文件 | 角色与真源归属 | 主要消费者 |
 | --- | --- | --- |
 | [daemon/v1/protocol.md](./daemon/v1/protocol.md) | 独立版本化的 **CP ↔ `ap-sandbox-daemon` v1 内部协议**（长期真源） | A2（daemon 启动/mTLS/UID/单活动互斥与原子空闲封锁）、A3（就绪/条件空闲回收/显式停止）、A4（上传与稳定导出）、A5（Exec 同步受理/缺失墓碑/停止/分流日志） |
-| [daemon/v1/wire.go](./daemon/v1/wire.go) | CP 与 daemon 共享的纯标准库 v1 编译期 wire 常量、SPIFFE/SNI 校验、错误信封与 A2 端点 DTO | A2–A5（`cmd/ap-sandbox-daemon`、`internal/sandboxdaemon`、CP Kubernetes 适配器） |
-| [http/slice-a-staging.md](./http/slice-a-staging.md) | 切片 A **公开无网 HTTP 暂存合同**（A3 已移交 [control-plane.yaml](../http/control-plane.yaml)，保留跨端点规则及 A4/A5 暂存段） | A4、A5（CP HTTP Handler 与 OpenAPI 移交）、A6（公开 HTTP 端到端验收与接入指南） |
+| [daemon/v1/wire.go](./daemon/v1/wire.go) | CP 与 daemon 共享的纯标准库 v1 编译期 wire 常量、SPIFFE/SNI 校验、错误信封与 A2/A4 端点 DTO 及路径/键校验 | A2–A5（`cmd/ap-sandbox-daemon`、`internal/sandboxdaemon`、CP Kubernetes 适配器） |
+| [http/slice-a-staging.md](./http/slice-a-staging.md) | 切片 A **公开无网 HTTP 暂存合同**（A3、A4 已移交 [control-plane.yaml](../http/control-plane.yaml)，保留跨端点规则及 A5 暂存段） | A5（CP HTTP Handler 与 OpenAPI 移交）、A6（公开 HTTP 端到端验收与接入指南） |
 | [http/slice-a-examples.md](./http/slice-a-examples.md) | 对照 #576 `1A / 2 / 3 / 4 / 5A / 8A` 的**可互通正反例与故障收敛样例**（非重复语义补充） | A2–A6 实现与契约回归验证 |
 
 ## 公开 HTTP 移交 OpenAPI 规则（零双份真源）
@@ -18,7 +18,7 @@
 | 切片 | 落地范围 | 合入时必须同步的动作 |
 | --- | --- | --- |
 | **A3**（[#579](https://github.com/lorelum/agent-platform/issues/579)） | `GET /v1/sandbox/capabilities`、`GET /v1/sandbox/templates[/{name}]`、`POST/GET /v1/sandboxes`、`GET /v1/sandbox/create-keys/{createKey}`、`GET/DELETE /v1/sandboxes/{sandboxId}` | **已移交**至 [control-plane.yaml](../http/control-plane.yaml) 并生成 `web/src/api/types.ts`；[slice-a-staging.md](./http/slice-a-staging.md) 仅保留指向正式 OpenAPI 的链接 |
-| **A4** | `POST /v1/sandboxes/{sandboxId}/uploads`、`GET /v1/sandboxes/{sandboxId}/upload-keys/{uploadKey}`、`POST /v1/sandboxes/{sandboxId}/exports` | 同上，合入 `control-plane.yaml` 并生成 `web/src/api/types.ts`；在同一 PR 删除 [slice-a-staging.md](./http/slice-a-staging.md#a4-流式原子上传上传键查回与稳定导出) 中的字段定义表并改链 `control-plane.yaml` |
+| **A4**（[#582](https://github.com/lorelum/agent-platform/issues/582)） | `POST /v1/sandboxes/{sandboxId}/uploads`、`GET /v1/sandboxes/{sandboxId}/upload-keys/{uploadKey}`、`POST /v1/sandboxes/{sandboxId}/exports` | **已移交**至 [control-plane.yaml](../http/control-plane.yaml) 并生成 `web/src/api/types.ts`；[slice-a-staging.md](./http/slice-a-staging.md#a4-流式原子上传上传键查回与稳定导出已移交正式-openapi) 仅保留跨端点核验补充并改链 `control-plane.yaml` |
 | **A5** | `POST /v1/sandboxes/{sandboxId}/execs`、`GET /v1/sandboxes/{sandboxId}/execs/{execId}`、`GET /v1/sandboxes/{sandboxId}/exec-keys/{opKey}`、`POST /v1/sandboxes/{sandboxId}/execs/{execId}/kill`、`GET /v1/sandboxes/{sandboxId}/execs/{execId}/logs` | 同上，合入 `control-plane.yaml` 并生成 `web/src/api/types.ts`；在同一 PR 删除 [slice-a-staging.md](./http/slice-a-staging.md#a5-exec-同步受理操作键查回有界等待与日志流) 中的字段定义表并改链 `control-plane.yaml` |
 
 待 A3/A4/A5 全部合入后，[slice-a-staging.md](./http/slice-a-staging.md) 仅保留不与 OpenAPI 重复的跨端点状态语义或由外链替代；[slice-a-examples.md](./http/slice-a-examples.md) 保留正反例与排障/回归对照。

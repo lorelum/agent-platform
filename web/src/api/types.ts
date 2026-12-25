@@ -1886,6 +1886,74 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/sandboxes/{sandboxId}/uploads": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                sandboxId: string;
+            };
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * 流式原子上传目录或单文件至运行中 Sandbox
+         * @description 先认证并校验父沙箱归属（跨 Caller 或不存在优先返 404 SANDBOX_NOT_FOUND，先于头/参数/内容/状态校验）。 不支持任何查询参数；拒绝重复头与非法头格式。请求体为原始流，CP 不落盘文件字节、不透传 Caller 凭据。 按 (callerId, sandboxId, Idempotency-Key) 先查重：同键同指纹 committed 返 200 原回执（优先于目标存在检查）， 异指纹返 409 SANDBOX_IDEMPOTENCY_CONFLICT，starting 返 409 SANDBOX_UPLOAD_IN_PROGRESS， unknown 返 409 SANDBOX_WRITE_FENCED，failed 返 409 SANDBOX_UPLOAD_KEY_FAILED。 目录模式上限 128 MiB 压缩 / 512 MiB 展开 / 300s，单文件上限 128 MiB / 120s，空闲读 30s，均受 sandbox.deadlineAt 约束。
+         */
+        post: operations["uploadSandboxFiles"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/sandboxes/{sandboxId}/upload-keys/{uploadKey}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                sandboxId: string;
+                /** @description 上传幂等键（格式 ^[A-Za-z0-9._:-]{1,128}$，禁 "." / ".."）。 */
+                uploadKey: string;
+            };
+            cookie?: never;
+        };
+        /**
+         * 按上传键纯只读查回上传状态与原回执
+         * @description 纯 SQLite 即时只读查询，不支持任何查询参数（含 waitMs），不触发派发或协调，不续期 idleTimeout，不重扫目录。 跨 Caller、沙箱或键不存在、过 24h 清理均同形返 404 SANDBOX_NOT_FOUND（先于参数校验）。 沙箱终结后 24h 内仍可读取原回执，contentAvailable 实时反映沙箱是否处于 ready。
+         */
+        get: operations["getSandboxUploadByKey"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/sandboxes/{sandboxId}/exports": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                sandboxId: string;
+            };
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * 占锁稳定流式导出 Sandbox 文件与完成清单
+         * @description 先认证并校验归属（跨 Caller/不存在优先返 404 SANDBOX_NOT_FOUND）。 请求体严格 JSON（上限 16 KiB，禁未知字段与查询参数）。 已终止但仍在保留期返 410 SANDBOX_CONTENT_UNAVAILABLE；存活但 writeFenced=true 返 409 SANDBOX_WRITE_FENCED； 其他非 ready 返 409 SANDBOX_INVALID_STATE；活动竞争返 409 SANDBOX_BUSY（附 Retry-After）。 仅对经核验的 daemon 响应转发 multipart/mixed 流（Part 1 archive application/gzip，Part 2 manifest application/json， 并以 --<boundary>-- 结束）。流开始后出错直接中断连接，不追加错误 JSON 或伪造完成清单。
+         */
+        post: operations["exportSandboxFiles"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/framework-images": {
         parameters: {
             query?: never;
@@ -3320,7 +3388,7 @@ export interface components {
              * @description control-plane 当前实际发射的错误码；不声明未来能力占位。
              * @enum {string}
              */
-            code: "INVALID_ARGUMENT" | "UNAUTHORIZED" | "RATE_LIMITED" | "FORBIDDEN" | "NOT_FOUND" | "CONFLICT" | "INVALID_STATE" | "MODEL_UNAVAILABLE" | "ENVIRONMENT_REGISTRY_DENIED" | "ENVIRONMENT_PLATFORM_UNSUPPORTED" | "ENVIRONMENT_RUNTIME_INCOMPATIBLE" | "ENVIRONMENT_PI_UNAVAILABLE" | "ENVIRONMENT_BASH_UNAVAILABLE" | "ENVIRONMENT_ADMISSION_FAILED" | "ENVIRONMENT_REGISTRY_UNAVAILABLE" | "ENVIRONMENT_ADMISSION_UNAVAILABLE" | "ENVIRONMENT_ADMISSION_TIMEOUT" | "ENVIRONMENT_NOT_ADMITTED" | "EXECUTION_UNAVAILABLE" | "EXECUTION_IDEMPOTENCY_CONFLICT" | "EXECUTION_CONCURRENCY_FULL" | "EXECUTION_STORAGE_FULL" | "EXECUTION_PROTOCOL_NOT_ALLOWED" | "EXECUTION_MODEL_NOT_ALLOWED" | "EXECUTION_REQUEST_LIMIT_EXCEEDED" | "EXECUTION_CONCURRENCY_LIMIT_EXCEEDED" | "EXECUTION_INPUT_INVALID" | "EXECUTION_INPUT_PATH_INVALID" | "EXECUTION_INPUT_TOO_MANY_ENTRIES" | "EXECUTION_INPUT_TOO_LARGE" | "EXECUTION_ARTIFACT_NOT_READY" | "EXECUTION_ARTIFACT_UNAVAILABLE" | "EXECUTION_ARTIFACT_EXPIRED" | "SANDBOX_UNAVAILABLE" | "SANDBOX_NOT_FOUND" | "SANDBOX_CAPABILITY_FORBIDDEN" | "SANDBOX_IDEMPOTENCY_CONFLICT" | "SANDBOX_MODEL_CAPABILITY_DISABLED" | "SANDBOX_QUOTA_EXCEEDED" | "SANDBOX_QUEUE_FULL" | "SKILLS_LIMIT_EXCEEDED" | "CONFIG_INVALID" | "CONFIG_IN_USE" | "CREDENTIALS_UNAVAILABLE" | "RUNTIME_OBSERVATION_UNAVAILABLE" | "INTERNAL" | "CONFIRM_REQUIRED" | "UPSTREAM_ALIAS_NOT_FOUND" | "UPSTREAM_NOT_CONFIGURED" | "UPSTREAM_AUTH_FAILED" | "UPSTREAM_ENDPOINT_UNSUPPORTED" | "UPSTREAM_TIMEOUT" | "UPSTREAM_UNREACHABLE" | "GATEWAY_CONFIG_WRITE_REJECTED" | "GATEWAY_CONFIG_WRITE_UNKNOWN" | "GATEWAY_CONFIG_PUBLISH_FAILED" | "GATEWAY_CONFIG_APPLY_TIMEOUT" | "INVALID" | "UNAVAILABLE" | "PUBLIC_RESOURCE_UNCHANGED" | "WORKER_UNAVAILABLE" | "ARTIFACT_UNAVAILABLE" | "WEBHOOK_UNAVAILABLE" | "worker_tool_policy_overrides_unavailable";
+            code: "INVALID_ARGUMENT" | "UNAUTHORIZED" | "RATE_LIMITED" | "FORBIDDEN" | "NOT_FOUND" | "CONFLICT" | "INVALID_STATE" | "MODEL_UNAVAILABLE" | "ENVIRONMENT_REGISTRY_DENIED" | "ENVIRONMENT_PLATFORM_UNSUPPORTED" | "ENVIRONMENT_RUNTIME_INCOMPATIBLE" | "ENVIRONMENT_PI_UNAVAILABLE" | "ENVIRONMENT_BASH_UNAVAILABLE" | "ENVIRONMENT_ADMISSION_FAILED" | "ENVIRONMENT_REGISTRY_UNAVAILABLE" | "ENVIRONMENT_ADMISSION_UNAVAILABLE" | "ENVIRONMENT_ADMISSION_TIMEOUT" | "ENVIRONMENT_NOT_ADMITTED" | "EXECUTION_UNAVAILABLE" | "EXECUTION_IDEMPOTENCY_CONFLICT" | "EXECUTION_CONCURRENCY_FULL" | "EXECUTION_STORAGE_FULL" | "EXECUTION_PROTOCOL_NOT_ALLOWED" | "EXECUTION_MODEL_NOT_ALLOWED" | "EXECUTION_REQUEST_LIMIT_EXCEEDED" | "EXECUTION_CONCURRENCY_LIMIT_EXCEEDED" | "EXECUTION_INPUT_INVALID" | "EXECUTION_INPUT_PATH_INVALID" | "EXECUTION_INPUT_TOO_MANY_ENTRIES" | "EXECUTION_INPUT_TOO_LARGE" | "EXECUTION_ARTIFACT_NOT_READY" | "EXECUTION_ARTIFACT_UNAVAILABLE" | "EXECUTION_ARTIFACT_EXPIRED" | "UNSUPPORTED_MEDIA_TYPE" | "SANDBOX_UNAVAILABLE" | "SANDBOX_NOT_FOUND" | "SANDBOX_PATH_NOT_FOUND" | "SANDBOX_CAPABILITY_FORBIDDEN" | "SANDBOX_UPLOAD_DEADLINE_EXCEEDED" | "SANDBOX_IDEMPOTENCY_CONFLICT" | "SANDBOX_BUSY" | "SANDBOX_UPLOAD_IN_PROGRESS" | "SANDBOX_UPLOAD_KEY_FAILED" | "SANDBOX_UPLOAD_TARGET_EXISTS" | "SANDBOX_INVALID_STATE" | "SANDBOX_WRITE_FENCED" | "SANDBOX_CONTENT_UNAVAILABLE" | "SANDBOX_PAYLOAD_TOO_LARGE" | "SANDBOX_DIGEST_MISMATCH" | "SANDBOX_ARCHIVE_INVALID" | "SANDBOX_MODEL_CAPABILITY_DISABLED" | "SANDBOX_QUOTA_EXCEEDED" | "SANDBOX_QUEUE_FULL" | "SANDBOX_OPERATION_UNKNOWN" | "SKILLS_LIMIT_EXCEEDED" | "CONFIG_INVALID" | "CONFIG_IN_USE" | "CREDENTIALS_UNAVAILABLE" | "RUNTIME_OBSERVATION_UNAVAILABLE" | "INTERNAL" | "CONFIRM_REQUIRED" | "UPSTREAM_ALIAS_NOT_FOUND" | "UPSTREAM_NOT_CONFIGURED" | "UPSTREAM_AUTH_FAILED" | "UPSTREAM_ENDPOINT_UNSUPPORTED" | "UPSTREAM_TIMEOUT" | "UPSTREAM_UNREACHABLE" | "GATEWAY_CONFIG_WRITE_REJECTED" | "GATEWAY_CONFIG_WRITE_UNKNOWN" | "GATEWAY_CONFIG_PUBLISH_FAILED" | "GATEWAY_CONFIG_APPLY_TIMEOUT" | "INVALID" | "UNAVAILABLE" | "PUBLIC_RESOURCE_UNCHANGED" | "WORKER_UNAVAILABLE" | "ARTIFACT_UNAVAILABLE" | "WEBHOOK_UNAVAILABLE" | "worker_tool_policy_overrides_unavailable";
             message: string;
             status: number;
             traceId: string;
@@ -4161,6 +4229,71 @@ export interface components {
         SandboxList: {
             items: components["schemas"]["Sandbox"][];
             nextCursor: string | null;
+        };
+        /** @enum {string} */
+        SandboxUploadMode: "directory" | "file";
+        /** @enum {string} */
+        SandboxUploadStatus: "starting" | "committed" | "failed" | "unknown";
+        SandboxUploadReceipt: {
+            /** Format: uuid */
+            sandboxId: string;
+            uploadKey: string;
+            requestFingerprint: string;
+            mode: components["schemas"]["SandboxUploadMode"];
+            target: string;
+            contentSha256: string;
+            status: components["schemas"]["SandboxUploadStatus"];
+            /** @enum {string|null} */
+            source: "sandbox" | null;
+            /** Format: int64 */
+            compressedBytes: number;
+            /** Format: int64 */
+            uncompressedBytes: number;
+            entryCount: number;
+            /** Format: date-time */
+            committedAt: string | null;
+            errorCode: string | null;
+            contentAvailable: boolean;
+        };
+        SandboxExportRequest: {
+            /** @description 相对 /work 的规范 POSIX 路径（无前导/尾随斜杠、无 . / ..），首段限 workspace / outputs / inputs。 */
+            paths: string[];
+            /** @description 相对 /work 排除项；含 / 按前缀匹配，不含 / 按单段名匹配并剪枝目录。 */
+            exclude?: string[];
+            /**
+             * @default tar+gzip
+             * @enum {string}
+             */
+            format: "tar+gzip";
+        };
+        SandboxExportManifestEntry: {
+            path: string;
+            /** @enum {string} */
+            kind: "directory" | "file" | "symlink";
+            /** Format: int64 */
+            size: number;
+            mode: string;
+            sha256?: string;
+            linkTarget?: string;
+        };
+        SandboxExportManifest: {
+            /** @enum {string} */
+            manifestVersion: "v1";
+            complete: boolean;
+            /** @enum {string} */
+            source: "sandbox";
+            /** Format: uuid */
+            sandboxId: string;
+            podUid: string;
+            /** Format: date-time */
+            exportedAt: string;
+            archiveSha256: string;
+            /** Format: int64 */
+            archiveBytes: number;
+            /** Format: int64 */
+            uncompressedBytes: number;
+            entryCount: number;
+            entries: components["schemas"]["SandboxExportManifestEntry"][];
         };
     };
     responses: {
@@ -8443,6 +8576,273 @@ export interface operations {
             500: components["responses"]["Internal"];
             /** @description SANDBOX_UNAVAILABLE */
             503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
+    uploadSandboxFiles: {
+        parameters: {
+            query?: never;
+            header: {
+                /** @description 上传幂等键（格式 ^[A-Za-z0-9._:-]{1,128}$，禁 "." / ".."）。 */
+                "Idempotency-Key": string;
+                /** @description directory 或 file。 */
+                "X-AP-Upload-Mode": components["schemas"]["SandboxUploadMode"];
+                /** @description 规范绝对路径（自动去单尾斜杠，禁 // 与 . / ..）： directory 限 /work/workspace 或 /work/inputs/<subpath>； file 仅允许 /work/workspace/<subpath> 或 /work/inputs/<subpath>。 */
+                "X-AP-Upload-Target": string;
+                /** @description 请求体原始字节的小写 64 位十六进制 SHA-256 摘要。 */
+                "X-AP-Content-SHA256": string;
+            };
+            path: {
+                sandboxId: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/gzip": string;
+                "application/octet-stream": string;
+            };
+        };
+        responses: {
+            /** @description 同键同指纹已提交上传的幂等重放回执（不重传、不覆盖目标） */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SandboxUploadReceipt"];
+                };
+            };
+            /** @description 首次原子提交成功 */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SandboxUploadReceipt"];
+                };
+            };
+            400: components["responses"]["InvalidArgument"];
+            401: components["responses"]["Unauthorized"];
+            /** @description SANDBOX_NOT_FOUND 或 SANDBOX_PATH_NOT_FOUND（父目录缺失） */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            405: components["responses"]["MethodNotAllowed"];
+            /** @description SANDBOX_UPLOAD_DEADLINE_EXCEEDED（daemon 已确认未发布） */
+            408: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description SANDBOX_IDEMPOTENCY_CONFLICT / SANDBOX_BUSY（附 Retry-After）/ SANDBOX_UPLOAD_IN_PROGRESS / SANDBOX_UPLOAD_KEY_FAILED / SANDBOX_UPLOAD_TARGET_EXISTS / SANDBOX_INVALID_STATE / SANDBOX_WRITE_FENCED */
+            409: {
+                headers: {
+                    /** @description 当错误码为 SANDBOX_BUSY 时返回建议重试等待秒数。 */
+                    "Retry-After"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description SANDBOX_PAYLOAD_TOO_LARGE */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description UNSUPPORTED_MEDIA_TYPE（Content-Type 与 X-AP-Upload-Mode 不匹配） */
+            415: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description SANDBOX_DIGEST_MISMATCH 或 SANDBOX_ARCHIVE_INVALID */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            500: components["responses"]["Internal"];
+            /** @description SANDBOX_UNAVAILABLE 或 SANDBOX_OPERATION_UNKNOWN（已置 unknown 并写封锁，用 GET 查键观察） */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description SANDBOX_OPERATION_UNKNOWN（超时未确认，已置 unknown 并写封锁，用 GET 查键观察） */
+            504: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
+    getSandboxUploadByKey: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                sandboxId: string;
+                /** @description 上传幂等键（格式 ^[A-Za-z0-9._:-]{1,128}$，禁 "." / ".."）。 */
+                uploadKey: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 上传持久状态或已确认回执（含 errorCode 如 UPLOAD_NOT_RECEIVED） */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SandboxUploadReceipt"];
+                };
+            };
+            400: components["responses"]["InvalidArgument"];
+            401: components["responses"]["Unauthorized"];
+            /** @description SANDBOX_NOT_FOUND */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            405: components["responses"]["MethodNotAllowed"];
+            500: components["responses"]["Internal"];
+            /** @description SANDBOX_UNAVAILABLE */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
+    exportSandboxFiles: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                sandboxId: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SandboxExportRequest"];
+            };
+        };
+        responses: {
+            /** @description multipart/mixed 流式导出（Part 1 archive + Part 2 complete manifest + 结束边界） */
+            200: {
+                headers: {
+                    "X-AP-Export-Format": "multipart-tar-gzip-v1";
+                    "X-AP-Source": "sandbox";
+                    "Cache-Control": "no-store";
+                    [name: string]: unknown;
+                };
+                content: {
+                    "multipart/mixed": string;
+                };
+            };
+            400: components["responses"]["InvalidArgument"];
+            401: components["responses"]["Unauthorized"];
+            /** @description SANDBOX_NOT_FOUND 或 SANDBOX_PATH_NOT_FOUND（存活沙箱内请求路径不存在） */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            405: components["responses"]["MethodNotAllowed"];
+            /** @description SANDBOX_BUSY（附 Retry-After）/ SANDBOX_INVALID_STATE / SANDBOX_WRITE_FENCED */
+            409: {
+                headers: {
+                    /** @description 当错误码为 SANDBOX_BUSY 时返回建议重试等待秒数。 */
+                    "Retry-After"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description SANDBOX_CONTENT_UNAVAILABLE */
+            410: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description SANDBOX_PAYLOAD_TOO_LARGE */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description SANDBOX_ARCHIVE_INVALID（越界符号链接或不支持的特殊文件类型） */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            500: components["responses"]["Internal"];
+            /** @description SANDBOX_UNAVAILABLE */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description SANDBOX_OPERATION_UNKNOWN（导出请求超时） */
+            504: {
                 headers: {
                     [name: string]: unknown;
                 };

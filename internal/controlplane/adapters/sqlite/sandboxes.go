@@ -489,9 +489,11 @@ func (s *Store) ClaimNextQueuedSandbox(ctx context.Context, now time.Time, globa
 // ListActiveSandboxes returns lightweight scheduling refs for all non-terminal, non-queued rows.
 func (s *Store) ListActiveSandboxes(ctx context.Context) ([]sandbox.ActiveSandboxRef, error) {
 	rows, err := s.db.QueryContext(ctx,
-		`SELECT id, state, COALESCE(unresolved_since, '')
+		`SELECT id, state, COALESCE(unresolved_since, ''),
+		        EXISTS (SELECT 1 FROM sandbox_uploads u WHERE u.sandbox_id = sandboxes.id AND u.status IN (?, ?))
 		 FROM sandboxes WHERE state IN (?, ?, ?)
 		 ORDER BY updated_at ASC, id ASC`,
+		sandbox.UploadStatusStarting, sandbox.UploadStatusUnknown,
 		sandbox.StateProvisioning, sandbox.StateReady, sandbox.StateTerminating)
 	if err != nil {
 		return nil, fmt.Errorf("list active sandboxes: %w", err)
@@ -500,9 +502,11 @@ func (s *Store) ListActiveSandboxes(ctx context.Context) ([]sandbox.ActiveSandbo
 	var out []sandbox.ActiveSandboxRef
 	for rows.Next() {
 		var ref sandbox.ActiveSandboxRef
-		if err := rows.Scan(&ref.ID, &ref.State, &ref.UnresolvedSince); err != nil {
+		var hasPending int
+		if err := rows.Scan(&ref.ID, &ref.State, &ref.UnresolvedSince, &hasPending); err != nil {
 			return nil, fmt.Errorf("scan active sandbox ref: %w", err)
 		}
+		ref.HasPendingUpload = hasPending == 1
 		out = append(out, ref)
 	}
 	return out, rows.Err()
@@ -654,27 +658,39 @@ func (s *Store) MarkSandboxSecretCleaned(ctx context.Context, id string, now tim
 	return nil
 }
 
-func (s *Store) FinalizeSandboxTerminated(ctx context.Context, id string, now time.Time) (bool, error) {
+func (s *Store) FinalizeSandboxTerminated(ctx context.Context, id string, now time.Time) (applied bool, err error) {
 	nowUTC := now.UTC().Truncate(time.Second)
 	nowStr := sandbox.FormatTimestamp(nowUTC)
 	retStr := sandbox.FormatTimestamp(nowUTC.Add(sandbox.RetentionWindow))
-	res, err := s.db.ExecContext(ctx,
-		`UPDATE sandboxes SET
-			state = ?,
-			terminated_at = COALESCE(terminated_at, ?),
-			cleaned_at = ?,
-			retention_expires_at = ?,
-			unresolved_since = NULL,
-			unresolved_detail = NULL,
-			updated_at = ?
-		 WHERE id = ? AND state = ? AND pod_cleaned = 1 AND secret_cleaned = 1 AND termination_reason IS NOT NULL`,
-		sandbox.StateTerminated, nowStr, nowStr, retStr, nowStr,
-		id, sandbox.StateTerminating)
-	if err != nil {
-		return false, fmt.Errorf("finalize sandbox terminated: %w", err)
-	}
-	n, _ := res.RowsAffected()
-	return n == 1, nil
+	err = s.withImmediateTx(ctx, func(q queryer) error {
+		res, err := q.ExecContext(ctx,
+			`UPDATE sandboxes SET
+				state = ?,
+				terminated_at = COALESCE(terminated_at, ?),
+				cleaned_at = ?,
+				retention_expires_at = ?,
+				unresolved_since = NULL,
+				unresolved_detail = NULL,
+				updated_at = ?
+			 WHERE id = ? AND state = ? AND pod_cleaned = 1 AND secret_cleaned = 1 AND termination_reason IS NOT NULL`,
+			sandbox.StateTerminated, nowStr, nowStr, retStr, nowStr,
+			id, sandbox.StateTerminating)
+		if err != nil {
+			return fmt.Errorf("finalize sandbox terminated: %w", err)
+		}
+		n, _ := res.RowsAffected()
+		if n == 1 {
+			applied = true
+			if _, err := q.ExecContext(ctx,
+				`UPDATE sandbox_uploads SET status = ?, updated_at = ?
+				 WHERE sandbox_id = ? AND status = ?`,
+				sandbox.UploadStatusUnknown, nowStr, id, sandbox.UploadStatusStarting); err != nil {
+				return fmt.Errorf("finalize remaining starting sandbox uploads: %w", err)
+			}
+		}
+		return nil
+	})
+	return applied, err
 }
 
 func (s *Store) MarkSandboxUnresolved(ctx context.Context, id, detail string, now time.Time) (bool, error) {

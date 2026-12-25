@@ -53,16 +53,20 @@ type fakeRuntime struct {
 	uidSeq        atomic.Int64
 
 	// Hooks for deterministic blocking, failure injection, or custom responses.
-	onCreateSecret func(ctx context.Context, sandboxID, creationID string, deadlineAt time.Time) (sandbox.CreateResult, bool)
-	onCreatePod    func(ctx context.Context, spec sandbox.PodSpec) (sandbox.CreateResult, bool)
-	onGetPod       func(ctx context.Context, sandboxID string, forCleanup bool) (sandbox.ObservedPod, error, bool)
-	onGetSecret    func(ctx context.Context, sandboxID string, forCleanup bool) (sandbox.ObservedSecret, error, bool)
-	onDeletePod    func(ctx context.Context, sandboxID, expectedUID string) (sandbox.DeleteResult, bool)
-	onDeleteSecret func(ctx context.Context, sandboxID, expectedUID string) (sandbox.DeleteResult, bool)
-	onVerifyReady  func(ctx context.Context, exp sandbox.ReadyExpectation) (daemonv1.ReadyResponse, error, bool)
-	onDaemonStatus func(ctx context.Context, sandboxID, expectedPodUID string) (daemonv1.StatusResponse, error, bool)
-	onIdleFence    func(ctx context.Context, sandboxID, expectedPodUID string) (daemonv1.IdleFenceResponse, error, bool)
-	onStopDaemon   func(ctx context.Context, sandboxID, expectedPodUID string, req daemonv1.StopRequest) (daemonv1.StopResponse, error, bool)
+	onCreateSecret      func(ctx context.Context, sandboxID, creationID string, deadlineAt time.Time) (sandbox.CreateResult, bool)
+	onCreatePod         func(ctx context.Context, spec sandbox.PodSpec) (sandbox.CreateResult, bool)
+	onGetPod            func(ctx context.Context, sandboxID string, forCleanup bool) (sandbox.ObservedPod, error, bool)
+	onGetSecret         func(ctx context.Context, sandboxID string, forCleanup bool) (sandbox.ObservedSecret, error, bool)
+	onDeletePod         func(ctx context.Context, sandboxID, expectedUID string) (sandbox.DeleteResult, bool)
+	onDeleteSecret      func(ctx context.Context, sandboxID, expectedUID string) (sandbox.DeleteResult, bool)
+	onVerifyReady       func(ctx context.Context, exp sandbox.ReadyExpectation) (daemonv1.ReadyResponse, error, bool)
+	onDaemonStatus      func(ctx context.Context, sandboxID, expectedPodUID string) (daemonv1.StatusResponse, error, bool)
+	onIdleFence         func(ctx context.Context, sandboxID, expectedPodUID string) (daemonv1.IdleFenceResponse, error, bool)
+	onStopDaemon        func(ctx context.Context, sandboxID, expectedPodUID string, req daemonv1.StopRequest) (daemonv1.StopResponse, error, bool)
+	onStreamUpload      func(ctx context.Context, req sandbox.UploadStreamRequest) (daemonv1.UploadState, int, error, bool)
+	onGetUpload         func(ctx context.Context, sandboxID, expectedPodUID, uploadKey string, useCleanupBudget bool) (daemonv1.UploadState, error, bool)
+	onFenceUploadAbsent func(ctx context.Context, sandboxID, expectedPodUID, uploadKey string, useCleanupBudget bool) (daemonv1.UploadFenceAbsentResponse, error, bool)
+	onStreamExport      func(ctx context.Context, sandboxID, expectedPodUID string, req daemonv1.ExportRequest, maxDuration, idleTimeout time.Duration) (*sandbox.ExportStream, error, bool)
 
 	clock *fakeClock
 }
@@ -307,6 +311,54 @@ func (f *fakeRuntime) StopDaemon(ctx context.Context, sandboxID, expectedPodUID 
 		Reason:    req.Reason,
 		StoppedAt: daemonv1.FormatTimestamp(f.clock.Now()),
 	}, nil
+}
+
+func (f *fakeRuntime) StreamUpload(ctx context.Context, req sandbox.UploadStreamRequest) (daemonv1.UploadState, int, error) {
+	f.mu.Lock()
+	hook := f.onStreamUpload
+	f.mu.Unlock()
+	if hook != nil {
+		if resp, status, err, handled := hook(ctx, req); handled {
+			return resp, status, err
+		}
+	}
+	return daemonv1.UploadState{}, 0, sandbox.ErrRuntimeDaemonUnreachable
+}
+
+func (f *fakeRuntime) GetUpload(ctx context.Context, sandboxID, expectedPodUID, uploadKey string, useCleanupBudget bool) (daemonv1.UploadState, error) {
+	f.mu.Lock()
+	hook := f.onGetUpload
+	f.mu.Unlock()
+	if hook != nil {
+		if resp, err, handled := hook(ctx, sandboxID, expectedPodUID, uploadKey, useCleanupBudget); handled {
+			return resp, err
+		}
+	}
+	return daemonv1.UploadState{}, sandbox.ErrRuntimeDaemonUnreachable
+}
+
+func (f *fakeRuntime) FenceUploadAbsent(ctx context.Context, sandboxID, expectedPodUID, uploadKey string, useCleanupBudget bool) (daemonv1.UploadFenceAbsentResponse, error) {
+	f.mu.Lock()
+	hook := f.onFenceUploadAbsent
+	f.mu.Unlock()
+	if hook != nil {
+		if resp, err, handled := hook(ctx, sandboxID, expectedPodUID, uploadKey, useCleanupBudget); handled {
+			return resp, err
+		}
+	}
+	return daemonv1.UploadFenceAbsentResponse{}, sandbox.ErrRuntimeDaemonUnreachable
+}
+
+func (f *fakeRuntime) StreamExport(ctx context.Context, sandboxID, expectedPodUID string, req daemonv1.ExportRequest, maxDuration, idleTimeout time.Duration) (*sandbox.ExportStream, error) {
+	f.mu.Lock()
+	hook := f.onStreamExport
+	f.mu.Unlock()
+	if hook != nil {
+		if stream, err, handled := hook(ctx, sandboxID, expectedPodUID, req, maxDuration, idleTimeout); handled {
+			return stream, err
+		}
+	}
+	return nil, sandbox.ErrRuntimeDaemonUnreachable
 }
 
 func defaultTemplate() sandbox.TemplateSpec {

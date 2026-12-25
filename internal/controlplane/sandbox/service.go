@@ -60,10 +60,11 @@ type Service struct {
 	cleanupSem   chan struct{}
 	nudgeCh      chan struct{}
 
-	mu          sync.Mutex
-	inFlight    map[string]struct{}
-	lastChecked map[string]time.Time
-	wg          sync.WaitGroup
+	mu             sync.Mutex
+	inFlight       map[string]struct{}
+	activeAttempts map[string]struct{}
+	lastChecked    map[string]time.Time
+	wg             sync.WaitGroup
 }
 
 // New constructs a Sandbox Service wired to narrow Store and Runtime ports.
@@ -136,6 +137,7 @@ func New(store Store, runtime Runtime, opts Options) (*Service, error) {
 		cleanupSem:             make(chan struct{}, cleanConc),
 		nudgeCh:                make(chan struct{}, 1),
 		inFlight:               make(map[string]struct{}),
+		activeAttempts:         make(map[string]struct{}),
 		lastChecked:            make(map[string]time.Time),
 	}, nil
 }
@@ -488,7 +490,7 @@ func (s *Service) Step(ctx context.Context) {
 		var interval time.Duration
 		if ref.UnresolvedSince != "" {
 			interval = s.unresolvedPollInterval
-		} else if ref.State == StateReady {
+		} else if ref.State == StateReady && !ref.HasPendingUpload {
 			interval = readyPollInterval
 		}
 		if interval > 0 {
@@ -1044,7 +1046,7 @@ func (s *Service) reconcileReady(ctx context.Context, rec Sandbox) bool {
 		if !s.now().Before(deadlineAt) {
 			return s.transitionReadyTerminating(ctx, rec.ID, "", false)
 		}
-		return false
+		return s.checkPendingUploadDeadlineOnK8sError(ctx, rec, deadlineAt)
 	}
 	presence := classifyObjectPresence(
 		objectObservation{Exists: obs.Exists, UID: obs.UID, Owned: obs.Owned, CreationID: obs.CreationID},
@@ -1052,7 +1054,11 @@ func (s *Service) reconcileReady(ctx context.Context, rec Sandbox) bool {
 	)
 	switch presence {
 	case presenceAbsent, presenceReplaced:
-		return s.transitionReadyTerminating(ctx, rec.ID, ReasonPodLost, true)
+		applied := s.transitionReadyTerminating(ctx, rec.ID, ReasonPodLost, true)
+		if err := s.store.MarkSandboxStartingUploadsUnknown(ctx, rec.ID, s.now()); err != nil {
+			s.logger.Error("mark starting uploads unknown on pod loss failed", "sandbox_id", rec.ID, "err", err)
+		}
+		return applied
 	case presenceTamperedSameUID:
 		if s.transitionReadyTerminating(ctx, rec.ID, ReasonPodLost, false) {
 			s.flagUnresolved(ctx, rec, "Pod with recorded UID lost ownership labels or creation-id; manual verification required")
@@ -1064,7 +1070,11 @@ func (s *Service) reconcileReady(ctx context.Context, rec Sandbox) bool {
 	}
 
 	if obs.ContainerTerminated || obs.Phase == PodPhaseFailed || obs.Phase == PodPhaseSucceeded {
-		return s.transitionReadyTerminating(ctx, rec.ID, classifyKubeletTermination(obs, deadlineAt, ReasonPodLost), false)
+		applied := s.transitionReadyTerminating(ctx, rec.ID, classifyKubeletTermination(obs, deadlineAt, ReasonPodLost), false)
+		if err := s.store.MarkSandboxStartingUploadsUnknown(ctx, rec.ID, s.now()); err != nil {
+			s.logger.Error("mark starting uploads unknown on container exit failed", "sandbox_id", rec.ID, "err", err)
+		}
+		return applied
 	}
 	if obs.Deleting {
 		return s.transitionReadyTerminating(ctx, rec.ID, ReasonPodLost, false)
@@ -1073,6 +1083,12 @@ func (s *Service) reconcileReady(ctx context.Context, rec Sandbox) bool {
 	// 2. Pod is still live: check absolute deadline (does not require daemon agreement).
 	if !s.now().Before(deadlineAt) {
 		return s.transitionReadyTerminating(ctx, rec.ID, ReasonDeadlineExceeded, false)
+	}
+
+	// 2b. Reconcile any pending (starting/unknown) upload before idle checks so
+	// recovery/convergence is never delayed by idle polling or ready intervals.
+	if handled, shouldNudge := s.reconcilePendingUploadOnReady(ctx, rec, deadlineAt); handled {
+		return shouldNudge
 	}
 
 	// 3. Query daemon status over A2 mTLS (re-verifying Pod UID and IP).
@@ -1153,10 +1169,14 @@ func (s *Service) reconcileTerminating(ctx context.Context, id string) bool {
 	}
 
 	if !rec.PodCleaned {
+		s.probeUploadBeforeDelete(ctx, rec)
 		if !s.cleanupResource(ctx, rec, s.podHandle(rec, true), s.tryGracefulStopPod) {
 			return false
 		}
 		rec.PodCleaned = true
+		if err := s.store.MarkSandboxStartingUploadsUnknown(ctx, rec.ID, s.now()); err != nil {
+			s.logger.Error("mark starting uploads unknown after pod cleanup failed", "sandbox_id", rec.ID, "err", err)
+		}
 		rec.resetCleanupWindow(s.now())
 	}
 

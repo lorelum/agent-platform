@@ -3,6 +3,7 @@ package sandbox
 import (
 	"context"
 	"errors"
+	"io"
 	"time"
 
 	daemonv1 "github.com/lorelum/agent-platform/contracts/sandbox/daemon/v1"
@@ -22,9 +23,10 @@ type AcceptParams struct {
 // ActiveSandboxRef is a lightweight scheduling projection of a non-terminal,
 // non-queued Sandbox (avoids decoding snapshot JSON on every scheduler pass).
 type ActiveSandboxRef struct {
-	ID              string
-	State           string
-	UnresolvedSince string
+	ID               string
+	State            string
+	UnresolvedSince  string
+	HasPendingUpload bool
 }
 
 // DequeueDecision returns the caller's current authorization and active limit at dequeue time.
@@ -74,6 +76,18 @@ type Store interface {
 	MarkSandboxUnresolved(ctx context.Context, id, detail string, now time.Time) (bool, error)
 	ClearSandboxUnresolved(ctx context.Context, id string, now time.Time) error
 	PurgeExpiredSandboxes(ctx context.Context, now time.Time) (int64, error)
+
+	// A4 upload persistence & crash recovery (attempt-scoped strict CAS).
+	RecoverPendingUploadsOnStartup(ctx context.Context, now time.Time) (int64, error)
+	BeginSandboxUpload(ctx context.Context, params BeginUploadParams) (BeginUploadResult, error)
+	GetSandboxUpload(ctx context.Context, callerID, sandboxID, uploadKey string) (UploadRecord, Sandbox, error)
+	GetPendingSandboxUpload(ctx context.Context, sandboxID string) (UploadRecord, bool, error)
+	RollbackStartingUpload(ctx context.Context, sandboxID, uploadKey, attemptID string) (bool, error)
+	CompleteUploadCommitted(ctx context.Context, sandboxID, uploadKey, attemptID string, receipt daemonv1.UploadState, clearFence bool, now time.Time) (bool, error)
+	CompleteUploadFailed(ctx context.Context, sandboxID, uploadKey, attemptID, source, errorCode string, clearFence bool, now time.Time) (bool, error)
+	MarkUploadUnknownAndFence(ctx context.Context, sandboxID, uploadKey, attemptID string, now time.Time) (bool, error)
+	ExpirePendingUploadAndTerminate(ctx context.Context, sandboxID, uploadKey, attemptID, reason string, now time.Time) (bool, error)
+	MarkSandboxStartingUploadsUnknown(ctx context.Context, sandboxID string, now time.Time) error
 }
 
 // Runtime errors mapped from the Kubernetes/daemon adapter without leaking k8s.io types.
@@ -85,8 +99,24 @@ var (
 	ErrRuntimePodNotRunning     = errors.New("sandbox Pod is not running")
 	ErrRuntimeTLSIdentity       = errors.New("sandbox daemon TLS identity failed")
 	ErrRuntimeDaemonUnreachable = errors.New("sandbox daemon unreachable")
+	ErrRuntimeDaemonTimeout     = errors.New("sandbox daemon request timed out")
 	ErrRuntimeIdentityInvalid   = errors.New("sandbox daemon identity or contract invalid")
+	ErrRuntimePreDialFailed     = errors.New("sandbox pre-dial check failed before contacting daemon")
 )
+
+type preDialRuntimeError struct{ err error }
+
+func (e preDialRuntimeError) Error() string        { return e.err.Error() }
+func (e preDialRuntimeError) Unwrap() error        { return e.err }
+func (e preDialRuntimeError) Is(target error) bool { return target == ErrRuntimePreDialFailed }
+
+// WrapPreDialError tags a runtime error proven to occur BEFORE any network dial to daemon.
+func WrapPreDialError(err error) error {
+	if err == nil {
+		return nil
+	}
+	return preDialRuntimeError{err: err}
+}
 
 // DaemonAPIError wraps a structured non-2xx daemon error response.
 type DaemonAPIError struct {
@@ -169,6 +199,29 @@ type ReadyExpectation struct {
 	IdleTimeoutSeconds int
 }
 
+// UploadStreamRequest carries validated upload stream parameters from sandbox domain to Runtime.
+type UploadStreamRequest struct {
+	SandboxID        string
+	ExpectedPodUID   string
+	UploadKey        string
+	Mode             string
+	Target           string
+	ContentSHA256    string
+	ContentType      string
+	UploadDeadlineAt time.Time
+	MaxDuration      time.Duration
+	IdleTimeout      time.Duration
+	Body             io.Reader
+}
+
+// ExportStream holds verified streaming export headers and body from the daemon.
+type ExportStream struct {
+	ContentType  string
+	ExportFormat string
+	Source       string
+	Body         io.ReadCloser
+}
+
 // Runtime is the consumer-defined narrow Kubernetes + daemon execution port.
 type Runtime interface {
 	CreateSecret(ctx context.Context, sandboxID, creationID string, deadlineAt time.Time) CreateResult
@@ -184,4 +237,10 @@ type Runtime interface {
 	GetDaemonStatus(ctx context.Context, sandboxID, expectedPodUID string) (daemonv1.StatusResponse, error)
 	IdleFence(ctx context.Context, sandboxID, expectedPodUID string) (daemonv1.IdleFenceResponse, error)
 	StopDaemon(ctx context.Context, sandboxID, expectedPodUID string, req daemonv1.StopRequest) (daemonv1.StopResponse, error)
+
+	// A4 daemon upload & export operations.
+	StreamUpload(ctx context.Context, req UploadStreamRequest) (daemonv1.UploadState, int, error)
+	GetUpload(ctx context.Context, sandboxID, expectedPodUID, uploadKey string, useCleanupBudget bool) (daemonv1.UploadState, error)
+	FenceUploadAbsent(ctx context.Context, sandboxID, expectedPodUID, uploadKey string, useCleanupBudget bool) (daemonv1.UploadFenceAbsentResponse, error)
+	StreamExport(ctx context.Context, sandboxID, expectedPodUID string, req daemonv1.ExportRequest, maxDuration, idleTimeout time.Duration) (*ExportStream, error)
 }

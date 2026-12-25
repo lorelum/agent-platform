@@ -50,16 +50,60 @@ type StateMachine struct {
 	idleTimeout   time.Duration
 	nowFn         func() time.Time
 
-	mu          sync.Mutex
-	lifecycle   string
-	activeOp    *activeRecord
-	idleSince   time.Time // raw nowFn() value (retains monotonic reading in production)
-	fencedAt    *time.Time
-	fenceReason *string
-	shutdown    *ShutdownEvent
-	shutdownCh  chan ShutdownEvent
-	timerWakeCh chan struct{}
-	activeDone  chan struct{}
+	mu            sync.Mutex
+	lifecycle     string
+	activeOp      *activeRecord
+	idleSince     time.Time // raw nowFn() value (retains monotonic reading in production)
+	fencedAt      *time.Time
+	fenceReason   *string
+	shutdown      *ShutdownEvent
+	shutdownCh    chan ShutdownEvent
+	timerWakeCh   chan struct{}
+	activeDone    chan struct{}
+	uploads       map[string]*uploadRecord
+	fencedUploads map[string]struct{}
+}
+
+type uploadRecord struct {
+	uploadKey         string
+	mode              string
+	target            string
+	contentSHA256     string
+	uploadDeadlineAt  time.Time
+	status            string
+	compressedBytes   int64
+	uncompressedBytes int64
+	entryCount        int
+	committedAt       *time.Time
+	errorCode         string
+	errorHTTPStatus   int
+	errorMessage      string
+}
+
+func (u *uploadRecord) toWire() daemonv1.UploadState {
+	var committedAt *string
+	if u.committedAt != nil {
+		s := daemonv1.FormatTimestamp(*u.committedAt)
+		committedAt = &s
+	}
+	var errCode *string
+	if u.errorCode != "" {
+		c := u.errorCode
+		errCode = &c
+	}
+	return daemonv1.UploadState{
+		UploadKey:         u.uploadKey,
+		Mode:              u.mode,
+		Target:            u.target,
+		ContentSHA256:     u.contentSHA256,
+		Status:            u.status,
+		Source:            daemonv1.SourceSandbox,
+		CompressedBytes:   u.compressedBytes,
+		UncompressedBytes: u.uncompressedBytes,
+		EntryCount:        u.entryCount,
+		CommittedAt:       committedAt,
+		ErrorCode:         errCode,
+	}
 }
 
 type activeRecord struct {
@@ -118,6 +162,8 @@ func NewStateMachine(cfg StateConfig) (*StateMachine, error) {
 		idleSince:     now,
 		shutdownCh:    make(chan ShutdownEvent, 1),
 		timerWakeCh:   make(chan struct{}, 1),
+		uploads:       make(map[string]*uploadRecord),
+		fencedUploads: make(map[string]struct{}),
 	}, nil
 }
 
@@ -344,6 +390,12 @@ func (s *StateMachine) ReadySnapshot() (daemonv1.ReadyResponse, *daemonv1.ErrorR
 	return resp, errResp, code
 }
 
+// DeadlineAt returns the sandbox's immutable UTC absolute deadline.
+func (s *StateMachine) DeadlineAt() time.Time { return s.deadlineAt }
+
+// Now returns the state machine's current clock reading.
+func (s *StateMachine) Now() time.Time { return s.nowFn() }
+
 // TryAcquireActivity atomically claims the single active operation slot in memory.
 func (s *StateMachine) TryAcquireActivity(parent context.Context, kind, id string) (context.Context, func(), *daemonv1.ErrorResponse, int) {
 	if parent == nil {
@@ -357,41 +409,288 @@ func (s *StateMachine) TryAcquireActivity(parent context.Context, kind, id strin
 	)
 	s.withLock(func(now time.Time) context.CancelFunc {
 		cancelPending := s.checkDeadlineLocked(now)
+		opCtx, release, errResp, code = s.acquireActivityLocked(parent, kind, id, now)
+		return cancelPending
+	})
+	return opCtx, release, errResp, code
+}
+
+func (s *StateMachine) acquireActivityLocked(parent context.Context, kind, id string, now time.Time) (context.Context, func(), *daemonv1.ErrorResponse, int) {
+	if s.lifecycle != daemonv1.LifecycleRunning {
+		errResp, code := s.lifecycleRejectionLocked()
+		return nil, nil, errResp, code
+	}
+	if s.activeOp != nil {
+		return nil, nil, s.busyErrorLocked(), http.StatusConflict
+	}
+	opCtx, cancel := context.WithCancel(parent)
+	doneCh := make(chan struct{})
+	rec := &activeRecord{kind: kind, id: id, startedAt: now, cancel: cancel}
+	s.activeOp = rec
+	s.activeDone = doneCh
+	s.notifyTimerLocked()
+
+	var once sync.Once
+	release := func() {
+		once.Do(func() {
+			cancel()
+			s.withLock(func(relNow time.Time) context.CancelFunc {
+				s.releaseActiveRecordLocked(rec, doneCh, relNow)
+				return nil
+			})
+		})
+	}
+	return opCtx, release, nil, http.StatusOK
+}
+
+func (s *StateMachine) releaseActiveRecordLocked(rec *activeRecord, doneCh chan struct{}, now time.Time) {
+	if s.activeOp == rec {
+		s.activeOp = nil
+		s.idleSince = now
+		close(doneCh)
+		s.activeDone = nil
+		s.notifyTimerLocked()
+	}
+}
+
+// UploadBeginParams supplies validated upload metadata for atomic in-memory admission.
+type UploadBeginParams struct {
+	UploadKey        string
+	Mode             string
+	Target           string
+	ContentSHA256    string
+	UploadDeadlineAt time.Time
+}
+
+// UploadSession tracks an admitted in-flight upload holding the single daemon activity slot.
+type UploadSession struct {
+	OpCtx            context.Context
+	UploadDeadlineAt time.Time
+	SandboxDeadline  time.Time
+	release          func()
+	key              string
+	sm               *StateMachine
+}
+
+// CanCommit re-verifies lifecycle, sandbox deadline, and upload deadline under lock
+// right before performing the final atomic rename.
+func (u *UploadSession) CanCommit() (*daemonv1.ErrorResponse, int) {
+	var (
+		errResp *daemonv1.ErrorResponse
+		code    int
+	)
+	u.sm.withLock(func(now time.Time) context.CancelFunc {
+		cancelPending := u.sm.checkDeadlineLocked(now)
+		if u.sm.lifecycle != daemonv1.LifecycleRunning {
+			errResp, code = u.sm.lifecycleRejectionLocked()
+			return cancelPending
+		}
+		if !now.Before(u.UploadDeadlineAt) {
+			errResp = &daemonv1.ErrorResponse{
+				Code:    daemonv1.ErrCodeUploadDeadlineExceeded,
+				Message: "upload deadline exceeded before commit",
+			}
+			code = http.StatusRequestTimeout
+			return cancelPending
+		}
+		return cancelPending
+	})
+	return errResp, code
+}
+
+// Commit unconditionally records the committed receipt AFTER the atomic rename has
+// succeeded on disk and releases the single activity slot.
+func (u *UploadSession) Commit(compressedBytes, uncompressedBytes int64, entryCount int) daemonv1.UploadState {
+	var wire daemonv1.UploadState
+	u.sm.withLock(func(now time.Time) context.CancelFunc {
+		t := now.UTC()
+		if rec, ok := u.sm.uploads[u.key]; ok {
+			rec.status = daemonv1.UploadStatusCommitted
+			rec.compressedBytes = compressedBytes
+			rec.uncompressedBytes = uncompressedBytes
+			rec.entryCount = entryCount
+			rec.committedAt = &t
+			rec.errorCode = ""
+			rec.errorHTTPStatus = 0
+			rec.errorMessage = ""
+			wire = rec.toWire()
+		}
+		return nil
+	})
+	u.release()
+	return wire
+}
+
+// Fail records a deterministic pre-commit failure and releases the single activity slot.
+func (u *UploadSession) Fail(httpStatus int, errCode, message string) {
+	u.sm.withLock(func(_ time.Time) context.CancelFunc {
+		if rec, ok := u.sm.uploads[u.key]; ok && rec.status == daemonv1.UploadStatusReceiving {
+			rec.status = daemonv1.UploadStatusFailed
+			rec.errorCode = errCode
+			rec.errorHTTPStatus = httpStatus
+			rec.errorMessage = message
+		}
+		return nil
+	})
+	u.release()
+}
+
+// BeginUpload atomically arbitrates fenced tombstones, dedup/replay, deadline, and single-activity
+// ownership under the short mutex (zero I/O).
+func (s *StateMachine) BeginUpload(parent context.Context, params UploadBeginParams) (session *UploadSession, replay *daemonv1.UploadState, errResp *daemonv1.ErrorResponse, code int) {
+	if parent == nil {
+		parent = context.Background()
+	}
+	code = http.StatusOK
+	s.withLock(func(now time.Time) context.CancelFunc {
+		cancelPending := s.checkDeadlineLocked(now)
+		if _, fenced := s.fencedUploads[params.UploadKey]; fenced {
+			errResp = &daemonv1.ErrorResponse{
+				Code:    daemonv1.ErrCodeUploadFenced,
+				Message: "upload key was fenced as absent",
+			}
+			code = http.StatusConflict
+			return cancelPending
+		}
+		if existing, ok := s.uploads[params.UploadKey]; ok {
+			if existing.mode != params.Mode || existing.target != params.Target || existing.contentSHA256 != params.ContentSHA256 {
+				errResp = &daemonv1.ErrorResponse{
+					Code:    daemonv1.ErrCodeUploadConflict,
+					Message: "upload key already exists with different parameters",
+				}
+				code = http.StatusConflict
+				return cancelPending
+			}
+			switch existing.status {
+			case daemonv1.UploadStatusCommitted:
+				w := existing.toWire()
+				replay = &w
+				code = http.StatusOK
+				return cancelPending
+			case daemonv1.UploadStatusReceiving:
+				errResp = &daemonv1.ErrorResponse{
+					Code:    daemonv1.ErrCodeUploadInProgress,
+					Message: "upload is currently in progress",
+				}
+				code = http.StatusConflict
+				return cancelPending
+			default:
+				status := existing.errorHTTPStatus
+				if status == 0 {
+					status = http.StatusUnprocessableEntity
+				}
+				msg := existing.errorMessage
+				if msg == "" {
+					msg = "upload previously failed"
+				}
+				errResp = &daemonv1.ErrorResponse{
+					Code:    existing.errorCode,
+					Message: msg,
+				}
+				code = status
+				return cancelPending
+			}
+		}
+
 		if s.lifecycle != daemonv1.LifecycleRunning {
 			errResp, code = s.lifecycleRejectionLocked()
 			return cancelPending
 		}
-		if s.activeOp != nil {
-			errResp, code = s.busyErrorLocked(), http.StatusConflict
-			return nil
+		if !now.Before(params.UploadDeadlineAt) {
+			s.uploads[params.UploadKey] = &uploadRecord{
+				uploadKey:        params.UploadKey,
+				mode:             params.Mode,
+				target:           params.Target,
+				contentSHA256:    params.ContentSHA256,
+				uploadDeadlineAt: params.UploadDeadlineAt.UTC(),
+				status:           daemonv1.UploadStatusFailed,
+				errorCode:        daemonv1.ErrCodeUploadDeadlineExceeded,
+				errorHTTPStatus:  http.StatusRequestTimeout,
+				errorMessage:     "upload deadline already exceeded",
+			}
+			errResp = &daemonv1.ErrorResponse{
+				Code:    daemonv1.ErrCodeUploadDeadlineExceeded,
+				Message: "upload deadline already exceeded",
+			}
+			code = http.StatusRequestTimeout
+			return cancelPending
 		}
-		var cancel context.CancelFunc
-		opCtx, cancel = context.WithCancel(parent)
-		doneCh := make(chan struct{})
-		rec := &activeRecord{kind: kind, id: id, startedAt: now, cancel: cancel}
-		s.activeOp = rec
-		s.activeDone = doneCh
-		s.notifyTimerLocked()
 
-		var once sync.Once
-		release = func() {
-			once.Do(func() {
-				cancel()
-				s.withLock(func(relNow time.Time) context.CancelFunc {
-					if s.activeOp == rec {
-						s.activeOp = nil
-						s.idleSince = relNow
-						close(doneCh)
-						s.activeDone = nil
-						s.notifyTimerLocked()
-					}
-					return nil
-				})
-			})
+		opCtx, release, actErr, actCode := s.acquireActivityLocked(parent, daemonv1.ActiveOpKindUpload, params.UploadKey, now)
+		if actErr != nil {
+			errResp, code = actErr, actCode
+			return cancelPending
 		}
-		return nil
+		s.uploads[params.UploadKey] = &uploadRecord{
+			uploadKey:        params.UploadKey,
+			mode:             params.Mode,
+			target:           params.Target,
+			contentSHA256:    params.ContentSHA256,
+			uploadDeadlineAt: params.UploadDeadlineAt.UTC(),
+			status:           daemonv1.UploadStatusReceiving,
+		}
+		session = &UploadSession{
+			OpCtx:            opCtx,
+			UploadDeadlineAt: params.UploadDeadlineAt.UTC(),
+			SandboxDeadline:  s.deadlineAt,
+			release:          release,
+			key:              params.UploadKey,
+			sm:               s,
+		}
+		return cancelPending
 	})
-	return opCtx, release, errResp, code
+	return session, replay, errResp, code
+}
+
+// GetUpload performs a read-only in-memory upload lookup. Never resets idleSince.
+func (s *StateMachine) GetUpload(uploadKey string) (daemonv1.UploadState, *daemonv1.ErrorResponse, int) {
+	var (
+		wire    daemonv1.UploadState
+		errResp *daemonv1.ErrorResponse
+		code    = http.StatusOK
+	)
+	s.withLock(func(now time.Time) context.CancelFunc {
+		cancel := s.checkDeadlineLocked(now)
+		rec, ok := s.uploads[uploadKey]
+		if !ok {
+			errResp = &daemonv1.ErrorResponse{
+				Code:    daemonv1.ErrCodeUploadNotFound,
+				Message: "upload key not found",
+			}
+			code = http.StatusNotFound
+			return cancel
+		}
+		wire = rec.toWire()
+		return cancel
+	})
+	return wire, errResp, code
+}
+
+// FenceUploadAbsent atomically verifies whether uploadKey exists; if absent, records an
+// in-memory rejection tombstone so no late POST /v1/uploads/{uploadKey} can penetrate.
+// Never resets idleSince.
+func (s *StateMachine) FenceUploadAbsent(uploadKey string) daemonv1.UploadFenceAbsentResponse {
+	var resp daemonv1.UploadFenceAbsentResponse
+	s.withLock(func(now time.Time) context.CancelFunc {
+		cancel := s.checkDeadlineLocked(now)
+		if rec, ok := s.uploads[uploadKey]; ok {
+			w := rec.toWire()
+			resp = daemonv1.UploadFenceAbsentResponse{
+				Existed: true,
+				Fenced:  false,
+				Upload:  &w,
+			}
+			return cancel
+		}
+		s.fencedUploads[uploadKey] = struct{}{}
+		resp = daemonv1.UploadFenceAbsentResponse{
+			Existed: false,
+			Fenced:  true,
+			Upload:  nil,
+		}
+		return cancel
+	})
+	return resp
 }
 
 func (s *StateMachine) tryIdleFenceLocked(now time.Time) (daemonv1.IdleFenceResponse, *daemonv1.ErrorResponse, int) {
