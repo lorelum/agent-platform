@@ -115,7 +115,15 @@ func (r *execRunner) resolveWorkCwd(wireCwd string) (string, *daemonOpError) {
 	return realCwd, nil
 }
 
-func (r *execRunner) buildWhitelistedEnv(reqEnv map[string]string) ([]string, string) {
+// ExecGatewayCredentials carries transient per-exec gateway credentials delivered
+// over mTLS headers for a single injectGateway=true child process. Never persisted
+// in StateMachine, ExecState, logs, or daemon process environment.
+type ExecGatewayCredentials struct {
+	URL   string
+	Token string
+}
+
+func (r *execRunner) buildWhitelistedEnv(reqEnv map[string]string, gwCreds *ExecGatewayCredentials) ([]string, string) {
 	merged := map[string]string{
 		"PATH":   daemonv1.DefaultBasePath,
 		"HOME":   r.cfg.BaseHome,
@@ -135,6 +143,11 @@ func (r *execRunner) buildWhitelistedEnv(reqEnv map[string]string) ([]string, st
 	// Platform-pinned HOME and TMPDIR are never overridable.
 	merged["HOME"] = r.cfg.BaseHome
 	merged["TMPDIR"] = r.cfg.BaseTmpDir
+	// Inject gateway credentials ONLY for explicitly authorized injectGateway=true execs.
+	if gwCreds != nil {
+		merged[daemonv1.EnvChildGatewayURL] = gwCreds.URL
+		merged[daemonv1.EnvChildGatewayToken] = gwCreds.Token
+	}
 
 	keys := slices.Sorted(maps.Keys(merged))
 	out := make([]string, 0, len(keys))
@@ -216,14 +229,14 @@ func (r *execRunner) createExecLogFiles(execID string) (stdoutFile, stderrFile *
 
 // StartAndRun executes the lock-free preparation, spawn linearization, execve,
 // and background runner launch for an admitted ExecSession.
-func (r *execRunner) StartAndRun(session *ExecSession, req daemonv1.ExecRequest, stdinBytes []byte) (daemonv1.ExecState, *daemonOpError) {
+func (r *execRunner) StartAndRun(session *ExecSession, req daemonv1.ExecRequest, stdinBytes []byte, gwCreds *ExecGatewayCredentials) (daemonv1.ExecState, *daemonOpError) {
 	realCwd, cwdErr := r.resolveWorkCwd(req.Cwd)
 	if cwdErr != nil {
 		session.FailNotStarted(cwdErr.code)
 		return daemonv1.ExecState{}, cwdErr
 	}
 
-	envSlice, finalPath := r.buildWhitelistedEnv(req.Env)
+	envSlice, finalPath := r.buildWhitelistedEnv(req.Env, gwCreds)
 	resolvedBin, lookErr := resolveExecutable(req.Argv[0], finalPath, realCwd)
 
 	stdoutFile, stderrFile, logErr := r.createExecLogFiles(req.ExecID)

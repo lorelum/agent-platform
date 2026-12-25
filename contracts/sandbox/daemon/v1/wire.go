@@ -38,6 +38,18 @@ const (
 	HeaderTruncated      = "X-AP-Truncated"
 	HeaderEOF            = "X-AP-EOF"
 	HeaderSliceSHA256    = "X-AP-Slice-SHA256"
+	HeaderGatewayToken   = "X-AP-Gateway-Token"
+	HeaderGatewayURL     = "X-AP-Gateway-URL"
+
+	NetworkNone        = "none"
+	NetworkGatewayOnly = "gateway-only"
+
+	GatewayExecHostname = "gateway-exec.example.internal"
+	GatewayExecPort     = 8082
+	GatewayExecURL      = "http://gateway-exec.example.internal:8082"
+
+	EnvChildGatewayURL   = "AP_GATEWAY_URL"
+	EnvChildGatewayToken = "AP_GATEWAY_TOKEN"
 
 	PathReady         = "/v1/ready"
 	PathStatus        = "/v1/status"
@@ -117,6 +129,7 @@ const (
 	EnvDeadlineAt         = "AP_DAEMON_DEADLINE_AT"
 	EnvIdleTimeoutSeconds = "AP_DAEMON_IDLE_TIMEOUT_SECONDS"
 	EnvTemplateEnvB64     = "AP_DAEMON_TEMPLATE_ENV_B64"
+	EnvNetwork            = "AP_DAEMON_NETWORK"
 
 	LifecycleRunning         = "running"
 	LifecycleIdleFenced      = "idle_fenced"
@@ -236,18 +249,20 @@ type ActiveOp struct {
 
 // ReadyResponse is returned by GET /v1/ready.
 type ReadyResponse struct {
-	ProtocolVersion      string    `json:"protocolVersion"`
-	SandboxID            string    `json:"sandboxId"`
-	PodUID               string    `json:"podUid"`
-	DaemonVersion        string    `json:"daemonVersion"`
-	Lifecycle            string    `json:"lifecycle"`
-	DeadlineAt           string    `json:"deadlineAt"`
-	IdleTimeoutSeconds   int       `json:"idleTimeoutSeconds"`
-	IdleSince            string    `json:"idleSince"`
-	ServerTime           string    `json:"serverTime"`
-	WorkRoot             string    `json:"workRoot"`
-	WorkspacePreexisting bool      `json:"workspacePreexisting"`
-	ActiveOp             *ActiveOp `json:"activeOp"`
+	ProtocolVersion           string    `json:"protocolVersion"`
+	SandboxID                 string    `json:"sandboxId"`
+	PodUID                    string    `json:"podUid"`
+	DaemonVersion             string    `json:"daemonVersion"`
+	Lifecycle                 string    `json:"lifecycle"`
+	DeadlineAt                string    `json:"deadlineAt"`
+	IdleTimeoutSeconds        int       `json:"idleTimeoutSeconds"`
+	IdleSince                 string    `json:"idleSince"`
+	ServerTime                string    `json:"serverTime"`
+	WorkRoot                  string    `json:"workRoot"`
+	WorkspacePreexisting      bool      `json:"workspacePreexisting"`
+	ActiveOp                  *ActiveOp `json:"activeOp"`
+	Network                   string    `json:"network,omitempty"`
+	GatewayInjectionSupported bool      `json:"gatewayInjectionSupported,omitempty"`
 }
 
 // StatusResponse is returned by GET /v1/status.
@@ -467,6 +482,23 @@ func IsValidTerminatedBy(v string) bool {
 // IsValidLogStream reports whether s is "stdout" or "stderr".
 func IsValidLogStream(s string) bool {
 	return s == LogStreamStdout || s == LogStreamStderr
+}
+
+// IsValidNetwork reports whether n is a supported Sandbox network mode.
+func IsValidNetwork(n string) bool {
+	return n == NetworkNone || n == NetworkGatewayOnly
+}
+
+// ValidateGatewayExecCredentials validates per-exec mTLS gateway injection headers
+// without ever echoing the token value in returned errors.
+func ValidateGatewayExecCredentials(rawURL, token string) error {
+	if rawURL != GatewayExecURL {
+		return errors.New("invalid gateway URL")
+	}
+	if token == "" || len(token) > 4096 || !utf8.ValidString(token) || strings.TrimSpace(token) != token || strings.ContainsAny(token, " \t\r\n\x00") {
+		return errors.New("invalid gateway token")
+	}
+	return nil
 }
 
 // IsReservedEnvKey reports whether k is a platform-reserved environment variable name

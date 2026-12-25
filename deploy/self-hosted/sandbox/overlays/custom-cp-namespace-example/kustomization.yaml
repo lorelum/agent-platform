@@ -25,3 +25,11 @@ patches:
       - op: replace
         path: /spec/ingress/0/from/0/namespaceSelector/matchLabels/kubernetes.io~1metadata.name
         value: custom-cp
+  - target:
+      kind: NetworkPolicy
+      name: ap-sandbox-allow-gateway-exec-8082
+      namespace: ap-sandbox
+    patch: |-
+      - op: replace
+        path: /spec/egress/0/to/0/namespaceSelector/matchLabels/kubernetes.io~1metadata.name
+        value: custom-cp

@@ -228,3 +228,104 @@ func TestLoadSandboxRejectsInvalidAndNeverEchoesSecrets(t *testing.T) {
 		}
 	})
 }
+
+func TestLoadSandboxB1GatewayConfigValidation(t *testing.T) {
+	t.Run("valid gateway-only config and caller policy", func(t *testing.T) {
+		tok1 := setValidSandboxEnv(t)
+		tok2 := randomTestToken(t)
+		callersRaw, _ := json.Marshal([]map[string]any{
+			{
+				"callerId":  "caller-gw",
+				"tokens":    []string{tok1},
+				"maxActive": 2,
+				"maxQueued": 4,
+				"gateway": map[string]any{
+					"models":        []string{"gpt-5.4", "o3-mini"},
+					"maxRequests":   100,
+					"maxConcurrent": 2,
+				},
+			},
+			{
+				"callerId":  "caller-offline",
+				"tokens":    []string{tok2},
+				"maxActive": 2,
+				"maxQueued": 4,
+			},
+		})
+		tmplsRaw, _ := json.Marshal([]map[string]any{
+			{
+				"name":              "codex-sandbox",
+				"platform":          "linux/amd64",
+				"imageDigest":       "registry.example.internal/sandbox/codex@sha256:1111111111111111111111111111111111111111111111111111111111111111",
+				"daemonImageDigest": "registry.example.internal/ap/ap-sandbox-daemon@sha256:2222222222222222222222222222222222222222222222222222222222222222",
+				"uid":               1000,
+				"gid":               1000,
+				"defaultNetwork":    "gateway-only",
+			},
+		})
+		t.Setenv("CONTROL_PLANE_SANDBOX_CALLERS_JSON", string(callersRaw))
+		t.Setenv("CONTROL_PLANE_SANDBOX_TEMPLATES_JSON", string(tmplsRaw))
+		t.Setenv("CONTROL_PLANE_SANDBOX_GATEWAY_CLUSTER_IP", "10.96.0.82")
+		t.Setenv("CONTROL_PLANE_GATEWAY_ADMIN_TOKEN", randomTestToken(t))
+
+		cfg, err := Load()
+		if err != nil {
+			t.Fatalf("valid B1 sandbox config rejected: %v", err)
+		}
+		if cfg.SandboxGatewayClusterIP != "10.96.0.82" {
+			t.Fatalf("SandboxGatewayClusterIP = %q, want 10.96.0.82", cfg.SandboxGatewayClusterIP)
+		}
+		if cfg.SandboxCallers[0].Gateway == nil || len(cfg.SandboxCallers[0].Gateway.Models) != 2 ||
+			cfg.SandboxCallers[0].Gateway.MaxRequests != 100 || cfg.SandboxCallers[0].Gateway.MaxConcurrent != 2 {
+			t.Fatalf("unexpected caller gateway policy: %+v", cfg.SandboxCallers[0].Gateway)
+		}
+		if cfg.SandboxCallers[1].Gateway != nil {
+			t.Fatalf("offline caller must have nil gateway policy: %+v", cfg.SandboxCallers[1].Gateway)
+		}
+		if cfg.SandboxTemplates[0].DefaultNetwork != "gateway-only" {
+			t.Fatalf("template DefaultNetwork = %q, want gateway-only", cfg.SandboxTemplates[0].DefaultNetwork)
+		}
+	})
+
+	t.Run("cluster IP requires gateway admin token and rejects invalid IP literals", func(t *testing.T) {
+		setValidSandboxEnv(t)
+		t.Setenv("CONTROL_PLANE_SANDBOX_GATEWAY_CLUSTER_IP", "10.96.0.82")
+		t.Setenv("CONTROL_PLANE_GATEWAY_ADMIN_TOKEN", "")
+		if _, err := Load(); err == nil {
+			t.Fatal("missing gateway admin token must fail closed when cluster IP is set")
+		}
+
+		for _, badIP := range []string{"gateway-exec", "10.96.0.82/32", "127.0.0.1", "0.0.0.0", "224.0.0.1", " 10.96.0.82"} {
+			setValidSandboxEnv(t)
+			t.Setenv("CONTROL_PLANE_GATEWAY_ADMIN_TOKEN", randomTestToken(t))
+			t.Setenv("CONTROL_PLANE_SANDBOX_GATEWAY_CLUSTER_IP", badIP)
+			if _, err := Load(); err == nil {
+				t.Fatalf("invalid cluster IP %q must be rejected", badIP)
+			}
+		}
+	})
+
+	t.Run("rejects wildcard, empty, duplicate models, and invalid gateway quotas", func(t *testing.T) {
+		badGateways := []map[string]any{
+			{"models": []string{}, "maxRequests": 10, "maxConcurrent": 1},
+			{"models": []string{"*"}, "maxRequests": 10, "maxConcurrent": 1},
+			{"models": []string{"gpt-*"}, "maxRequests": 10, "maxConcurrent": 1},
+			{"models": []string{"gpt-5.4", "gpt-5.4"}, "maxRequests": 10, "maxConcurrent": 1},
+			{"models": []string{"gpt-5.4"}, "maxRequests": 0, "maxConcurrent": 1},
+			{"models": []string{"gpt-5.4"}, "maxRequests": 10001, "maxConcurrent": 1},
+			{"models": []string{"gpt-5.4"}, "maxRequests": 10, "maxConcurrent": 0},
+			{"models": []string{"gpt-5.4"}, "maxRequests": 10, "maxConcurrent": 33},
+			{"models": []string{"gpt-5.4"}, "maxRequests": 10},
+		}
+		for i, gw := range badGateways {
+			tok := setValidSandboxEnv(t)
+			raw, _ := json.Marshal([]map[string]any{
+				{"callerId": "caller-a", "tokens": []string{tok}, "maxActive": 1, "maxQueued": 1, "gateway": gw},
+			})
+			t.Setenv("CONTROL_PLANE_SANDBOX_CALLERS_JSON", string(raw))
+			if _, err := Load(); err == nil {
+				t.Fatalf("case %d invalid caller gateway %v must be rejected", i, gw)
+			}
+		}
+	})
+}

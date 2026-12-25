@@ -2,11 +2,15 @@ package k8s
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"net/http"
+	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	daemonv1 "github.com/lorelum/agent-platform/contracts/sandbox/daemon/v1"
 	corev1 "k8s.io/api/core/v1"
@@ -213,7 +217,7 @@ type DeleteResult struct {
 // CreateSandboxSecret issues a fresh per-sandbox TLS leaf and creates the Pod Secret
 // using the dedicated provision clientset.
 func (a *SandboxAdapter) CreateSandboxSecret(ctx context.Context, sandboxID string, deadlineAt time.Time) ObjectCreateResult {
-	return a.createSandboxSecret(ctx, sandboxID, "", deadlineAt)
+	return a.createSandboxSecret(ctx, sandboxID, "", deadlineAt, "")
 }
 
 // CreateSandboxSecretWithCreationID creates the per-sandbox TLS Secret carrying a
@@ -222,10 +226,25 @@ func (a *SandboxAdapter) CreateSandboxSecretWithCreationID(ctx context.Context, 
 	if !IsValidSandboxCreationID(creationID) {
 		return ObjectCreateResult{Name: SandboxSecretName(sandboxID), Outcome: OutcomeNeverStarted, Err: errors.New("invalid sandbox creationId")}
 	}
-	return a.createSandboxSecret(ctx, sandboxID, creationID, deadlineAt)
+	return a.createSandboxSecret(ctx, sandboxID, creationID, deadlineAt, "")
 }
 
-func (a *SandboxAdapter) createSandboxSecret(ctx context.Context, sandboxID, creationID string, deadlineAt time.Time) ObjectCreateResult {
+// CreateSandboxSecretWithGatewayToken creates the per-sandbox Secret with TLS material
+// and (when gatewayToken is non-empty) stores the instance gateway token under an
+// unprojected Secret key (never mounted into /run/ap-tls/).
+func (a *SandboxAdapter) CreateSandboxSecretWithGatewayToken(ctx context.Context, sandboxID, creationID string, deadlineAt time.Time, gatewayToken string) ObjectCreateResult {
+	if !IsValidSandboxCreationID(creationID) {
+		return ObjectCreateResult{Name: SandboxSecretName(sandboxID), Outcome: OutcomeNeverStarted, Err: errors.New("invalid sandbox creationId")}
+	}
+	if gatewayToken != "" {
+		if !utf8.ValidString(gatewayToken) || strings.TrimSpace(gatewayToken) != gatewayToken || strings.ContainsAny(gatewayToken, " \t\r\n\x00") {
+			return ObjectCreateResult{Name: SandboxSecretName(sandboxID), Outcome: OutcomeNeverStarted, Err: errors.New("invalid sandbox gateway token")}
+		}
+	}
+	return a.createSandboxSecret(ctx, sandboxID, creationID, deadlineAt, gatewayToken)
+}
+
+func (a *SandboxAdapter) createSandboxSecret(ctx context.Context, sandboxID, creationID string, deadlineAt time.Time, gatewayToken string) ObjectCreateResult {
 	name := SandboxSecretName(sandboxID)
 	if !daemonv1.IsValidSandboxID(sandboxID) {
 		return ObjectCreateResult{Name: name, Outcome: OutcomeNeverStarted, Err: errors.New("invalid sandboxId")}
@@ -239,6 +258,9 @@ func (a *SandboxAdapter) createSandboxSecret(ctx context.Context, sandboxID, cre
 	data, err := trust.issueInstanceSecretData(sandboxID, deadlineAt, a.now())
 	if err != nil {
 		return ObjectCreateResult{Name: name, Outcome: OutcomeNeverStarted, Err: err}
+	}
+	if gatewayToken != "" {
+		data[SandboxGatewayTokenSecretKey] = []byte(gatewayToken)
 	}
 	labels := SandboxOwnershipLabels(sandboxID)
 	if creationID != "" {
@@ -260,6 +282,43 @@ func (a *SandboxAdapter) createSandboxSecret(ctx context.Context, sandboxID, cre
 		return ObjectCreateResult{Name: name, Outcome: classifyCreateError(err), Err: fmt.Errorf("create sandbox Secret: %w", err)}
 	}
 	return ObjectCreateResult{Name: created.Name, UID: string(created.UID), Outcome: OutcomeSucceeded}
+}
+
+// ReadSandboxGatewayToken reads the unprojected gateway-token key from the original
+// instance Secret ONLY after verifying exact Secret UID, ownership labels, creationID,
+// and SHA-256 digest match. Never includes the token value in errors.
+func (a *SandboxAdapter) ReadSandboxGatewayToken(ctx context.Context, sandboxID, expectedSecretUID, expectedCreationID, expectedTokenSHA256 string) (string, error) {
+	if !daemonv1.IsValidSandboxID(sandboxID) || expectedSecretUID == "" || !IsValidSandboxCreationID(expectedCreationID) || !daemonv1.IsValidSHA256Hex(expectedTokenSHA256) {
+		return "", fmt.Errorf("%w: invalid gateway Secret verification parameters", ErrSandboxSecretInvalid)
+	}
+	name := SandboxSecretName(sandboxID)
+	callCtx, cancel := a.withRequestTimeout(ctx)
+	defer cancel()
+	sec, err := a.provisionClient.CoreV1().Secrets(a.execNamespace).Get(callCtx, name, metav1.GetOptions{})
+	if apierrors.IsNotFound(err) {
+		return "", fmt.Errorf("%w: Secret not found", ErrSandboxSecretInvalid)
+	}
+	if err != nil {
+		return "", fmt.Errorf("get sandbox Secret for gateway token: %w", err)
+	}
+	if string(sec.UID) != expectedSecretUID ||
+		!sandboxLabelsMatch(sec.Labels, SandboxOwnershipLabels(sandboxID)) ||
+		sec.Labels[LabelSandboxCreationID] != expectedCreationID {
+		return "", fmt.Errorf("%w: Secret UID, ownership labels, or creation-id mismatch", ErrSandboxSecretInvalid)
+	}
+	raw, ok := sec.Data[SandboxGatewayTokenSecretKey]
+	if !ok || len(raw) == 0 {
+		return "", fmt.Errorf("%w: Secret missing gateway token key", ErrSandboxSecretInvalid)
+	}
+	tok := string(raw)
+	if !utf8.ValidString(tok) || strings.TrimSpace(tok) != tok || strings.ContainsAny(tok, " \t\r\n\x00") {
+		return "", fmt.Errorf("%w: Secret gateway token format invalid", ErrSandboxSecretInvalid)
+	}
+	sum := sha256.Sum256(raw)
+	if hex.EncodeToString(sum[:]) != expectedTokenSHA256 {
+		return "", fmt.Errorf("%w: Secret gateway token digest mismatch", ErrSandboxSecretInvalid)
+	}
+	return tok, nil
 }
 
 // CreateSandboxPod renders and creates the Pod using the dedicated provision clientset.

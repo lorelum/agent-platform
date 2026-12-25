@@ -1233,7 +1233,7 @@ func writeSandboxError(w http.ResponseWriter, err error) {
 	case errors.Is(err, sandbox.ErrArchiveInvalid):
 		writeAPIError(w, http.StatusUnprocessableEntity, "SANDBOX_ARCHIVE_INVALID", "archive or filesystem entry violated safety constraints")
 	case errors.Is(err, sandbox.ErrInjectGatewayDisallowed):
-		writeAPIError(w, http.StatusUnprocessableEntity, "SANDBOX_INJECT_GATEWAY_DISALLOWED", "injectGateway is not allowed on offline sandbox")
+		writeAPIError(w, http.StatusUnprocessableEntity, "SANDBOX_INJECT_GATEWAY_DISALLOWED", "injectGateway is not allowed for this sandbox")
 	case errors.Is(err, sandbox.ErrExecCwdMissing):
 		writeAPIError(w, http.StatusUnprocessableEntity, "SANDBOX_EXEC_CWD_MISSING", "exec working directory does not exist in sandbox")
 	case errors.Is(err, sandbox.ErrExecLimitReached):

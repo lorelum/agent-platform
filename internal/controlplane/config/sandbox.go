@@ -8,9 +8,11 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/netip"
 	"path"
 	"regexp"
 	"strings"
+	"unicode"
 	"unicode/utf8"
 
 	"github.com/google/go-containerregistry/pkg/name"
@@ -43,11 +45,18 @@ type SandboxCaller struct {
 	Tokens []string
 }
 
+type rawSandboxCallerGateway struct {
+	Models        []string `json:"models"`
+	MaxRequests   *int     `json:"maxRequests"`
+	MaxConcurrent *int     `json:"maxConcurrent"`
+}
+
 type rawSandboxCaller struct {
-	CallerID  string   `json:"callerId"`
-	Tokens    []string `json:"tokens"`
-	MaxActive *int     `json:"maxActive"`
-	MaxQueued *int     `json:"maxQueued"`
+	CallerID  string                   `json:"callerId"`
+	Tokens    []string                 `json:"tokens"`
+	MaxActive *int                     `json:"maxActive"`
+	MaxQueued *int                     `json:"maxQueued"`
+	Gateway   *rawSandboxCallerGateway `json:"gateway,omitempty"`
 }
 
 type rawSandboxTemplate struct {
@@ -101,11 +110,23 @@ func parseSandboxCallersJSON(raw string) ([]SandboxCaller, error) {
 		if item.MaxActive == nil || item.MaxQueued == nil {
 			return nil, fmt.Errorf("sandbox caller entry %d requires explicit maxActive and maxQueued", i)
 		}
+		var gwPolicy *sandbox.CallerGatewayPolicy
+		if item.Gateway != nil {
+			if item.Gateway.MaxRequests == nil || item.Gateway.MaxConcurrent == nil {
+				return nil, fmt.Errorf("sandbox caller entry %d gateway policy requires explicit maxRequests and maxConcurrent", i)
+			}
+			gwPolicy = &sandbox.CallerGatewayPolicy{
+				Models:        append([]string(nil), item.Gateway.Models...),
+				MaxRequests:   *item.Gateway.MaxRequests,
+				MaxConcurrent: *item.Gateway.MaxConcurrent,
+			}
+		}
 		out = append(out, SandboxCaller{
 			CallerPolicy: sandbox.CallerPolicy{
 				CallerID:  item.CallerID,
 				MaxActive: *item.MaxActive,
 				MaxQueued: *item.MaxQueued,
+				Gateway:   gwPolicy,
 			},
 			Tokens: append([]string(nil), item.Tokens...),
 		})
@@ -180,12 +201,62 @@ func validateSandboxWorkdir(w string) error {
 	return nil
 }
 
+func validateSandboxGatewayClusterIP(raw string) error {
+	if strings.TrimSpace(raw) != raw {
+		return errors.New("CONTROL_PLANE_SANDBOX_GATEWAY_CLUSTER_IP must not contain whitespace")
+	}
+	addr, err := netip.ParseAddr(raw)
+	if err != nil || addr.Zone() != "" || addr.IsUnspecified() || addr.IsLoopback() || addr.IsMulticast() {
+		return fmt.Errorf("CONTROL_PLANE_SANDBOX_GATEWAY_CLUSTER_IP must be a valid ClusterIP literal")
+	}
+	return nil
+}
+
+func validateSandboxCallerGateway(callerID string, gw *sandbox.CallerGatewayPolicy) error {
+	if gw == nil {
+		return nil
+	}
+	if len(gw.Models) == 0 {
+		return fmt.Errorf("sandbox caller %q gateway.models must contain at least one exact model name", callerID)
+	}
+	seenModels := make(map[string]struct{}, len(gw.Models))
+	for _, m := range gw.Models {
+		if m == "" || len(m) > 256 || !utf8.ValidString(m) || strings.TrimSpace(m) != m || strings.ContainsAny(m, "*? \t\r\n\x00") {
+			return fmt.Errorf("sandbox caller %q gateway.models contains invalid or wildcard model name", callerID)
+		}
+		for _, r := range m {
+			if unicode.IsControl(r) || unicode.IsSpace(r) {
+				return fmt.Errorf("sandbox caller %q gateway.models contains invalid control or whitespace character", callerID)
+			}
+		}
+		if _, dup := seenModels[m]; dup {
+			return fmt.Errorf("sandbox caller %q gateway.models contains duplicate model %q", callerID, m)
+		}
+		seenModels[m] = struct{}{}
+	}
+	if gw.MaxRequests < sandbox.GatewayMaxRequestsMin || gw.MaxRequests > sandbox.GatewayMaxRequestsMax {
+		return fmt.Errorf("sandbox caller %q gateway.maxRequests must be between %d and %d", callerID, sandbox.GatewayMaxRequestsMin, sandbox.GatewayMaxRequestsMax)
+	}
+	if gw.MaxConcurrent < sandbox.GatewayMaxConcurrentMin || gw.MaxConcurrent > sandbox.GatewayMaxConcurrentMax {
+		return fmt.Errorf("sandbox caller %q gateway.maxConcurrent must be between %d and %d", callerID, sandbox.GatewayMaxConcurrentMin, sandbox.GatewayMaxConcurrentMax)
+	}
+	return nil
+}
+
 func (c *Config) validateSandbox() error {
 	if !c.SandboxEnabled {
 		return nil
 	}
 	if !c.K8sConfigured {
 		return errors.New("sandbox requires Kubernetes configuration (CONTROL_PLANE_K8S_*)")
+	}
+	if c.SandboxGatewayClusterIP != "" {
+		if err := validateSandboxGatewayClusterIP(c.SandboxGatewayClusterIP); err != nil {
+			return err
+		}
+		if c.GatewayAdminToken == "" {
+			return errors.New("sandbox gateway capability requires CONTROL_PLANE_GATEWAY_ADMIN_TOKEN")
+		}
 	}
 	if c.K8sNamespace == SandboxExecutionNamespace {
 		return errors.New("CP/worker namespace must be isolated from fixed sandbox execution namespace ap-sandbox")
@@ -218,6 +289,9 @@ func (c *Config) validateSandbox() error {
 		seenCallers[caller.CallerID] = struct{}{}
 		if caller.MaxActive < 0 || caller.MaxQueued < 0 {
 			return fmt.Errorf("sandbox caller %q limits must be non-negative", caller.CallerID)
+		}
+		if err := validateSandboxCallerGateway(caller.CallerID, caller.Gateway); err != nil {
+			return err
 		}
 		if len(caller.Tokens) == 0 {
 			return fmt.Errorf("sandbox caller %q must configure at least one token", caller.CallerID)
@@ -266,8 +340,8 @@ func (c *Config) validateSandbox() error {
 		if err := validateSandboxWorkdir(tmpl.DefaultWorkdir); err != nil {
 			return fmt.Errorf("sandbox template %q: %w", tmpl.Name, err)
 		}
-		if tmpl.DefaultNetwork != sandbox.NetworkNone {
-			return fmt.Errorf("sandbox template %q defaultNetwork must be %q in Slice A", tmpl.Name, sandbox.NetworkNone)
+		if tmpl.DefaultNetwork != sandbox.NetworkNone && tmpl.DefaultNetwork != sandbox.NetworkGatewayOnly {
+			return fmt.Errorf("sandbox template %q defaultNetwork must be %q or %q", tmpl.Name, sandbox.NetworkNone, sandbox.NetworkGatewayOnly)
 		}
 		if tmpl.ResourceProfile != sandbox.ResourceProfileStandard {
 			return fmt.Errorf("sandbox template %q resourceProfile must be %q in Slice A", tmpl.Name, sandbox.ResourceProfileStandard)

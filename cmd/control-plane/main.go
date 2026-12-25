@@ -208,10 +208,11 @@ type assembledControlPlane struct {
 	cleanup    func()
 }
 
-// assembleSandboxService wires the independent Slice A offline Sandbox service
-// using fixed execution namespace ap-sandbox, reusing k8sClient, SQLite, and
-// Sandbox TLS trust without touching gateway, registry, or legacy admission.
-func assembleSandboxService(ctx context.Context, cfg *config.Config, store *sqlite.Store, k8sClient *k8s.Client, logger *slog.Logger) (*sandbox.Service, error) {
+// assembleSandboxService wires the independent Sandbox service using fixed execution
+// namespace ap-sandbox, reusing k8sClient, SQLite, Sandbox TLS trust, and (when
+// gateway admin credentials are configured) the existing gatewayclient without
+// touching registry or legacy Pi admission.
+func assembleSandboxService(ctx context.Context, cfg *config.Config, store *sqlite.Store, k8sClient *k8s.Client, gateway *gatewayclient.HTTPClient, logger *slog.Logger) (*sandbox.Service, error) {
 	if !cfg.SandboxEnabled {
 		return nil, nil
 	}
@@ -240,16 +241,26 @@ func assembleSandboxService(ctx context.Context, cfg *config.Config, store *sqli
 	if err != nil {
 		return nil, fmt.Errorf("sandbox runtime: %w", err)
 	}
+	var gwAuthorizer sandbox.GatewayAuthorizer
+	if gateway != nil && cfg.GatewayAdminToken != "" {
+		gwAdapter, err := gatewayclient.NewSandboxGatewayAdapter(gateway)
+		if err != nil {
+			return nil, fmt.Errorf("sandbox gateway adapter: %w", err)
+		}
+		gwAuthorizer = gwAdapter
+	}
 	callers := make([]sandbox.CallerPolicy, 0, len(cfg.SandboxCallers))
 	for _, c := range cfg.SandboxCallers {
 		callers = append(callers, c.CallerPolicy)
 	}
 	svc, err := sandbox.New(store, sandboxRuntime, sandbox.Options{
-		GlobalMaxActive: cfg.SandboxGlobalMaxActive,
-		GlobalMaxQueued: cfg.SandboxGlobalMaxQueued,
-		Callers:         callers,
-		Templates:       cfg.SandboxTemplates,
-		Logger:          logger,
+		GlobalMaxActive:  cfg.SandboxGlobalMaxActive,
+		GlobalMaxQueued:  cfg.SandboxGlobalMaxQueued,
+		Callers:          callers,
+		Templates:        cfg.SandboxTemplates,
+		Gateway:          gwAuthorizer,
+		GatewayClusterIP: cfg.SandboxGatewayClusterIP,
+		Logger:           logger,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("sandbox service: %w", err)
@@ -459,7 +470,7 @@ func assembleControlPlane(ctx context.Context, cfg *config.Config, store *sqlite
 		}
 	}
 
-	sandboxSvc, err := assembleSandboxService(ctx, cfg, store, k8sClient, logger)
+	sandboxSvc, err := assembleSandboxService(ctx, cfg, store, k8sClient, gateway, logger)
 	if err != nil {
 		logger.Error("sandbox initialization failed", "err", err)
 		return nil, err

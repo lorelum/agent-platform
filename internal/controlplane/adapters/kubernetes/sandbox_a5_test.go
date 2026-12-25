@@ -165,7 +165,7 @@ func TestSandboxAdapterA5ExecBudgetsAndLogSliceVerification(t *testing.T) {
 		ExecID: execID, OpKey: opKey, RequestFingerprint: fp,
 		Argv: []string{"true"}, Cwd: "/work/workspace",
 		EffectiveDeadlineAt: daemonv1.FormatTimestamp(now.Add(5 * time.Minute)),
-	})
+	}, nil)
 	if err != nil || status != http.StatusAccepted || st.Status != daemonv1.ExecStatusRunning {
 		t.Fatalf("SubmitSandboxExec >5s failed: st=%+v status=%d err=%v", st, status, err)
 	}

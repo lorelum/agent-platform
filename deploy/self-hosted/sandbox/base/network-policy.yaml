@@ -41,3 +41,34 @@ spec:
       ports:
         - protocol: TCP
           port: 4701
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: ap-sandbox-allow-gateway-exec-8082
+  namespace: ap-sandbox
+  labels:
+    app.kubernetes.io/part-of: agent-platform
+    app.kubernetes.io/component: sandbox-execution
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: ap-sandbox
+      ap.sandbox/network: gateway-only
+  policyTypes:
+    - Egress
+  egress:
+    - to:
+        # Single peer combining namespaceSelector AND podSelector:
+        # only platform-labeled gateway-only Sandbox Pods may connect to llm-gateway-v2
+        # TCP 8082 in the CP/gateway namespace. TCP/UDP 53 (DNS), :8080, :8081, K8s API,
+        # public internet, and all network=none Sandboxes stay denied.
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: agent-platform
+          podSelector:
+            matchLabels:
+              app.kubernetes.io/name: llm-gateway-v2
+      ports:
+        - protocol: TCP
+          port: 8082

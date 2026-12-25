@@ -12,6 +12,7 @@ import (
 	"errors"
 	"fmt"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -55,9 +56,15 @@ const (
 	PodPhaseFailed    = "Failed"
 	PodPhaseUnknown   = "Unknown"
 
-	NetworkNone        = "none"
-	NetworkGatewayOnly = "gateway-only"
+	NetworkNone        = daemonv1.NetworkNone
+	NetworkGatewayOnly = daemonv1.NetworkGatewayOnly
 	PlatformLinuxAMD64 = "linux/amd64"
+
+	GatewayProtocolResponses = "responses"
+	GatewayMaxRequestsMin    = 1
+	GatewayMaxRequestsMax    = 10000
+	GatewayMaxConcurrentMin  = 1
+	GatewayMaxConcurrentMax  = 32
 
 	ResourceProfileStandard           = "standard"
 	StandardCPURequestMillis    int64 = 1000
@@ -156,11 +163,55 @@ func IsActiveState(s string) bool {
 	return s == StateProvisioning || s == StateReady || s == StateTerminating
 }
 
-// CallerPolicy defines a configured caller's quotas.
+// CallerGatewayPolicy defines a caller's bounded gateway-only model permissions.
+// Only the responses protocol is supported in B1; models must be exact model names.
+type CallerGatewayPolicy struct {
+	Models        []string
+	MaxRequests   int
+	MaxConcurrent int
+}
+
+// canonicalGatewayPolicyPayload uses ascending Unicode code point key order and
+// contains only non-secret policy bounds (never credentials or cluster IPs).
+type canonicalGatewayPolicyPayload struct {
+	MaxConcurrent int      `json:"maxConcurrent"`
+	MaxRequests   int      `json:"maxRequests"`
+	Models        []string `json:"models"`
+	Protocols     []string `json:"protocols"`
+}
+
+// ComputeGatewayPolicyFingerprint returns the canonical "sha256:<hex>" binding
+// for a caller's gateway-only policy (sorted, deduplicated exact models + quotas).
+func ComputeGatewayPolicyFingerprint(p *CallerGatewayPolicy) string {
+	if p == nil {
+		return ""
+	}
+	models := slices.Clone(p.Models)
+	slices.Sort(models)
+	models = slices.Compact(models)
+	payload := canonicalGatewayPolicyPayload{
+		MaxConcurrent: p.MaxConcurrent,
+		MaxRequests:   p.MaxRequests,
+		Models:        models,
+		Protocols:     []string{GatewayProtocolResponses},
+	}
+	var buf bytes.Buffer
+	enc := json.NewEncoder(&buf)
+	enc.SetEscapeHTML(false)
+	_ = enc.Encode(payload)
+	canonical := bytes.TrimSuffix(buf.Bytes(), []byte("\n"))
+	sum := sha256.Sum256(canonical)
+	return "sha256:" + hex.EncodeToString(sum[:])
+}
+
+func sandboxGatewayAuthID(sandboxID string) string { return "sbx-" + sandboxID }
+
+// CallerPolicy defines a configured caller's quotas and optional gateway model policy.
 type CallerPolicy struct {
 	CallerID  string
 	MaxActive int
 	MaxQueued int
+	Gateway   *CallerGatewayPolicy
 }
 
 // TemplateSpec defines a configured pinned Slice A template.
@@ -417,6 +468,12 @@ type Sandbox struct {
 	PodUID     string
 	PodOp      string
 	PodCleaned bool
+
+	GatewayPolicyFingerprint string
+	GatewayAuthOp            string
+	GatewayInstanceID        string
+	GatewayTokenSHA256       string
+	GatewayAuthCleaned       bool
 
 	UnresolvedSince  string
 	UnresolvedDetail string

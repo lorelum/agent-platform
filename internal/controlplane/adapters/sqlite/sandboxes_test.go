@@ -163,3 +163,75 @@ func TestSandboxMigrationPreservesLegacyResourcesAndOwnership(t *testing.T) {
 		t.Fatalf("concurrent idempotency broken: createdCnt=%d distinctIDs=%d", createdCnt, len(observedIDs))
 	}
 }
+
+func TestSandboxMigration00057PreservesLegacyOfflineRowsWithZeroGatewayObligation(t *testing.T) {
+	ctx := context.Background()
+	srcPath := filepath.Join(t.TempDir(), "pre-b1-v56.db")
+	rawDB, err := sql.Open("sqlite", srcPath+"?_pragma=foreign_keys(1)")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = rawDB.Close() })
+	migrations, err := migrationProvider(rawDB)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := migrations.UpTo(ctx, 56); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := rawDB.Exec(`INSERT INTO sandboxes (
+		id, caller_id, create_key, request_fingerprint, creation_id,
+		request_defaults_json, template_name, network, resource_profile,
+		template_snapshot_json, template_env_json, labels_json,
+		queue_timeout_seconds, provisioning_timeout_seconds, idle_timeout_seconds, ttl_seconds,
+		state, write_fenced, created_at, queue_deadline_at,
+		secret_name, secret_op, secret_cleaned,
+		pod_name, pod_op, pod_cleaned, updated_at
+	) VALUES (
+		'11111111-1111-4111-8111-111111111111', 'caller-a', 'k-legacy-none', 'sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa', '0123456789abcdef0123456789abcdef',
+		'{"resourceProfile":"standard","network":"none","queueTimeoutSeconds":300,"provisioningTimeoutSeconds":120,"idleTimeoutSeconds":300,"ttlSeconds":1800}',
+		'ubuntu-node-offline', 'none', 'standard',
+		'{"name":"ubuntu-node-offline","platform":"linux/amd64","imageDigest":"img","daemonImageDigest":"dimg","uid":1000,"gid":1000,"defaultWorkdir":"/work/workspace","cpuMillis":2000,"memoryMiB":4096,"ephemeralStorageMiB":4096,"workVolumeMiB":4096}',
+		'{}', '{}',
+		300, 120, 300, 1800,
+		'terminating', 0, '2026-12-24T12:00:00Z', '2026-12-24T12:05:00Z',
+		'sbx-11111111-1111-4111-8111-111111111111-tls', 'succeeded', 1,
+		'sbx-11111111-1111-4111-8111-111111111111', 'succeeded', 1, '2026-12-24T12:01:00Z'
+	)`); err != nil {
+		t.Fatalf("seed v56 sandbox: %v", err)
+	}
+	if _, err := rawDB.Exec(`UPDATE sandboxes SET termination_reason = 'deleted_by_caller' WHERE id = '11111111-1111-4111-8111-111111111111'`); err != nil {
+		t.Fatal(err)
+	}
+	if err := rawDB.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	copyPath := filepath.Join(t.TempDir(), "upgraded-v57.db")
+	rawBytes, err := os.ReadFile(srcPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(copyPath, rawBytes, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	store, err := Open(ctx, copyPath)
+	if err != nil {
+		t.Fatalf("Open() migration v56->v57 failed: %v", err)
+	}
+	defer store.Close()
+
+	rec, err := store.GetSandbox(ctx, "caller-a", "11111111-1111-4111-8111-111111111111")
+	if err != nil {
+		t.Fatalf("GetSandbox after upgrade: %v", err)
+	}
+	if rec.Network != sandbox.NetworkNone || rec.GatewayPolicyFingerprint != "" || rec.GatewayAuthOp != sandbox.OpNeverStarted || !rec.GatewayAuthCleaned {
+		t.Fatalf("legacy none row must have zero gateway cleanup obligation: %+v", rec)
+	}
+	applied, err := store.FinalizeSandboxTerminated(ctx, rec.ID, time.Date(2026, 12, 24, 12, 2, 0, 0, time.UTC))
+	if err != nil || !applied {
+		t.Fatalf("legacy none row must finalize cleanly after v57 upgrade: applied=%v err=%v", applied, err)
+	}
+}

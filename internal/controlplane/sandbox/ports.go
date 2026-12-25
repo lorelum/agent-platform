@@ -30,10 +30,12 @@ type ActiveSandboxRef struct {
 	HasPendingExec   bool
 }
 
-// DequeueDecision returns the caller's current authorization and active limit at dequeue time.
+// DequeueDecision returns the caller's current authorization, active limit,
+// and (for gateway-only) canonical policy fingerprint at dequeue time.
 type DequeueDecision struct {
-	Authorized bool
-	MaxActive  int
+	Authorized               bool
+	MaxActive                int
+	GatewayPolicyFingerprint string
 }
 
 // ListFilter scopes GET /v1/sandboxes to a single caller and optional state.
@@ -59,8 +61,12 @@ type Store interface {
 	ListSandboxes(ctx context.Context, filter ListFilter) (StoredPage, error)
 	RequestDeleteSandbox(ctx context.Context, callerID, id string, now time.Time) (Sandbox, int, error)
 
-	ClaimNextQueuedSandbox(ctx context.Context, now time.Time, globalMaxActive int, callerPolicy func(callerID string) DequeueDecision) (bool, error)
+	ClaimNextQueuedSandbox(ctx context.Context, now time.Time, globalMaxActive int, callerPolicy func(callerID, network string) DequeueDecision) (bool, error)
 	ListActiveSandboxes(ctx context.Context) ([]ActiveSandboxRef, error)
+
+	BeginGatewayAuthRegister(ctx context.Context, id, instanceID, tokenSHA256 string, now time.Time) (bool, error)
+	RecordGatewayAuthOutcome(ctx context.Context, id, op, instanceID string, cleaned bool, now time.Time) error
+	MarkSandboxGatewayAuthCleaned(ctx context.Context, id string, now time.Time) error
 
 	BeginSecretCreate(ctx context.Context, id string, now time.Time) (bool, error)
 	RecordSecretOutcome(ctx context.Context, id, op, uid string, cleaned bool, now time.Time) error
@@ -118,6 +124,7 @@ var (
 	ErrRuntimeDaemonTimeout     = errors.New("sandbox daemon request timed out")
 	ErrRuntimeIdentityInvalid   = errors.New("sandbox daemon identity or contract invalid")
 	ErrRuntimePreDialFailed     = errors.New("sandbox pre-dial check failed before contacting daemon")
+	ErrRuntimeSecretInvalid     = errors.New("sandbox instance Secret missing, mismatched, or tampered")
 )
 
 type preDialRuntimeError struct{ err error }
@@ -144,10 +151,51 @@ func (e *DaemonAPIError) Error() string {
 	return "sandbox daemon HTTP error: " + e.Body.Code
 }
 
+// GatewayAuthorization is the domain-owned temporary execution-plane grant registered
+// for a single gateway-only Sandbox. Only the SHA-256 digest of the token crosses this port.
+type GatewayAuthorization struct {
+	TokenSHA256   string
+	Protocols     []string
+	Models        []string
+	MaxRequests   int
+	MaxConcurrent int
+	ExpiresAt     time.Time
+}
+
+// GatewayRegisterOutcome classifies a single-shot PUT /admin/executions/{id}/authorization call.
+type GatewayRegisterOutcome struct {
+	Outcome    string // OpSucceeded, OpRejected, OpUnknown
+	InstanceID string
+	Err        error
+}
+
+// GatewayRevokeOutcome classifies a DELETE /admin/executions/{id}/authorization call.
+type GatewayRevokeOutcome struct {
+	Outcome    string // OpSucceeded, OpUnknown
+	InstanceID string
+	Err        error
+}
+
+// GatewayAuthorizer is the narrow domain port for gateway execution-plane authorization,
+// keeping the sandbox domain decoupled from Pi execution service and gatewayclient adapters.
+type GatewayAuthorizer interface {
+	ExecutionInstance(ctx context.Context) (string, error)
+	RegisterSandboxAuthorization(ctx context.Context, authID string, auth GatewayAuthorization) GatewayRegisterOutcome
+	RevokeSandboxAuthorization(ctx context.Context, authID string) GatewayRevokeOutcome
+}
+
+// GatewayExecCredentials carries transient per-exec gateway credentials over mTLS headers.
+type GatewayExecCredentials struct {
+	URL   string
+	Token string
+}
+
 // PodSpec is the domain-owned Pod rendering input passed to Runtime.CreatePod.
 type PodSpec struct {
 	SandboxID                  string
 	CreationID                 string
+	Network                    string
+	GatewayClusterIP           string
 	TemplateImage              string
 	DaemonImage                string
 	UID                        int64
@@ -207,10 +255,11 @@ type DeleteResult struct {
 	Err         error
 }
 
-// ReadyExpectation holds the exact A2 readiness handshake expectations.
+// ReadyExpectation holds the exact A2/B1 readiness handshake expectations.
 type ReadyExpectation struct {
 	SandboxID          string
 	PodUID             string
+	Network            string
 	DeadlineAt         time.Time
 	IdleTimeoutSeconds int
 }
@@ -240,7 +289,8 @@ type ExportStream struct {
 
 // Runtime is the consumer-defined narrow Kubernetes + daemon execution port.
 type Runtime interface {
-	CreateSecret(ctx context.Context, sandboxID, creationID string, deadlineAt time.Time) CreateResult
+	CreateSecret(ctx context.Context, sandboxID, creationID string, deadlineAt time.Time, gatewayToken string) CreateResult
+	ReadSecretGatewayToken(ctx context.Context, sandboxID, expectedSecretUID, expectedCreationID, expectedTokenSHA256 string) (string, error)
 	CreatePod(ctx context.Context, spec PodSpec) CreateResult
 	GetSecret(ctx context.Context, sandboxID string) (ObservedSecret, error)
 	GetSecretForCleanup(ctx context.Context, sandboxID string) (ObservedSecret, error)
@@ -260,8 +310,8 @@ type Runtime interface {
 	FenceUploadAbsent(ctx context.Context, sandboxID, expectedPodUID, uploadKey string, useCleanupBudget bool) (daemonv1.UploadFenceAbsentResponse, error)
 	StreamExport(ctx context.Context, sandboxID, expectedPodUID string, req daemonv1.ExportRequest, maxDuration, idleTimeout time.Duration) (*ExportStream, error)
 
-	// A5 daemon exec operations.
-	SubmitExec(ctx context.Context, sandboxID, expectedPodUID string, req daemonv1.ExecRequest) (daemonv1.ExecState, int, error)
+	// A5/B1 daemon exec operations.
+	SubmitExec(ctx context.Context, sandboxID, expectedPodUID string, req daemonv1.ExecRequest, gwCreds *GatewayExecCredentials) (daemonv1.ExecState, int, error)
 	ListExecs(ctx context.Context, sandboxID, expectedPodUID string, useCleanupBudget bool) ([]daemonv1.ExecState, error)
 	GetExec(ctx context.Context, sandboxID, expectedPodUID, execID string, waitMs int, useCleanupBudget bool) (daemonv1.ExecState, error)
 	FenceExecAbsent(ctx context.Context, sandboxID, expectedPodUID, execID string, useCleanupBudget bool) (daemonv1.ExecFenceAbsentResponse, error)

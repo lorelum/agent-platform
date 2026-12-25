@@ -5,16 +5,20 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"log"
 	"net/http"
 	"strings"
 	"sync"
+	"time"
 )
 
 // ExecPlaneOptions：上游传输参数与 :8080 同源（复用 DataPlaneOptions）。
 // MaxBufferBytes 为 :8082 全局在途缓冲字节上限；<=0 取固定常量 MaxExecBufferBytes。
+// Log 非空时仅对 sbx- 前缀的已授权转发输出脱敏访问事件（授权 ID、协议、获准模型、状态码与耗时）。
 type ExecPlaneOptions struct {
 	DataPlaneOptions
 	MaxBufferBytes int64
+	Log            *log.Logger
 }
 
 // ExecPlane 是 :8082 执行入口（ADR 0021 §2）：三个协议的 POST 路径，逐请求授权校验。
@@ -23,6 +27,7 @@ type ExecPlane struct {
 	store     *Store
 	auth      *ExecAuth
 	transport http.RoundTripper
+	log       *log.Logger
 
 	bufMu  sync.Mutex
 	bufCap int64
@@ -33,7 +38,40 @@ func NewExecPlane(store *Store, auth *ExecAuth, opts ExecPlaneOptions) *ExecPlan
 	if opts.MaxBufferBytes <= 0 {
 		opts.MaxBufferBytes = MaxExecBufferBytes
 	}
-	return &ExecPlane{store: store, auth: auth, transport: newUpstreamTransport(opts.DataPlaneOptions), bufCap: opts.MaxBufferBytes}
+	return &ExecPlane{
+		store:     store,
+		auth:      auth,
+		transport: newUpstreamTransport(opts.DataPlaneOptions),
+		log:       opts.Log,
+		bufCap:    opts.MaxBufferBytes,
+	}
+}
+
+// execStatusWriter observes the HTTP response status without buffering writes
+// or interfering with SSE Flush / http.ResponseController.
+type execStatusWriter struct {
+	http.ResponseWriter
+	status int
+}
+
+func (w *execStatusWriter) WriteHeader(code int) {
+	if code >= 200 && w.status == 0 {
+		w.status = code
+	}
+	w.ResponseWriter.WriteHeader(code)
+}
+
+func (w *execStatusWriter) Unwrap() http.ResponseWriter {
+	return w.ResponseWriter
+}
+
+func sanitizeLogField(s string) string {
+	return strings.Map(func(r rune) rune {
+		if r < 0x20 || r == 0x7f || r == ' ' {
+			return '_'
+		}
+		return r
+	}, s)
 }
 
 // bearerOrAPIKey 取执行令牌：Authorization: Bearer 优先，其次 x-api-key。
@@ -198,7 +236,22 @@ func (ep *ExecPlane) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	upload.reader.Reset(body)
 	r.ContentLength = int64(len(body))
 	r.TransferEncoding = nil
+	rw := w
+	if ep.log != nil && strings.HasPrefix(entry.id, "sbx-") {
+		sw := &execStatusWriter{ResponseWriter: w}
+		rw = sw
+		start := time.Now()
+		defer func() {
+			ep.log.Printf("sandbox_exec_forward auth_id=%s protocol=%s model=%s status=%d duration_ms=%d",
+				sanitizeLogField(entry.id),
+				p,
+				sanitizeLogField(probe.Model),
+				sw.status,
+				time.Since(start).Milliseconds(),
+			)
+		}()
+	}
 	newUpstreamProxy(upload, slot.Origin, func(h http.Header) {
 		setUpstreamCredential(h, p, slot)
-	}).ServeHTTP(w, r)
+	}).ServeHTTP(rw, r)
 }

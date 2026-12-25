@@ -62,7 +62,7 @@ A2 在目标集群实测一次并冻结唯一 daemon 布局（`ImageVolume` 直�
 - `restartPolicy: Never`（单容器生命周期内 PID 1 退出即容器终结，不原地重启）；
 - 独立 PID 命名空间，daemon 为 **PID 1**（负责回收孤儿进程）；
 - Pod 级 `securityContext`：`runAsNonRoot: true`、`runAsUser: <uid>`、`runAsGroup: <gid>`、**`fsGroup: <gid>`**、`seccompProfile: RuntimeDefault`；容器级：`allowPrivilegeEscalation: false`、`capabilities.drop: ["ALL"]`、`readOnlyRootFilesystem: true`、`automountServiceAccountToken: false`、`enableServiceLinks: false`（init 同等受限）。
-- **Secret 与卷可读可写性**：Kubernetes 投影 Secret 默认属主 `root:root`（`0:0`），`0400` 会导致非 root daemon 启动无法读取。因此实例 TLS Secret 必须配置 **`defaultMode: 0440`** + Pod 级 `fsGroup: <gid>` 只读投影至 `/run/ap-tls/`（启动时一次性读入内存，不可读立即 fail-closed 退出）；同时 `fsGroup: <gid>` 保证非 root UID/GID 对 `/work`、`/work/.staging`、`/run/ap-daemon` 具备写权限，daemon 启动自检三处可写性与 `/work/workspace` 尚未存在，不通过即 fail-closed 退出。
+- **Secret 与卷可读可写性**：Kubernetes 投影 Secret 默认属主 `root:root`（`0:0`），`0400` 会导致非 root daemon 启动无法读取。因此实例 TLS Secret 必须配置 **`defaultMode: 0440`** + Pod 级 `fsGroup: <gid>` + **严格 `items` 白名单（仅投影 `tls.crt`、`tls.key`、`client-ca.crt`）**只读投影至 `/run/ap-tls/`（启动时一次性读入内存，不可读立即 fail-closed 退出）；实例级模型网关令牌仅保存在 Secret 独立键 `gateway-token` 中，**绝不投影到 Pod 卷**。同时 `fsGroup: <gid>` 保证非 root UID/GID 对 `/work`、`/work/.staging`、`/run/ap-daemon` 具备写权限，daemon 启动自检三处可写性与 `/work/workspace` 尚未存在，不通过即 fail-closed 退出。
 
 | 挂载路径 | 类型与权限 | 用途 | 文件 API 可访问 |
 | --- | --- | --- | --- |
@@ -174,7 +174,7 @@ A2 在目标集群实测一次并冻结唯一 daemon 布局（`ImageVolume` 直�
 
 ### 6.1 A2 端点
 
-- **`GET /v1/ready`**（CP 超时 `5s`）：daemon 启动自检时一次性确认 `/work/workspace` 尚未预建并记录 `workspacePreexisting: false`（后续上传或 Exec 创建 `/work/workspace` 后的重复 `/v1/ready` 探测**不得**判为布局错误）；每次探测均核验 `/work`、`/work/.staging`、`/run/ap-daemon` 可写且 `lifecycle == "running"`。成功 `200 OK`：
+- **`GET /v1/ready`**（CP 超时 `5s`）：daemon 启动自检时一次性确认 `/work/workspace` 尚未预建并记录 `workspacePreexisting: false`（后续上传或 Exec 创建 `/work/workspace` 后的重复 `/v1/ready` 探测**不得**判为布局错误）；每次探测均核验 `/work`、`/work/.staging`、`/run/ap-daemon` 可写且 `lifecycle == "running"`。B1 新增 `network`（`none` / `gateway-only`，来自启动时读取并立即清除的 `AP_DAEMON_NETWORK`）与 `gatewayInjectionSupported`（仅声明本 daemon 支持按轮 mTLS 注入，**不声称已预加载令牌**）；缺此声明的旧 daemon 仅兼容 `none`，CP 绝不将 `gateway-only` 沙箱发布为 `ready`。成功 `200 OK`：
   ```json
   {
     "protocolVersion": "v1",
@@ -188,7 +188,9 @@ A2 在目标集群实测一次并冻结唯一 daemon 布局（`ImageVolume` 直�
     "serverTime": "2026-12-24T12:00:06Z",
     "workRoot": "/work",
     "workspacePreexisting": false,
-    "activeOp": null
+    "activeOp": null,
+    "network": "none",
+    "gatewayInjectionSupported": false
   }
   ```
 - **`GET /v1/status`**（CP 超时 `5s`）：返回 `{ lifecycle, activeOp, idleSince, fencedAt, fenceReason, deadlineAt, serverTime }`。
@@ -325,11 +327,11 @@ CP 同步受理超时 `10s`。公开请求体上限 `2 MiB`；daemon 内部接�
    - 检查 `fencedExecs[execId]` → 存在返 `409 EXEC_FENCED`。
    - 检查 `execs[execId]` → 同指纹返 `200 OK` 当前 `ExecState`（含 `starting` / `running` / 终态）；异指纹返 `409 EXEC_CONFLICT`。
    - 检查 `len(execs) >= 256` → `422 EXEC_LIMIT_REACHED`。
-   - 检查 `lifecycle == "running"` 且未过 `deadlineAt`、`activeOp == null`（忙返 `409 BUSY`，**不留 `execs[execId]`**）、`injectGateway == false`（否则 `422 INJECT_GATEWAY_DISALLOWED`）、`env` 不含 `AP_*`、`cwd` 路径合法。
+   - 检查 `lifecycle == "running"` 且未过 `deadlineAt`、`activeOp == null`（忙返 `409 BUSY`，**不留 `execs[execId]`**）、`env` 不含 `AP_*`、`cwd` 路径合法；当 `injectGateway == false` 时严禁携带 `X-AP-Gateway-Token` 或 `X-AP-Gateway-URL` 内部头（出现即返 `400 INVALID_ARGUMENT`）；当 `injectGateway == true` 时，仅允许 `gateway-only` 模式且同时携带合法单值 `X-AP-Gateway-URL` 与 `X-AP-Gateway-Token` 内部 mTLS 头（凭据不进 JSON 体、指纹、SQLite 或日志），否则返 `422 INJECT_GATEWAY_DISALLOWED`。
    - **原子写入 `execs[execId]`（`status: "starting"`，启动前即可由 `GET` 观察，绝不提前标 `running`）** 与 `activeOp = { kind: "exec", id: execId }`，**释放锁**。
 2. **锁外准备与受控 Spawn**：
    - 校验 `cwd` 为 `/work` 内受控安全路径（禁 `/work/.staging`、禁越界符号链接）下的已存在目录（缺失则锁内标 `not_started`、释放 `activeOp`、返 `422 EXEC_CWD_MISSING`）。
-   - 构造白名单环境（**不遍历继承 daemon 进程环境，也不依赖镜像自带 `ENV`**）：按 `基础固定项（PATH、HOME=/home/sandbox、TMPDIR=/tmp、LANG=C.UTF-8） → 创建时冻结并经受控变量 AP_DAEMON_TEMPLATE_ENV_B64（Base64 JSON，daemon 启动解析后立即 unset，规避 K8s $(...) 展开）传入的合法模板默认项 → 合法请求 env` 顺序合并，同名非保留项后者优先。平台固定 `HOME`、`TMPDIR`，禁止模板或请求覆盖 `HOME`、`TMPDIR` 与 `AP_*`，且绝不向子进程透传任何控制/TLS/Downward 变量。模板项不混入调用方 `env` 指纹。
+   - 构造白名单环境（**不遍历继承 daemon 进程环境，也不依赖镜像自带 `ENV`**）：按 `基础固定项（PATH、HOME=/home/sandbox、TMPDIR=/tmp、LANG=C.UTF-8） → 创建时冻结并经受控变量 AP_DAEMON_TEMPLATE_ENV_B64（Base64 JSON，daemon 启动解析后立即 unset，规避 K8s $(...) 展开）传入的合法模板默认项 → 合法请求 env` 顺序合并，同名非保留项后者优先。平台固定 `HOME`、`TMPDIR`，禁止模板或请求覆盖 `HOME`、`TMPDIR` 与 `AP_*`，且绝不向子进程透传任何控制/TLS/Downward 变量。仅当本轮 `injectGateway == true` 且核验通过时，向该子进程注入 `AP_GATEWAY_URL` 与 `AP_GATEWAY_TOKEN`（普通命令不注入、daemon 不持久化令牌）。模板项与网关凭据均不混入调用方 `env` 指纹。
    - **可执行程序解析**：若 `argv[0]` 不含 `/`，按上述最终合并后的 `PATH` 与 `cwd` 做标准 POSIX `LookPath` 解析（不隐式使用 daemon 进程 `PATH`，与 `["sh", "-c", ...]`、`["python3", "run.py"]` 示例一致）；若含 `/`，按 `cwd`（相对路径）或直接（绝对路径）执行该路径；**绝不隐式套 shell**。
    - 预创建 `/run/ap-daemon/execs/<execId>/{stdout,stderr}.log`（受总量预算约束）。
    - **启动决定线性化点与取消交接（消除锁外 spawn 的 kill 竞态）**：

@@ -25,6 +25,7 @@ import (
 const (
 	DefaultSandboxServerCASecret = "sandbox-server-ca"
 	DefaultSandboxClientSecret   = "sandbox-cp-client"
+	SandboxGatewayTokenSecretKey = "gateway-token"
 
 	sandboxCARenewalMargin = 24 * time.Hour
 	sandboxMaxLeafTTL      = 24 * time.Hour

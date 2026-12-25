@@ -73,11 +73,14 @@ func run() error {
 		IdleTimeout:   cfg.idleTimeout,
 	})
 	execAuth := gateway.NewExecAuth(nil)
-	exec := gateway.NewExecPlane(store, execAuth, gateway.ExecPlaneOptions{DataPlaneOptions: gateway.DataPlaneOptions{
-		HeaderTimeout: cfg.headerTimeout,
-		DialTimeout:   cfg.dialTimeout,
-		IdleTimeout:   cfg.idleTimeout,
-	}})
+	exec := gateway.NewExecPlane(store, execAuth, gateway.ExecPlaneOptions{
+		DataPlaneOptions: gateway.DataPlaneOptions{
+			HeaderTimeout: cfg.headerTimeout,
+			DialTimeout:   cfg.dialTimeout,
+			IdleTimeout:   cfg.idleTimeout,
+		},
+		Log: logger,
+	})
 	admin := gateway.NewAdminPlane(store, gateway.AdminOptions{
 		Exec: execAuth,
 		Log:  logger,

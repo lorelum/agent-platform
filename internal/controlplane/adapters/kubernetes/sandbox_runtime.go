@@ -23,8 +23,8 @@ func NewSandboxRuntime(adapter *SandboxAdapter) (*SandboxRuntime, error) {
 	return &SandboxRuntime{adapter: adapter}, nil
 }
 
-func (r *SandboxRuntime) CreateSecret(ctx context.Context, sandboxID, creationID string, deadlineAt time.Time) sandbox.CreateResult {
-	res := r.adapter.CreateSandboxSecretWithCreationID(ctx, sandboxID, creationID, deadlineAt)
+func (r *SandboxRuntime) CreateSecret(ctx context.Context, sandboxID, creationID string, deadlineAt time.Time, gatewayToken string) sandbox.CreateResult {
+	res := r.adapter.CreateSandboxSecretWithGatewayToken(ctx, sandboxID, creationID, deadlineAt, gatewayToken)
 	return sandbox.CreateResult{
 		Name:    res.Name,
 		UID:     res.UID,
@@ -33,10 +33,20 @@ func (r *SandboxRuntime) CreateSecret(ctx context.Context, sandboxID, creationID
 	}
 }
 
+func (r *SandboxRuntime) ReadSecretGatewayToken(ctx context.Context, sandboxID, expectedSecretUID, expectedCreationID, expectedTokenSHA256 string) (string, error) {
+	tok, err := r.adapter.ReadSandboxGatewayToken(ctx, sandboxID, expectedSecretUID, expectedCreationID, expectedTokenSHA256)
+	if err != nil {
+		return "", mapSandboxRuntimeError(err)
+	}
+	return tok, nil
+}
+
 func (r *SandboxRuntime) CreatePod(ctx context.Context, spec sandbox.PodSpec) sandbox.CreateResult {
 	res := r.adapter.CreateSandboxPod(ctx, SandboxPodSpec{
 		SandboxID:                  spec.SandboxID,
 		CreationID:                 spec.CreationID,
+		Network:                    spec.Network,
+		GatewayClusterIP:           spec.GatewayClusterIP,
 		TemplateImage:              spec.TemplateImage,
 		DaemonImage:                spec.DaemonImage,
 		UID:                        spec.UID,
@@ -117,6 +127,7 @@ func (r *SandboxRuntime) VerifyReady(ctx context.Context, exp sandbox.ReadyExpec
 	resp, err := r.adapter.VerifySandboxReady(ctx, SandboxReadyExpectation{
 		SandboxID:          exp.SandboxID,
 		PodUID:             exp.PodUID,
+		Network:            exp.Network,
 		DeadlineAt:         exp.DeadlineAt,
 		IdleTimeoutSeconds: exp.IdleTimeoutSeconds,
 	})
@@ -199,8 +210,15 @@ func (r *SandboxRuntime) StreamExport(ctx context.Context, sandboxID, expectedPo
 	}, nil
 }
 
-func (r *SandboxRuntime) SubmitExec(ctx context.Context, sandboxID, expectedPodUID string, req daemonv1.ExecRequest) (daemonv1.ExecState, int, error) {
-	resp, status, err := r.adapter.SubmitSandboxExec(ctx, sandboxID, expectedPodUID, req)
+func (r *SandboxRuntime) SubmitExec(ctx context.Context, sandboxID, expectedPodUID string, req daemonv1.ExecRequest, gwCreds *sandbox.GatewayExecCredentials) (daemonv1.ExecState, int, error) {
+	var adapterCreds *SandboxGatewayExecCredentials
+	if gwCreds != nil {
+		adapterCreds = &SandboxGatewayExecCredentials{
+			URL:   gwCreds.URL,
+			Token: gwCreds.Token,
+		}
+	}
+	resp, status, err := r.adapter.SubmitSandboxExec(ctx, sandboxID, expectedPodUID, req, adapterCreds)
 	if err != nil {
 		return daemonv1.ExecState{}, status, mapSandboxRuntimeError(err)
 	}
@@ -311,6 +329,8 @@ func mapSandboxRuntimeError(err error) error {
 		mapped = sandbox.ErrRuntimeDaemonTimeout
 	case errors.Is(err, ErrSandboxIdentityInvalid):
 		mapped = sandbox.ErrRuntimeIdentityInvalid
+	case errors.Is(err, ErrSandboxSecretInvalid):
+		mapped = sandbox.ErrRuntimeSecretInvalid
 	default:
 		mapped = err
 	}
