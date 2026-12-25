@@ -31,7 +31,7 @@ const (
 )
 
 var (
-	ErrInjectGatewayDisallowed = errors.New("sandbox injectGateway is disallowed on network=none")
+	ErrInjectGatewayDisallowed = errors.New("sandbox injectGateway is disallowed for this sandbox network mode")
 	ErrExecCwdMissing          = errors.New("sandbox exec working directory does not exist")
 	ErrExecLimitReached        = errors.New("sandbox exec limit reached")
 	ErrLogOffsetOutOfRange     = errors.New("sandbox log offset out of range")
@@ -364,7 +364,7 @@ func (s *Service) SubmitExec(ctx context.Context, callerID, sandboxID, opKey str
 
 	var gwCreds *GatewayExecCredentials
 	if begin.Exec.InjectGateway {
-		if begin.Sandbox.Network != NetworkGatewayOnly || begin.Sandbox.SecretUID == "" || begin.Sandbox.GatewayTokenSHA256 == "" {
+		if !daemonv1.NetworkRequiresGateway(begin.Sandbox.Network) || begin.Sandbox.SecretUID == "" || begin.Sandbox.GatewayTokenSHA256 == "" {
 			if rolledBack, rbErr := s.rollbackExecDetached(sandboxID, execID); rbErr == nil && rolledBack {
 				return ExecView{}, false, ErrInjectGatewayDisallowed
 			}

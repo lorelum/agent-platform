@@ -235,3 +235,131 @@ func TestSandboxMigration00057PreservesLegacyOfflineRowsWithZeroGatewayObligatio
 		t.Fatalf("legacy none row must finalize cleanly after v57 upgrade: applied=%v err=%v", applied, err)
 	}
 }
+
+func TestSandboxB2SQLiteNetworkCASAndDequeueGuards(t *testing.T) {
+	ctx := context.Background()
+	now := time.Date(2026, 12, 26, 0, 0, 0, 0, time.UTC)
+	nowStr := sandbox.FormatTimestamp(now)
+	deadlineStr := sandbox.FormatTimestamp(now.Add(30 * time.Minute))
+	qDeadlineStr := sandbox.FormatTimestamp(now.Add(5 * time.Minute))
+	dbPath := filepath.Join(t.TempDir(), "b2-guards.db")
+	store, err := Open(ctx, dbPath)
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	defer store.Close()
+
+	seedRow := func(id, createKey, network, state, gwFP string) {
+		t.Helper()
+		_, err := store.db.ExecContext(ctx, `INSERT INTO sandboxes (
+			id, caller_id, create_key, request_fingerprint, creation_id,
+			request_defaults_json, template_name, network, resource_profile,
+			template_snapshot_json, template_env_json, labels_json,
+			queue_timeout_seconds, provisioning_timeout_seconds, idle_timeout_seconds, ttl_seconds,
+			state, write_fenced, created_at, queue_deadline_at, dequeued_at, provisioning_deadline_at, deadline_at,
+			secret_name, secret_op, secret_cleaned,
+			pod_name, pod_op, pod_cleaned,
+			gateway_policy_fingerprint, gateway_auth_op, gateway_auth_cleaned,
+			updated_at
+		) VALUES (
+			?, 'caller-a', ?, 'sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa', '0123456789abcdef0123456789abcdef',
+			'{"resourceProfile":"standard","network":"none","queueTimeoutSeconds":300,"provisioningTimeoutSeconds":120,"idleTimeoutSeconds":300,"ttlSeconds":1800}',
+			'tmpl', ?, 'standard',
+			'{"name":"tmpl","platform":"linux/amd64","imageDigest":"img","daemonImageDigest":"dimg","uid":1000,"gid":1000,"defaultWorkdir":"/work/workspace","cpuMillis":2000,"memoryMiB":4096,"ephemeralStorageMiB":4096,"workVolumeMiB":4096}',
+			'{}', '{}',
+			300, 120, 300, 1800,
+			?, 0, ?, ?, ?, ?, ?,
+			?, 'never_started', 0,
+			?, 'never_started', 0,
+			?, 'never_started', 1,
+			?
+		)`,
+			id, createKey, network, state, nowStr, qDeadlineStr, nowStr, deadlineStr, deadlineStr,
+			"sbx-"+id+"-tls", "sbx-"+id, nullableString(gwFP), nowStr,
+		)
+		if err != nil {
+			t.Fatalf("seed row %s (%s): %v", id, network, err)
+		}
+	}
+
+	const (
+		idNone    = "11111111-1111-4111-8111-111111111101"
+		idNet     = "11111111-1111-4111-8111-111111111102"
+		idGW      = "11111111-1111-4111-8111-111111111103"
+		idNetGW   = "11111111-1111-4111-8111-111111111104"
+		idUnknown = "11111111-1111-4111-8111-111111111105"
+	)
+	seedRow(idNone, "k-none", sandbox.NetworkNone, sandbox.StateProvisioning, "")
+	seedRow(idNet, "k-net", sandbox.NetworkInternet, sandbox.StateProvisioning, "")
+	seedRow(idGW, "k-gw", sandbox.NetworkGatewayOnly, sandbox.StateProvisioning, "sha256:fp-gw")
+	seedRow(idNetGW, "k-net-gw", sandbox.NetworkInternetGateway, sandbox.StateProvisioning, "sha256:fp-gw")
+	seedRow(idUnknown, "k-unk", "unknown-mode", sandbox.StateProvisioning, "")
+
+	for _, tc := range []struct {
+		id             string
+		gateway, valid bool
+	}{
+		{idNone, false, true}, {idNet, false, true}, {idGW, true, true}, {idNetGW, true, true}, {idUnknown, false, false},
+	} {
+		registered, err := store.BeginGatewayAuthRegister(ctx, tc.id, "gw-inst-1", "abcd", now)
+		if err != nil || registered != tc.gateway {
+			t.Fatalf("register %s: %v, %v", tc.id, registered, err)
+		}
+		started, err := store.BeginSecretCreate(ctx, tc.id, now)
+		if err != nil || started != (tc.valid && !tc.gateway) {
+			t.Fatalf("before confirmation %s: %v, %v", tc.id, started, err)
+		}
+		if started {
+			continue
+		}
+		if tc.gateway {
+			if err := store.RecordGatewayAuthOutcome(ctx, tc.id, sandbox.OpSucceeded, "gw-inst-1", false, now); err != nil {
+				t.Fatal(err)
+			}
+		} else if _, err := store.db.ExecContext(ctx, `UPDATE sandboxes SET gateway_auth_op = 'succeeded' WHERE id = ?`, tc.id); err != nil {
+			t.Fatal(err)
+		}
+		if ok, err := store.BeginSecretCreate(ctx, tc.id, now); err != nil || ok != tc.valid {
+			t.Fatalf("after confirmation %s: %v, %v", tc.id, ok, err)
+		}
+	}
+	// ClaimNextQueuedSandbox: skips unknown network and enforces gateway policy fingerprint on internet-gateway.
+	const (
+		qUnknown  = "22222222-2222-4222-8222-222222222201"
+		qNetGWMis = "22222222-2222-4222-8222-222222222202"
+		qNetOK    = "22222222-2222-4222-8222-222222222203"
+		qNetGWOK  = "22222222-2222-4222-8222-222222222204"
+	)
+	seedRow(qUnknown, "qk-unk", "unknown-mode", sandbox.StateQueued, "")
+	seedRow(qNetGWMis, "qk-mis", sandbox.NetworkInternetGateway, sandbox.StateQueued, "sha256:stale-fp")
+	seedRow(qNetOK, "qk-net", sandbox.NetworkInternet, sandbox.StateQueued, "")
+	seedRow(qNetGWOK, "qk-ngw", sandbox.NetworkInternetGateway, sandbox.StateQueued, "sha256:cur-fp")
+
+	policy := func(_, network string) sandbox.DequeueDecision {
+		fp := ""
+		if network == sandbox.NetworkInternetGateway {
+			fp = "sha256:cur-fp"
+		}
+		return sandbox.DequeueDecision{Authorized: true, MaxActive: 20, GatewayPolicyFingerprint: fp}
+	}
+	for range 3 {
+		_, err := store.ClaimNextQueuedSandbox(ctx, now, 20, policy)
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	for id, wantState := range map[string]string{
+		qUnknown:  sandbox.StateQueued,
+		qNetGWMis: sandbox.StateQueued,
+		qNetOK:    sandbox.StateProvisioning,
+		qNetGWOK:  sandbox.StateProvisioning,
+	} {
+		rec, err := store.GetSandboxInternal(ctx, id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if rec.State != wantState {
+			t.Fatalf("queued sandbox %s state = %s, want %s", id, rec.State, wantState)
+		}
+	}
+}

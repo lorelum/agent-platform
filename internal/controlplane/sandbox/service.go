@@ -35,6 +35,7 @@ type Options struct {
 	GlobalMaxQueued        int
 	Callers                []CallerPolicy
 	Templates              []TemplateSpec
+	InternetEnabled        bool
 	Gateway                GatewayAuthorizer
 	GatewayClusterIP       string
 	GatewayCallTimeout     time.Duration
@@ -59,6 +60,7 @@ type Service struct {
 
 	globalMaxActive    int
 	globalMaxQueued    int
+	internetEnabled    bool
 	gatewayClusterIP   string
 	gatewayCallTimeout time.Duration
 	callers            map[string]CallerPolicy
@@ -157,6 +159,7 @@ func New(store Store, runtime Runtime, opts Options) (*Service, error) {
 		nowFn:                  nowFn,
 		globalMaxActive:        opts.GlobalMaxActive,
 		globalMaxQueued:        opts.GlobalMaxQueued,
+		internetEnabled:        opts.InternetEnabled,
 		gatewayClusterIP:       opts.GatewayClusterIP,
 		gatewayCallTimeout:     gwTimeout,
 		callers:                callers,
@@ -186,6 +189,44 @@ func (s *Service) now() time.Time { return s.nowFn().UTC() }
 
 func (s *Service) modelCapabilityEnabled() bool {
 	return s.gateway != nil && s.gatewayClusterIP != ""
+}
+
+// authorizeNetwork enforces the single shared permission check across Capabilities,
+// new Create requests, dequeue, and provisioning:
+// internet deployment flag -> model deployment capability -> caller permissions.
+func (s *Service) authorizeNetwork(callerID, network string) (CallerPolicy, error) {
+	caller, ok := s.callers[callerID]
+	if !ok {
+		return CallerPolicy{}, ErrCapabilityForbidden
+	}
+	if !daemonv1.IsValidNetwork(network) {
+		return CallerPolicy{}, invalidArg("invalid network")
+	}
+	if daemonv1.NetworkRequiresInternet(network) && !s.internetEnabled {
+		return CallerPolicy{}, ErrInternetCapabilityDisabled
+	}
+	if daemonv1.NetworkRequiresGateway(network) && !s.modelCapabilityEnabled() {
+		return CallerPolicy{}, ErrModelCapabilityDisabled
+	}
+	if daemonv1.NetworkRequiresInternet(network) && !caller.AllowInternet {
+		return CallerPolicy{}, ErrCapabilityForbidden
+	}
+	if daemonv1.NetworkRequiresGateway(network) && caller.Gateway == nil {
+		return CallerPolicy{}, ErrCapabilityForbidden
+	}
+	return caller, nil
+}
+
+// Check the current policy against the snapshot accepted for this sandbox.
+func (s *Service) provisioningPolicy(rec *Sandbox) (*CallerGatewayPolicy, bool) {
+	caller, err := s.authorizeNetwork(rec.CallerID, rec.Network)
+	if err != nil {
+		return nil, false
+	}
+	if !daemonv1.NetworkRequiresGateway(rec.Network) {
+		return nil, true
+	}
+	return caller.Gateway, ComputeGatewayPolicyFingerprint(caller.Gateway) == rec.GatewayPolicyFingerprint
 }
 
 func (s *Service) callerGatewayPolicyMatches(callerID, wantFP string) (CallerGatewayPolicy, bool) {
@@ -233,9 +274,11 @@ func (s *Service) Capabilities(callerID string) (CapabilitiesView, error) {
 		return CapabilitiesView{}, ErrCapabilityForbidden
 	}
 	modelEnabled := s.modelCapabilityEnabled() && caller.Gateway != nil
-	allowedNetworks := []string{NetworkNone}
-	if modelEnabled {
-		allowedNetworks = []string{NetworkNone, NetworkGatewayOnly}
+	allowedNetworks := make([]string, 0, 4)
+	for _, netMode := range []string{NetworkNone, NetworkGatewayOnly, NetworkInternet, NetworkInternetGateway} {
+		if _, err := s.authorizeNetwork(callerID, netMode); err == nil {
+			allowedNetworks = append(allowedNetworks, netMode)
+		}
 	}
 	return CapabilitiesView{
 		ContractVersion:        ContractVersion,
@@ -311,10 +354,6 @@ func (s *Service) Create(ctx context.Context, callerID, createKey string, req Cr
 		CreateKey: createKey,
 		Request:   req,
 		PrepareNew: func(globalQueued, callerQueued int) (Sandbox, error) {
-			caller, ok := s.callers[callerID]
-			if !ok {
-				return Sandbox{}, ErrCapabilityForbidden
-			}
 			tmpl, ok := s.templates[req.Template]
 			if !ok {
 				return Sandbox{}, ErrNotFound
@@ -327,15 +366,9 @@ func (s *Service) Create(ctx context.Context, callerID, createKey string, req Cr
 			if req.Network != nil {
 				network = *req.Network
 			}
-			if network == NetworkGatewayOnly {
-				if !s.modelCapabilityEnabled() {
-					return Sandbox{}, ErrModelCapabilityDisabled
-				}
-				if caller.Gateway == nil {
-					return Sandbox{}, ErrCapabilityForbidden
-				}
-			} else if network != NetworkNone {
-				return Sandbox{}, invalidArg("invalid network")
+			caller, err := s.authorizeNetwork(callerID, network)
+			if err != nil {
+				return Sandbox{}, err
 			}
 			profile := tmpl.ResourceProfile
 			if req.ResourceProfile != nil {
@@ -374,7 +407,7 @@ func (s *Service) Create(ctx context.Context, callerID, createKey string, req Cr
 			nowUTC := s.now().Truncate(time.Second)
 			nowStr := FormatTimestamp(nowUTC)
 			gwPolicyFP := ""
-			if network == NetworkGatewayOnly {
+			if daemonv1.NetworkRequiresGateway(network) {
 				gwPolicyFP = ComputeGatewayPolicyFingerprint(caller.Gateway)
 			}
 			return Sandbox{
@@ -530,21 +563,19 @@ func (s *Service) Step(ctx context.Context) {
 	}
 
 	callerPolicy := func(callerID, network string) DequeueDecision {
-		c, ok := s.callers[callerID]
-		if !ok {
+		c, err := s.authorizeNetwork(callerID, network)
+		if err != nil {
 			return DequeueDecision{Authorized: false, MaxActive: 0}
 		}
-		if network == NetworkGatewayOnly {
-			if !s.modelCapabilityEnabled() || c.Gateway == nil {
-				return DequeueDecision{Authorized: false, MaxActive: 0}
-			}
-			return DequeueDecision{
-				Authorized:               true,
-				MaxActive:                c.MaxActive,
-				GatewayPolicyFingerprint: ComputeGatewayPolicyFingerprint(c.Gateway),
-			}
+		fp := ""
+		if daemonv1.NetworkRequiresGateway(network) {
+			fp = ComputeGatewayPolicyFingerprint(c.Gateway)
 		}
-		return DequeueDecision{Authorized: true, MaxActive: c.MaxActive}
+		return DequeueDecision{
+			Authorized:               true,
+			MaxActive:                c.MaxActive,
+			GatewayPolicyFingerprint: fp,
+		}
 	}
 	for {
 		if ctx.Err() != nil {
@@ -811,7 +842,8 @@ func (s *Service) reconcileProvisioning(ctx context.Context, rec Sandbox) bool {
 		return s.failProvisioning(ctx, rec.ID, ReasonProvisioningFailed, true)
 	}
 
-	// Pod has never been started: check deadlines before gateway registration, Secret, or Pod.
+	// Pod has never been started: check deadlines and current authorization before
+	// gateway registration, Secret, or Pod creation.
 	now := s.now()
 	if !now.Before(deadlineAt) {
 		return s.failProvisioning(ctx, rec.ID, ReasonDeadlineExceeded, false)
@@ -819,14 +851,18 @@ func (s *Service) reconcileProvisioning(ctx context.Context, rec Sandbox) bool {
 	if !now.Before(provDeadlineAt) {
 		return s.failProvisioning(ctx, rec.ID, ReasonProvisioningTimeout, false)
 	}
+	gwPolicy, allowed := s.provisioningPolicy(&rec)
+	if !allowed {
+		return s.failProvisioning(ctx, rec.ID, ReasonProvisioningFailed, false)
+	}
 
-	// Step 0 (gateway-only): CAS in-flight registration intent, single-shot PUT, and
+	// Step 0 (gateway-enabled modes): CAS in-flight registration intent, single-shot PUT, and
 	// confirm registration BEFORE creating Secret or Pod. Plaintext token lives ONLY
 	// in memory during this provisioning pass and is never persisted to SQLite.
 	var plaintextGatewayToken string
-	if rec.Network == NetworkGatewayOnly {
+	if gwPolicy != nil {
 		var proceed, nudge bool
-		plaintextGatewayToken, proceed, nudge = s.ensureGatewayAuthForProvisioning(ctx, &rec, deadlineAt)
+		plaintextGatewayToken, proceed, nudge = s.ensureGatewayAuthForProvisioning(ctx, &rec, deadlineAt, gwPolicy)
 		if !proceed {
 			return nudge
 		}
@@ -843,7 +879,7 @@ func (s *Service) reconcileProvisioning(ctx context.Context, rec Sandbox) bool {
 	secHandle := s.secretHandle(rec, false)
 	switch rec.SecretOp {
 	case OpNeverStarted:
-		if rec.Network == NetworkGatewayOnly && plaintextGatewayToken == "" {
+		if daemonv1.NetworkRequiresGateway(rec.Network) && plaintextGatewayToken == "" {
 			// Crash between gateway registration confirmation and Secret creation:
 			// plaintext token cannot be recovered and must NEVER be re-signed.
 			return s.failProvisioning(ctx, rec.ID, ReasonProvisioningFailed, false)
@@ -869,7 +905,7 @@ func (s *Service) reconcileProvisioning(ctx context.Context, rec Sandbox) bool {
 		if err != nil || rec.State != StateProvisioning {
 			return true
 		}
-		if rec.Network == NetworkGatewayOnly {
+		if daemonv1.NetworkRequiresGateway(rec.Network) {
 			proceed, nudge := s.verifySecretBeforePod(ctx, rec)
 			if !proceed {
 				return nudge
@@ -879,7 +915,7 @@ func (s *Service) reconcileProvisioning(ctx context.Context, rec Sandbox) bool {
 		return s.failProvisioning(ctx, rec.ID, ReasonProvisioningFailed, false)
 	case OpSucceeded:
 		// Crash-recovery guard: Secret succeeded earlier while Pod never started.
-		// Verify original Secret UID, ownership labels, creationID, and (for gateway-only)
+		// Verify original Secret UID, ownership labels, creationID, and (for gateway modes)
 		// token digest are still intact before mounting it into a new Pod.
 		proceed, nudge := s.verifySecretBeforePod(ctx, rec)
 		if !proceed {
@@ -898,7 +934,7 @@ func (s *Service) reconcileProvisioning(ctx context.Context, rec Sandbox) bool {
 
 	// Step 2: Create Pod.
 	var gwClusterIP string
-	if rec.Network == NetworkGatewayOnly {
+	if daemonv1.NetworkRequiresGateway(rec.Network) {
 		if s.gatewayClusterIP == "" {
 			return s.failProvisioning(ctx, rec.ID, ReasonProvisioningFailed, false)
 		}
@@ -941,12 +977,7 @@ func (s *Service) reconcileProvisioning(ctx context.Context, rec Sandbox) bool {
 	return s.reconcileProvisioningPod(ctx, rec, deadlineAt, provDeadlineAt)
 }
 
-func (s *Service) ensureGatewayAuthForProvisioning(ctx context.Context, rec *Sandbox, deadlineAt time.Time) (plaintextToken string, proceed, nudge bool) {
-	gwPolicy, policyMatch := s.callerGatewayPolicyMatches(rec.CallerID, rec.GatewayPolicyFingerprint)
-	if !s.modelCapabilityEnabled() || !policyMatch {
-		return "", false, s.failProvisioning(ctx, rec.ID, ReasonProvisioningFailed, false)
-	}
-
+func (s *Service) ensureGatewayAuthForProvisioning(ctx context.Context, rec *Sandbox, deadlineAt time.Time, gwPolicy *CallerGatewayPolicy) (plaintextToken string, proceed, nudge bool) {
 	switch rec.GatewayAuthOp {
 	case OpSucceeded:
 		return "", true, false
@@ -1029,7 +1060,7 @@ func (s *Service) verifySecretBeforePod(ctx context.Context, rec Sandbox) (proce
 	)
 	switch presence {
 	case presenceOwnedMatch:
-		if rec.Network == NetworkGatewayOnly {
+		if daemonv1.NetworkRequiresGateway(rec.Network) {
 			if _, tokErr := s.runtime.ReadSecretGatewayToken(ctx, rec.ID, rec.SecretUID, rec.CreationID, rec.GatewayTokenSHA256); tokErr != nil {
 				if errors.Is(tokErr, ErrRuntimeSecretInvalid) {
 					return false, s.failProvisioning(ctx, rec.ID, ReasonProvisioningFailed, true)
@@ -1157,13 +1188,17 @@ func (s *Service) reconcileProvisioningPod(ctx context.Context, rec Sandbox, dea
 			}
 			return true
 		default:
-			// Unknown Pod still 404: apply provisioning/absolute deadline without marking pod_cleaned.
+			// Unknown Pod still 404: apply provisioning/absolute deadline and
+			// lost-authorization guard without marking pod_cleaned.
 			now := s.now()
 			if !now.Before(deadlineAt) {
 				return s.failProvisioning(ctx, rec.ID, ReasonDeadlineExceeded, false)
 			}
 			if !now.Before(provDeadlineAt) {
 				return s.failProvisioning(ctx, rec.ID, ReasonProvisioningTimeout, false)
+			}
+			if _, allowed := s.provisioningPolicy(&rec); !allowed {
+				return s.failProvisioning(ctx, rec.ID, ReasonProvisioningFailed, false)
 			}
 			return false
 		}
@@ -1194,13 +1229,17 @@ func (s *Service) reconcileProvisioningPod(ctx context.Context, rec Sandbox, dea
 		return s.failProvisioning(ctx, rec.ID, ReasonPodLost, false)
 	}
 
-	// Pod has not exited yet: now check wall-clock deadlines.
+	// Pod has not exited yet: check wall-clock deadlines and current authorization
+	// AFTER preserving original Pod UID and kubelet termination facts above.
 	now := s.now()
 	if !now.Before(deadlineAt) {
 		return s.failProvisioning(ctx, rec.ID, ReasonDeadlineExceeded, false)
 	}
 	if !now.Before(provDeadlineAt) {
 		return s.failProvisioning(ctx, rec.ID, ReasonProvisioningTimeout, false)
+	}
+	if _, allowed := s.provisioningPolicy(&rec); !allowed {
+		return s.failProvisioning(ctx, rec.ID, ReasonProvisioningFailed, false)
 	}
 	if obs.Phase != PodPhaseRunning || obs.IP == "" {
 		return false
@@ -1236,12 +1275,9 @@ func (s *Service) reconcileProvisioningPod(ctx context.Context, rec Sandbox, dea
 		return false
 	}
 
-	// Provisioning-phase policy & gateway drift guard: before publishing Ready for a
-	// gateway-only Sandbox, confirm caller policy still matches and gateway has not
-	// restarted. Once Ready, gateway restarts NEVER kill the live Sandbox.
-	if rec.Network == NetworkGatewayOnly {
-		_, policyMatch := s.callerGatewayPolicyMatches(rec.CallerID, rec.GatewayPolicyFingerprint)
-		if !s.modelCapabilityEnabled() || !policyMatch || rec.GatewayAuthOp != OpSucceeded || rec.GatewayInstanceID == "" {
+	// A gateway restart during provisioning invalidates the registration.
+	if daemonv1.NetworkRequiresGateway(rec.Network) {
+		if rec.GatewayAuthOp != OpSucceeded || rec.GatewayInstanceID == "" {
 			return s.failProvisioning(ctx, rec.ID, ReasonProvisioningFailed, false)
 		}
 		gwCtx, gwCancel := context.WithTimeout(ctx, s.gatewayCallTimeout)
@@ -1495,7 +1531,7 @@ func (s *Service) reconcileGatewayAuthCleanup(ctx context.Context, rec *Sandbox,
 	if rec.GatewayAuthCleaned {
 		return true
 	}
-	if rec.Network != NetworkGatewayOnly || rec.GatewayAuthOp == OpNeverStarted || rec.GatewayAuthOp == OpRejected {
+	if !daemonv1.NetworkRequiresGateway(rec.Network) || rec.GatewayAuthOp == OpNeverStarted || rec.GatewayAuthOp == OpRejected {
 		if err := s.store.MarkSandboxGatewayAuthCleaned(ctx, rec.ID, s.now()); err != nil {
 			s.logger.Error("mark sandbox gateway auth cleaned failed", "sandbox_id", rec.ID)
 			return false

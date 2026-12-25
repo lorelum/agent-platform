@@ -189,4 +189,50 @@ func TestDaemonB1ReadyCapabilityAndGatewayInjectionContract(t *testing.T) {
 			}
 		}
 	})
+
+	t.Run("internet daemon disables injection while internet-gateway enables per-exec injection", func(t *testing.T) {
+		baseHdrs := map[string]string{
+			daemonv1.HeaderProtocol:  daemonv1.ProtocolVersion,
+			daemonv1.HeaderSandboxID: sbID,
+			daemonv1.HeaderPodUID:    podUID,
+		}
+		client := newTestClient(t, pki, sbID, pki.cpClientCert)
+
+		// internet mode: Ready reports internet / false and rejects injectGateway=true even with headers.
+		_, _, _, netAddr := startTestServerWithNetwork(t, pki, sbID, podUID, daemonv1.NetworkInternet, clock)
+		resp, body := doReq(t, client, http.MethodGet, netAddr, daemonv1.PathReady, baseHdrs, "")
+		var netReady daemonv1.ReadyResponse
+		if resp.StatusCode != http.StatusOK || json.Unmarshal(body, &netReady) != nil || netReady.Network != daemonv1.NetworkInternet || netReady.GatewayInjectionSupported {
+			t.Fatalf("internet ready mismatch: status=%d body=%s", resp.StatusCode, string(body))
+		}
+		injHdrs := map[string]string{
+			daemonv1.HeaderProtocol:     daemonv1.ProtocolVersion,
+			daemonv1.HeaderSandboxID:    sbID,
+			daemonv1.HeaderPodUID:       podUID,
+			daemonv1.HeaderGatewayURL:   daemonv1.GatewayExecURL,
+			daemonv1.HeaderGatewayToken: "valid-token-value",
+		}
+		execBody, _ := json.Marshal(daemonv1.ExecRequest{
+			ExecID: "33333333-3333-4333-8333-333333333336", OpKey: "op-net-inj", RequestFingerprint: fp,
+			Argv: []string{"true"}, Cwd: "/work",
+			EffectiveDeadlineAt: daemonv1.FormatTimestamp(now.Add(time.Minute)),
+			InjectGateway:       true,
+		})
+		resp, body = doReq(t, client, http.MethodPost, netAddr, daemonv1.PathExecs, injHdrs, string(execBody))
+		if resp.StatusCode != http.StatusUnprocessableEntity || !strings.Contains(string(body), daemonv1.ErrCodeInjectGatewayDisallowed) {
+			t.Fatalf("internet injectGateway=true must return 422 INJECT_GATEWAY_DISALLOWED, got %d %s", resp.StatusCode, string(body))
+		}
+
+		// internet-gateway mode: Ready reports internet-gateway / true, rejects missing creds, and rejects stray headers on false.
+		_, _, _, dualAddr := startTestServerWithNetwork(t, pki, sbID, podUID, daemonv1.NetworkInternetGateway, clock)
+		resp, body = doReq(t, client, http.MethodGet, dualAddr, daemonv1.PathReady, baseHdrs, "")
+		var dualReady daemonv1.ReadyResponse
+		if resp.StatusCode != http.StatusOK || json.Unmarshal(body, &dualReady) != nil || dualReady.Network != daemonv1.NetworkInternetGateway || !dualReady.GatewayInjectionSupported {
+			t.Fatalf("internet-gateway ready mismatch: status=%d body=%s", resp.StatusCode, string(body))
+		}
+		resp, body = doReq(t, client, http.MethodPost, dualAddr, daemonv1.PathExecs, baseHdrs, string(execBody))
+		if resp.StatusCode != http.StatusUnprocessableEntity || !strings.Contains(string(body), daemonv1.ErrCodeInjectGatewayDisallowed) {
+			t.Fatalf("internet-gateway missing creds must return 422 INJECT_GATEWAY_DISALLOWED, got %d %s", resp.StatusCode, string(body))
+		}
+	})
 }

@@ -4,6 +4,7 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
+	"os"
 	"strings"
 	"testing"
 )
@@ -48,6 +49,7 @@ func setValidSandboxEnv(t *testing.T) (callerToken string) {
 		t.Fatal(err)
 	}
 	t.Setenv("CONTROL_PLANE_SANDBOX_ENABLED", "true")
+	t.Setenv("CONTROL_PLANE_SANDBOX_INTERNET_ENABLED", "")
 	t.Setenv("CONTROL_PLANE_SANDBOX_CALLERS_JSON", string(callersRaw))
 	t.Setenv("CONTROL_PLANE_SANDBOX_TEMPLATES_JSON", string(templatesRaw))
 	return callerToken
@@ -328,4 +330,44 @@ func TestLoadSandboxB1GatewayConfigValidation(t *testing.T) {
 			}
 		}
 	})
+}
+
+func TestLoadSandboxB2InternetConfigValidation(t *testing.T) {
+	setValidSandboxEnv(t)
+	const templates = "CONTROL_PLANE_SANDBOX_TEMPLATES_JSON"
+	const callers = "CONTROL_PLANE_SANDBOX_CALLERS_JSON"
+	const enabled = "CONTROL_PLANE_SANDBOX_INTERNET_ENABLED"
+	tmpl := os.Getenv(templates)
+	withNetwork := func(mode string) {
+		t.Setenv(templates, strings.Replace(tmpl, `[{`, `[{"defaultNetwork":"`+mode+`",`, 1))
+	}
+	withNetwork("internet-gateway")
+	cfg, err := Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.SandboxInternetEnabled || cfg.SandboxCallers[0].AllowInternet {
+		t.Fatal("unexpected internet access by default")
+	}
+	t.Setenv(enabled, "true")
+	t.Setenv("CONTROL_PLANE_SANDBOX_GATEWAY_CLUSTER_IP", "")
+	t.Setenv("CONTROL_PLANE_GATEWAY_ADMIN_TOKEN", "")
+	t.Setenv(callers, strings.Replace(os.Getenv(callers), `[{`, `[{"allowInternet":true,`, 1))
+	withNetwork("internet")
+	cfg, err = Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !cfg.SandboxInternetEnabled || !cfg.SandboxCallers[0].AllowInternet || cfg.SandboxCallers[0].Gateway != nil {
+		t.Fatal("internet-only caller requires no gateway")
+	}
+	t.Setenv(enabled, "yes-please")
+	if _, err := Load(); err == nil {
+		t.Fatal("accepted invalid internet switch")
+	}
+	t.Setenv(enabled, "false")
+	withNetwork("unsupported")
+	if _, err := Load(); err == nil {
+		t.Fatal("accepted unknown template network")
+	}
 }

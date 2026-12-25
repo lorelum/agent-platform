@@ -514,9 +514,12 @@ func TestAssembleControlPlaneOptionalModes(t *testing.T) {
 		if rec := do(http.MethodGet, "/v1/sandbox/capabilities", "", ""); rec.Code != http.StatusOK {
 			t.Fatalf("capabilities: %d %s", rec.Code, rec.Body.String())
 		}
-		// Model capability explicitly rejected (422), never downgraded to none.
+		// Model and internet capabilities explicitly rejected (422), never downgraded to none.
 		if rec := do(http.MethodPost, "/v1/sandboxes", "k-model", `{"template":"ubuntu-node-offline","network":"gateway-only"}`); rec.Code != http.StatusUnprocessableEntity || !strings.Contains(rec.Body.String(), "SANDBOX_MODEL_CAPABILITY_DISABLED") {
 			t.Fatalf("gateway-only in Slice A: %d %s", rec.Code, rec.Body.String())
+		}
+		if rec := do(http.MethodPost, "/v1/sandboxes", "k-internet", `{"template":"ubuntu-node-offline","network":"internet"}`); rec.Code != http.StatusUnprocessableEntity || !strings.Contains(rec.Body.String(), "SANDBOX_INTERNET_CAPABILITY_DISABLED") {
+			t.Fatalf("internet while disabled: %d %s", rec.Code, rec.Body.String())
 		}
 		// Create sandbox, discard response, recover exact ID via GET /v1/sandbox/create-keys/{key}, then cancel queued!
 		cRec := do(http.MethodPost, "/v1/sandboxes", "k-cold-1", `{"template":"ubuntu-node-offline"}`)
@@ -553,6 +556,18 @@ func TestAssembleControlPlaneOptionalModes(t *testing.T) {
 		case <-done:
 		case <-time.After(3 * time.Second):
 			t.Fatal("sandboxSvc.Run did not shut down cleanly on context cancel")
+		}
+
+		// Verify SandboxInternetEnabled wires through assembleSandboxService without Gateway.
+		cfg.SandboxInternetEnabled = true
+		cfg.SandboxCallers[0].AllowInternet = true
+		inetSvc, err := assembleSandboxService(ctx, cfg, store, k8sClient, nil, logger)
+		if err != nil {
+			t.Fatalf("assembleSandboxService with internet enabled: %v", err)
+		}
+		caps, err := inetSvc.Capabilities("caller-cold")
+		if err != nil || len(caps.AllowedNetworks) != 2 || caps.AllowedNetworks[0] != sandbox.NetworkNone || caps.AllowedNetworks[1] != sandbox.NetworkInternet {
+			t.Fatalf("assembled internet capabilities = %+v err=%v", caps, err)
 		}
 	})
 }

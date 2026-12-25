@@ -168,7 +168,7 @@ func NewStateMachine(cfg StateConfig) (*StateMachine, error) {
 		daemonVersion:             version,
 		workRoot:                  workRoot,
 		network:                   network,
-		gatewayInjectionSupported: network == daemonv1.NetworkGatewayOnly,
+		gatewayInjectionSupported: daemonv1.NetworkRequiresGateway(network),
 		deadlineAt:                deadlineAt,
 		deadlineMono:              now.Add(remain),
 		idleTimeout:               cfg.IdleTimeout,

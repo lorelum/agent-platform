@@ -88,7 +88,7 @@ func (r *stubB1Runtime) VerifyReady(_ context.Context, exp sandbox.ReadyExpectat
 		DaemonVersion: "0.2.0", Lifecycle: daemonv1.LifecycleRunning,
 		DeadlineAt: daemonv1.FormatTimestamp(exp.DeadlineAt), IdleTimeoutSeconds: exp.IdleTimeoutSeconds,
 		IdleSince: now, ServerTime: now, WorkRoot: daemonv1.MountWorkRoot,
-		Network: exp.Network, GatewayInjectionSupported: exp.Network == sandbox.NetworkGatewayOnly,
+		Network: exp.Network, GatewayInjectionSupported: daemonv1.NetworkRequiresGateway(exp.Network),
 	}, nil
 }
 func (r *stubB1Runtime) SubmitExec(_ context.Context, _, _ string, req daemonv1.ExecRequest, gwCreds *sandbox.GatewayExecCredentials) (daemonv1.ExecState, int, error) {
@@ -211,5 +211,54 @@ func TestSandboxB1HTTPPermissionsAndExecInjectionContract(t *testing.T) {
 	recCross := do(tokOff, http.MethodPost, "/v1/sandboxes/"+sb.ID+"/execs", "op-cross", `{"argv":["true"]}`)
 	if recCross.Code != http.StatusNotFound || !strings.Contains(recCross.Body.String(), "SANDBOX_NOT_FOUND") {
 		t.Fatalf("cross-caller POST /execs = %d %s", recCross.Code, recCross.Body.String())
+	}
+
+	// The same HTTP routes must work with Internet enabled, with or without a model grant.
+	if rec := do(tokOff, http.MethodPost, "/v1/sandboxes", "denied-net", `{"template":"codex-sandbox","network":"internet-gateway"}`); rec.Code != 422 || !strings.Contains(rec.Body.String(), "SANDBOX_INTERNET_CAPABILITY_DISABLED") {
+		t.Fatalf("expected internet disabled before caller denial, got %d %s", rec.Code, rec.Body.String())
+	}
+	policies := []sandbox.CallerPolicy{srv.cfg.SandboxCallers[0].CallerPolicy, srv.cfg.SandboxCallers[1].CallerPolicy}
+	for i := range policies {
+		policies[i].AllowInternet = true
+	}
+	svcOn, err := sandbox.New(fixtureStore(srv), rt, sandbox.Options{GlobalMaxActive: 4, GlobalMaxQueued: 8, Callers: policies, Templates: tmpls, InternetEnabled: true, Gateway: stubB1Gateway{}, GatewayClusterIP: "203.0.113.82"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv.sandboxes = svcOn
+	// Create internet sandbox -> Ready -> reject injectGateway=true with 422 SANDBOX_INJECT_GATEWAY_DISALLOWED.
+	recNetCreate := do(tokOff, http.MethodPost, "/v1/sandboxes", "k-http-net", `{"template":"codex-sandbox","network":"internet"}`)
+	if recNetCreate.Code != http.StatusAccepted {
+		t.Fatalf("internet create = %d %s", recNetCreate.Code, recNetCreate.Body.String())
+	}
+	var netSB sandbox.SandboxView
+	if err := json.Unmarshal(recNetCreate.Body.Bytes(), &netSB); err != nil {
+		t.Fatal(err)
+	}
+	for range 4 {
+		svcOn.Step(context.Background())
+		svcOn.WaitIdle()
+	}
+	if rec := do(tokOff, http.MethodPost, "/v1/sandboxes/"+netSB.ID+"/execs", "op-net-inj", `{"argv":["codex"],"injectGateway":true}`); rec.Code != http.StatusUnprocessableEntity || !strings.Contains(rec.Body.String(), "SANDBOX_INJECT_GATEWAY_DISALLOWED") {
+		t.Fatalf("injectGateway on internet = %d %s", rec.Code, rec.Body.String())
+	}
+
+	// Create internet-gateway sandbox -> Ready -> accept injectGateway=true with mTLS creds.
+	recDualCreate := do(tokGW, http.MethodPost, "/v1/sandboxes", "k-http-dual", `{"template":"codex-sandbox","network":"internet-gateway"}`)
+	if recDualCreate.Code != http.StatusAccepted {
+		t.Fatalf("internet-gateway create = %d %s", recDualCreate.Code, recDualCreate.Body.String())
+	}
+	var dualSB sandbox.SandboxView
+	if err := json.Unmarshal(recDualCreate.Body.Bytes(), &dualSB); err != nil {
+		t.Fatal(err)
+	}
+	for range 4 {
+		svcOn.Step(context.Background())
+		svcOn.WaitIdle()
+	}
+	rt.lastCreds = nil
+	recDualExec := do(tokGW, http.MethodPost, "/v1/sandboxes/"+dualSB.ID+"/execs", "op-dual-codex", `{"argv":["codex","exec"],"injectGateway":true}`)
+	if recDualExec.Code != http.StatusAccepted || rt.lastCreds == nil || rt.lastCreds.URL != daemonv1.GatewayExecURL || rt.lastCreds.Token == "" {
+		t.Fatalf("injected POST /execs on internet-gateway = %d %s", recDualExec.Code, recDualExec.Body.String())
 	}
 }

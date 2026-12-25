@@ -54,15 +54,21 @@ spec:
   podSelector:
     matchLabels:
       app.kubernetes.io/name: ap-sandbox
-      ap.sandbox/network: gateway-only
+    matchExpressions:
+      - key: ap.sandbox/network
+        operator: In
+        values:
+          - gateway-only
+          - internet-gateway
   policyTypes:
     - Egress
   egress:
     - to:
         # Single peer combining namespaceSelector AND podSelector:
-        # only platform-labeled gateway-only Sandbox Pods may connect to llm-gateway-v2
-        # TCP 8082 in the CP/gateway namespace. TCP/UDP 53 (DNS), :8080, :8081, K8s API,
-        # public internet, and all network=none Sandboxes stay denied.
+        # only platform-labeled gateway-only and internet-gateway Sandbox Pods may connect
+        # to llm-gateway-v2 TCP 8082 in the CP/gateway namespace. TCP/UDP 53 (DNS), :8080,
+        # :8081, K8s API, public internet, and all none/internet Sandboxes stay denied by
+        # AP baseline policies (controlled internet egress/DNS is owned by deployer manifests).
         - namespaceSelector:
             matchLabels:
               kubernetes.io/metadata.name: agent-platform
