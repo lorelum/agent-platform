@@ -24,12 +24,9 @@ import (
 
 // APIError represents a structured Control Plane error response.
 type APIError struct {
-	Status     int
-	Code       string
-	Message    string
-	TraceID    string
-	RetryAfter string
-	RawBody    string
+	Status  int
+	Code    string
+	TraceID string
 }
 
 func (e *APIError) Error() string {
@@ -115,10 +112,6 @@ type SandboxTemplate struct {
 	DefaultEnv        map[string]string `json:"defaultEnv"`
 }
 
-type SandboxTemplateList struct {
-	Items []SandboxTemplate `json:"items"`
-}
-
 type SandboxTemplateSnapshot struct {
 	Name                string `json:"name"`
 	Platform            string `json:"platform"`
@@ -171,11 +164,6 @@ type SandboxCreateKeyLookup struct {
 	CreateKey          string      `json:"createKey"`
 	RequestFingerprint string      `json:"requestFingerprint"`
 	Sandbox            SandboxView `json:"sandbox"`
-}
-
-type SandboxList struct {
-	Items      []SandboxView `json:"items"`
-	NextCursor *string       `json:"nextCursor"`
 }
 
 type SandboxUploadReceipt struct {
@@ -233,10 +221,6 @@ type SandboxExecRequest struct {
 	InjectGateway  bool              `json:"injectGateway,omitempty"`
 }
 
-type SandboxExecKillRequest struct {
-	GracePeriodSeconds int `json:"gracePeriodSeconds,omitempty"`
-}
-
 type SandboxExecView struct {
 	ExecID              string  `json:"execId"`
 	SandboxID           string  `json:"sandboxId"`
@@ -284,35 +268,32 @@ type LogDownloadResult struct {
 	Data         []byte
 	TotalBytes   int64
 	EmittedBytes int64
-	Truncated    bool
 	Slices       int
 }
 
 type ExportDownloadResult struct {
-	ArchivePath    string
-	ArchiveBytes   int64
-	ArchiveSHA256  string
-	ManifestRaw    []byte
-	Manifest       SandboxExportManifest
-	TTFB           time.Duration
-	TotalDuration  time.Duration
+	ArchivePath   string
+	ArchiveBytes  int64
+	ArchiveSHA256 string
+	ManifestRaw   []byte
+	Manifest      SandboxExportManifest
+	TTFB          time.Duration
+	TotalDuration time.Duration
 }
 
 // Client talks exclusively to the public Control Plane HTTP API.
 type Client struct {
-	baseURL       string
-	token         string
-	httpClient    *http.Client
-	streamClient  *http.Client
-	httpTimeout   time.Duration
-	streamTimeout time.Duration
+	baseURL      string
+	token        string
+	httpClient   *http.Client
+	streamClient *http.Client
 }
 
 func NewClient(baseURL, token, caFile string, httpTimeout, streamTimeout time.Duration) (*Client, error) {
 	baseURL = strings.TrimRight(strings.TrimSpace(baseURL), "/")
 	u, err := url.Parse(baseURL)
-	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
-		return nil, fmt.Errorf("invalid base URL %q", baseURL)
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" {
+		return nil, errors.New("invalid base URL: expected HTTP(S) origin and optional path")
 	}
 	if strings.TrimSpace(token) == "" {
 		return nil, errors.New("sandbox bearer token is required")
@@ -345,18 +326,11 @@ func NewClient(baseURL, token, caFile string, httpTimeout, streamTimeout time.Du
 		return http.ErrUseLastResponse
 	}
 	return &Client{
-		baseURL:       baseURL,
-		token:         token,
-		httpClient:    &http.Client{Transport: transport, Timeout: httpTimeout, CheckRedirect: noRedirect},
-		streamClient:  &http.Client{Transport: transport, Timeout: streamTimeout, CheckRedirect: noRedirect},
-		httpTimeout:   httpTimeout,
-		streamTimeout: streamTimeout,
+		baseURL:      baseURL,
+		token:        token,
+		httpClient:   &http.Client{Transport: transport, Timeout: httpTimeout, CheckRedirect: noRedirect},
+		streamClient: &http.Client{Transport: transport, Timeout: streamTimeout, CheckRedirect: noRedirect},
 	}, nil
-}
-
-func (c *Client) WithHTTPClient(hc *http.Client) {
-	c.httpClient = hc
-	c.streamClient = hc
 }
 
 func (c *Client) newRequest(ctx context.Context, method, path string, body io.Reader) (*http.Request, error) {
@@ -377,8 +351,7 @@ func (c *Client) newRequest(ctx context.Context, method, path string, body io.Re
 func decodeAPIError(resp *http.Response) error {
 	raw, _ := io.ReadAll(io.LimitReader(resp.Body, 64*1024))
 	apiErr := &APIError{
-		Status:     resp.StatusCode,
-		RetryAfter: resp.Header.Get("Retry-After"),
+		Status: resp.StatusCode,
 	}
 	var env errorEnvelope
 	if json.Unmarshal(raw, &env) == nil && isSafeErrorCode(env.Error.Code) {
@@ -414,6 +387,14 @@ func isSafeTraceID(s string) bool {
 		}
 	}
 	return true
+}
+
+func readBounded(src io.Reader, limit int64) ([]byte, error) {
+	data, err := io.ReadAll(io.LimitReader(src, limit+1))
+	if int64(len(data)) > limit {
+		return nil, fmt.Errorf("response exceeds %d bytes", limit)
+	}
+	return data, err
 }
 
 func (c *Client) doJSON(ctx context.Context, method, path string, headers map[string]string, reqBody any, out any, allowedStatuses ...int) (int, http.Header, error) {
@@ -453,7 +434,7 @@ func (c *Client) doJSON(ctx context.Context, method, path string, headers map[st
 		return resp.StatusCode, resp.Header, decodeAPIError(resp)
 	}
 	if out != nil {
-		raw, err := io.ReadAll(io.LimitReader(resp.Body, 4*1024*1024))
+		raw, err := readBounded(resp.Body, 4<<20)
 		if err != nil {
 			return resp.StatusCode, resp.Header, fmt.Errorf("read json response: %w", err)
 		}
@@ -467,12 +448,6 @@ func (c *Client) doJSON(ctx context.Context, method, path string, headers map[st
 func (c *Client) GetCapabilities(ctx context.Context) (SandboxCapabilities, error) {
 	var out SandboxCapabilities
 	_, _, err := c.doJSON(ctx, http.MethodGet, "/v1/sandbox/capabilities", nil, nil, &out, http.StatusOK)
-	return out, err
-}
-
-func (c *Client) ListTemplates(ctx context.Context) (SandboxTemplateList, error) {
-	var out SandboxTemplateList
-	_, _, err := c.doJSON(ctx, http.MethodGet, "/v1/sandbox/templates", nil, nil, &out, http.StatusOK)
 	return out, err
 }
 
@@ -497,23 +472,6 @@ func (c *Client) CreateSandbox(ctx context.Context, createKey string, req Sandbo
 func (c *Client) GetSandbox(ctx context.Context, sandboxID string) (SandboxView, error) {
 	var out SandboxView
 	_, _, err := c.doJSON(ctx, http.MethodGet, "/v1/sandboxes/"+url.PathEscape(sandboxID), nil, nil, &out, http.StatusOK)
-	return out, err
-}
-
-func (c *Client) ListSandboxes(ctx context.Context, state string, limit int) (SandboxList, error) {
-	q := url.Values{}
-	if state != "" {
-		q.Set("state", state)
-	}
-	if limit > 0 {
-		q.Set("limit", strconv.Itoa(limit))
-	}
-	p := "/v1/sandboxes"
-	if encoded := q.Encode(); encoded != "" {
-		p += "?" + encoded
-	}
-	var out SandboxList
-	_, _, err := c.doJSON(ctx, http.MethodGet, p, nil, nil, &out, http.StatusOK)
 	return out, err
 }
 
@@ -552,7 +510,7 @@ func (c *Client) Upload(ctx context.Context, sandboxID, uploadKey, mode, target,
 	if resp.StatusCode != http.StatusCreated && resp.StatusCode != http.StatusOK {
 		return out, resp.StatusCode, decodeAPIError(resp)
 	}
-	raw, err := io.ReadAll(io.LimitReader(resp.Body, 1024*1024))
+	raw, err := readBounded(resp.Body, 1<<20)
 	if err != nil {
 		return out, resp.StatusCode, fmt.Errorf("read upload receipt: %w", err)
 	}
@@ -594,13 +552,6 @@ func (c *Client) GetExecByKey(ctx context.Context, sandboxID, opKey string) (San
 	var out SandboxExecView
 	_, _, err := c.doJSON(ctx, http.MethodGet, "/v1/sandboxes/"+url.PathEscape(sandboxID)+"/exec-keys/"+url.PathEscape(opKey), nil, nil, &out, http.StatusOK)
 	return out, err
-}
-
-func (c *Client) KillExec(ctx context.Context, sandboxID, execID string, graceSeconds int) (SandboxExecView, int, error) {
-	var out SandboxExecView
-	req := SandboxExecKillRequest{GracePeriodSeconds: graceSeconds}
-	status, _, err := c.doJSON(ctx, http.MethodPost, "/v1/sandboxes/"+url.PathEscape(sandboxID)+"/execs/"+url.PathEscape(execID)+"/kill", nil, req, &out, http.StatusAccepted, http.StatusOK)
-	return out, status, err
 }
 
 func (c *Client) GetExecLogSlice(ctx context.Context, sandboxID, execID, stream string, offset, maxBytes int64) (LogSlice, error) {
@@ -699,11 +650,16 @@ func (c *Client) FetchCompleteLogs(ctx context.Context, sandboxID, execID, strea
 		if err != nil {
 			return res, err
 		}
+		if sl.Truncated {
+			return res, errors.New("X-AP-Truncated=true on terminal log")
+		}
+		if sl.TotalBytes > 16<<20 || sl.NextOffset > sl.TotalBytes || sl.EmittedBytes != sl.TotalBytes || (i > 0 && res.TotalBytes != sl.TotalBytes) {
+			return res, errors.New("inconsistent or oversized terminal log counters")
+		}
 		res.Slices++
 		res.Data = append(res.Data, sl.Data...)
 		res.TotalBytes = sl.TotalBytes
 		res.EmittedBytes = sl.EmittedBytes
-		res.Truncated = sl.Truncated
 		if sl.EOF {
 			if sl.NextOffset != sl.TotalBytes {
 				return res, fmt.Errorf("log EOF set but nextOffset=%d != totalBytes=%d", sl.NextOffset, sl.TotalBytes)
@@ -808,11 +764,8 @@ func (c *Client) ExportToTemp(ctx context.Context, sandboxID, expectedPodUID str
 	if err != nil {
 		return res, fmt.Errorf("read export archive part: %w", err)
 	}
-	if cd := part1.Header.Get("Content-Disposition"); cd != "" && !strings.Contains(cd, "archive") {
-		return res, fmt.Errorf("unexpected part 1 disposition %q", cd)
-	}
-	if ct := part1.Header.Get("Content-Type"); ct != "" && !strings.HasPrefix(ct, "application/gzip") {
-		return res, fmt.Errorf("unexpected part 1 content-type %q", ct)
+	if err := checkPart(part1, "archive", "application/gzip"); err != nil {
+		return res, err
 	}
 	const maxExportArchiveBytes int64 = 256 * 1024 * 1024
 	hasher := sha256.New()
@@ -838,10 +791,10 @@ func (c *Client) ExportToTemp(ctx context.Context, sandboxID, expectedPodUID str
 	if err != nil {
 		return res, fmt.Errorf("read export manifest part: %w", err)
 	}
-	if ct := part2.Header.Get("Content-Type"); ct != "" && !strings.HasPrefix(ct, "application/json") {
-		return res, fmt.Errorf("unexpected part 2 content-type %q", ct)
+	if err := checkPart(part2, "manifest", "application/json"); err != nil {
+		return res, err
 	}
-	manifestRaw, err := io.ReadAll(io.LimitReader(part2, 16*1024*1024))
+	manifestRaw, err := readBounded(part2, 16<<20)
 	if err != nil {
 		return res, fmt.Errorf("read export manifest body: %w", err)
 	}
@@ -856,9 +809,11 @@ func (c *Client) ExportToTemp(ctx context.Context, sandboxID, expectedPodUID str
 		}
 		return res, fmt.Errorf("incomplete multipart closing boundary: %w", err)
 	}
-	// Drain any trailing CRLF after closing boundary and verify closing marker.
-	_, _ = io.Copy(io.Discard, io.LimitReader(br, 64))
-	if !bytes.Contains(tailReader.tail, closingMarker) {
+	// A terminating delimiter must be the last line, not a substring of the epilogue.
+	if n, err := io.Copy(io.Discard, io.LimitReader(br, 65)); err != nil || n > 64 {
+		return res, errors.New("incomplete or excessive multipart trailer")
+	}
+	if !bytes.HasSuffix(bytes.TrimSuffix(tailReader.tail, []byte("\r\n")), append([]byte("\r\n"), closingMarker...)) {
 		return res, errors.New("export stream ended without multipart closing boundary --<boundary>--")
 	}
 
@@ -879,6 +834,18 @@ func (c *Client) ExportToTemp(ctx context.Context, sandboxID, expectedPodUID str
 	res.Manifest = manifest
 	res.TotalDuration = time.Since(start)
 	return res, nil
+}
+
+func checkPart(p *multipart.Part, name, kind string) error {
+	mediaType, _, err := mime.ParseMediaType(p.Header.Get("Content-Type"))
+	if err != nil || mediaType != kind {
+		return fmt.Errorf("unexpected %s content type", name)
+	}
+	disposition, params, err := mime.ParseMediaType(p.Header.Get("Content-Disposition"))
+	if err != nil || disposition != "attachment" || params["name"] != name {
+		return fmt.Errorf("unexpected %s disposition", name)
+	}
+	return nil
 }
 
 func validateExportManifest(m SandboxExportManifest, sandboxID, expectedPodUID string, archiveBytes int64, archiveSHA256 string) error {

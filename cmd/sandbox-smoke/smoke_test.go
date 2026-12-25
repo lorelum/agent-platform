@@ -69,6 +69,14 @@ const (
 	faultExportUnsafePath
 	faultExportEntryCountMismatch
 	faultExportExpired410
+	faultMissingBinary
+	faultWrongHistory
+	faultBadEmitted
+	faultTooManyBytes
+	faultProxyAck
+	faultLogDrift
+	faultEpilogue
+	faultOversizeManifest
 )
 
 type recordedReq struct {
@@ -93,6 +101,7 @@ type mockSandboxServer struct {
 	deleteCount  int
 	terminated   bool
 	fileSHA      string
+	dirSHA       string
 	marker       string
 	server       *httptest.Server
 }
@@ -165,6 +174,10 @@ func (m *mockSandboxServer) handle(w http.ResponseWriter, r *http.Request) {
 			m.marker = "ap-marker-" + runID
 		}
 		m.mu.Unlock()
+		if fault == faultProxyAck {
+			http.Error(w, "lost", 502)
+			return
+		}
 		w.Header().Set("Location", "/v1/sandboxes/"+m.sandboxID)
 		writeJSON(w, http.StatusAccepted, m.sandboxView("queued"))
 	case r.Method == http.MethodGet && r.URL.Path == "/v1/sandboxes/"+m.sandboxID:
@@ -192,12 +205,17 @@ func (m *mockSandboxServer) handle(w http.ResponseWriter, r *http.Request) {
 		m.mu.Lock()
 		if mode == "directory" {
 			m.uploadDirKey = key
+			m.dirSHA = sha
 		} else {
 			m.uploadFileK = key
 			m.fileSHA = sha
 		}
 		m.mu.Unlock()
 		src := "sandbox"
+		if fault == faultProxyAck {
+			writeErrJSON(w, 503, "SANDBOX_OPERATION_UNKNOWN", "unknown")
+			return
+		}
 		writeJSON(w, http.StatusCreated, SandboxUploadReceipt{
 			SandboxID:          m.sandboxID,
 			UploadKey:          key,
@@ -214,14 +232,16 @@ func (m *mockSandboxServer) handle(w http.ResponseWriter, r *http.Request) {
 		})
 	case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/v1/sandboxes/"+m.sandboxID+"/upload-keys/"):
 		m.mu.Lock()
-		sha := m.fileSHA
+		sha, mode, target := m.fileSHA, "file", "/work/workspace/replaced.txt"
+		if filepath.Base(r.URL.Path) == m.uploadDirKey {
+			sha, mode, target = m.dirSHA, "directory", "/work/workspace"
+		}
 		m.mu.Unlock()
 		src := "sandbox"
 		writeJSON(w, http.StatusOK, SandboxUploadReceipt{
-			SandboxID:        m.sandboxID,
-			UploadKey:        filepath.Base(r.URL.Path),
-			Mode:             "file",
-			Target:           "/work/workspace/replaced.txt",
+			SandboxID: m.sandboxID,
+			UploadKey: filepath.Base(r.URL.Path),
+			Mode:      mode, Target: target, RequestFingerprint: "sha256:" + strings.Repeat("d", 64),
 			ContentSHA256:    sha,
 			Status:           "committed",
 			Source:           &src,
@@ -239,10 +259,21 @@ func (m *mockSandboxServer) handle(w http.ResponseWriter, r *http.Request) {
 			m.exec2Key = key
 		}
 		m.mu.Unlock()
+		if fault == faultProxyAck {
+			http.Error(w, "lost", 504)
+			return
+		}
 		w.Header().Set("Location", "/v1/sandboxes/"+m.sandboxID+"/execs/"+id)
 		writeJSON(w, http.StatusAccepted, m.execView(id, key))
 	case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/v1/sandboxes/"+m.sandboxID+"/exec-keys/"):
-		writeJSON(w, http.StatusOK, m.execView(m.exec1ID, m.exec1Key))
+		v := m.execView(m.exec1ID, m.exec1Key)
+		if filepath.Base(r.URL.Path) == m.exec2Key {
+			v = m.execView(m.exec2ID, m.exec2Key)
+		}
+		if fault == faultWrongHistory && terminated {
+			v.Status = "lost"
+		}
+		writeJSON(w, http.StatusOK, v)
 	case r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/logs"):
 		if terminated {
 			writeErrJSON(w, http.StatusGone, "SANDBOX_CONTENT_UNAVAILABLE", "gone")
@@ -290,7 +321,11 @@ func (m *mockSandboxServer) sandboxView(state string) SandboxView {
 func (m *mockSandboxServer) execView(id, key string) SandboxExecView {
 	zero := 0
 	clean := true
-	return SandboxExecView{
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	stdout := int64(len(m.logData(id, "stdout")))
+	stderr := int64(len(m.logData(id, "stderr")))
+	return SandboxExecView{StdoutBytes: stdout, StdoutRetainedBytes: stdout, StderrBytes: stderr, StderrRetainedBytes: stderr,
 		ExecID:           id,
 		SandboxID:        m.sandboxID,
 		OpKey:            key,
@@ -298,22 +333,30 @@ func (m *mockSandboxServer) execView(id, key string) SandboxExecView {
 		Source:           "sandbox",
 		ExitCode:         &zero,
 		ReapClean:        &clean,
-		ContentAvailable: true,
+		ContentAvailable: !m.terminated,
 	}
 }
 
+func (m *mockSandboxServer) logData(id, stream string) []byte {
+	prefix := "r1"
+	extra := ""
+	if id == m.exec2ID {
+		prefix = "r2"
+	} else if stream == "stdout" {
+		extra = "script-ok:r1\n"
+	}
+	return []byte(extra + prefix + "-" + stream + ":" + m.marker + "\n")
+}
 func (m *mockSandboxServer) handleLogs(w http.ResponseWriter, r *http.Request, fault faultMode) {
 	stream := r.URL.Query().Get("stream")
 	offset, _ := strconv.ParseInt(r.URL.Query().Get("offset"), 10, 64)
 	m.mu.Lock()
-	marker := m.marker
-	m.mu.Unlock()
-
-	prefix := "r1"
+	id := m.exec1ID
 	if strings.Contains(r.URL.Path, m.exec2ID) {
-		prefix = "r2"
+		id = m.exec2ID
 	}
-	full := []byte(fmt.Sprintf("%s-%s:%s-chunk1-%s-chunk2\n", prefix, stream, marker, marker))
+	full := m.logData(id, stream)
+	m.mu.Unlock()
 	if fault == faultLogDropFinalSlice && offset == 0 {
 		// Return first half with EOF=false, then fail on the second slice.
 		half := full[:len(full)/2]
@@ -345,6 +388,9 @@ func (m *mockSandboxServer) handleLogs(w http.ResponseWriter, r *http.Request, f
 	}
 
 	slice := full[offset:]
+	if fault == faultLogDrift && offset == 0 {
+		slice = slice[:len(slice)/2]
+	}
 	sum := sha256.Sum256(slice)
 	shaHex := hex.EncodeToString(sum[:])
 	if fault == faultLogBadSliceSHA {
@@ -357,6 +403,18 @@ func (m *mockSandboxServer) handleLogs(w http.ResponseWriter, r *http.Request, f
 	w.Header().Set("X-AP-Emitted-Bytes", strconv.Itoa(len(full)))
 	w.Header().Set("X-AP-Truncated", "false")
 	w.Header().Set("X-AP-EOF", "true")
+	if fault == faultBadEmitted {
+		w.Header().Set("X-AP-Emitted-Bytes", "0")
+	}
+	if fault == faultTooManyBytes {
+		w.Header().Set("X-AP-Total-Bytes", "16777217")
+	}
+	if fault == faultLogDrift && offset == 0 {
+		w.Header().Set("X-AP-Next-Offset", strconv.Itoa(len(slice)))
+		w.Header().Set("X-AP-Total-Bytes", strconv.Itoa(len(full)+1))
+		w.Header().Set("X-AP-Emitted-Bytes", strconv.Itoa(len(full)+1))
+		w.Header().Set("X-AP-EOF", "false")
+	}
 	w.Header().Set("X-AP-Slice-SHA256", shaHex)
 	w.Header().Set("X-AP-Source", "sandbox")
 	_, _ = w.Write(slice)
@@ -367,25 +425,52 @@ func (m *mockSandboxServer) handleExport(w http.ResponseWriter, fault faultMode)
 	marker := m.marker
 	m.mu.Unlock()
 
-	r1 := []byte("round1-result:" + marker + "\n")
-	r2 := []byte("round2-result:" + marker + "\n")
-	r1Sum := sha256.Sum256(r1)
-	r2Sum := sha256.Sum256(r2)
-
+	runID := strings.TrimPrefix(marker, "ap-marker-")
 	var tarBuf bytes.Buffer
 	gw := gzip.NewWriter(&tarBuf)
 	tw := tar.NewWriter(gw)
-	writeReg := func(name string, data []byte) {
-		_ = tw.WriteHeader(&tar.Header{Name: name, Typeflag: tar.TypeReg, Mode: 0o644, Size: int64(len(data))})
-		_, _ = tw.Write(data)
+	var entries []SandboxExportManifestEntry
+	var total int64
+	add := func(name, kind, body string, mode int64) {
+		e := SandboxExportManifestEntry{Path: name, Kind: kind, Mode: fmt.Sprintf("%04o", mode)}
+		h := &tar.Header{Name: name, Mode: mode, Typeflag: tar.TypeReg}
+		switch kind {
+		case "directory":
+			h.Typeflag = tar.TypeDir
+		case "symlink":
+			h.Typeflag = tar.TypeSymlink
+			h.Linkname = body
+			e.LinkTarget = body
+		default:
+			h.Size = int64(len(body))
+			e.Size = h.Size
+			total += h.Size
+			sum := sha256.Sum256([]byte(body))
+			e.SHA256 = hex.EncodeToString(sum[:])
+		}
+		_ = tw.WriteHeader(h)
+		if h.Size > 0 {
+			_, _ = io.WriteString(tw, body)
+		}
+		entries = append(entries, e)
 	}
+	add("workspace", "directory", "", 0750)
+	if fault != faultMissingBinary {
+		add("workspace/data.bin", "file", "\x00\x01\x02\xfe\xffAP", 0644)
+	}
+	add("workspace/input.txt", "file", "smoke-input-"+runID+"\n", 0644)
+	add("workspace/link.txt", "symlink", "input.txt", 0777)
+	add("workspace/replaced.txt", "file", "modified-in-round2:"+marker+"\n", 0644)
 	r1Name := "workspace/result-1.txt"
 	if fault == faultExportUnsafePath {
 		r1Name = "../escape.txt"
 	}
-	writeReg(r1Name, r1)
-	writeReg("workspace/result-2.txt", r2)
-	_ = tw.Close()
+	add(r1Name, "file", "round1-result:"+marker+"\n", 0644)
+	add("workspace/result-2.txt", "file", "round2-result:"+marker+"\n", 0644)
+	add("workspace/round1.marker", "file", marker+"\n", 0644)
+	add("workspace/run.sh", "file", "#!/bin/sh\nset -eu\necho \"script-ok:${1:-none}\"\n", 0755)
+	add("workspace/sub", "directory", "", 0755)
+	add("workspace/sub/info.txt", "file", "sub-info-"+runID+"\n", 0644)
 	_ = gw.Close()
 
 	archiveBytes := tarBuf.Bytes()
@@ -399,22 +484,20 @@ func (m *mockSandboxServer) handleExport(w http.ResponseWriter, fault faultMode)
 		ExportedAt:        time.Now().UTC().Format(time.RFC3339),
 		ArchiveSHA256:     hex.EncodeToString(archSum[:]),
 		ArchiveBytes:      int64(len(archiveBytes)),
-		UncompressedBytes: int64(len(r1) + len(r2)),
-		EntryCount:        2,
-		Entries: []SandboxExportManifestEntry{
-			{Path: r1Name, Kind: "file", Size: int64(len(r1)), Mode: "0644", SHA256: hex.EncodeToString(r1Sum[:])},
-			{Path: "workspace/result-2.txt", Kind: "file", Size: int64(len(r2)), Mode: "0644", SHA256: hex.EncodeToString(r2Sum[:])},
-		},
+		UncompressedBytes: total, EntryCount: len(entries), Entries: entries,
 	}
 	switch fault {
 	case faultExportBadArchiveSHA:
 		manifest.ArchiveSHA256 = strings.Repeat("f", 64)
 	case faultExportBadEntrySHA:
-		manifest.Entries[0].SHA256 = strings.Repeat("e", 64)
+		manifest.Entries[1].SHA256 = strings.Repeat("e", 64)
 	case faultExportEntryCountMismatch:
 		manifest.EntryCount = 3
 	}
 	manifestJSON, _ := json.Marshal(manifest)
+	if fault == faultOversizeManifest {
+		manifestJSON = append(manifestJSON, bytes.Repeat([]byte(" "), 16<<20)...)
+	}
 
 	const boundary = "ap-sandbox-smoke-boundary"
 	w.Header().Set("Content-Type", "multipart/mixed; boundary="+boundary)
@@ -447,6 +530,9 @@ func (m *mockSandboxServer) handleExport(w http.ResponseWriter, fault faultMode)
 		return
 	}
 	_, _ = fmt.Fprintf(w, "--%s--\r\n", boundary)
+	if fault == faultEpilogue {
+		_, _ = fmt.Fprint(w, "unexpected bytes")
+	}
 }
 
 func writeJSON(w http.ResponseWriter, status int, v any) {
@@ -469,11 +555,15 @@ func writeErrJSON(w http.ResponseWriter, status int, code, msg string) {
 }
 
 type failingCommitter struct {
-	inner     OSDiskCommitter
-	failWrite bool
+	inner      OSDiskCommitter
+	failWrite  bool
+	failRecord bool
 }
 
 func (f *failingCommitter) WriteAtomic(dstPath string, data []byte) error {
+	if f.failRecord && filepath.Base(dstPath) == "correlation.json" && bytes.Contains(data, []byte(`"delivered": true`)) {
+		return errors.New("record failed")
+	}
 	if f.failWrite && !strings.HasSuffix(dstPath, "correlation.json") {
 		return errors.New("injected local disk write failure: no space left on device")
 	}
@@ -524,16 +614,22 @@ func TestSmokeHappyPath(t *testing.T) {
 
 func TestDeliveryFailureNegativesNeverDeleteAndAllowRetry(t *testing.T) {
 	cases := []struct {
-		name      string
-		fault     faultMode
-		failDisk  bool
-		wantErr   string
+		name     string
+		fault    faultMode
+		failDisk bool
+		wantErr  string
 	}{
 		{"log_drop_final_slice", faultLogDropFinalSlice, false, "fetch exec1.stdout.log"},
 		{"log_bad_slice_sha", faultLogBadSliceSHA, false, "sha256 mismatch"},
 		{"export_truncated_archive", faultExportTruncatedArchive, false, "export archive"},
 		{"export_missing_closing_boundary", faultExportMissingClosingBoundary, false, "unexpected EOF"},
 		{"export_missing_manifest", faultExportMissingManifest, false, "manifest"},
+		{"omitted_binary", faultMissingBinary, false, "data.bin"},
+		{"bad_emitted", faultBadEmitted, false, "log"},
+		{"excess_total", faultTooManyBytes, false, "log"},
+		{"oversize_manifest", faultOversizeManifest, false, "manifest"},
+		{"log_drift", faultLogDrift, false, "log counters"},
+		{"trailing_bytes", faultEpilogue, false, "closing boundary"},
 		{"export_complete_false", faultExportIncompleteManifest, false, "complete=false"},
 		{"export_bad_archive_sha", faultExportBadArchiveSHA, false, "archiveSha256"},
 		{"export_bad_entry_sha", faultExportBadEntrySHA, false, "sha256="},
@@ -600,7 +696,7 @@ func TestDeliveryFailureNegativesNeverDeleteAndAllowRetry(t *testing.T) {
 			srv.setFault(faultNone)
 			fc.failWrite = false
 			marker := "ap-marker-" + rec.RunID
-			if err := runner.DeliverArtifacts(context.Background(), rec.SandboxID, rec.PodUID, SandboxExecView{ExecID: rec.Exec1ID}, SandboxExecView{ExecID: rec.Exec2ID}, marker); err != nil {
+			if err := runner.DeliverArtifacts(context.Background(), rec.SandboxID, rec.PodUID, srv.execView(rec.Exec1ID, rec.Exec1Key), srv.execView(rec.Exec2ID, rec.Exec2Key), marker); err != nil {
 				t.Fatalf("retry delivery after clearing fault failed: %v", err)
 			}
 			_, execsAfter, deletesAfter := srv.snapshot()
@@ -613,6 +709,50 @@ func TestDeliveryFailureNegativesNeverDeleteAndAllowRetry(t *testing.T) {
 			// Only after verified local delivery do we delete.
 			if _, _, err := client.DeleteSandbox(context.Background(), rec.SandboxID); err != nil {
 				t.Fatalf("post-recovery delete failed: %v", err)
+			}
+		})
+	}
+}
+
+func TestReceiptAndRetention(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		fault      faultMode
+		failRecord bool
+		err        string
+		deletes    int
+	}{
+		{"ambiguous HTTP responses", faultProxyAck, false, "", 1},
+		{"wrong history", faultWrongHistory, false, "retained exec", 1},
+		{"record before delete", faultNone, true, "record failed", 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			srv := newMockSandboxServer(t)
+			srv.setFault(tc.fault)
+			client, err := NewClient(srv.server.URL, "test-caller-token", "", 5*time.Second, 5*time.Second)
+			if err != nil {
+				t.Fatal(err)
+			}
+			runner, err := NewSmokeRunner(client, RunOptions{BaseURL: srv.server.URL, Template: "node24-offline", OutDir: t.TempDir(), Committer: &failingCommitter{failRecord: tc.failRecord}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			err = runner.Run(t.Context())
+			if (tc.err == "") != (err == nil) || err != nil && !strings.Contains(err.Error(), tc.err) {
+				t.Fatalf("got %v, want %s", err, tc.err)
+			}
+			reqs, execs, dels := srv.snapshot()
+			writes := 0
+			for _, r := range reqs {
+				if r.Method == http.MethodPost && !strings.HasSuffix(r.Path, "/exports") {
+					writes++
+				}
+			}
+			if tc.fault == faultProxyAck && len(runner.Record().Recovered) != 5 {
+				t.Fatal("missing proxy failure diagnostics")
+			}
+			if execs != 2 || writes != 5 || dels != tc.deletes {
+				t.Fatalf("execs=%d writes=%d deletes=%d", execs, writes, dels)
 			}
 		})
 	}

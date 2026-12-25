@@ -23,7 +23,7 @@
 | **安全基线** | 执行命名空间固定为 `ap-sandbox`（不可经环境变量改名），启用 PSA `restricted`。Pod 强制 `restartPolicy: Never`、非 root 数字 UID/GID、`fsGroup`、`readOnlyRootFilesystem: true`、`capabilities.drop: ["ALL"]`、`automountServiceAccountToken: false`。 |
 | **单 Pod 进程上限** | Kubernetes `ResourceQuota` 不限制单 Pod 进程数；生产/共享执行节点应在 kubelet 配置显式 `podPidsLimit`（例如 `512`–`2048`），防止失控派生进程耗尽宿主机 PID 表。 |
 | **执行域隔离与 CNI** | 集群 CNI 必须实际执行 Kubernetes `NetworkPolicy`（默认双向拒绝，仅放行 CP 命名空间中匹配 `app.kubernetes.io/name=control-plane` 标签的 Pod 访问 Sandbox TCP `4701`）。 |
-| **镜像拉取凭据** | 若集群拉取 `ap-sandbox-daemon` 或私有模板镜像需要凭据，在 `ap-sandbox` 的 `default` ServiceAccount 绑定 `imagePullSecrets`（即使 Pod 设置了 `automountServiceAccountToken: false`，kubelet 仍会使用该 `imagePullSecrets` 拉取主容器与 `ImageVolume` 镜像）。 |
+| **镜像拉取排障（按需）** | AP 不要求为公开镜像统一配置拉取凭据。若节点拉取返回 403，先检查该集群的运行时、镜像代理和仓库授权。确需认证时按本集群规范使用 `imagePullSecrets`，无需开启 Pod 的 ServiceAccount Token 自动挂载。 |
 
 > **信任边界提示**：单容器非 root `ap-sandbox-daemon`（PID 1）与被执行命令同 UID，所有命令退出码、日志与导出文件均标注 `source: "sandbox"`，适用于受控内网回归与可信研发负载，**不作为隔离恶意第三方多租户代码的防篡改审计边界**。
 
@@ -77,6 +77,7 @@ go run ./cmd/sandbox-smoke \
 
 - 成功路径完成：能力/模板发现 → 创建与等待就绪 → 目录 `tar.gz` 上传与单文件替换 → 两轮 Exec（验证工作区与 `$HOME` 跨轮持久化及同一 Pod UID）→ 分流分片日志摘要与 EOF 校验 → `multipart/mixed` 导出与清单逐项校验并原子落盘 → `DELETE` 与终态确认 → 保留期内元数据 `200` 与在线内容 `410` 校验。
 - 失败路径保留关联诊断目录（`correlation.json`，不含凭据与敏感输入），**交付校验或落盘失败绝不自动发送 `DELETE`**。
+- 写请求断连、收到 502/504 或 `SANDBOX_OPERATION_UNKNOWN` 时，程序只按原键查回，不重发写请求。若输出 `ambiguous_responses`，即使最终交付成功，也应单独核查原请求和入口异常。`deleted=true` 表示已确认原现场按调用方意图终止，不等同于运维侧已完成资源清点。
 - 运行结束后，由运维侧独立核对 `kubectl -n ap-sandbox get pods,secrets,resourcequota` 无本次试验残留。
 
 ### 6. 异常排查、排空与未决人工处置

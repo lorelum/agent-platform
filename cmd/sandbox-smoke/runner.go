@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
@@ -19,28 +20,29 @@ import (
 // operation keys, timings, and verification summaries. Never stores Bearer tokens,
 // raw environment secrets, or command stdin.
 type CorrelationRecord struct {
-	RunID             string            `json:"runId"`
-	BaseURL           string            `json:"baseUrl"`
-	Template          string            `json:"template"`
-	CreateKey         string            `json:"createKey"`
-	UploadDirKey      string            `json:"uploadDirKey"`
-	UploadFileKey     string            `json:"uploadFileKey"`
-	Exec1Key          string            `json:"exec1Key"`
-	Exec2Key          string            `json:"exec2Key"`
-	SandboxID         string            `json:"sandboxId,omitempty"`
-	PodUID            string            `json:"podUid,omitempty"`
-	DeadlineAt        string            `json:"deadlineAt,omitempty"`
-	State             string            `json:"state,omitempty"`
-	TerminationReason string            `json:"terminationReason,omitempty"`
-	Exec1ID           string            `json:"exec1Id,omitempty"`
-	Exec2ID           string            `json:"exec2Id,omitempty"`
-	ExportSHA256      string            `json:"exportSha256,omitempty"`
-	ExportBytes       int64             `json:"exportBytes,omitempty"`
-	ExportEntries     int               `json:"exportEntries,omitempty"`
-	TimingsMs         map[string]int64  `json:"timingsMs"`
-	Delivered         bool              `json:"delivered"`
-	Deleted           bool              `json:"deleted"`
-	LastError         string            `json:"lastError,omitempty"`
+	RunID             string           `json:"runId"`
+	BaseURL           string           `json:"baseUrl"`
+	Template          string           `json:"template"`
+	CreateKey         string           `json:"createKey"`
+	UploadDirKey      string           `json:"uploadDirKey"`
+	UploadFileKey     string           `json:"uploadFileKey"`
+	Exec1Key          string           `json:"exec1Key"`
+	Exec2Key          string           `json:"exec2Key"`
+	SandboxID         string           `json:"sandboxId,omitempty"`
+	PodUID            string           `json:"podUid,omitempty"`
+	DeadlineAt        string           `json:"deadlineAt,omitempty"`
+	State             string           `json:"state,omitempty"`
+	TerminationReason string           `json:"terminationReason,omitempty"`
+	Exec1ID           string           `json:"exec1Id,omitempty"`
+	Exec2ID           string           `json:"exec2Id,omitempty"`
+	ExportSHA256      string           `json:"exportSha256,omitempty"`
+	ExportBytes       int64            `json:"exportBytes,omitempty"`
+	ExportEntries     int              `json:"exportEntries,omitempty"`
+	TimingsMs         map[string]int64 `json:"timingsMs"`
+	Delivered         bool             `json:"delivered"`
+	Deleted           bool             `json:"deleted"`
+	Recovered         []string         `json:"recovered,omitempty"`
+	LastError         string           `json:"lastError,omitempty"`
 }
 
 type RunOptions struct {
@@ -127,7 +129,9 @@ func (r *SmokeRunner) Run(ctx context.Context) (retErr error) {
 		if retErr != nil {
 			r.record.LastError = retErr.Error()
 		}
-		_ = r.saveCorrelation()
+		if err := r.saveCorrelation(); err != nil {
+			retErr = errors.Join(retErr, fmt.Errorf("persist final correlation: %w", err))
+		}
 	}()
 
 	// 1. Capabilities & template discovery (offline contract)
@@ -166,15 +170,15 @@ func (r *SmokeRunner) Run(ctx context.Context) (retErr error) {
 		IdleTimeoutSeconds: r.opts.IdleTimeoutSeconds,
 		Labels:             map[string]string{"smoke-run": r.record.RunID},
 	})
-	if err != nil {
-		var apiErr *APIError
-		if !errors.As(err, &apiErr) {
-			if lk, recErr := r.client.GetSandboxByCreateKey(ctx, r.record.CreateKey); recErr == nil {
-				sbx = lk.Sandbox
-				status = http.StatusOK
-				err = nil
-			}
+	if err != nil && r.canRecover("create", err) {
+		lk, lookErr := r.client.GetSandboxByCreateKey(ctx, r.record.CreateKey)
+		if lookErr != nil {
+			return errors.Join(err, lookErr)
 		}
+		if lk.CreateKey != r.record.CreateKey {
+			return errors.New("unexpected recovered creation key")
+		}
+		sbx, status, err = lk.Sandbox, http.StatusOK, nil
 	}
 	if err != nil {
 		return fmt.Errorf("create sandbox: %w", err)
@@ -182,10 +186,15 @@ func (r *SmokeRunner) Run(ctx context.Context) (retErr error) {
 	if status == http.StatusAccepted && loc != "/v1/sandboxes/"+sbx.ID {
 		return fmt.Errorf("unexpected Location header %q for sandbox %s", loc, sbx.ID)
 	}
+	if sbx.ID == "" || sbx.CreateKey != r.record.CreateKey {
+		return errors.New("unexpected creation receipt")
+	}
 	r.record.SandboxID = sbx.ID
 	r.record.State = sbx.State
 	r.record.TimingsMs["createAccept"] = time.Since(tCreate).Milliseconds()
-	_ = r.saveCorrelation()
+	if err := r.saveCorrelation(); err != nil {
+		return fmt.Errorf("persist correlation: %w", err)
+	}
 
 	// 3. Poll until ready
 	tWaitReady := time.Now()
@@ -193,7 +202,7 @@ func (r *SmokeRunner) Run(ctx context.Context) (retErr error) {
 	if err != nil {
 		return err
 	}
-	if sbx.PodUID == nil || *sbx.PodUID == "" {
+	if sbx.ID != r.record.SandboxID || sbx.CreateKey != r.record.CreateKey || sbx.PodUID == nil || *sbx.PodUID == "" {
 		return errors.New("sandbox ready without podUid")
 	}
 	r.record.PodUID = *sbx.PodUID
@@ -202,15 +211,12 @@ func (r *SmokeRunner) Run(ctx context.Context) (retErr error) {
 		r.record.DeadlineAt = *sbx.DeadlineAt
 	}
 	r.record.TimingsMs["readyWait"] = time.Since(tWaitReady).Milliseconds()
-	_ = r.saveCorrelation()
+	if err := r.saveCorrelation(); err != nil {
+		return fmt.Errorf("persist correlation: %w", err)
+	}
 
 	// 4. Upload project tar.gz + single-file replace
-	spec := fixtureSpec{
-		RunID:         r.record.RunID,
-		InputText:     "smoke-input-" + r.record.RunID + "\n",
-		BinaryPayload: []byte{0x00, 0x01, 0x02, 0xfe, 0xff, 0x41, 0x50},
-		ReplacedText:  "replaced-initial-" + r.record.RunID + "\n",
-	}
+	spec := fixtureForRun(r.record.RunID)
 	tarGz, tarSHA, err := buildFixtureTarGz(spec)
 	if err != nil {
 		return fmt.Errorf("build fixture tar.gz: %w", err)
@@ -223,7 +229,7 @@ func (r *SmokeRunner) Run(ctx context.Context) (retErr error) {
 	if dirStatus != http.StatusCreated && dirStatus != http.StatusOK {
 		return fmt.Errorf("unexpected upload directory status %d", dirStatus)
 	}
-	if dirReceipt.Status != "committed" || dirReceipt.ContentSHA256 != tarSHA {
+	if dirReceipt.SandboxID != sbx.ID || dirReceipt.UploadKey != r.record.UploadDirKey || dirReceipt.Status != "committed" || dirReceipt.ContentSHA256 != tarSHA {
 		return fmt.Errorf("unexpected directory upload receipt status=%q sha=%q", dirReceipt.Status, dirReceipt.ContentSHA256)
 	}
 	fileSum := sha256.Sum256([]byte(spec.ReplacedText))
@@ -232,7 +238,7 @@ func (r *SmokeRunner) Run(ctx context.Context) (retErr error) {
 	if err != nil {
 		return fmt.Errorf("upload single file: %w", err)
 	}
-	if fileReceipt.Status != "committed" || fileReceipt.ContentSHA256 != fileSHA {
+	if fileReceipt.SandboxID != sbx.ID || fileReceipt.UploadKey != r.record.UploadFileKey || fileReceipt.Status != "committed" || fileReceipt.ContentSHA256 != fileSHA {
 		return fmt.Errorf("unexpected single-file receipt status=%q sha=%q", fileReceipt.Status, fileReceipt.ContentSHA256)
 	}
 	r.record.TimingsMs["upload"] = time.Since(tUp).Milliseconds()
@@ -254,7 +260,6 @@ func (r *SmokeRunner) Run(ctx context.Context) (retErr error) {
 	if err != nil {
 		return fmt.Errorf("round 1 exec: %w", err)
 	}
-	r.record.Exec1ID = exec1.ExecID
 	r.record.TimingsMs["exec1"] = time.Since(tE1).Milliseconds()
 	if exec1.Status != "succeeded" || exec1.ExitCode == nil || *exec1.ExitCode != 0 || exec1.Source != "sandbox" {
 		return fmt.Errorf("round 1 failed: status=%s exitCode=%v source=%s", exec1.Status, exec1.ExitCode, exec1.Source)
@@ -274,7 +279,6 @@ func (r *SmokeRunner) Run(ctx context.Context) (retErr error) {
 	if err != nil {
 		return fmt.Errorf("round 2 exec: %w", err)
 	}
-	r.record.Exec2ID = exec2.ExecID
 	r.record.TimingsMs["exec2"] = time.Since(tE2).Milliseconds()
 	if exec2.ExecID == exec1.ExecID {
 		return errors.New("round 2 returned identical execId as round 1")
@@ -295,7 +299,7 @@ func (r *SmokeRunner) Run(ctx context.Context) (retErr error) {
 	if err != nil {
 		return fmt.Errorf("re-read original file upload receipt: %w", err)
 	}
-	if origFileReceipt.ContentSHA256 != fileSHA {
+	if !sameUpload(origFileReceipt, fileReceipt) {
 		return fmt.Errorf("original upload receipt mutated: got %s want %s", origFileReceipt.ContentSHA256, fileSHA)
 	}
 
@@ -307,7 +311,9 @@ func (r *SmokeRunner) Run(ctx context.Context) (retErr error) {
 	}
 	r.record.Delivered = true
 	r.record.TimingsMs["deliver"] = time.Since(tDeliver).Milliseconds()
-	_ = r.saveCorrelation()
+	if err := r.saveCorrelation(); err != nil {
+		return fmt.Errorf("persist correlation: %w", err)
+	}
 
 	// 8. Delete & wait until terminated + verify retention semantics
 	tDel := time.Now()
@@ -315,7 +321,6 @@ func (r *SmokeRunner) Run(ctx context.Context) (retErr error) {
 	if err != nil {
 		return fmt.Errorf("delete sandbox: %w", err)
 	}
-	r.record.Deleted = true
 	r.record.TimingsMs["deleteAccept"] = time.Since(tDel).Milliseconds()
 	if delStatus != http.StatusAccepted && delStatus != http.StatusOK {
 		return fmt.Errorf("unexpected delete status %d", delStatus)
@@ -326,23 +331,41 @@ func (r *SmokeRunner) Run(ctx context.Context) (retErr error) {
 		return err
 	}
 	r.record.State = termSbx.State
-	if termSbx.TerminationReason != nil {
-		r.record.TerminationReason = *termSbx.TerminationReason
+	if !r.matchesTermination(termSbx) {
+		return errors.New("expected original sandbox terminated by caller with content unavailable")
 	}
+	r.record.TerminationReason = *termSbx.TerminationReason
+	r.record.Deleted = true
 	r.record.TimingsMs["terminateReclaim"] = time.Since(tDel).Milliseconds()
-	if termSbx.ContentAvailable {
-		return errors.New("terminated sandbox still reports contentAvailable=true")
+	retained, err := r.client.GetSandboxByCreateKey(ctx, r.record.CreateKey)
+	if err != nil {
+		return fmt.Errorf("retention createKey lookup: %w", err)
 	}
-
-	// Verify retention metadata still readable while online logs/export return 410.
-	if _, err := r.client.GetSandboxByCreateKey(ctx, r.record.CreateKey); err != nil {
-		return fmt.Errorf("retention createKey lookup failed: %w", err)
+	if retained.CreateKey != r.record.CreateKey || !r.matchesTermination(retained.Sandbox) {
+		return errors.New("retained sandbox differs from deleted instance")
 	}
-	if _, err := r.client.GetUploadByKey(ctx, sbx.ID, r.record.UploadDirKey); err != nil {
-		return fmt.Errorf("retention uploadKey lookup failed: %w", err)
+	for _, original := range []SandboxUploadReceipt{dirReceipt, fileReceipt} {
+		got, err := r.client.GetUploadByKey(ctx, sbx.ID, original.UploadKey)
+		if err != nil {
+			return fmt.Errorf("retention upload lookup: %w", err)
+		}
+		if got.ContentAvailable || !sameUpload(got, original) {
+			return errors.New("retained upload changed or still available")
+		}
 	}
-	if _, err := r.client.GetExecByKey(ctx, sbx.ID, r.record.Exec1Key); err != nil {
-		return fmt.Errorf("retention execKey lookup failed: %w", err)
+	for _, original := range []SandboxExecView{exec1, exec2} {
+		got, err := r.client.GetExecByKey(ctx, sbx.ID, original.OpKey)
+		if err != nil {
+			return fmt.Errorf("retention exec lookup: %w", err)
+		}
+		if got.ContentAvailable || got.SandboxID != sbx.ID || got.ExecID != original.ExecID ||
+			got.OpKey != original.OpKey || got.RequestFingerprint != original.RequestFingerprint ||
+			got.Status != original.Status || got.ExitCode == nil || *got.ExitCode != *original.ExitCode ||
+			got.StdoutBytes != original.StdoutBytes || got.StderrBytes != original.StderrBytes ||
+			got.StdoutRetainedBytes != original.StdoutRetainedBytes || got.StderrRetainedBytes != original.StderrRetainedBytes ||
+			got.StdoutTruncated || got.StderrTruncated {
+			return errors.New("retained exec changed or still available")
+		}
 	}
 	if err := r.expectStatus410(ctx, func() error {
 		_, e := r.client.GetExecLogSlice(ctx, sbx.ID, exec1.ExecID, "stdout", 0, 1024)
@@ -359,22 +382,43 @@ func (r *SmokeRunner) Run(ctx context.Context) (retErr error) {
 	return nil
 }
 
+func (r *SmokeRunner) matchesTermination(v SandboxView) bool {
+	return v.ID == r.record.SandboxID && v.CreateKey == r.record.CreateKey &&
+		v.PodUID != nil && *v.PodUID == r.record.PodUID && v.State == "terminated" &&
+		v.TerminationReason != nil && *v.TerminationReason == "deleted_by_caller" && !v.ContentAvailable
+}
+
+func sameUpload(got, want SandboxUploadReceipt) bool {
+	return got.SandboxID == want.SandboxID && got.UploadKey == want.UploadKey && got.Status == "committed" &&
+		got.Mode == want.Mode && got.Target == want.Target && got.RequestFingerprint == want.RequestFingerprint &&
+		got.ContentSHA256 == want.ContentSHA256
+}
+
+func fixtureForRun(runID string) fixtureSpec {
+	return fixtureSpec{
+		RunID:         runID,
+		InputText:     "smoke-input-" + runID + "\n",
+		BinaryPayload: []byte{0x00, 0x01, 0x02, 0xfe, 0xff, 0x41, 0x50},
+		ReplacedText:  "replaced-initial-" + runID + "\n",
+	}
+}
+
 // DeliverArtifacts fetches & validates stdout/stderr for both rounds and the
 // multipart/mixed export, committing everything atomically to local disk.
 // On any error, no DELETE is triggered and temporary files are removed.
 func (r *SmokeRunner) DeliverArtifacts(ctx context.Context, sandboxID, podUID string, exec1, exec2 SandboxExecView, expectedMarker string) error {
 	logChecks := []struct {
-		name             string
-		execID           string
-		stream           string
-		contains         string
-		expectedRetained int64
-		expectedTrunc    bool
+		name                              string
+		execID                            string
+		stream                            string
+		contains                          string
+		expectedRetained, expectedEmitted int64
+		expectedTrunc                     bool
 	}{
-		{"exec1.stdout.log", exec1.ExecID, "stdout", "r1-stdout:" + expectedMarker, exec1.StdoutRetainedBytes, exec1.StdoutTruncated},
-		{"exec1.stderr.log", exec1.ExecID, "stderr", "r1-stderr:" + expectedMarker, exec1.StderrRetainedBytes, exec1.StderrTruncated},
-		{"exec2.stdout.log", exec2.ExecID, "stdout", "r2-stdout:" + expectedMarker, exec2.StdoutRetainedBytes, exec2.StdoutTruncated},
-		{"exec2.stderr.log", exec2.ExecID, "stderr", "r2-stderr:" + expectedMarker, exec2.StderrRetainedBytes, exec2.StderrTruncated},
+		{"exec1.stdout.log", exec1.ExecID, "stdout", "r1-stdout:" + expectedMarker, exec1.StdoutRetainedBytes, exec1.StdoutBytes, exec1.StdoutTruncated},
+		{"exec1.stderr.log", exec1.ExecID, "stderr", "r1-stderr:" + expectedMarker, exec1.StderrRetainedBytes, exec1.StderrBytes, exec1.StderrTruncated},
+		{"exec2.stdout.log", exec2.ExecID, "stdout", "r2-stdout:" + expectedMarker, exec2.StdoutRetainedBytes, exec2.StdoutBytes, exec2.StdoutTruncated},
+		{"exec2.stderr.log", exec2.ExecID, "stderr", "r2-stderr:" + expectedMarker, exec2.StderrRetainedBytes, exec2.StderrBytes, exec2.StderrTruncated},
 	}
 
 	logPayloads := make(map[string][]byte, len(logChecks))
@@ -386,17 +430,15 @@ func (r *SmokeRunner) DeliverArtifacts(ctx context.Context, sandboxID, podUID st
 		if err != nil {
 			return fmt.Errorf("fetch %s: %w", lc.name, err)
 		}
-		if dl.Truncated {
-			return fmt.Errorf("%s reported X-AP-Truncated=true", lc.name)
+		if dl.TotalBytes != lc.expectedRetained || dl.EmittedBytes != lc.expectedEmitted {
+			return fmt.Errorf("%s log counters disagree with terminal exec", lc.name)
 		}
-		if lc.expectedRetained > 0 && dl.TotalBytes != lc.expectedRetained {
-			return fmt.Errorf("%s totalBytes=%d != terminal exec retainedBytes=%d", lc.name, dl.TotalBytes, lc.expectedRetained)
+		want := lc.contains + "\n"
+		if lc.name == "exec1.stdout.log" {
+			want = "script-ok:r1\n" + want
 		}
-		if int64(len(dl.Data)) != dl.TotalBytes {
-			return fmt.Errorf("%s downloaded %d bytes != totalBytes=%d", lc.name, len(dl.Data), dl.TotalBytes)
-		}
-		if expectedMarker != "" && !strings.Contains(string(dl.Data), lc.contains) {
-			return fmt.Errorf("%s missing expected marker %q", lc.name, lc.contains)
+		if string(dl.Data) != want {
+			return fmt.Errorf("unexpected log contents for %s", lc.name)
 		}
 		logPayloads[lc.name] = dl.Data
 	}
@@ -420,20 +462,8 @@ func (r *SmokeRunner) DeliverArtifacts(ctx context.Context, sandboxID, podUID st
 	if err != nil {
 		return fmt.Errorf("verify export archive: %w", err)
 	}
-	for p := range verified.Files {
-		if strings.HasPrefix(p, "workspace/ignored/") || p == "workspace/ignored" {
-			return fmt.Errorf("excluded path %q present in export", p)
-		}
-	}
-	if expectedMarker != "" {
-		r1, ok1 := verified.Files["workspace/result-1.txt"]
-		r2, ok2 := verified.Files["workspace/result-2.txt"]
-		if !ok1 || !strings.Contains(string(r1), expectedMarker) {
-			return errors.New("exported workspace/result-1.txt missing or mismatched")
-		}
-		if !ok2 || !strings.Contains(string(r2), expectedMarker) {
-			return errors.New("exported workspace/result-2.txt missing or mismatched")
-		}
+	if err := verifyFixture(verified, exp.Manifest, fixtureForRun(r.record.RunID), expectedMarker); err != nil {
+		return err
 	}
 
 	// Atomically commit logs, manifest, and archive to local disk.
@@ -456,16 +486,26 @@ func (r *SmokeRunner) DeliverArtifacts(ctx context.Context, sandboxID, podUID st
 	return nil
 }
 
-func (r *SmokeRunner) uploadWithRecovery(ctx context.Context, sandboxID, uploadKey, mode, target, contentType, contentSHA string, payload []byte) (SandboxUploadReceipt, int, error) {
-	rec, status, err := r.client.Upload(ctx, sandboxID, uploadKey, mode, target, contentType, contentSHA, strings.NewReader(string(payload)), int64(len(payload)))
-	if err == nil {
-		return rec, status, nil
-	}
+// A proxy failure can follow successful acceptance. Record the ambiguity, never retry the write.
+func (r *SmokeRunner) canRecover(operation string, err error) bool {
 	var apiErr *APIError
 	if errors.As(err, &apiErr) {
+		if apiErr.Status != http.StatusBadGateway && apiErr.Status != http.StatusGatewayTimeout && apiErr.Code != "SANDBOX_OPERATION_UNKNOWN" {
+			return false
+		}
+		operation += " " + apiErr.Error()
+	} else {
+		operation += " transport or receipt error"
+	}
+	r.record.Recovered = append(r.record.Recovered, operation)
+	return true
+}
+
+func (r *SmokeRunner) uploadWithRecovery(ctx context.Context, sandboxID, uploadKey, mode, target, contentType, contentSHA string, payload []byte) (SandboxUploadReceipt, int, error) {
+	rec, status, err := r.client.Upload(ctx, sandboxID, uploadKey, mode, target, contentType, contentSHA, bytes.NewReader(payload), int64(len(payload)))
+	if err == nil || !r.canRecover("upload", err) {
 		return rec, status, err
 	}
-	// Ambiguous transport drop: recover via bounded read-only uploadKey lookup.
 	for i := 0; i < 10; i++ {
 		if ctx.Err() != nil {
 			return rec, 0, err
@@ -490,20 +530,28 @@ func (r *SmokeRunner) uploadWithRecovery(ctx context.Context, sandboxID, uploadK
 
 func (r *SmokeRunner) runExecAndWait(ctx context.Context, sandboxID, opKey string, req SandboxExecRequest) (SandboxExecView, error) {
 	ev, _, _, err := r.client.CreateExec(ctx, sandboxID, opKey, req)
-	if err != nil {
-		var apiErr *APIError
-		if !errors.As(err, &apiErr) {
-			// Ambiguous transport drop: recover via bounded read-only opKey lookup without re-sending POST.
-			if got, gerr := r.client.GetExecByKey(ctx, sandboxID, opKey); gerr == nil && got.ExecID != "" {
-				ev = got
-				err = nil
-			}
-		}
+	if err != nil && r.canRecover("exec", err) {
+		ev, err = r.client.GetExecByKey(ctx, sandboxID, opKey)
 	}
 	if err != nil {
 		return ev, err
 	}
+	if ev.ExecID == "" || ev.SandboxID != sandboxID || ev.OpKey != opKey {
+		return ev, errors.New("unexpected exec receipt")
+	}
+	id := ev.ExecID
+	if opKey == r.record.Exec1Key {
+		r.record.Exec1ID = id
+	} else {
+		r.record.Exec2ID = id
+	}
+	if err := r.saveCorrelation(); err != nil {
+		return ev, fmt.Errorf("persist exec receipt: %w", err)
+	}
 	for {
+		if ev.ExecID != id || ev.SandboxID != sandboxID || ev.OpKey != opKey {
+			return ev, errors.New("exec identity changed while waiting")
+		}
 		switch ev.Status {
 		case "succeeded", "failed", "timed_out", "cancelled", "not_started", "lost":
 			return ev, nil

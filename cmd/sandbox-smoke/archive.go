@@ -23,6 +23,8 @@ type fixtureSpec struct {
 	ReplacedText  string
 }
 
+const fixtureScript = "#!/bin/sh\nset -eu\necho \"script-ok:${1:-none}\"\n"
+
 // buildFixtureTarGz constructs a deterministic tar.gz project containing:
 // plain text, binary data, executable script, subdirectory, valid relative symlink,
 // and an excluded directory to verify export exclude rules.
@@ -63,7 +65,7 @@ func buildFixtureTarGz(spec fixtureSpec) ([]byte, string, error) {
 		})
 	}
 
-	script := []byte("#!/bin/sh\nset -eu\necho \"script-ok:${1:-none}\"\n")
+	script := []byte(fixtureScript)
 	if err := addFile("input.txt", 0o644, []byte(spec.InputText)); err != nil {
 		return nil, "", err
 	}
@@ -176,7 +178,7 @@ func verifyExportArchive(archivePath string, manifest SandboxExportManifest, max
 		}
 
 		actualMode := fmt.Sprintf("%04o", hdr.Mode&0o7777)
-		if exp.Mode != "" && actualMode != exp.Mode {
+		if actualMode != exp.Mode {
 			return out, fmt.Errorf("entry %q mode=%s != manifest %s", cleanName, actualMode, exp.Mode)
 		}
 
@@ -254,6 +256,45 @@ func verifyExportArchive(archivePath string, manifest SandboxExportManifest, max
 		return out, err
 	}
 	return out, nil
+}
+
+// The manifest and archive can agree while both omit a required input.
+func verifyFixture(got VerifiedExport, m SandboxExportManifest, spec fixtureSpec, marker string) error {
+	want := map[string]string{
+		"workspace/input.txt": spec.InputText, "workspace/data.bin": string(spec.BinaryPayload), "workspace/run.sh": fixtureScript,
+		"workspace/sub/info.txt": "sub-info-" + spec.RunID + "\n", "workspace/round1.marker": marker + "\n",
+		"workspace/replaced.txt": "modified-in-round2:" + marker + "\n",
+		"workspace/result-1.txt": "round1-result:" + marker + "\n", "workspace/result-2.txt": "round2-result:" + marker + "\n",
+	}
+	for name, body := range want {
+		if string(got.Files[name]) != body {
+			return fmt.Errorf("missing or incorrect fixture file %s", name)
+		}
+	}
+	for _, e := range m.Entries {
+		switch e.Path {
+		case "workspace", "workspace/sub":
+			if e.Kind != "directory" {
+				return errors.New("expected fixture directory")
+			}
+		case "workspace/link.txt":
+			if e.Kind != "symlink" || e.LinkTarget != "input.txt" {
+				return errors.New("incorrect fixture symlink")
+			}
+		case "workspace/run.sh":
+			if e.Mode != "0755" {
+				return errors.New("script permissions changed")
+			}
+		default:
+			if _, ok := want[e.Path]; !ok {
+				return fmt.Errorf("unexpected export path %q", e.Path)
+			}
+		}
+	}
+	if len(m.Entries) != len(want)+3 {
+		return errors.New("missing fixture directory or symlink")
+	}
+	return nil
 }
 
 func validateSafeArchivePath(p string) error {

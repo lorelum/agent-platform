@@ -87,6 +87,9 @@ func main() {
 		rec.Exec1ID, rec.Exec2ID, rec.ExportBytes, rec.ExportEntries, rec.ExportSHA256)
 	fmt.Printf("timings_ms=%v delivered=%t deleted=%t\n", rec.TimingsMs, rec.Delivered, rec.Deleted)
 
+	if len(rec.Recovered) > 0 {
+		fmt.Fprintf(os.Stderr, "ambiguous_responses=%q (checked by key, not replayed)\n", rec.Recovered)
+	}
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "result=FAIL err=%v\n", err)
 		fmt.Fprintf(os.Stderr, "diagnostics_dir=%s deadline_at=%s\n", outDir, rec.DeadlineAt)
