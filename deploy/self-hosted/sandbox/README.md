@@ -1,6 +1,6 @@
 # AP Sandbox 独立无网执行域部署与现场验证（切片 A2）
 
-本目录交付 [总体设计 #576](https://github.com/lorelum/agent-platform/issues/576) 与 [A2 #578](https://github.com/lorelum/agent-platform/issues/578) 的独立无网执行域清单、证书引导与现场验证步骤。与 [deploy/self-hosted/](../kustomization.yaml) 完全独立，不与旧 Pi `agent-executions` / `collector` 混用，也不影响常驻 Worker。
+本目录交付 [总体设计 #576](https://github.com/lorelum/agent-platform/issues/576) 与 [A2 #578](https://github.com/lorelum/agent-platform/issues/578) 的独立无网执行域清单、证书引导与现场验证步骤。与 [deploy/self-hosted/](../kustomization.yaml) 完全独立，不与旧 Pi `agent-executions` / `collector` 混用，也不影响常驻 Worker。完整自托管部署前置、入口代理要求、黑盒验收（`cmd/sandbox-smoke`）与外部 HTTP 接入说明见 [AP Sandbox 部署与接入指南](../../../docs/operations/sandbox.md)（平台运维总入口见 [ops-runbook.md](../../../docs/operations/ops-runbook.md)）。
 
 ## 1. 部署执行域（先建域与配额，再做前置探针）
 
