@@ -182,15 +182,15 @@ func (s *Store) BeginSandboxExec(ctx context.Context, params sandbox.BeginExecPa
 		}
 
 		// New opKey: now check sandbox state, write fence, capability, and dispatch mutex.
+		if sb.State != sandbox.StateReady {
+			return sandbox.ErrInvalidState
+		}
 		limit := params.MaxExecTimeoutSeconds
 		if limit == 0 {
 			limit = daemonv1.LegacyExecMaxTimeoutSeconds
 		}
 		if params.TimeoutSeconds > min(limit, sb.DaemonExecMaxTimeoutSeconds) {
 			return &sandbox.ValidationError{Message: "timeoutSeconds exceeds sandbox execMaxTimeoutSeconds"}
-		}
-		if sb.State != sandbox.StateReady {
-			return sandbox.ErrInvalidState
 		}
 		if sb.WriteFenced {
 			return sandbox.ErrWriteFenced

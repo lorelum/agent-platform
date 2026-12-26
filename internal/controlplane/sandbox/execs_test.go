@@ -88,6 +88,22 @@ func TestSandboxLongExecAdmissionAndReplay(t *testing.T) {
 	if err != nil || !created {
 		t.Fatalf("create: %v %v", created, err)
 	}
+	// Before Ready the stored daemon limit is only a placeholder, not an admission decision.
+	checkNotReady := func() {
+		t.Helper()
+		req := sandbox.ExecRequest{Argv: []string{"true"}, TimeoutSeconds: intPtr(7200)}
+		if _, _, err := wide.SubmitExec(ctx, caller, sb.ID, "run", req); !errors.Is(err, sandbox.ErrInvalidState) {
+			t.Errorf("new long exec before ready: %v, want ErrInvalidState", err)
+		}
+	}
+	checkNotReady()
+	reject(wide, sb.ID, 25201)
+	if claimed, err := store.ClaimNextQueuedSandbox(ctx, clock.Now(), 4, func(string, string) sandbox.DequeueDecision {
+		return sandbox.DequeueDecision{Authorized: true, MaxActive: 2}
+	}); err != nil || !claimed {
+		t.Fatalf("claim queued sandbox: %v, %v", claimed, err)
+	}
+	checkNotReady()
 	stepAndWait(ctx, wide, 6)
 	sb, err = wide.Get(ctx, caller, sb.ID)
 	if err != nil || sb.State != sandbox.StateReady || sb.ExecMaxTimeoutSeconds != 25200 {

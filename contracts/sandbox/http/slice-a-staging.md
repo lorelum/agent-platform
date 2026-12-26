@@ -93,7 +93,7 @@
 | 生命周期 | `queueTimeoutSeconds` | `300` s | `10` – `600` s | 仅 `queued` 阶段计时 |
 | 生命周期 | `provisioningTimeoutSeconds` | `120` s | `30` – `300` s | 受 `min(now + provisioningTimeout, deadlineAt)` 约束 |
 | 生命周期 | `idleTimeoutSeconds` | `300` s | `30` – `1800` s | 仅无活动时计时；只读 GET 不续期；daemon 原子封锁 |
-| 生命周期 | `ttlSeconds` | `1800` s | `60` – `7200` s | 出队固化 `deadlineAt = dequeuedAt + ttlSeconds` |
+| 生命周期 | `ttlSeconds` | `1800` s | `60` – `28800` s | 部署默认上限 `7200` s；出队固化 `deadlineAt = dequeuedAt + ttlSeconds` |
 | 生命周期 | K8s `activeDeadlineSeconds` | `ceil(deadlineAt-now)+60` s | 兜底防线 | 相对 `Pod.Status.StartTime` |
 | 生命周期 | 终态元数据保留期 | `24` h | 清理确认后计时 | 活动与未清理义务永不过期 |
 | 列表 | `limit` | `20` | `1` – `100` | 先按 `callerId` 过滤再分页 |
@@ -103,7 +103,7 @@
 | 导出 | 路径数 / 排除项数 / 超时 | — | `64` / `32` / `300` s | 相对 `/work` 路径；空闲写超时 `30s` |
 | 导出 | 展开体 / 压缩流 / 单文件 / 条目 | — | `512 MiB` / `256 MiB` / `128 MiB` / `20,000` | `multipart/mixed` + 末尾 `manifest` + `--<boundary>--` |
 | Exec | `argv` / `env` / `stdinBase64` | — | `256` 项(`64 KiB`) / `64` 项(`32 KiB`) / `1 MiB`(解码) | JSON 上限 `2 MiB`；`env` 禁 `AP_*` |
-| Exec | `timeoutSeconds` / `kill.gracePeriodSeconds` | `300` s / `2` s | `1` – `3600` s / `0` – `10` s | 受 `sandbox.deadlineAt` 截断 |
+| Exec | `timeoutSeconds` / `kill.gracePeriodSeconds` | `300` s / `2` s | `1` – `25200` s / `0` – `10` s | Exec 部署默认上限 `3600` s，现场取部署与 daemon 上限的较小值；实际截止受 `sandbox.deadlineAt` 截断 |
 | Exec | `waitMs`（仅 `GET /execs/{execId}`） | `0` ms | `0` – `30000` ms | 单请求截止，**不改全局 `WriteTimeout`** |
 | Exec | 单沙箱最大 Exec 数 | — | `256` | 防内存与磁盘无界增长 |
 | 收敛窗口 | 未知状态后台收敛上限 | `30` s | Exec 断连后 `30s`；上传最迟 `min(sandbox.deadlineAt, uploadDeadlineAt + 30s)` | 断流立即核对，有证据立即结束；不缩短 `receiving` 传输窗；`sandbox.deadlineAt` 优先 |

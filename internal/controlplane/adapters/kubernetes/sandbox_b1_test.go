@@ -263,6 +263,7 @@ func TestSandboxB1ReadyCapabilityNegotiationAndPerExecMTLSHeaders(t *testing.T) 
 	t.Run("internet and internet-gateway ready handshake requires exact network and injection bit", func(t *testing.T) {
 		var reportedNet string
 		var reportedInj bool
+		var reportedLimit daemonv1.ExecTimeoutLimit
 		mux := http.NewServeMux()
 		mux.HandleFunc(daemonv1.PathReady, func(w http.ResponseWriter, r *http.Request) {
 			echoHeaders(w)
@@ -279,6 +280,7 @@ func TestSandboxB1ReadyCapabilityNegotiationAndPerExecMTLSHeaders(t *testing.T) 
 				ServerTime:                daemonv1.FormatTimestamp(now),
 				WorkRoot:                  daemonv1.MountWorkRoot,
 				Network:                   reportedNet,
+				ExecMaxTimeoutSeconds:     reportedLimit,
 				GatewayInjectionSupported: reportedInj,
 			})
 		})
@@ -289,25 +291,27 @@ func TestSandboxB1ReadyCapabilityNegotiationAndPerExecMTLSHeaders(t *testing.T) 
 			wantNet string
 			gotNet  string
 			gotInj  bool
+			limit   daemonv1.ExecTimeoutLimit
 			wantOK  bool
 		}{
-			{daemonv1.NetworkInternet, daemonv1.NetworkInternet, false, true},
-			{daemonv1.NetworkInternet, daemonv1.NetworkInternet, true, false},
-			{daemonv1.NetworkInternet, daemonv1.NetworkNone, false, false},
-			{daemonv1.NetworkInternetGateway, daemonv1.NetworkInternetGateway, true, true},
-			{daemonv1.NetworkInternetGateway, daemonv1.NetworkInternetGateway, false, false},
-			{daemonv1.NetworkInternetGateway, daemonv1.NetworkGatewayOnly, true, false},
+			{daemonv1.NetworkInternet, daemonv1.NetworkInternet, false, 3600, true},
+			{daemonv1.NetworkInternet, daemonv1.NetworkInternet, false, 25201, false},
+			{daemonv1.NetworkInternet, daemonv1.NetworkInternet, true, 3600, false},
+			{daemonv1.NetworkInternet, daemonv1.NetworkNone, false, 3600, false},
+			{daemonv1.NetworkInternetGateway, daemonv1.NetworkInternetGateway, true, 3600, true},
+			{daemonv1.NetworkInternetGateway, daemonv1.NetworkInternetGateway, false, 3600, false},
+			{daemonv1.NetworkInternetGateway, daemonv1.NetworkGatewayOnly, true, 3600, false},
 		}
 		for _, tc := range cases {
-			reportedNet, reportedInj = tc.gotNet, tc.gotInj
+			reportedNet, reportedInj, reportedLimit = tc.gotNet, tc.gotInj, tc.limit
 			_, err := adapter.VerifySandboxReady(context.Background(), SandboxReadyExpectation{
 				SandboxID: sandboxID, PodUID: podUID, Network: tc.wantNet, DeadlineAt: deadline, IdleTimeoutSeconds: 300,
 			})
 			if tc.wantOK && err != nil {
-				t.Fatalf("VerifySandboxReady(want=%s, got=%s/%v) unexpected err: %v", tc.wantNet, tc.gotNet, tc.gotInj, err)
+				t.Fatalf("VerifySandboxReady(want=%s, got=%s/%v limit=%d) unexpected err: %v", tc.wantNet, tc.gotNet, tc.gotInj, tc.limit, err)
 			}
 			if !tc.wantOK && !errors.Is(err, ErrSandboxIdentityInvalid) {
-				t.Fatalf("VerifySandboxReady(want=%s, got=%s/%v) err=%v, want ErrSandboxIdentityInvalid", tc.wantNet, tc.gotNet, tc.gotInj, err)
+				t.Fatalf("VerifySandboxReady(want=%s, got=%s/%v limit=%d) err=%v, want ErrSandboxIdentityInvalid", tc.wantNet, tc.gotNet, tc.gotInj, tc.limit, err)
 			}
 		}
 	})

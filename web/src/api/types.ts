@@ -4297,11 +4297,8 @@ export interface components {
             queueTimeoutSeconds?: number;
             provisioningTimeoutSeconds?: number;
             idleTimeoutSeconds?: number;
-            /**
-             * @description 新键还受 limits.ttlSeconds.max（部署默认 7200）约束。出队起算，原键重放不重新计时。
-             * @default 1800
-             */
-            ttlSeconds: number;
+            /** @description 省略时默认 1800 秒。新键还受 limits.ttlSeconds.max（部署默认 7200）约束。出队起算，原键重放不重新计时。 */
+            ttlSeconds?: number;
             /** @description 最多 8 项；键须匹配 ^[a-z0-9._-]{1,32}$，值须为合法 UTF-8 字符串、不含 NUL 且编码长度 ≤ 64 UTF-8 字节（非 Unicode 字符数）。 */
             labels?: {
                 [key: string]: string;
