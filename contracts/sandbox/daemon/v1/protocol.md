@@ -175,6 +175,8 @@ A2 在目标集群实测一次并冻结唯一 daemon 布局（`ImageVolume` 直�
 
 ### 6.1 A2 端点
 
+`GET /v1/ready` 的 `execMaxTimeoutSeconds` 是单轮预算上限（整数 3600..25200 秒），不是剩余时间。新版 daemon 声明 25200；仅缺字段的旧 v1 按 3600，显式 null、类型或范围错误拒绝就绪。CP 在原 Pod UID 校验通过的就绪转移中保存原值，不按当时部署值裁剪；升级前已就绪记录按 3600。仅新键受部署与原 daemon 较小上限约束。旧 CP 仍限 3600；先升级 CP 再登记新 daemon digest。沿用 `effectiveDeadlineAt = min(派发前当前时间 + timeoutSeconds, deadlineAt)`，不重新计时或延长现场。
+
 - **`GET /v1/ready`**（CP 超时 `5s`）：daemon 启动自检时一次性确认 `/work/workspace` 尚未预建并记录 `workspacePreexisting: false`（后续上传或 Exec 创建 `/work/workspace` 后的重复 `/v1/ready` 探测**不得**判为布局错误）；每次探测均核验 `/work`、`/work/.staging`、`/run/ap-daemon` 可写且 `lifecycle == "running"`。B1/B2 通过 `network`（`none` / `gateway-only` / `internet` / `internet-gateway`，来自启动时读取并立即清除的 `AP_DAEMON_NETWORK`）与 `gatewayInjectionSupported`（仅当 `network` 为 `gateway-only` 或 `internet-gateway` 时为 `true`，声明本 daemon 支持按轮 mTLS 注入，**不声称已预加载令牌**）完成版本配对；缺此声明的旧 daemon 仅兼容 `none`，其余三种模式必须精确匹配 `network` 且 `gatewayInjectionSupported` 与预期一致，否则 CP 绝不将其发布为 `ready`。成功 `200 OK`：
   ```json
   {
@@ -182,6 +184,7 @@ A2 在目标集群实测一次并冻结唯一 daemon 布局（`ImageVolume` 直�
     "sandboxId": "11111111-1111-4111-8111-111111111111",
     "podUid": "22222222-2222-4222-8222-222222222222",
     "daemonVersion": "0.1.0",
+    "execMaxTimeoutSeconds": 25200,
     "lifecycle": "running",
     "deadlineAt": "2026-12-24T12:30:00Z",
     "idleTimeoutSeconds": 300,

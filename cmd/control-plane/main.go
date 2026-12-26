@@ -256,6 +256,7 @@ func assembleSandboxService(ctx context.Context, cfg *config.Config, store *sqli
 	svc, err := sandbox.New(store, sandboxRuntime, sandbox.Options{
 		GlobalMaxActive:  cfg.SandboxGlobalMaxActive,
 		GlobalMaxQueued:  cfg.SandboxGlobalMaxQueued,
+		TimeLimits:       cfg.SandboxTimeLimits,
 		Callers:          callers,
 		Templates:        cfg.SandboxTemplates,
 		InternetEnabled:  cfg.SandboxInternetEnabled,

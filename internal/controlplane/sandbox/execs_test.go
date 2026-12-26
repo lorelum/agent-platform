@@ -38,6 +38,114 @@ func (s *failExecStore) ApplyObservedExecStatesBatch(ctx context.Context, sandbo
 	return s.Store.ApplyObservedExecStatesBatch(ctx, sandboxID, states, clearFence, now)
 }
 
+func TestSandboxLongExecAdmissionAndReplay(t *testing.T) {
+	ctx := t.Context()
+	clock := newFakeClock(time.Date(2026, 12, 24, 12, 0, 0, 0, time.UTC))
+	store, _ := sqlitetest.New(t)
+	rt := newFakeRuntime(clock)
+	wide := newTestService(t, store, rt, clock, func(o *sandbox.Options) {
+		o.TimeLimits = sandbox.TimeLimits{MaxTTLSeconds: 28800, MaxExecTimeoutSeconds: 25200}
+	})
+	const caller = "caller-a"
+	caps, err := wide.Capabilities(caller)
+	if err != nil || caps.Limits.TTLSeconds.Max != 28800 || caps.Limits.ExecTimeoutSeconds.Max != 25200 || caps.Limits.ExecTimeoutSeconds.Default != 300 {
+		t.Fatalf("capabilities: %+v %v", caps, err)
+	}
+	legacy := createReadySandbox(t, wide, caller, "legacy")
+	if legacy.ExecMaxTimeoutSeconds == nil || *legacy.ExecMaxTimeoutSeconds != 3600 {
+		t.Fatal(legacy.ExecMaxTimeoutSeconds)
+	}
+	var invalid *sandbox.ValidationError
+	calls := 0
+	rt.onSubmitExec = func(_ context.Context, _, _ string, r daemonv1.ExecRequest, _ *sandbox.GatewayExecCredentials) (daemonv1.ExecState, int, error, bool) {
+		calls++
+		if r.EffectiveDeadlineAt != "2026-12-24T20:00:00Z" {
+			t.Errorf("expected hard deadline, got %s", r.EffectiveDeadlineAt)
+		}
+		return daemonv1.ExecState{ExecID: r.ExecID, OpKey: r.OpKey, RequestFingerprint: r.RequestFingerprint, Status: daemonv1.ExecStatusRunning, Source: daemonv1.SourceSandbox}, http.StatusAccepted, nil, true
+	}
+	reject := func(s *sandbox.Service, id string, timeout int) {
+		t.Helper()
+		req := sandbox.ExecRequest{Argv: []string{"true"}, TimeoutSeconds: intPtr(timeout)}
+		if _, _, err := s.SubmitExec(ctx, caller, id, "rejected", req); !errors.As(err, &invalid) {
+			t.Fatalf("timeout %d: %v", timeout, err)
+		}
+		if _, err := s.GetExecByKey(ctx, caller, id, "rejected"); !errors.Is(err, sandbox.ErrNotFound) {
+			t.Fatalf("consumed rejected key: %v", err)
+		}
+	}
+	reject(wide, legacy.ID, 3601)
+	rt.onVerifyReady = func(_ context.Context, exp sandbox.ReadyExpectation) (daemonv1.ReadyResponse, error, bool) {
+		return daemonv1.ReadyResponse{PodUID: exp.PodUID, ExecMaxTimeoutSeconds: 25200}, nil, true
+	}
+	create := sandbox.CreateRequest{Template: "ubuntu-node-offline", TTLSeconds: intPtr(28800)}
+	tooLong := create
+	tooLong.TTLSeconds = intPtr(28801)
+	if _, _, err := wide.Create(ctx, caller, "long", tooLong); !errors.As(err, &invalid) {
+		t.Fatal(err)
+	}
+	sb, created, err := wide.Create(ctx, caller, "long", create)
+	if err != nil || !created {
+		t.Fatalf("create: %v %v", created, err)
+	}
+	// Before Ready the stored daemon limit is only a placeholder, not an admission decision.
+	checkNotReady := func() {
+		t.Helper()
+		v, err := wide.Get(ctx, caller, sb.ID)
+		if err != nil || v.ExecMaxTimeoutSeconds != nil {
+			t.Fatalf("unnegotiated exec limit: %+v, %v", v, err)
+		}
+		req := sandbox.ExecRequest{Argv: []string{"true"}, TimeoutSeconds: intPtr(7200)}
+		if _, _, err := wide.SubmitExec(ctx, caller, sb.ID, "run", req); !errors.Is(err, sandbox.ErrInvalidState) {
+			t.Errorf("new long exec before ready: %v, want ErrInvalidState", err)
+		}
+	}
+	checkNotReady()
+	reject(wide, sb.ID, 25201)
+	if claimed, err := store.ClaimNextQueuedSandbox(ctx, clock.Now(), 4, func(string, string) sandbox.DequeueDecision {
+		return sandbox.DequeueDecision{Authorized: true, MaxActive: 2}
+	}); err != nil || !claimed {
+		t.Fatalf("claim queued sandbox: %v, %v", claimed, err)
+	}
+	checkNotReady()
+	stepAndWait(ctx, wide, 6)
+	sb, err = wide.Get(ctx, caller, sb.ID)
+	if err != nil || sb.State != sandbox.StateReady || sb.ExecMaxTimeoutSeconds == nil || *sb.ExecMaxTimeoutSeconds != 25200 {
+		t.Fatalf("ready: %+v %v", sb, err)
+	}
+	reject(wide, sb.ID, 25201)
+	clock.Advance(2 * time.Hour)
+	req := sandbox.ExecRequest{Argv: []string{"true"}, TimeoutSeconds: intPtr(25200)}
+	ex, created, err := wide.SubmitExec(ctx, caller, sb.ID, "run", req)
+	if err != nil || !created || ex.TimeoutSeconds != 25200 {
+		t.Fatalf("submit: %+v %v", ex, err)
+	}
+	narrow := newTestService(t, store, rt, clock, nil)
+	replay, created, err := narrow.Create(ctx, caller, "long", create)
+	if err != nil || created || replay.ID != sb.ID || replay.ExecMaxTimeoutSeconds == nil || *replay.ExecMaxTimeoutSeconds != 3600 || replay.DeadlineAt == nil || *replay.DeadlineAt != *sb.DeadlineAt {
+		t.Fatalf("create replay: %+v %v", replay, err)
+	}
+	create.TTLSeconds = intPtr(7201)
+	if _, _, err := narrow.Create(ctx, caller, "long", create); !errors.Is(err, sandbox.ErrIdempotencyConflict) {
+		t.Fatal(err)
+	}
+	if _, _, err := narrow.Create(ctx, caller, "new", create); !errors.As(err, &invalid) {
+		t.Fatal(err)
+	}
+	got, created, err := narrow.SubmitExec(ctx, caller, sb.ID, "run", req)
+	if err != nil || created || got.ExecID != ex.ExecID || got.TimeoutSeconds != 25200 {
+		t.Fatalf("exec replay: %+v %v", got, err)
+	}
+	req.TimeoutSeconds = intPtr(3601)
+	if _, _, err := narrow.SubmitExec(ctx, caller, sb.ID, "run", req); !errors.Is(err, sandbox.ErrIdempotencyConflict) {
+		t.Fatal(err)
+	}
+	reject(narrow, sb.ID, 3601)
+	if calls != 1 {
+		t.Fatalf("dispatched %d times", calls)
+	}
+}
+
 func TestSandboxKillAfterLostReceipt(t *testing.T) {
 	for _, tc := range []struct {
 		name           string

@@ -89,7 +89,8 @@ const (
 	MaxIdleTimeoutSeconds             = 1800
 	DefaultTTLSeconds                 = 1800
 	MinTTLSeconds                     = 60
-	MaxTTLSeconds                     = 7200
+	DefaultMaxTTLSeconds              = 7200
+	MaxTTLSeconds                     = 28800
 
 	RetentionHours   = 24
 	RetentionWindow  = RetentionHours * time.Hour
@@ -278,6 +279,7 @@ type LimitsView struct {
 	ProvisioningTimeoutSeconds    RangeLimit `json:"provisioningTimeoutSeconds"`
 	IdleTimeoutSeconds            RangeLimit `json:"idleTimeoutSeconds"`
 	TTLSeconds                    RangeLimit `json:"ttlSeconds"`
+	ExecTimeoutSeconds            RangeLimit `json:"execTimeoutSeconds"`
 	RetentionHours                int        `json:"retentionHours"`
 	UploadDirCompressedMaxBytes   int64      `json:"uploadDirCompressedMaxBytes"`
 	UploadDirUncompressedMaxBytes int64      `json:"uploadDirUncompressedMaxBytes"`
@@ -431,22 +433,23 @@ func ComputeCreateFingerprint(req CreateRequest, defaults RequestDefaults) (stri
 
 // Sandbox is the persistent lifecycle record in SQLite.
 type Sandbox struct {
-	ID                         string
-	CallerID                   string
-	CreateKey                  string
-	RequestFingerprint         string
-	CreationID                 string
-	RequestDefaults            RequestDefaults
-	TemplateName               string
-	Network                    string
-	ResourceProfile            string
-	TemplateSnapshot           TemplateSnapshot
-	TemplateEnv                map[string]string
-	Labels                     map[string]string
-	QueueTimeoutSeconds        int
-	ProvisioningTimeoutSeconds int
-	IdleTimeoutSeconds         int
-	TTLSeconds                 int
+	ID                          string
+	CallerID                    string
+	CreateKey                   string
+	RequestFingerprint          string
+	CreationID                  string
+	RequestDefaults             RequestDefaults
+	TemplateName                string
+	Network                     string
+	ResourceProfile             string
+	TemplateSnapshot            TemplateSnapshot
+	TemplateEnv                 map[string]string
+	Labels                      map[string]string
+	QueueTimeoutSeconds         int
+	ProvisioningTimeoutSeconds  int
+	IdleTimeoutSeconds          int
+	TTLSeconds                  int
+	DaemonExecMaxTimeoutSeconds int
 
 	State             string
 	TerminationReason string
@@ -486,26 +489,27 @@ type Sandbox struct {
 
 // SandboxView is the public HTTP JSON representation (A3.4).
 type SandboxView struct {
-	ID                 string            `json:"id"`
-	CreateKey          string            `json:"createKey"`
-	State              string            `json:"state"`
-	TerminationReason  *string           `json:"terminationReason"`
-	WriteFenced        bool              `json:"writeFenced"`
-	Network            string            `json:"network"`
-	ResourceProfile    string            `json:"resourceProfile"`
-	TemplateSnapshot   TemplateSnapshot  `json:"templateSnapshot"`
-	Labels             map[string]string `json:"labels"`
-	PodUID             *string           `json:"podUid"`
-	CreatedAt          string            `json:"createdAt"`
-	QueueDeadlineAt    string            `json:"queueDeadlineAt"`
-	DequeuedAt         *string           `json:"dequeuedAt"`
-	ReadyAt            *string           `json:"readyAt"`
-	DeadlineAt         *string           `json:"deadlineAt"`
-	IdleTimeoutSeconds int               `json:"idleTimeoutSeconds"`
-	CancelRequestedAt  *string           `json:"cancelRequestedAt"`
-	TerminatedAt       *string           `json:"terminatedAt"`
-	RetentionExpiresAt *string           `json:"retentionExpiresAt"`
-	ContentAvailable   bool              `json:"contentAvailable"`
+	ID                    string            `json:"id"`
+	CreateKey             string            `json:"createKey"`
+	State                 string            `json:"state"`
+	TerminationReason     *string           `json:"terminationReason"`
+	WriteFenced           bool              `json:"writeFenced"`
+	Network               string            `json:"network"`
+	ResourceProfile       string            `json:"resourceProfile"`
+	TemplateSnapshot      TemplateSnapshot  `json:"templateSnapshot"`
+	Labels                map[string]string `json:"labels"`
+	PodUID                *string           `json:"podUid"`
+	CreatedAt             string            `json:"createdAt"`
+	QueueDeadlineAt       string            `json:"queueDeadlineAt"`
+	DequeuedAt            *string           `json:"dequeuedAt"`
+	ReadyAt               *string           `json:"readyAt"`
+	DeadlineAt            *string           `json:"deadlineAt"`
+	IdleTimeoutSeconds    int               `json:"idleTimeoutSeconds"`
+	ExecMaxTimeoutSeconds *int              `json:"execMaxTimeoutSeconds"`
+	CancelRequestedAt     *string           `json:"cancelRequestedAt"`
+	TerminatedAt          *string           `json:"terminatedAt"`
+	RetentionExpiresAt    *string           `json:"retentionExpiresAt"`
+	ContentAvailable      bool              `json:"contentAvailable"`
 }
 
 // CreateKeyView is the response body of GET /v1/sandbox/create-keys/{createKey}.
@@ -522,32 +526,37 @@ type SandboxPage struct {
 }
 
 // ToView converts an internal Sandbox record to the public HTTP view.
-func (s Sandbox) ToView() SandboxView {
+func (s Sandbox) ToView(maxExecTimeoutSeconds int) SandboxView {
 	labels := make(map[string]string, len(s.Labels))
 	for k, v := range s.Labels {
 		labels[k] = v
 	}
+	var execLimit *int
+	if s.ReadyAt != "" {
+		execLimit = new(min(maxExecTimeoutSeconds, s.DaemonExecMaxTimeoutSeconds))
+	}
 	return SandboxView{
-		ID:                 s.ID,
-		CreateKey:          s.CreateKey,
-		State:              s.State,
-		TerminationReason:  strPtrOrNil(s.TerminationReason),
-		WriteFenced:        s.WriteFenced,
-		Network:            s.Network,
-		ResourceProfile:    s.ResourceProfile,
-		TemplateSnapshot:   s.TemplateSnapshot,
-		Labels:             labels,
-		PodUID:             strPtrOrNil(s.PodUID),
-		CreatedAt:          s.CreatedAt,
-		QueueDeadlineAt:    s.QueueDeadlineAt,
-		DequeuedAt:         strPtrOrNil(s.DequeuedAt),
-		ReadyAt:            strPtrOrNil(s.ReadyAt),
-		DeadlineAt:         strPtrOrNil(s.DeadlineAt),
-		IdleTimeoutSeconds: s.IdleTimeoutSeconds,
-		CancelRequestedAt:  strPtrOrNil(s.CancelRequestedAt),
-		TerminatedAt:       strPtrOrNil(s.TerminatedAt),
-		RetentionExpiresAt: strPtrOrNil(s.RetentionExpiresAt),
-		ContentAvailable:   s.State == StateReady,
+		ID:                    s.ID,
+		CreateKey:             s.CreateKey,
+		State:                 s.State,
+		TerminationReason:     strPtrOrNil(s.TerminationReason),
+		WriteFenced:           s.WriteFenced,
+		Network:               s.Network,
+		ResourceProfile:       s.ResourceProfile,
+		TemplateSnapshot:      s.TemplateSnapshot,
+		Labels:                labels,
+		PodUID:                strPtrOrNil(s.PodUID),
+		CreatedAt:             s.CreatedAt,
+		QueueDeadlineAt:       s.QueueDeadlineAt,
+		DequeuedAt:            strPtrOrNil(s.DequeuedAt),
+		ReadyAt:               strPtrOrNil(s.ReadyAt),
+		DeadlineAt:            strPtrOrNil(s.DeadlineAt),
+		IdleTimeoutSeconds:    s.IdleTimeoutSeconds,
+		ExecMaxTimeoutSeconds: execLimit,
+		CancelRequestedAt:     strPtrOrNil(s.CancelRequestedAt),
+		TerminatedAt:          strPtrOrNil(s.TerminatedAt),
+		RetentionExpiresAt:    strPtrOrNil(s.RetentionExpiresAt),
+		ContentAvailable:      s.State == StateReady,
 	}
 }
 

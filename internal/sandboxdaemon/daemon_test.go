@@ -289,7 +289,7 @@ func TestServerMTLSIdentityAndProtocolValidation(t *testing.T) {
 	if err := json.Unmarshal(data, &ready); err != nil {
 		t.Fatal(err)
 	}
-	if ready.WorkspacePreexisting || ready.Lifecycle != daemonv1.LifecycleRunning {
+	if ready.WorkspacePreexisting || ready.Lifecycle != daemonv1.LifecycleRunning || ready.ExecMaxTimeoutSeconds != 25200 {
 		t.Fatalf("unexpected ready payload: %+v", ready)
 	}
 

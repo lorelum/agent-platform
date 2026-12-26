@@ -73,7 +73,7 @@ type Store interface {
 	BeginPodCreate(ctx context.Context, id string, now time.Time) (bool, error)
 	RecordPodOutcome(ctx context.Context, id, op, uid string, cleaned bool, now time.Time) error
 
-	MarkSandboxReady(ctx context.Context, id, podUID string, now time.Time) (bool, error)
+	MarkSandboxReady(ctx context.Context, id, podUID string, daemonLimit int, now time.Time) (bool, error)
 	TransitionSandboxTerminating(ctx context.Context, id, fromState, reason string, podCleaned bool, now time.Time) (bool, error)
 	SetSandboxTerminationReasonIfUnset(ctx context.Context, id, reason string, now time.Time) error
 	MarkSandboxPodCleaned(ctx context.Context, id string, now time.Time) error

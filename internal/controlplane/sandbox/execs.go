@@ -198,6 +198,7 @@ type BeginExecParams struct {
 	StdinSHA256           string
 	TimeoutSeconds        int
 	InjectGateway         bool
+	MaxExecTimeoutSeconds int
 	ValidateGatewayInject func(Sandbox) error
 	Now                   time.Time
 }
@@ -299,16 +300,17 @@ func (s *Service) SubmitExec(ctx context.Context, callerID, sandboxID, opKey str
 	}()
 
 	begin, err := s.store.BeginSandboxExec(ctx, BeginExecParams{
-		CallerID:       callerID,
-		SandboxID:      sandboxID,
-		OpKey:          opKey,
-		ExecID:         execID,
-		Argv:           req.Argv,
-		Cwd:            req.Cwd,
-		Env:            req.Env,
-		StdinSHA256:    stdinSHA,
-		TimeoutSeconds: timeoutSec,
-		InjectGateway:  injectGateway,
+		CallerID:              callerID,
+		SandboxID:             sandboxID,
+		OpKey:                 opKey,
+		ExecID:                execID,
+		Argv:                  req.Argv,
+		Cwd:                   req.Cwd,
+		Env:                   req.Env,
+		StdinSHA256:           stdinSHA,
+		TimeoutSeconds:        timeoutSec,
+		InjectGateway:         injectGateway,
+		MaxExecTimeoutSeconds: s.timeLimits.MaxExecTimeoutSeconds,
 		ValidateGatewayInject: func(sb Sandbox) error {
 			_, err := s.authorizeExistingNetwork(&sb)
 			return err

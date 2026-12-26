@@ -3,7 +3,9 @@
 package sandboxdaemon
 
 import (
+	"archive/tar"
 	"bytes"
+	"compress/gzip"
 	"context"
 	"crypto/sha256"
 	"crypto/tls"
@@ -418,6 +420,37 @@ func TestDaemonExecLinuxReal16MiBAlignedTruncationAndGlobalBudget(t *testing.T) 
 	stG2 := hg.waitExec(idG2, 5000)
 	if !stG2.StdoutTruncated || stG2.StdoutRetainedBytes != 0 || stG2.StdoutBytes != 1 {
 		t.Fatalf("+1 byte past global budget must truncate with 0 retained: %+v", stG2)
+	}
+
+	// More than a pipe buffer on both streams must drain even with no retention left.
+	const idTail = "33333333-3333-4333-8333-333333333394"
+	tailCode, _, tailErr := hg.postExec(daemonv1.ExecRequest{ExecID: idTail, OpKey: "tail", Argv: []string{"sh", "-ec",
+		"head -c 1048576 /dev/zero; head -c 1048576 /dev/zero >&2; printf final > ../outputs/tail.txt"}})
+	if tailCode != http.StatusAccepted {
+		t.Fatalf("tail exec: %d %v", tailCode, tailErr)
+	}
+	st := hg.waitExec(idTail, 5000)
+	if st.Status != daemonv1.ExecStatusSucceeded || st.StdoutBytes != 1048576 || st.StderrBytes != 1048576 ||
+		st.StdoutRetainedBytes != 0 || st.StderrRetainedBytes != 0 || !st.StdoutTruncated || !st.StderrTruncated {
+		t.Fatalf("failed to drain after exhaustion: %+v", st)
+	}
+	resp, body := hg.doReq(t.Context(), http.MethodPost, daemonv1.PathExports, daemonv1.ExportRequest{Paths: []string{"outputs/tail.txt"}, Format: "tar+gzip"})
+	archive, manifest := verifyExportParts(t, resp, body)
+	if len(manifest.Entries) != 1 || manifest.Entries[0].Path != "outputs/tail.txt" || manifest.Entries[0].SHA256 == nil || *manifest.Entries[0].SHA256 != sha256Hex([]byte("final")) {
+		t.Fatalf("missing final output: %+v", manifest)
+	}
+	gz, err := gzip.NewReader(bytes.NewReader(archive))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer gz.Close()
+	tr := tar.NewReader(gz)
+	hdr, err := tr.Next()
+	if err != nil || hdr.Name != "outputs/tail.txt" {
+		t.Fatalf("answer entry: %v, %v", hdr, err)
+	}
+	if data, err := io.ReadAll(tr); err != nil || string(data) != "final" {
+		t.Fatalf("answer: %q, %v", data, err)
 	}
 }
 

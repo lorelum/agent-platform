@@ -14,6 +14,7 @@ import (
 	"strings"
 
 	"github.com/google/go-containerregistry/pkg/name"
+	daemonv1 "github.com/lorelum/agent-platform/contracts/sandbox/daemon/v1"
 	"github.com/lorelum/agent-platform/internal/controlplane/execution/environment"
 	"github.com/lorelum/agent-platform/internal/controlplane/sandbox"
 )
@@ -73,6 +74,7 @@ type Config struct {
 	SandboxGatewayClusterIP string
 	SandboxGlobalMaxActive  int
 	SandboxGlobalMaxQueued  int
+	SandboxTimeLimits       sandbox.TimeLimits
 	SandboxCallers          []SandboxCaller
 	SandboxTemplates        []sandbox.TemplateSpec
 }
@@ -108,6 +110,18 @@ func Load() (*Config, error) {
 	if err != nil {
 		return nil, err
 	}
+	var limits sandbox.TimeLimits
+	limits.MaxTTLSeconds, err = intEnvOr("CONTROL_PLANE_SANDBOX_MAX_TTL_SECONDS", sandbox.DefaultMaxTTLSeconds)
+	if err != nil {
+		return nil, err
+	}
+	limits.MaxExecTimeoutSeconds, err = intEnvOr("CONTROL_PLANE_SANDBOX_MAX_EXEC_TIMEOUT_SECONDS", daemonv1.LegacyExecMaxTimeoutSeconds)
+	if err != nil {
+		return nil, err
+	}
+	if err := limits.Validate(); err != nil {
+		return nil, err
+	}
 	var sandboxCallers []SandboxCaller
 	var sandboxTemplates []sandbox.TemplateSpec
 	if sandboxEnabled {
@@ -121,26 +135,26 @@ func Load() (*Config, error) {
 		}
 	}
 	c := &Config{
-		AdmissionNamespace:     os.Getenv("CONTROL_PLANE_ADMISSION_NAMESPACE"),
-		ExecutionToken:         os.Getenv("CONTROL_PLANE_EXECUTION_TOKEN"),
-		ExecutionCallerID:      os.Getenv("CONTROL_PLANE_EXECUTION_CALLER_ID"),
-		ExecutionCPImage:       os.Getenv("CONTROL_PLANE_EXECUTION_CP_IMAGE"),
-		EnvironmentRegistries:  splitEnvironmentRegistries(os.Getenv("CONTROL_PLANE_ENVIRONMENT_REGISTRIES")),
-		ListenAddr:             envOr("CONTROL_PLANE_LISTEN", ":8080"),
-		DBPath:                 envOr("CONTROL_PLANE_DB", home+"/.agent-platform/control-plane.db"),
-		LogLevel:               envOr("CONTROL_PLANE_LOG_LEVEL", "info"),
-		APIToken:               os.Getenv("CONTROL_PLANE_TOKEN"),
-		GatewayAdminURL:        envOr("CONTROL_PLANE_GATEWAY_ADMIN_URL", "http://gateway-admin-v2:8081"),
-		GatewayAdminToken:      os.Getenv("CONTROL_PLANE_GATEWAY_ADMIN_TOKEN"),
-		K8sAPIURL:              os.Getenv("CONTROL_PLANE_K8S_API_URL"),
-		K8sToken:               os.Getenv("CONTROL_PLANE_K8S_TOKEN"),
-		K8sTokenFile:           os.Getenv("CONTROL_PLANE_K8S_TOKEN_FILE"),
-		K8sCAFile:              os.Getenv("CONTROL_PLANE_K8S_CA_FILE"),
-		K8sNamespace:           envOr("CONTROL_PLANE_K8S_NAMESPACE", "agents"),
-		RuntimeDialTemplate:    os.Getenv("CONTROL_PLANE_RUNTIME_DIAL_TEMPLATE"),
-		MaxContainers:          maxContainers,
-		PaseoExposureEnabled:   paseoExposure,
-		PaseoDomainSuffix:      os.Getenv("CONTROL_PLANE_PASEO_DOMAIN_SUFFIX"),
+		AdmissionNamespace:      os.Getenv("CONTROL_PLANE_ADMISSION_NAMESPACE"),
+		ExecutionToken:          os.Getenv("CONTROL_PLANE_EXECUTION_TOKEN"),
+		ExecutionCallerID:       os.Getenv("CONTROL_PLANE_EXECUTION_CALLER_ID"),
+		ExecutionCPImage:        os.Getenv("CONTROL_PLANE_EXECUTION_CP_IMAGE"),
+		EnvironmentRegistries:   splitEnvironmentRegistries(os.Getenv("CONTROL_PLANE_ENVIRONMENT_REGISTRIES")),
+		ListenAddr:              envOr("CONTROL_PLANE_LISTEN", ":8080"),
+		DBPath:                  envOr("CONTROL_PLANE_DB", home+"/.agent-platform/control-plane.db"),
+		LogLevel:                envOr("CONTROL_PLANE_LOG_LEVEL", "info"),
+		APIToken:                os.Getenv("CONTROL_PLANE_TOKEN"),
+		GatewayAdminURL:         envOr("CONTROL_PLANE_GATEWAY_ADMIN_URL", "http://gateway-admin-v2:8081"),
+		GatewayAdminToken:       os.Getenv("CONTROL_PLANE_GATEWAY_ADMIN_TOKEN"),
+		K8sAPIURL:               os.Getenv("CONTROL_PLANE_K8S_API_URL"),
+		K8sToken:                os.Getenv("CONTROL_PLANE_K8S_TOKEN"),
+		K8sTokenFile:            os.Getenv("CONTROL_PLANE_K8S_TOKEN_FILE"),
+		K8sCAFile:               os.Getenv("CONTROL_PLANE_K8S_CA_FILE"),
+		K8sNamespace:            envOr("CONTROL_PLANE_K8S_NAMESPACE", "agents"),
+		RuntimeDialTemplate:     os.Getenv("CONTROL_PLANE_RUNTIME_DIAL_TEMPLATE"),
+		MaxContainers:           maxContainers,
+		PaseoExposureEnabled:    paseoExposure,
+		PaseoDomainSuffix:       os.Getenv("CONTROL_PLANE_PASEO_DOMAIN_SUFFIX"),
 		SandboxEnabled:          sandboxEnabled,
 		SandboxInternetEnabled:  sandboxInternetEnabled,
 		SandboxServerCASecret:   envOr("CONTROL_PLANE_SANDBOX_SERVER_CA_SECRET", DefaultSandboxServerCASecret),
@@ -148,6 +162,7 @@ func Load() (*Config, error) {
 		SandboxGatewayClusterIP: os.Getenv("CONTROL_PLANE_SANDBOX_GATEWAY_CLUSTER_IP"),
 		SandboxGlobalMaxActive:  sandboxGlobalMaxActive,
 		SandboxGlobalMaxQueued:  sandboxGlobalMaxQueued,
+		SandboxTimeLimits:       limits,
 		SandboxCallers:          sandboxCallers,
 		SandboxTemplates:        sandboxTemplates,
 	}

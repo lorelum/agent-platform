@@ -55,6 +55,30 @@ func setValidSandboxEnv(t *testing.T) (callerToken string) {
 	return callerToken
 }
 
+func TestLoadSandboxTimeLimits(t *testing.T) {
+	setValidSandboxEnv(t)
+	for _, tc := range []struct {
+		ttl, exec         string
+		wantTTL, wantExec int
+	}{
+		{"", "", 7200, 3600}, {"28800", "25200", 28800, 25200},
+		{"7200", "7200", 7200, 7200}, {"7200", "7201", 0, 0},
+		{"7199", "", 0, 0}, {"", "3599", 0, 0},
+		{"28801", "", 0, 0}, {"28800", "25201", 0, 0}, {"0", "0", 0, 0},
+	} {
+		t.Setenv("CONTROL_PLANE_SANDBOX_MAX_TTL_SECONDS", tc.ttl)
+		t.Setenv("CONTROL_PLANE_SANDBOX_MAX_EXEC_TIMEOUT_SECONDS", tc.exec)
+		cfg, err := Load()
+		if tc.wantTTL == 0 {
+			if err == nil {
+				t.Errorf("accepted invalid limits %+v", tc)
+			}
+		} else if err != nil || cfg.SandboxTimeLimits.MaxTTLSeconds != tc.wantTTL || cfg.SandboxTimeLimits.MaxExecTimeoutSeconds != tc.wantExec {
+			t.Errorf("unexpected limits for %+v: %v", tc, err)
+		}
+	}
+}
+
 func TestLoadSandboxDisabledByDefault(t *testing.T) {
 	clearK8sEnv(t)
 	t.Setenv("CONTROL_PLANE_SANDBOX_ENABLED", "")

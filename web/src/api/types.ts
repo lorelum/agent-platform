@@ -4218,6 +4218,7 @@ export interface components {
             provisioningTimeoutSeconds: components["schemas"]["SandboxRangeLimit"];
             idleTimeoutSeconds: components["schemas"]["SandboxRangeLimit"];
             ttlSeconds: components["schemas"]["SandboxRangeLimit"];
+            execTimeoutSeconds: components["schemas"]["SandboxRangeLimit"];
             retentionHours: number;
             /** Format: int64 */
             uploadDirCompressedMaxBytes: number;
@@ -4296,6 +4297,7 @@ export interface components {
             queueTimeoutSeconds?: number;
             provisioningTimeoutSeconds?: number;
             idleTimeoutSeconds?: number;
+            /** @description 省略时默认 1800 秒。新键还受 limits.ttlSeconds.max（部署默认 7200）约束。出队起算，原键重放不重新计时。 */
             ttlSeconds?: number;
             /** @description 最多 8 项；键须匹配 ^[a-z0-9._-]{1,32}$，值须为合法 UTF-8 字符串、不含 NUL 且编码长度 ≤ 64 UTF-8 字节（非 Unicode 字符数）。 */
             labels?: {
@@ -4328,6 +4330,8 @@ export interface components {
             /** Format: date-time */
             deadlineAt: string | null;
             idleTimeoutSeconds: number;
+            /** @description readyAt 为 null 时为 null；曾就绪后为当前部署与原 Pod daemon 上限的较小值，旧 daemon 未声明时按 3600。不是剩余 TTL，也不表示当前可执行。 */
+            execMaxTimeoutSeconds: number | null;
             /** Format: date-time */
             cancelRequestedAt: string | null;
             /** Format: date-time */
@@ -4427,7 +4431,10 @@ export interface components {
             };
             /** @description 标准 Base64 编码的标准输入（解码上限 1 MiB；省略或空串等同空输入）。 */
             stdinBase64?: string;
-            /** @default 300 */
+            /**
+             * @description 新键超过现场 execMaxTimeoutSeconds 返回 400 INVALID_ARGUMENT，不占键；原键优先重放或冲突。实际截止不晚于 deadlineAt。
+             * @default 300
+             */
             timeoutSeconds: number;
             /**
              * @description 默认 false（普通命令不注入网关凭据）。设为 true 时仅允许在含网关能力的沙箱（network=gateway-only 或 internet-gateway）且当前部署与 Caller 仍具该模式所需的全部权限时按轮 mTLS 注入 AP_GATEWAY_URL 与 AP_GATEWAY_TOKEN；在 network=none 或 internet 上返 422 SANDBOX_INJECT_GATEWAY_DISALLOWED，internet-gateway 关闭公网后返 422 SANDBOX_INTERNET_CAPABILITY_DISABLED，部署关闭模型能力返 422 SANDBOX_MODEL_CAPABILITY_DISABLED，Caller 无权返 403 SANDBOX_CAPABILITY_FORBIDDEN。
@@ -4447,6 +4454,7 @@ export interface components {
             opKey: string;
             requestFingerprint: string;
             cwd: string;
+            /** @description 受理时的请求预算，不随部署收紧或剩余 TTL 改写。 */
             timeoutSeconds: number;
             injectGateway: boolean;
             status: components["schemas"]["SandboxExecStatus"];

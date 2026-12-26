@@ -167,6 +167,17 @@ Sandbox 在 CP 侧默认关闭，独立于 `CONTROL_PLANE_EXECUTION_TOKEN`、旧
   ]
   ```
 
+可选长任务配置（秒，需同时满足区间和 Exec ≤ TTL，非法值启动失败）：
+
+| CP 环境变量 | 默认上限 | 可设范围 |
+| --- | ---: | ---: |
+| `CONTROL_PLANE_SANDBOX_MAX_TTL_SECONDS` | 7200 | 7200..28800 |
+| `CONTROL_PLANE_SANDBOX_MAX_EXEC_TIMEOUT_SECONDS` | 3600 | 3600..25200 |
+
+先升级持久化 CP（SQLite 58），再登记声明 `execMaxTimeoutSeconds` 的 v1 daemon digest。旧 CP 仍限 3600；旧 daemon 缺字段、旧已就绪行按 3600，显式非法声明拒绝就绪。`limits.ttlSeconds.max`、`limits.execTimeoutSeconds.max` 看部署，Ready 后看现场 `execMaxTimeoutSeconds`，不能只看协议号。部署收紧只限制新键，已受理的原键、预算与截止不变。请求默认 TTL/Exec/idle 仍为 1800/300/300，idle 最高 1800。详见[调用与交付指南](../../../docs/operations/sandbox.md)。
+
+签发前检查服务端 CA 剩余超过 24h、双方 CA 和 CP 客户端叶证书覆盖截止。服务端叶证书 `NotAfter` 取截止后 1h、签发后 24h 较早者且受 CA 限制。Pod `ActiveDeadlineSeconds=ceil(remaining)+60s` 仅兜底，证书、Pod 宽限和网关授权都不延长 `deadlineAt`。
+
 ### 5.2 Caller 密钥轮换与排空
 
 - **无损轮换（保留归属与幂等域）**：保持同一 `callerId` 不变，在集群 Secret 的 `tokens` 数组中先追加新密钥并重启 CP；调用方切至新密钥后，再移除旧密钥并重启 CP。原 Caller 的所有沙箱与 `createKey` 归属不变。
@@ -378,6 +389,15 @@ Sandbox 在 CP 侧默认关闭，独立于 `CONTROL_PLANE_EXECUTION_TOKEN`、旧
 5. **采集资源、耗时与清理收口**：
    - 单列下载、解压、安装耗时，以及 `HOME`、`/tmp`、`/work` 磁盘增量（实测确认 `HOME`/`/tmp` 256 MiB 额度是否充足）、CPU/内存峰值与退出后回落。
    - 验证 Export 仅含工作区/产出，不包含 `/work/tools`、`/work/bin`、`/work/cache`；删除现场后核对 `kubectl -n ap-sandbox get pods,secrets` 无残留、网关授权已回收、集群无新任务镜像产生。
+
+### 7.6 长任务上线与复验
+
+时间上限是 **CP 级配置，影响所有 Caller**。只能从默认上限向上调整；并发配额不能限制单次占用时长。若只有部分 Caller 需要长任务，使用独立受控 CP 和执行域，不要直接放宽共享部署。
+
+- **执行窗口**：留足初始化和导出时间。Gateway 授权仅驻留在网关进程内，安排长任务时避开重启窗口。`ready` 不保证模型授权仍有效：网关换代后，新的 `injectGateway=true` 请求仍可能被受理，模型调用随后返回 401。保留现场与结果，不自动补签或重放。遇到 429，用脱敏错误码区分并发限制、总请求额度和上游拒绝；单凭缺少转发日志无法归因。
+- **原生工具**：在 `RuntimeDefault` 下若内层隔离返回 EPERM，先核对用户命名空间和运行时约束。不要为兼容 CLI 自动关闭内层隔离或放宽节点策略。同 UID 工具可能读取凭据；联网时只处理获准外传的数据。见[调用与交付指南](../../../docs/operations/sandbox.md)。
+- **恢复验证**：在隔离环境用持久化 CP 运行一次连续超过 3600 秒的普通 Exec，再按预算运行代表性 Agent 任务。断开调用方并重启测试 CP，按原键核对同一 Exec ID、Pod UID 和截止时间，确认没有重复启动。分别测试 Kill、单轮超时及下载期间现场到期；日志截断时独立校验导出的最终文件，不把半成品当成交付成功。
+- **容量**：区分调度预留与实际使用，分阶段观察初始化、执行和退出后的匿名内存、文件缓存与临时存储。工作卷占用计入 Pod 总临时存储，不是额外额度。
 
 ## 8. 回退顺序
 

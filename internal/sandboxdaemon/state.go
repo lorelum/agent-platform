@@ -404,6 +404,7 @@ func (s *StateMachine) ReadySnapshot() (daemonv1.ReadyResponse, *daemonv1.ErrorR
 			return cancel
 		}
 		resp = daemonv1.ReadyResponse{
+			ExecMaxTimeoutSeconds:     daemonv1.ExecMaxTimeoutSeconds,
 			ProtocolVersion:           daemonv1.ProtocolVersion,
 			SandboxID:                 s.sandboxID,
 			PodUID:                    s.podUID,

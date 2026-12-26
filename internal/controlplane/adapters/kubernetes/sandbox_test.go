@@ -303,6 +303,20 @@ func TestSandboxAdapterBudgetRoutingTimeoutCapAndTLSExpirySeparation(t *testing.
 		t.Fatalf("expected new issuance rejected when server CA < 24h, got %+v", res)
 	}
 
+	for _, tt := range []struct{ ca, leaf time.Duration }{{7 * time.Hour, 24 * time.Hour}, {72 * time.Hour, 7 * time.Hour}} {
+		server, client := makeSandboxTrustSecretsWithTTL(t, "agent-platform", false, 72*time.Hour, tt.ca, tt.leaf)
+		short, err := newSandboxAdapter(fake.NewSimpleClientset(server, client), fake.NewSimpleClientset(), "agent-platform", "ap-sandbox")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := short.ConfigureSandboxTLS(context.Background(), SandboxTLSRefs{ServerCASecret: DefaultSandboxServerCASecret, ClientSecret: DefaultSandboxClientSecret}); err != nil {
+			t.Fatal(err)
+		}
+		if res := short.CreateSandboxSecret(context.Background(), testSandboxID, now.Add(8*time.Hour)); res.Outcome != OutcomeNeverStarted {
+			t.Fatalf("issued beyond client trust lifetime %+v: %+v", tt, res)
+		}
+	}
+
 	// 4. Shared CA fails closed; production NewClient -> NewSandboxAdapter rejects same namespace.
 	badCA, badCl := makeSandboxTrustSecrets(t, "agent-platform", true)
 	aBad, _ := newSandboxAdapter(fake.NewSimpleClientset(badCA, badCl), fake.NewSimpleClientset(), "agent-platform", "ap-sandbox")
