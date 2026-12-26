@@ -533,6 +533,39 @@ func TestDaemonFenceAbsentVsLateUploadAndIdleRace(t *testing.T) {
 	}
 }
 
+func verifyExportParts(t *testing.T, resp *http.Response, body []byte) ([]byte, daemonv1.ExportManifest) {
+	t.Helper()
+	mediaType, params, err := mime.ParseMediaType(resp.Header.Get("Content-Type"))
+	if err != nil || mediaType != "multipart/mixed" || params["boundary"] == "" {
+		t.Fatalf("invalid export Content-Type: %q err=%v", resp.Header.Get("Content-Type"), err)
+	}
+	mr := multipart.NewReader(bytes.NewReader(body), params["boundary"])
+	readPart := func() []byte {
+		t.Helper()
+		p, err := mr.NextPart()
+		if err != nil {
+			t.Fatal(err)
+		}
+		data, err := io.ReadAll(p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return data
+	}
+	archive := readPart()
+	var manifest daemonv1.ExportManifest
+	if err := json.Unmarshal(readPart(), &manifest); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := mr.NextPart(); err != io.EOF {
+		t.Fatalf("expected closing boundary after manifest, got %v", err)
+	}
+	if !manifest.Complete || manifest.ArchiveSHA256 != sha256Hex(archive) || manifest.ArchiveBytes != int64(len(archive)) || manifest.EntryCount != len(manifest.Entries) {
+		t.Fatalf("manifest integrity mismatch: %+v", manifest)
+	}
+	return archive, manifest
+}
+
 func TestDaemonExportPruningDedupSortingAndManifestVerification(t *testing.T) {
 	const (
 		sandboxID = "11111111-1111-4111-8111-111111111111"
@@ -609,42 +642,7 @@ func TestDaemonExportPruningDedupSortingAndManifestVerification(t *testing.T) {
 	if resp.Header.Get(daemonv1.HeaderExportFormat) != daemonv1.ExportHeaderFormatV1 || resp.Header.Get(daemonv1.HeaderSource) != daemonv1.SourceSandbox {
 		t.Fatalf("missing export headers: %+v", resp.Header)
 	}
-	mediaType, params, err := mime.ParseMediaType(resp.Header.Get("Content-Type"))
-	if err != nil || mediaType != "multipart/mixed" || params["boundary"] == "" {
-		t.Fatalf("invalid export Content-Type: %q err=%v", resp.Header.Get("Content-Type"), err)
-	}
-	if !bytes.Contains(body, []byte("--"+params["boundary"]+"--")) {
-		t.Fatal("missing closing multipart boundary")
-	}
-
-	mr := multipart.NewReader(bytes.NewReader(body), params["boundary"])
-	p1, err := mr.NextPart()
-	if err != nil {
-		t.Fatalf("read part 1: %v", err)
-	}
-	archiveBytes, err := io.ReadAll(p1)
-	if err != nil {
-		t.Fatalf("read archive: %v", err)
-	}
-	p2, err := mr.NextPart()
-	if err != nil {
-		t.Fatalf("read part 2: %v", err)
-	}
-	manifestRaw, err := io.ReadAll(p2)
-	if err != nil {
-		t.Fatalf("read manifest: %v", err)
-	}
-	if _, err := mr.NextPart(); err != io.EOF {
-		t.Fatalf("expected EOF after part 2, got %v", err)
-	}
-
-	var manifest daemonv1.ExportManifest
-	if err := json.Unmarshal(manifestRaw, &manifest); err != nil {
-		t.Fatalf("unmarshal manifest: %v", err)
-	}
-	if !manifest.Complete || manifest.ArchiveSHA256 != sha256Hex(archiveBytes) || manifest.ArchiveBytes != int64(len(archiveBytes)) || manifest.EntryCount != len(manifest.Entries) {
-		t.Fatalf("manifest integrity mismatch: %+v", manifest)
-	}
+	archiveBytes, manifest := verifyExportParts(t, resp, body)
 
 	// Verify UTF-8 sort order, exclude pruning, deduplication, and 1-to-1 tar match.
 	gzr, err := gzip.NewReader(bytes.NewReader(archiveBytes))

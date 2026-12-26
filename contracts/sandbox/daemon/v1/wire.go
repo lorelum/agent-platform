@@ -187,7 +187,8 @@ const (
 	ExecMaxStdinBytes               int64 = 1 << 20
 	ExecDefaultTimeoutSeconds             = 300
 	ExecMinTimeoutSeconds                 = 1
-	ExecMaxTimeoutSeconds                 = 3600
+	LegacyExecMaxTimeoutSeconds           = 3600
+	ExecMaxTimeoutSeconds                 = 25200
 	ExecMaxWaitMs                         = 30000
 	ExecMaxPerSandbox                     = 256
 	ExecSubmitTimeoutSeconds              = 10
@@ -249,22 +250,38 @@ type ActiveOp struct {
 	StartedAt string `json:"startedAt"`
 }
 
+// ExecTimeoutLimit reserves zero for an omitted legacy Ready field.
+type ExecTimeoutLimit int
+
+func (v *ExecTimeoutLimit) UnmarshalJSON(data []byte) error {
+	var n int
+	if err := json.Unmarshal(data, &n); err != nil {
+		return err
+	}
+	if n < LegacyExecMaxTimeoutSeconds || n > ExecMaxTimeoutSeconds {
+		return errors.New("invalid execMaxTimeoutSeconds")
+	}
+	*v = ExecTimeoutLimit(n)
+	return nil
+}
+
 // ReadyResponse is returned by GET /v1/ready.
 type ReadyResponse struct {
-	ProtocolVersion           string    `json:"protocolVersion"`
-	SandboxID                 string    `json:"sandboxId"`
-	PodUID                    string    `json:"podUid"`
-	DaemonVersion             string    `json:"daemonVersion"`
-	Lifecycle                 string    `json:"lifecycle"`
-	DeadlineAt                string    `json:"deadlineAt"`
-	IdleTimeoutSeconds        int       `json:"idleTimeoutSeconds"`
-	IdleSince                 string    `json:"idleSince"`
-	ServerTime                string    `json:"serverTime"`
-	WorkRoot                  string    `json:"workRoot"`
-	WorkspacePreexisting      bool      `json:"workspacePreexisting"`
-	ActiveOp                  *ActiveOp `json:"activeOp"`
-	Network                   string    `json:"network,omitempty"`
-	GatewayInjectionSupported bool      `json:"gatewayInjectionSupported"`
+	ExecMaxTimeoutSeconds     ExecTimeoutLimit `json:"execMaxTimeoutSeconds,omitempty"`
+	ProtocolVersion           string           `json:"protocolVersion"`
+	SandboxID                 string           `json:"sandboxId"`
+	PodUID                    string           `json:"podUid"`
+	DaemonVersion             string           `json:"daemonVersion"`
+	Lifecycle                 string           `json:"lifecycle"`
+	DeadlineAt                string           `json:"deadlineAt"`
+	IdleTimeoutSeconds        int              `json:"idleTimeoutSeconds"`
+	IdleSince                 string           `json:"idleSince"`
+	ServerTime                string           `json:"serverTime"`
+	WorkRoot                  string           `json:"workRoot"`
+	WorkspacePreexisting      bool             `json:"workspacePreexisting"`
+	ActiveOp                  *ActiveOp        `json:"activeOp"`
+	Network                   string           `json:"network,omitempty"`
+	GatewayInjectionSupported bool             `json:"gatewayInjectionSupported"`
 }
 
 // StatusResponse is returned by GET /v1/status.

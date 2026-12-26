@@ -19,6 +19,7 @@ const sandboxColumns = `id, caller_id, create_key, request_fingerprint, creation
  request_defaults_json, template_name, network, resource_profile,
  template_snapshot_json, template_env_json, labels_json,
  queue_timeout_seconds, provisioning_timeout_seconds, idle_timeout_seconds, ttl_seconds,
+ daemon_exec_max_timeout_seconds,
  state, termination_reason, write_fenced,
  created_at, queue_deadline_at, dequeued_at, provisioning_deadline_at,
  ready_at, deadline_at, cancel_requested_at, terminated_at, cleaned_at, retention_expires_at,
@@ -39,6 +40,7 @@ func scanSandbox(row rowScanner) (sandbox.Sandbox, error) {
 		&defaultsJSON, &s.TemplateName, &s.Network, &s.ResourceProfile,
 		&snapJSON, &envJSON, &labelsJSON,
 		&s.QueueTimeoutSeconds, &s.ProvisioningTimeoutSeconds, &s.IdleTimeoutSeconds, &s.TTLSeconds,
+		&s.DaemonExecMaxTimeoutSeconds,
 		&s.State, &termReason, &writeFenced,
 		&s.CreatedAt, &s.QueueDeadlineAt, &dequeuedAt, &provDeadlineAt,
 		&readyAt, &deadlineAt, &cancelAt, &terminatedAt, &cleanedAt, &retentionAt,
@@ -176,6 +178,7 @@ func (s *Store) AcceptSandbox(ctx context.Context, params sandbox.AcceptParams) 
 		}
 		stored = rec
 		stored.State = sandbox.StateQueued
+		stored.DaemonExecMaxTimeoutSeconds = daemonv1.LegacyExecMaxTimeoutSeconds
 		stored.SecretOp = sandbox.OpNeverStarted
 		stored.PodOp = sandbox.OpNeverStarted
 		stored.GatewayAuthOp = sandbox.OpNeverStarted
@@ -656,18 +659,19 @@ func (s *Store) RecordPodOutcome(ctx context.Context, id, op, uid string, cleane
 	return nil
 }
 
-func (s *Store) MarkSandboxReady(ctx context.Context, id, podUID string, now time.Time) (bool, error) {
+func (s *Store) MarkSandboxReady(ctx context.Context, id, podUID string, daemonLimit int, now time.Time) (bool, error) {
 	nowStr := sandbox.FormatTimestamp(now)
 	res, err := s.db.ExecContext(ctx,
 		`UPDATE sandboxes SET
 			state = ?,
 			ready_at = ?,
+			daemon_exec_max_timeout_seconds = ?,
 			updated_at = ?
 		 WHERE id = ? AND state = ? AND pod_uid = ?
 		   AND cancel_requested_at IS NULL
 		   AND provisioning_deadline_at > ?
 		   AND deadline_at > ?`,
-		sandbox.StateReady, nowStr, nowStr,
+		sandbox.StateReady, nowStr, daemonLimit, nowStr,
 		id, sandbox.StateProvisioning, podUID, nowStr, nowStr)
 	if err != nil {
 		return false, fmt.Errorf("mark sandbox ready: %w", err)

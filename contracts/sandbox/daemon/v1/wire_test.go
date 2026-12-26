@@ -5,10 +5,20 @@ import (
 	"crypto/elliptic"
 	"crypto/rand"
 	"crypto/x509"
+	"encoding/json"
 	"net/url"
 	"testing"
 	"time"
 )
+
+func TestReadyRejectsInvalidExplicitExecLimit(t *testing.T) {
+	for _, raw := range []string{"null", "0", "-1", "3599", "25201", "3600.5", `"7200"`} {
+		var ready ReadyResponse
+		if err := json.Unmarshal([]byte(`{"execMaxTimeoutSeconds":`+raw+`}`), &ready); err == nil {
+			t.Errorf("accepted invalid limit %s", raw)
+		}
+	}
+}
 
 func TestSandboxIDAndIdentityHelpers(t *testing.T) {
 	valid := "11111111-1111-4111-8111-111111111111"

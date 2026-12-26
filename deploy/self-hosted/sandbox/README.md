@@ -167,6 +167,17 @@ Sandbox 在 CP 侧默认关闭，独立于 `CONTROL_PLANE_EXECUTION_TOKEN`、旧
   ]
   ```
 
+可选长任务配置（秒，需同时满足区间和 Exec ≤ TTL，非法值启动失败）：
+
+| CP 环境变量 | 默认上限 | 可设范围 |
+| --- | ---: | ---: |
+| `CONTROL_PLANE_SANDBOX_MAX_TTL_SECONDS` | 7200 | 7200..28800 |
+| `CONTROL_PLANE_SANDBOX_MAX_EXEC_TIMEOUT_SECONDS` | 3600 | 3600..25200 |
+
+先升级持久化 CP（SQLite 58），再登记声明 `execMaxTimeoutSeconds` 的 v1 daemon digest。旧 CP 仍限 3600；旧 daemon 缺字段、旧已就绪行按 3600，显式非法声明拒绝就绪。`limits.ttlSeconds.max`、`limits.execTimeoutSeconds.max` 看部署，Ready 后看现场 `execMaxTimeoutSeconds`，不能只看协议号。部署收紧只限制新键，已受理的原键、预算与截止不变。请求默认 TTL/Exec/idle 仍为 1800/300/300，idle 最高 1800。详见[调用与交付指南](../../../docs/operations/sandbox.md)。
+
+签发前检查服务端 CA 剩余超过 24h、双方 CA 和 CP 客户端叶证书覆盖截止。服务端叶证书 `NotAfter` 取截止后 1h、签发后 24h 较早者且受 CA 限制。Pod `ActiveDeadlineSeconds=ceil(remaining)+60s` 仅兜底，证书、Pod 宽限和网关授权都不延长 `deadlineAt`。
+
 ### 5.2 Caller 密钥轮换与排空
 
 - **无损轮换（保留归属与幂等域）**：保持同一 `callerId` 不变，在集群 Secret 的 `tokens` 数组中先追加新密钥并重启 CP；调用方切至新密钥后，再移除旧密钥并重启 CP。原 Caller 的所有沙箱与 `createKey` 归属不变。
@@ -378,6 +389,18 @@ Sandbox 在 CP 侧默认关闭，独立于 `CONTROL_PLANE_EXECUTION_TOKEN`、旧
 5. **采集资源、耗时与清理收口**：
    - 单列下载、解压、安装耗时，以及 `HOME`、`/tmp`、`/work` 磁盘增量（实测确认 `HOME`/`/tmp` 256 MiB 额度是否充足）、CPU/内存峰值与退出后回落。
    - 验证 Export 仅含工作区/产出，不包含 `/work/tools`、`/work/bin`、`/work/cache`；删除现场后核对 `kubectl -n ap-sandbox get pods,secrets` 无残留、网关授权已回收、集群无新任务镜像产生。
+
+### 7.6 长轮次复验与证据边界（另行授权）
+
+**历史样本，不是数小时证明。** `5954659b` 上 Node 24 Bookworm 普通 Exec 安装 Codex 0.179.0 和 Bun，一次安装约 39 秒，另有 Agent 实际安装使用 uv、Skill 修复及原始/隐藏测试通过的记录。同现场三个 Session、指定 ID 四轮 Resume，Kill 后该版本曾恢复被中断会话。真实 Codex 等待期间重启独立持久化 CP，报告约 10.32 秒恢复、原 Pod UID 不变、启动标记一次；无模型两轮各约 15 分钟、各 60 次心跳，第二轮重启 CP。不能合算连续 30 分钟，也不能外推节点、临时库或 Gateway 丢失后的恢复。
+
+- **原生接入**：沿用 §7.5 一次安装，每轮显式 `CODEX_HOME=/work/inputs/codex-home`。联网首次插件缓存 `$CODEX_HOME/.tmp/plugins` 约 109 MiB，记录长期增长，避免争用 256 MiB HOME。登录 Shell 可能重置 PATH，使用绝对路径或用户自选 `.profile`，以 Agent 实际调用验证。按[接入指南 §4.1](../../../docs/operations/sandbox.md)用 `exec resume <原生会话ID>`、新键、新 `-o` 路径，按原键查回不是新一轮。逐轮导出校验，不导出整个 HOME。场外摘要盲验记忆、初始不预置目标配置、记录已恢复的失败工具事件。
+- **隔离**：现场 `RuntimeDefault` 下 `unshare(CLONE_NEWUSER)` 返回 EPERM，能查询 Landlock ABI v6，节点 `unprivileged_userns_clone=1`；常驻 Worker 的 Unconfined/Unmasked 不构成单变量对照。受控可信样本经明确授权放宽 Codex 内层隔离后曾运行，不据此默认启用 `danger-full-access`，不提权、不改 sysctl、PSA 或 seccomp。不同 Session 同 UID，工具和安装脚本能读同权限文件，联网可外传；只交付本任务允许暴露的数据，安装不注入令牌。
+- **网关**：安排 Recreate 部署不重启的窗口。ExecAuth 在进程内，重启后后续请求可能 401，不保证在途流，保留日志与可导出现场，不自动补签或重放。核对实际额度（每授权最多 10000 次、并发最多 32），不随时长扩大。首测并发 1 出现 429，报告记为转发前 `concurrency_limit_exceeded`，未独立保留原始拒绝码；无 `sandbox_exec_forward` 不能排除 `request_limit_exceeded`。并发 2 曾成功一轮，仅作受控起点，不改默认。固定其他变量，保存脱敏拒绝码和对应转发/上游状态，区分上游 429，不能断言请求重叠原因。
+- **长测顺序**：独立持久化 CP、现场 28800、单轮 25200，先跑单次连续 **超过 3600 秒** 的普通 Exec（启动标记追加一次、定期写序号和时间），再按授权预算跑代表性 2–6h 真实 Agent。各自断开调用方并重启 CP，原键查回同 Exec ID、Pod UID、原截止，核对启动一次、心跳无缺号重复、结果可导出。记录版本、实际时长、最长已证时长及距 6h 的缺口；模拟、拆轮不计。另用可控输出验证单流 16 MiB 及 +1、累计 192 MiB 后继续排空与末尾文件，按 §4.1 做真实 CLI 成功和失败对照。
+- **故障矩阵**：分别测主动 Kill、单轮超时、网关额度耗尽与授权失效，区分进程终态和模型错误，现场有效时查回并导出。短 TTL（如 60 秒、idle 设 120 秒）分别让运行、空闲、慢速下载跨绝对截止；另设 idle 30 秒反复 GET/读日志确认不续租。不得把中断下载当完整交付。验证同键同参不再派发、异参 409、跨 Caller 404，核对原 UID Pod、Secret 清理及撤权收敛。
+- **网络与容量**：#590 继续跟踪。此前 RFC1918 仅模拟标签受限探针；用 CP 真建 `internet`、`internet-gateway`，分别以普通 Exec 对获准自有 `net-gap-echo` 做节点内网、局域网、同域其他现场的同组正反对照。对照也超时不能证明阻断，无 IPv6 路由记不适用；未证范围不开放给不可信用户。
+- **资源与存储**：样本 Burstable，CPU request/limit 1/2 核，内存和临时存储各 2/4 GiB。九次执行后匿名约 10 MiB、文件缓存约 887 MiB、`/work` 约 754 MiB，匿名不等于总内存，工作卷 4 GiB 不另加到总预算。大项目按安装、编译、模型等待、退出采集 §6.2 指标及 Pod 总临时存储；获准后比较 2–3 现场错峰和同时初始化，记录调度等待、节流、PID、OOM/驱逐。无数据不降 requests 或扩卷。独立核实 CP 持久化和 Retain 卷归属，历史 Released 卷删除 PVC 不证明物理回收，另行授权处置。
 
 ## 8. 回退顺序
 

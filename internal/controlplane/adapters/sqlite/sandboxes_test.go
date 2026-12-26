@@ -3,6 +3,7 @@ package sqlite
 import (
 	"context"
 	"database/sql"
+	"fmt"
 	"os"
 	"path/filepath"
 	"sync"
@@ -164,7 +165,13 @@ func TestSandboxMigrationPreservesLegacyResourcesAndOwnership(t *testing.T) {
 	}
 }
 
-func TestSandboxMigration00057PreservesLegacyOfflineRowsWithZeroGatewayObligation(t *testing.T) {
+func TestSandboxMigrationPreservesLegacyOfflineRows(t *testing.T) {
+	for _, version := range []int64{56, 57} {
+		t.Run(fmt.Sprintf("v%d", version), func(t *testing.T) { testLegacyOfflineUpgrade(t, version) })
+	}
+}
+
+func testLegacyOfflineUpgrade(t *testing.T, version int64) {
 	ctx := context.Background()
 	srcPath := filepath.Join(t.TempDir(), "pre-b1-v56.db")
 	rawDB, err := sql.Open("sqlite", srcPath+"?_pragma=foreign_keys(1)")
@@ -176,7 +183,7 @@ func TestSandboxMigration00057PreservesLegacyOfflineRowsWithZeroGatewayObligatio
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := migrations.UpTo(ctx, 56); err != nil {
+	if _, err := migrations.UpTo(ctx, version); err != nil {
 		t.Fatal(err)
 	}
 
@@ -201,6 +208,9 @@ func TestSandboxMigration00057PreservesLegacyOfflineRowsWithZeroGatewayObligatio
 	)`); err != nil {
 		t.Fatalf("seed v56 sandbox: %v", err)
 	}
+	if _, err := rawDB.Exec(`UPDATE sandboxes SET pod_uid = 'legacy-pod', deadline_at = '2026-12-24T12:30:00Z'`); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := rawDB.Exec(`UPDATE sandboxes SET termination_reason = 'deleted_by_caller' WHERE id = '11111111-1111-4111-8111-111111111111'`); err != nil {
 		t.Fatal(err)
 	}
@@ -208,7 +218,7 @@ func TestSandboxMigration00057PreservesLegacyOfflineRowsWithZeroGatewayObligatio
 		t.Fatal(err)
 	}
 
-	copyPath := filepath.Join(t.TempDir(), "upgraded-v57.db")
+	copyPath := filepath.Join(t.TempDir(), "upgraded-v58.db")
 	rawBytes, err := os.ReadFile(srcPath)
 	if err != nil {
 		t.Fatal(err)
@@ -219,7 +229,7 @@ func TestSandboxMigration00057PreservesLegacyOfflineRowsWithZeroGatewayObligatio
 
 	store, err := Open(ctx, copyPath)
 	if err != nil {
-		t.Fatalf("Open() migration v56->v57 failed: %v", err)
+		t.Fatalf("Open() migration failed: %v", err)
 	}
 	defer store.Close()
 
@@ -227,12 +237,15 @@ func TestSandboxMigration00057PreservesLegacyOfflineRowsWithZeroGatewayObligatio
 	if err != nil {
 		t.Fatalf("GetSandbox after upgrade: %v", err)
 	}
+	if rec.DaemonExecMaxTimeoutSeconds != 3600 || rec.PodUID != "legacy-pod" || rec.CreateKey != "k-legacy-none" || rec.DeadlineAt != "2026-12-24T12:30:00Z" {
+		t.Fatalf("legacy identity, deadline or daemon limit changed: %+v", rec)
+	}
 	if rec.Network != sandbox.NetworkNone || rec.GatewayPolicyFingerprint != "" || rec.GatewayAuthOp != sandbox.OpNeverStarted || !rec.GatewayAuthCleaned {
 		t.Fatalf("legacy none row must have zero gateway cleanup obligation: %+v", rec)
 	}
 	applied, err := store.FinalizeSandboxTerminated(ctx, rec.ID, time.Date(2026, 12, 24, 12, 2, 0, 0, time.UTC))
 	if err != nil || !applied {
-		t.Fatalf("legacy none row must finalize cleanly after v57 upgrade: applied=%v err=%v", applied, err)
+		t.Fatalf("legacy none row must finalize cleanly after upgrade: applied=%v err=%v", applied, err)
 	}
 }
 

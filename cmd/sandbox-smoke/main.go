@@ -31,7 +31,7 @@ func main() {
 	flag.DurationVar(&timeout, "timeout", 5*time.Minute, "Overall bounded smoke execution timeout")
 	flag.DurationVar(&httpTimeout, "http-timeout", 45*time.Second, "Per-request timeout for control/log/waitMs calls")
 	flag.DurationVar(&streamTimeout, "stream-timeout", 330*time.Second, "Per-request timeout for upload/export streaming calls")
-	flag.IntVar(&ttlSeconds, "ttl-seconds", 600, "Sandbox TTL seconds (60..7200)")
+	flag.IntVar(&ttlSeconds, "ttl-seconds", 600, "Sandbox TTL seconds (60..limits.ttlSeconds.max; deployment default cap 7200, ceiling 28800)")
 	flag.IntVar(&idleTimeoutSeconds, "idle-timeout-seconds", 300, "Sandbox idle timeout seconds (30..1800)")
 	flag.Parse()
 

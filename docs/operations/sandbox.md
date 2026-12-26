@@ -113,6 +113,10 @@ curl -fsS -H "Authorization: Bearer $AP_SANDBOX_TOKEN" \
 
 `internet-gateway` 现场即使已就绪，新请求注入模型凭据仍需同时具备公网和网关权限。关闭公网返回 `422 SANDBOX_INTERNET_CAPABILITY_DISABLED`，撤销 Caller 公网权限返回 `403 SANDBOX_CAPABILITY_FORBIDDEN`。旧键可查回；这不会切断已有连接或使已交付的令牌立即失效，紧急回收须删除现场。
 
+**长任务先读两次上限。** `GET /v1/sandbox/capabilities` 的 `limits.ttlSeconds.max`、`limits.execTimeoutSeconds.max` 是部署上限。`CONTROL_PLANE_SANDBOX_MAX_TTL_SECONDS` 默认 7200、可放宽到 28800，`CONTROL_PLANE_SANDBOX_MAX_EXEC_TIMEOUT_SECONDS` 默认 3600、最高 25200，后者不得超过前者。请求默认仍是 TTL 1800、Exec 300、idle 300 秒（idle 范围 30..1800）。申请 `ttlSeconds: 28800` 后，等 `ready` 再读现场 `execMaxTimeoutSeconds`：取部署与原 Pod 声明的较小值；旧 daemon、未确认或升级前已就绪现场按 3600。旧 CP 不返回新字段时不要提交长轮次。
+
+新键超限为 `400 INVALID_ARGUMENT`，不占键、不派发。收紧上限不改原键重放、冲突、已受理预算或截止。`deadlineAt` 从出队起算，包含装配时间；`timeoutSeconds: 25200` 只是单轮请求预算。即使剩余时间更短也能受理，实际截止取派发前当前时间加预算与 `deadlineAt` 的较早者。要连续跑 6h，先扣除初始化和交付余量。执行中不计闲置；活动释放后重新计 idle，GET、长轮询、读日志都不续租。看到 `waitTimedOut` 仅表示本次等待结束。区分 `terminatedBy` 的 `exec_timeout`、`caller_kill`、`sandbox_deadline` 与现场 `terminationReason` 的 `idle_timeout`、`deadline_exceeded`；现场先消失时可能只能得到 `lost`，不可推断已成功。
+
 ### 2. 三类操作键纪律与断线恢复
 
 **核心规则**：发送任何创建、上传或执行写请求**之前**，客户端必须先生成并本地持久化对应的 `Idempotency-Key`（格式 `^[A-Za-z0-9._:-]{1,128}$，禁 `.` / `..`）。
@@ -188,6 +192,20 @@ curl -fsS -X POST "$BASE/v1/sandboxes/${SANDBOX_ID}/execs/${EXEC_ID}/kill" \
    - 仅在全部必需结果校验通过并原子落盘后，调用 `DELETE /v1/sandboxes/{sandboxId}`。
    - `DELETE` 返回 `202` 仅表示停止意图已持久化，需继续轮询 `GET /v1/sandboxes/{sandboxId}` 直至 `state: "terminated"`。
    - 终态后元数据与三类键保留 **24 小时**（可查 `200`，`contentAvailable: false`），在线日志与导出返回 `410 SANDBOX_CONTENT_UNAVAILABLE`；超过保留期清理后返回 `404`。
+
+### 4.1 原生 Codex：一次装配，多轮调用，逐轮交付
+
+以下是受控 `internet-gateway` 样本，不是默认开放建议。按[部署指南 §7.4–7.6](../../deploy/self-hosted/sandbox/README.md)核验网络和依赖，上传项目至 `/work/workspace`，无密钥原生配置与 Skill 至 `/work/inputs/codex-home`。一次普通 Exec（`injectGateway: false`）运行 `npm install -g --prefix /work/tools @openai/codex@0.179.0`，独立 Exec 核对版本。`gateway-only` 须事先离线提供工具。每次模型 Exec 都指定 `cwd: "/work/workspace"`、`env: {"CODEX_HOME":"/work/inputs/codex-home"}`、`injectGateway: true`，通过 `stdinBase64` 传新 Prompt：
+
+```text
+首轮 argv = ["/work/tools/bin/codex","exec","--json","--skip-git-repo-check","-o","/work/outputs/answer-<轮次唯一ID>.txt","-"]
+续聊 argv = ["/work/tools/bin/codex","exec","resume","--json","--skip-git-repo-check","-o","/work/outputs/answer-<新唯一ID>.txt","<原生会话ID>","-"]
+```
+
+- 每轮生成未用过的随机文件名，确认不存在（包括符号链接），场外保存 `sandboxId`、原生事件中的会话 ID、路径和 `opKey`。断线先查原键，再 GET 原 Exec；只有明确发新 Prompt 才换键和路径。不要用 `--last` 猜会话。Kill 后可能仍能按 ID Resume，但不保证中断操作恢复或跨 Pod 续聊。普通 Exec 的 PATH 不代表登录 Shell：让 Agent 实际用 `/work/bin/uv` 等绝对路径跑项目检查，核对工具事件与结果；用户也可自行配置 `.profile`，daemon 不改写。
+- 0.179.0 的两种命令均提供 `-o/--output-last-message`。daemon 预建 `/work/outputs`，**不代表原生隔离允许写入**。先在目标版本用正常短回答对照未截断的最后回答，核验可写和内容一致；若只许工作区，改用 `/work/workspace/results/<唯一名>`，预建父目录，不关闭隔离。日志只保留前缀，`stdoutBytes` 是排空量，`stdoutRetainedBytes` 是可读量，stderr 同理。截断不等于已丢回答，也不能仅凭退出码 0 报交付。
+- 原键查回 → 确认 Exec `succeeded`、退出码 0、无失败事件 → `POST .../exports`，例如 `{"paths":["outputs/answer-<轮次唯一ID>.txt"],"format":"tar+gzip"}`（替代路径用 `workspace/results/...`）→ 按 §4 验清单、文件摘要、回答完整性与原子落盘 → 再 DELETE。仅导出指定成果，不带 HOME、会话或凭据。分别对照 `turn.failed`、超时、Kill 和预置旧文件，记录前后摘要、缺失、空文件、旧内容或部分写入；这些是待测结果，不预设 CLI 行为。截断后不能判定完整、文件异常或落盘失败时保留唯一现场，报告剩余 TTL 和 idle 风险，不自动重跑或删除。
+- **分开报告进程成功、回答已交付、代码通过测试。** 新建 `none` 现场，只上传必要源码、可信原始测试和隐藏测试，限时独立复验；宿主机不执行模型产物。验证配置生成时初始样本不得含目标配置。验证记忆时首轮随机校验词仅在驱动侧留单向摘要，场外比对，后续命令、Prompt、工作文件不回填答案；记录非零退出但后续恢复的工具事件。
 
 ### 5. 常见错误分类与处理策略
 

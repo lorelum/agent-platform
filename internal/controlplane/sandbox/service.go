@@ -31,6 +31,7 @@ const (
 
 // Options configures the Sandbox domain service.
 type Options struct {
+	TimeLimits             TimeLimits
 	GlobalMaxActive        int
 	GlobalMaxQueued        int
 	Callers                []CallerPolicy
@@ -52,11 +53,12 @@ type Options struct {
 // scheduling, per-ID single-writer external execution, gateway authorization
 // lifecycle, and cleanup.
 type Service struct {
-	store   Store
-	runtime Runtime
-	gateway GatewayAuthorizer
-	logger  *slog.Logger
-	nowFn   func() time.Time
+	timeLimits TimeLimits
+	store      Store
+	runtime    Runtime
+	gateway    GatewayAuthorizer
+	logger     *slog.Logger
+	nowFn      func() time.Time
 
 	globalMaxActive    int
 	globalMaxQueued    int
@@ -82,6 +84,21 @@ type Service struct {
 	wg             sync.WaitGroup
 }
 
+type TimeLimits struct {
+	MaxTTLSeconds         int
+	MaxExecTimeoutSeconds int
+}
+
+func (l TimeLimits) Validate() error {
+	if l.MaxTTLSeconds < DefaultMaxTTLSeconds || l.MaxTTLSeconds > MaxTTLSeconds {
+		return errors.New("sandbox MAX_TTL_SECONDS must be in 7200..28800")
+	}
+	if l.MaxExecTimeoutSeconds < daemonv1.LegacyExecMaxTimeoutSeconds || l.MaxExecTimeoutSeconds > daemonv1.ExecMaxTimeoutSeconds || l.MaxExecTimeoutSeconds > l.MaxTTLSeconds {
+		return errors.New("sandbox MAX_EXEC_TIMEOUT_SECONDS must be in 3600..25200 and not exceed MAX_TTL_SECONDS")
+	}
+	return nil
+}
+
 // New constructs a Sandbox Service wired to narrow Store and Runtime ports.
 func New(store Store, runtime Runtime, opts Options) (*Service, error) {
 	if store == nil {
@@ -89,6 +106,12 @@ func New(store Store, runtime Runtime, opts Options) (*Service, error) {
 	}
 	if runtime == nil {
 		return nil, errors.New("sandbox service requires a non-nil Runtime")
+	}
+	if opts.TimeLimits == (TimeLimits{}) {
+		opts.TimeLimits = TimeLimits{DefaultMaxTTLSeconds, daemonv1.LegacyExecMaxTimeoutSeconds}
+	}
+	if err := opts.TimeLimits.Validate(); err != nil {
+		return nil, err
 	}
 	if opts.GlobalMaxActive < 0 || opts.GlobalMaxQueued < 0 {
 		return nil, errors.New("sandbox global limits must be non-negative")
@@ -159,6 +182,7 @@ func New(store Store, runtime Runtime, opts Options) (*Service, error) {
 		nowFn:                  nowFn,
 		globalMaxActive:        opts.GlobalMaxActive,
 		globalMaxQueued:        opts.GlobalMaxQueued,
+		timeLimits:             opts.TimeLimits,
 		internetEnabled:        opts.InternetEnabled,
 		gatewayClusterIP:       opts.GatewayClusterIP,
 		gatewayCallTimeout:     gwTimeout,
@@ -293,7 +317,8 @@ func (s *Service) Capabilities(callerID string) (CapabilitiesView, error) {
 			QueueTimeoutSeconds:           RangeLimit{Default: DefaultQueueTimeoutSeconds, Min: MinQueueTimeoutSeconds, Max: MaxQueueTimeoutSeconds},
 			ProvisioningTimeoutSeconds:    RangeLimit{Default: DefaultProvisioningTimeoutSeconds, Min: MinProvisioningTimeoutSeconds, Max: MaxProvisioningTimeoutSeconds},
 			IdleTimeoutSeconds:            RangeLimit{Default: DefaultIdleTimeoutSeconds, Min: MinIdleTimeoutSeconds, Max: MaxIdleTimeoutSeconds},
-			TTLSeconds:                    RangeLimit{Default: DefaultTTLSeconds, Min: MinTTLSeconds, Max: MaxTTLSeconds},
+			TTLSeconds:                    RangeLimit{Default: DefaultTTLSeconds, Min: MinTTLSeconds, Max: s.timeLimits.MaxTTLSeconds},
+			ExecTimeoutSeconds:            RangeLimit{Default: daemonv1.ExecDefaultTimeoutSeconds, Min: daemonv1.ExecMinTimeoutSeconds, Max: s.timeLimits.MaxExecTimeoutSeconds},
 			RetentionHours:                RetentionHours,
 			UploadDirCompressedMaxBytes:   UploadDirCompressedMaxBytes,
 			UploadDirUncompressedMaxBytes: UploadDirUncompressedMaxBytes,
@@ -344,6 +369,9 @@ func (s *Service) Create(ctx context.Context, callerID, createKey string, req Cr
 		CreateKey: createKey,
 		Request:   req,
 		PrepareNew: func(globalQueued, callerQueued int) (Sandbox, error) {
+			if req.TTLSeconds != nil && *req.TTLSeconds > s.timeLimits.MaxTTLSeconds {
+				return Sandbox{}, invalidArg("ttlSeconds exceeds deployment limit")
+			}
 			tmpl, ok := s.templates[req.Template]
 			if !ok {
 				return Sandbox{}, ErrNotFound
@@ -449,7 +477,7 @@ func (s *Service) Create(ctx context.Context, callerID, createKey string, req Cr
 	if created {
 		s.nudge()
 	}
-	return stored.ToView(), created, nil
+	return stored.ToView(s.timeLimits.MaxExecTimeoutSeconds), created, nil
 }
 
 func optInt(p *int, def int) int {
@@ -465,7 +493,7 @@ func (s *Service) Get(ctx context.Context, callerID, id string) (SandboxView, er
 	if err != nil {
 		return SandboxView{}, err
 	}
-	return rec.ToView(), nil
+	return rec.ToView(s.timeLimits.MaxExecTimeoutSeconds), nil
 }
 
 // GetByCreateKey performs a read-only createKey lookup scoped to callerID (zero side effects).
@@ -477,7 +505,7 @@ func (s *Service) GetByCreateKey(ctx context.Context, callerID, createKey string
 	return CreateKeyView{
 		CreateKey:          rec.CreateKey,
 		RequestFingerprint: rec.RequestFingerprint,
-		Sandbox:            rec.ToView(),
+		Sandbox:            rec.ToView(s.timeLimits.MaxExecTimeoutSeconds),
 	}, nil
 }
 
@@ -497,7 +525,7 @@ func (s *Service) List(ctx context.Context, callerID, state string, limit int, c
 	}
 	items := make([]SandboxView, 0, len(page.Items))
 	for _, rec := range page.Items {
-		items = append(items, rec.ToView())
+		items = append(items, rec.ToView(s.timeLimits.MaxExecTimeoutSeconds))
 	}
 	return SandboxPage{
 		Items:      items,
@@ -514,7 +542,7 @@ func (s *Service) Delete(ctx context.Context, callerID, id string) (SandboxView,
 	if status == http.StatusAccepted {
 		s.nudge()
 	}
-	return rec.ToView(), status, nil
+	return rec.ToView(s.timeLimits.MaxExecTimeoutSeconds), status, nil
 }
 
 // Run executes the bounded periodic reconciliation and dequeue loop until ctx is canceled,
@@ -1235,13 +1263,14 @@ func (s *Service) reconcileProvisioningPod(ctx context.Context, rec Sandbox, dea
 		return false
 	}
 
-	if _, err := s.runtime.VerifyReady(ctx, ReadyExpectation{
+	ready, err := s.runtime.VerifyReady(ctx, ReadyExpectation{
 		SandboxID:          rec.ID,
 		PodUID:             rec.PodUID,
 		Network:            rec.Network,
 		DeadlineAt:         deadlineAt,
 		IdleTimeoutSeconds: rec.IdleTimeoutSeconds,
-	}); err != nil {
+	})
+	if err != nil {
 		if errors.Is(err, ErrRuntimeDaemonUnreachable) || errors.Is(err, ErrRuntimePodNotRunning) {
 			return false
 		}
@@ -1285,7 +1314,11 @@ func (s *Service) reconcileProvisioningPod(ctx context.Context, rec Sandbox, dea
 	if !publishNow.Before(provDeadlineAt) {
 		return s.failProvisioning(ctx, rec.ID, ReasonProvisioningTimeout, false)
 	}
-	applied, err := s.store.MarkSandboxReady(ctx, rec.ID, rec.PodUID, publishNow)
+	daemonLimit := int(ready.ExecMaxTimeoutSeconds)
+	if daemonLimit == 0 {
+		daemonLimit = daemonv1.LegacyExecMaxTimeoutSeconds
+	}
+	applied, err := s.store.MarkSandboxReady(ctx, rec.ID, rec.PodUID, daemonLimit, publishNow)
 	if err != nil {
 		s.logger.Error("mark sandbox ready failed", "sandbox_id", rec.ID)
 		return false

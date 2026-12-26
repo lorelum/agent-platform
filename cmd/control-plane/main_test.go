@@ -461,10 +461,12 @@ func TestAssembleControlPlaneOptionalModes(t *testing.T) {
 		}); err != nil {
 			t.Fatalf("seed sandbox: %v", err)
 		}
-		_, _ = store.ClaimNextQueuedSandbox(ctx, seedNow, 4, func(string, string) sandbox.DequeueDecision { return sandbox.DequeueDecision{Authorized: true, MaxActive: 2} })
+		_, _ = store.ClaimNextQueuedSandbox(ctx, seedNow, 4, func(string, string) sandbox.DequeueDecision {
+			return sandbox.DequeueDecision{Authorized: true, MaxActive: 2}
+		})
 		_ = store.RecordSecretOutcome(ctx, seedID, sandbox.OpSucceeded, "sec-crash", false, seedNow)
 		_ = store.RecordPodOutcome(ctx, seedID, sandbox.OpSucceeded, "pod-crash", false, seedNow)
-		_, _ = store.MarkSandboxReady(ctx, seedID, "pod-crash", seedNow)
+		_, _ = store.MarkSandboxReady(ctx, seedID, "pod-crash", 3600, seedNow)
 		seedSHA := strings.Repeat("a", 64)
 		seedUpFP, _ := sandbox.ComputeUploadFingerprint(seedSHA, daemonv1.UploadModeFile, "/work/workspace/a.txt")
 		if _, err := store.BeginSandboxUpload(ctx, sandbox.BeginUploadParams{
