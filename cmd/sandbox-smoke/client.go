@@ -73,6 +73,7 @@ type SandboxQuotas struct {
 }
 
 type SandboxLimits struct {
+	ExecTimeoutSeconds          SandboxRangeLimit `json:"execTimeoutSeconds"`
 	QueueTimeoutSeconds         SandboxRangeLimit `json:"queueTimeoutSeconds"`
 	ProvisioningTimeoutSeconds  SandboxRangeLimit `json:"provisioningTimeoutSeconds"`
 	IdleTimeoutSeconds          SandboxRangeLimit `json:"idleTimeoutSeconds"`
@@ -138,26 +139,27 @@ type SandboxCreateRequest struct {
 }
 
 type SandboxView struct {
-	ID                 string                  `json:"id"`
-	CreateKey          string                  `json:"createKey"`
-	State              string                  `json:"state"`
-	TerminationReason  *string                 `json:"terminationReason"`
-	WriteFenced        bool                    `json:"writeFenced"`
-	Network            string                  `json:"network"`
-	ResourceProfile    string                  `json:"resourceProfile"`
-	TemplateSnapshot   SandboxTemplateSnapshot `json:"templateSnapshot"`
-	Labels             map[string]string       `json:"labels"`
-	PodUID             *string                 `json:"podUid"`
-	CreatedAt          string                  `json:"createdAt"`
-	QueueDeadlineAt    string                  `json:"queueDeadlineAt"`
-	DequeuedAt         *string                 `json:"dequeuedAt"`
-	ReadyAt            *string                 `json:"readyAt"`
-	DeadlineAt         *string                 `json:"deadlineAt"`
-	IdleTimeoutSeconds int                     `json:"idleTimeoutSeconds"`
-	CancelRequestedAt  *string                 `json:"cancelRequestedAt"`
-	TerminatedAt       *string                 `json:"terminatedAt"`
-	RetentionExpiresAt *string                 `json:"retentionExpiresAt"`
-	ContentAvailable   bool                    `json:"contentAvailable"`
+	ExecMaxTimeoutSeconds *int                    `json:"execMaxTimeoutSeconds"`
+	ID                    string                  `json:"id"`
+	CreateKey             string                  `json:"createKey"`
+	State                 string                  `json:"state"`
+	TerminationReason     *string                 `json:"terminationReason"`
+	WriteFenced           bool                    `json:"writeFenced"`
+	Network               string                  `json:"network"`
+	ResourceProfile       string                  `json:"resourceProfile"`
+	TemplateSnapshot      SandboxTemplateSnapshot `json:"templateSnapshot"`
+	Labels                map[string]string       `json:"labels"`
+	PodUID                *string                 `json:"podUid"`
+	CreatedAt             string                  `json:"createdAt"`
+	QueueDeadlineAt       string                  `json:"queueDeadlineAt"`
+	DequeuedAt            *string                 `json:"dequeuedAt"`
+	ReadyAt               *string                 `json:"readyAt"`
+	DeadlineAt            *string                 `json:"deadlineAt"`
+	IdleTimeoutSeconds    int                     `json:"idleTimeoutSeconds"`
+	CancelRequestedAt     *string                 `json:"cancelRequestedAt"`
+	TerminatedAt          *string                 `json:"terminatedAt"`
+	RetentionExpiresAt    *string                 `json:"retentionExpiresAt"`
+	ContentAvailable      bool                    `json:"contentAvailable"`
 }
 
 type SandboxCreateKeyLookup struct {

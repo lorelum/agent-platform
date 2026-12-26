@@ -7696,10 +7696,10 @@ components:
           format: date-time
         idleTimeoutSeconds: {type: integer}
         execMaxTimeoutSeconds:
-          type: integer
+          type: [integer, 'null']
           minimum: 3600
           maximum: 25200
-          description: 当前部署与原 Pod daemon 上限的较小值，未确认能力按 3600。不是剩余 TTL。
+          description: readyAt 为 null 时为 null；曾就绪后为当前部署与原 Pod daemon 上限的较小值，旧 daemon 未声明时按 3600。不是剩余 TTL，也不表示当前可执行。
         cancelRequestedAt:
           type: [string, 'null']
           format: date-time

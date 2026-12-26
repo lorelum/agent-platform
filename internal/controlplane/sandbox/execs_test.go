@@ -52,7 +52,7 @@ func TestSandboxLongExecAdmissionAndReplay(t *testing.T) {
 		t.Fatalf("capabilities: %+v %v", caps, err)
 	}
 	legacy := createReadySandbox(t, wide, caller, "legacy")
-	if legacy.ExecMaxTimeoutSeconds != 3600 {
+	if legacy.ExecMaxTimeoutSeconds == nil || *legacy.ExecMaxTimeoutSeconds != 3600 {
 		t.Fatal(legacy.ExecMaxTimeoutSeconds)
 	}
 	var invalid *sandbox.ValidationError
@@ -91,6 +91,10 @@ func TestSandboxLongExecAdmissionAndReplay(t *testing.T) {
 	// Before Ready the stored daemon limit is only a placeholder, not an admission decision.
 	checkNotReady := func() {
 		t.Helper()
+		v, err := wide.Get(ctx, caller, sb.ID)
+		if err != nil || v.ExecMaxTimeoutSeconds != nil {
+			t.Fatalf("unnegotiated exec limit: %+v, %v", v, err)
+		}
 		req := sandbox.ExecRequest{Argv: []string{"true"}, TimeoutSeconds: intPtr(7200)}
 		if _, _, err := wide.SubmitExec(ctx, caller, sb.ID, "run", req); !errors.Is(err, sandbox.ErrInvalidState) {
 			t.Errorf("new long exec before ready: %v, want ErrInvalidState", err)
@@ -106,7 +110,7 @@ func TestSandboxLongExecAdmissionAndReplay(t *testing.T) {
 	checkNotReady()
 	stepAndWait(ctx, wide, 6)
 	sb, err = wide.Get(ctx, caller, sb.ID)
-	if err != nil || sb.State != sandbox.StateReady || sb.ExecMaxTimeoutSeconds != 25200 {
+	if err != nil || sb.State != sandbox.StateReady || sb.ExecMaxTimeoutSeconds == nil || *sb.ExecMaxTimeoutSeconds != 25200 {
 		t.Fatalf("ready: %+v %v", sb, err)
 	}
 	reject(wide, sb.ID, 25201)
@@ -118,7 +122,7 @@ func TestSandboxLongExecAdmissionAndReplay(t *testing.T) {
 	}
 	narrow := newTestService(t, store, rt, clock, nil)
 	replay, created, err := narrow.Create(ctx, caller, "long", create)
-	if err != nil || created || replay.ID != sb.ID || replay.ExecMaxTimeoutSeconds != 3600 || replay.DeadlineAt == nil || *replay.DeadlineAt != *sb.DeadlineAt {
+	if err != nil || created || replay.ID != sb.ID || replay.ExecMaxTimeoutSeconds == nil || *replay.ExecMaxTimeoutSeconds != 3600 || replay.DeadlineAt == nil || *replay.DeadlineAt != *sb.DeadlineAt {
 		t.Fatalf("create replay: %+v %v", replay, err)
 	}
 	create.TTLSeconds = intPtr(7201)

@@ -143,6 +143,10 @@ func (r *SmokeRunner) Run(ctx context.Context) (retErr error) {
 	if caps.ContractVersion != "v1" {
 		return fmt.Errorf("unexpected contractVersion %q", caps.ContractVersion)
 	}
+	execMax := caps.Limits.ExecTimeoutSeconds.Max
+	if execMax < 3600 || execMax > 25200 {
+		return fmt.Errorf("invalid limits.execTimeoutSeconds.max: %d", execMax)
+	}
 	if caps.ModelCapabilityEnabled {
 		return errors.New("expected modelCapabilityEnabled=false in Slice A offline mode")
 	}
@@ -204,6 +208,9 @@ func (r *SmokeRunner) Run(ctx context.Context) (retErr error) {
 	}
 	if sbx.ID != r.record.SandboxID || sbx.CreateKey != r.record.CreateKey || sbx.PodUID == nil || *sbx.PodUID == "" {
 		return errors.New("sandbox ready without podUid")
+	}
+	if sbx.ExecMaxTimeoutSeconds == nil || *sbx.ExecMaxTimeoutSeconds < 3600 || *sbx.ExecMaxTimeoutSeconds > execMax {
+		return errors.New("missing or inconsistent ready execMaxTimeoutSeconds")
 	}
 	r.record.PodUID = *sbx.PodUID
 	r.record.State = sbx.State

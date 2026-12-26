@@ -294,21 +294,26 @@ func TestSandboxB1ReadyCapabilityNegotiationAndPerExecMTLSHeaders(t *testing.T) 
 			limit   daemonv1.ExecTimeoutLimit
 			wantOK  bool
 		}{
+			{daemonv1.NetworkInternet, daemonv1.NetworkInternet, false, 0, true},
 			{daemonv1.NetworkInternet, daemonv1.NetworkInternet, false, 3600, true},
 			{daemonv1.NetworkInternet, daemonv1.NetworkInternet, false, 25201, false},
 			{daemonv1.NetworkInternet, daemonv1.NetworkInternet, true, 3600, false},
 			{daemonv1.NetworkInternet, daemonv1.NetworkNone, false, 3600, false},
-			{daemonv1.NetworkInternetGateway, daemonv1.NetworkInternetGateway, true, 3600, true},
+			{daemonv1.NetworkInternetGateway, daemonv1.NetworkInternetGateway, true, 0, true},
+			{daemonv1.NetworkInternetGateway, daemonv1.NetworkInternetGateway, true, 25200, true},
 			{daemonv1.NetworkInternetGateway, daemonv1.NetworkInternetGateway, false, 3600, false},
 			{daemonv1.NetworkInternetGateway, daemonv1.NetworkGatewayOnly, true, 3600, false},
 		}
 		for _, tc := range cases {
 			reportedNet, reportedInj, reportedLimit = tc.gotNet, tc.gotInj, tc.limit
-			_, err := adapter.VerifySandboxReady(context.Background(), SandboxReadyExpectation{
+			resp, err := adapter.VerifySandboxReady(context.Background(), SandboxReadyExpectation{
 				SandboxID: sandboxID, PodUID: podUID, Network: tc.wantNet, DeadlineAt: deadline, IdleTimeoutSeconds: 300,
 			})
 			if tc.wantOK && err != nil {
 				t.Fatalf("VerifySandboxReady(want=%s, got=%s/%v limit=%d) unexpected err: %v", tc.wantNet, tc.gotNet, tc.gotInj, tc.limit, err)
+			}
+			if tc.wantOK && resp.ExecMaxTimeoutSeconds != tc.limit {
+				t.Fatalf("%s: got limit %d, want %d", tc.wantNet, resp.ExecMaxTimeoutSeconds, tc.limit)
 			}
 			if !tc.wantOK && !errors.Is(err, ErrSandboxIdentityInvalid) {
 				t.Fatalf("VerifySandboxReady(want=%s, got=%s/%v limit=%d) err=%v, want ErrSandboxIdentityInvalid", tc.wantNet, tc.gotNet, tc.gotInj, tc.limit, err)

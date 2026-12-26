@@ -505,7 +505,7 @@ type SandboxView struct {
 	ReadyAt               *string           `json:"readyAt"`
 	DeadlineAt            *string           `json:"deadlineAt"`
 	IdleTimeoutSeconds    int               `json:"idleTimeoutSeconds"`
-	ExecMaxTimeoutSeconds int               `json:"execMaxTimeoutSeconds"`
+	ExecMaxTimeoutSeconds *int              `json:"execMaxTimeoutSeconds"`
 	CancelRequestedAt     *string           `json:"cancelRequestedAt"`
 	TerminatedAt          *string           `json:"terminatedAt"`
 	RetentionExpiresAt    *string           `json:"retentionExpiresAt"`
@@ -531,6 +531,10 @@ func (s Sandbox) ToView(maxExecTimeoutSeconds int) SandboxView {
 	for k, v := range s.Labels {
 		labels[k] = v
 	}
+	var execLimit *int
+	if s.ReadyAt != "" {
+		execLimit = new(min(maxExecTimeoutSeconds, s.DaemonExecMaxTimeoutSeconds))
+	}
 	return SandboxView{
 		ID:                    s.ID,
 		CreateKey:             s.CreateKey,
@@ -548,7 +552,7 @@ func (s Sandbox) ToView(maxExecTimeoutSeconds int) SandboxView {
 		ReadyAt:               strPtrOrNil(s.ReadyAt),
 		DeadlineAt:            strPtrOrNil(s.DeadlineAt),
 		IdleTimeoutSeconds:    s.IdleTimeoutSeconds,
-		ExecMaxTimeoutSeconds: min(maxExecTimeoutSeconds, s.DaemonExecMaxTimeoutSeconds),
+		ExecMaxTimeoutSeconds: execLimit,
 		CancelRequestedAt:     strPtrOrNil(s.CancelRequestedAt),
 		TerminatedAt:          strPtrOrNil(s.TerminatedAt),
 		RetentionExpiresAt:    strPtrOrNil(s.RetentionExpiresAt),

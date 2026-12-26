@@ -76,6 +76,8 @@ const (
 	faultProxyAck
 	faultLogDrift
 	faultEpilogue
+	faultMissingExecLimit
+	faultNullReadyLimit
 	faultOversizeManifest
 )
 
@@ -146,7 +148,12 @@ func (m *mockSandboxServer) handle(w http.ResponseWriter, r *http.Request) {
 
 	switch {
 	case r.Method == http.MethodGet && r.URL.Path == "/v1/sandbox/capabilities":
+		if fault == faultMissingExecLimit {
+			writeJSON(w, http.StatusOK, map[string]any{"contractVersion": "v1", "allowedNetworks": []string{"none"}, "limits": map[string]any{}})
+			return
+		}
 		writeJSON(w, http.StatusOK, SandboxCapabilities{
+			Limits:                 SandboxLimits{ExecTimeoutSeconds: SandboxRangeLimit{Default: 300, Min: 1, Max: 25200}},
 			ContractVersion:        "v1",
 			CallerID:               "caller-a",
 			ModelCapabilityEnabled: false,
@@ -185,7 +192,11 @@ func (m *mockSandboxServer) handle(w http.ResponseWriter, r *http.Request) {
 		if terminated {
 			st = "terminated"
 		}
-		writeJSON(w, http.StatusOK, m.sandboxView(st))
+		v := m.sandboxView(st)
+		if fault == faultNullReadyLimit {
+			v.ExecMaxTimeoutSeconds = nil
+		}
+		writeJSON(w, http.StatusOK, v)
 	case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/v1/sandbox/create-keys/"):
 		st := "ready"
 		if terminated {
@@ -305,16 +316,21 @@ func (m *mockSandboxServer) sandboxView(state string) SandboxView {
 		r := "deleted_by_caller"
 		reason = &r
 	}
+	var limit *int
+	if state != "queued" {
+		limit = new(3600)
+	}
 	return SandboxView{
-		ID:                m.sandboxID,
-		CreateKey:         m.createKey,
-		State:             state,
-		TerminationReason: reason,
-		Network:           "none",
-		ResourceProfile:   "standard",
-		PodUID:            &uid,
-		DeadlineAt:        &dl,
-		ContentAvailable:  state == "ready",
+		ExecMaxTimeoutSeconds: limit,
+		ID:                    m.sandboxID,
+		CreateKey:             m.createKey,
+		State:                 state,
+		TerminationReason:     reason,
+		Network:               "none",
+		ResourceProfile:       "standard",
+		PodUID:                &uid,
+		DeadlineAt:            &dl,
+		ContentAvailable:      state == "ready",
 	}
 }
 
@@ -722,6 +738,8 @@ func TestReceiptAndRetention(t *testing.T) {
 		err        string
 		deletes    int
 	}{
+		{"missing deployment limit", faultMissingExecLimit, false, "limits.execTimeoutSeconds.max", 0},
+		{"null ready limit", faultNullReadyLimit, false, "ready execMaxTimeoutSeconds", 0},
 		{"ambiguous HTTP responses", faultProxyAck, false, "", 1},
 		{"wrong history", faultWrongHistory, false, "retained exec", 1},
 		{"record before delete", faultNone, true, "record failed", 0},
@@ -751,7 +769,14 @@ func TestReceiptAndRetention(t *testing.T) {
 			if tc.fault == faultProxyAck && len(runner.Record().Recovered) != 5 {
 				t.Fatal("missing proxy failure diagnostics")
 			}
-			if execs != 2 || writes != 5 || dels != tc.deletes {
+			wantExecs, wantWrites := 2, 5
+			switch tc.fault {
+			case faultMissingExecLimit:
+				wantExecs, wantWrites = 0, 0
+			case faultNullReadyLimit:
+				wantExecs, wantWrites = 0, 1
+			}
+			if execs != wantExecs || writes != wantWrites || dels != tc.deletes {
 				t.Fatalf("execs=%d writes=%d deletes=%d", execs, writes, dels)
 			}
 		})

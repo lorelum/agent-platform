@@ -4330,8 +4330,8 @@ export interface components {
             /** Format: date-time */
             deadlineAt: string | null;
             idleTimeoutSeconds: number;
-            /** @description 当前部署与原 Pod daemon 上限的较小值，未确认能力按 3600。不是剩余 TTL。 */
-            execMaxTimeoutSeconds: number;
+            /** @description readyAt 为 null 时为 null；曾就绪后为当前部署与原 Pod daemon 上限的较小值，旧 daemon 未声明时按 3600。不是剩余 TTL，也不表示当前可执行。 */
+            execMaxTimeoutSeconds: number | null;
             /** Format: date-time */
             cancelRequestedAt: string | null;
             /** Format: date-time */
