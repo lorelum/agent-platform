@@ -16,6 +16,8 @@ import (
 	"time"
 
 	daemonv1 "github.com/lorelum/agent-platform/contracts/sandbox/daemon/v1"
+	"github.com/lorelum/agent-platform/internal/controlplane/adapters/kubernetes/k8stest/sandboxpki"
+	"github.com/lorelum/agent-platform/internal/controlplane/sandbox"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -96,7 +98,7 @@ func TestSandboxAdapterA5ExecBudgetsAndLogSliceVerification(t *testing.T) {
 			})
 			return
 		}
-		// Sleep 5.2s to prove SubmitSandboxExec uses its 10s budget, NOT the 5s control RPC timeout.
+		// Sleep 5.2s to prove SubmitExec uses its 10s budget, NOT the 5s control RPC timeout.
 		select {
 		case <-time.After(5200 * time.Millisecond):
 		case <-r.Context().Done():
@@ -161,37 +163,37 @@ func TestSandboxAdapterA5ExecBudgetsAndLogSliceVerification(t *testing.T) {
 	ctx := context.Background()
 
 	// 1. Submit taking 5.2s (< 10s) must succeed (not cut off by 5s control timeout).
-	st, status, err := adapter.SubmitSandboxExec(ctx, sandboxID, podUID, daemonv1.ExecRequest{
+	st, status, err := adapter.SubmitExec(ctx, sandboxID, podUID, daemonv1.ExecRequest{
 		ExecID: execID, OpKey: opKey, RequestFingerprint: fp,
 		Argv: []string{"true"}, Cwd: "/work/workspace",
 		EffectiveDeadlineAt: daemonv1.FormatTimestamp(now.Add(5 * time.Minute)),
 	}, nil)
 	if err != nil || status != http.StatusAccepted || st.Status != daemonv1.ExecStatusRunning {
-		t.Fatalf("SubmitSandboxExec >5s failed: st=%+v status=%d err=%v", st, status, err)
+		t.Fatalf("SubmitExec >5s failed: st=%+v status=%d err=%v", st, status, err)
 	}
 
-	// 2. GetSandboxExec with waitMs=30000 waiting >10s (10.3s) must succeed.
-	got, err := adapter.GetSandboxExec(ctx, sandboxID, podUID, execID, 30000, false)
+	// 2. GetExec with waitMs=30000 waiting >10s (10.3s) must succeed.
+	got, err := adapter.GetExec(ctx, sandboxID, podUID, execID, 30000, false)
 	if err != nil || got.Status != daemonv1.ExecStatusSucceeded {
-		t.Fatalf("GetSandboxExec waitMs=30000 >10s failed: got=%+v err=%v", got, err)
+		t.Fatalf("GetExec waitMs=30000 >10s failed: got=%+v err=%v", got, err)
 	}
 
-	// 2b. ListSandboxExecs fetches internal batch metadata snapshot in one RPC.
-	items, err := adapter.ListSandboxExecs(ctx, sandboxID, podUID, true)
+	// 2b. ListExecs fetches internal batch metadata snapshot in one RPC.
+	items, err := adapter.ListExecs(ctx, sandboxID, podUID, true)
 	if err != nil || len(items) != 1 || items[0].ExecID != execID || items[0].Status != daemonv1.ExecStatusSucceeded {
-		t.Fatalf("ListSandboxExecs failed: items=%+v err=%v", items, err)
+		t.Fatalf("ListExecs failed: items=%+v err=%v", items, err)
 	}
 
-	// 3. ReadSandboxExecLogs fetches full 4 MiB binary slice and verifies SHA-256.
-	slice, err := adapter.ReadSandboxExecLogs(ctx, sandboxID, podUID, execID, daemonv1.LogStreamStdout, 0, daemonv1.LogMaxSliceBytes)
+	// 3. ReadExecLogs fetches full 4 MiB binary slice and verifies SHA-256.
+	slice, err := adapter.ReadExecLogs(ctx, sandboxID, podUID, execID, daemonv1.LogStreamStdout, 0, daemonv1.LogMaxSliceBytes)
 	if err != nil || len(slice.Data) != int(daemonv1.LogMaxSliceBytes) || slice.SliceSHA256 != fourMiBHex || !slice.EOF {
-		t.Fatalf("ReadSandboxExecLogs 4 MiB failed: len=%d sha=%s eof=%v err=%v", len(slice.Data), slice.SliceSHA256, slice.EOF, err)
+		t.Fatalf("ReadExecLogs 4 MiB failed: len=%d sha=%s eof=%v err=%v", len(slice.Data), slice.SliceSHA256, slice.EOF, err)
 	}
 
-	// 4. Tampered digest fails closed with ErrSandboxIdentityInvalid.
+	// 4. Tampered digest fails closed with sandbox.ErrRuntimeIdentityInvalid.
 	tamperDigest = true
-	if _, err := adapter.ReadSandboxExecLogs(ctx, sandboxID, podUID, execID, daemonv1.LogStreamStdout, 0, daemonv1.LogMaxSliceBytes); !errors.Is(err, ErrSandboxIdentityInvalid) {
-		t.Fatalf("expected ErrSandboxIdentityInvalid on tampered slice digest, got %v", err)
+	if _, err := adapter.ReadExecLogs(ctx, sandboxID, podUID, execID, daemonv1.LogStreamStdout, 0, daemonv1.LogMaxSliceBytes); !errors.Is(err, sandbox.ErrRuntimeIdentityInvalid) {
+		t.Fatalf("expected sandbox.ErrRuntimeIdentityInvalid on tampered slice digest, got %v", err)
 	}
 }
 
@@ -204,7 +206,7 @@ func TestSandboxLogSliceBodyLength(t *testing.T) {
 	} {
 		got, err := readLogSliceBody(bytes.NewBufferString(tc.body), tc.size)
 		if int64(len(tc.body)) != tc.size {
-			if !errors.Is(err, ErrSandboxIdentityInvalid) {
+			if !errors.Is(err, sandbox.ErrRuntimeIdentityInvalid) {
 				t.Errorf("accepted %q for declared size %d: %v", tc.body, tc.size, err)
 			}
 		} else if err != nil || string(got) != tc.body {
@@ -217,7 +219,7 @@ func newTestA4AdapterWithCustomDaemon(t *testing.T, sandboxID, podUID string, ha
 	t.Helper()
 	ctx := context.Background()
 	deadlineAt := time.Now().UTC().Add(30 * time.Minute)
-	sSecret, cSecret := makeSandboxTrustSecretsWithTTL(t, "agents", false, 48*time.Hour, 48*time.Hour, 48*time.Hour)
+	sSecret, cSecret := sandboxpki.TrustSecrets(t, "agents", false, 48*time.Hour, 48*time.Hour, 48*time.Hour)
 	cs := fake.NewSimpleClientset(sSecret, cSecret)
 	cs.PrependReactor("create", "secrets", func(a k8stesting.Action) (bool, runtime.Object, error) {
 		sec := a.(k8stesting.CreateAction).GetObject().(*corev1.Secret)
@@ -236,8 +238,8 @@ func newTestA4AdapterWithCustomDaemon(t *testing.T, sandboxID, podUID string, ha
 	}); err != nil {
 		t.Fatal(err)
 	}
-	secRes := adapter.CreateSandboxSecretWithCreationID(ctx, sandboxID, "0123456789abcdef0123456789abcdef", deadlineAt)
-	if secRes.Outcome != OutcomeSucceeded {
+	secRes := adapter.CreateSecret(ctx, sandboxID, "0123456789abcdef0123456789abcdef", deadlineAt, "")
+	if secRes.Outcome != sandbox.OpSucceeded {
 		t.Fatalf("create secret: %+v", secRes)
 	}
 	instSec, err := cs.CoreV1().Secrets("ap-sandbox").Get(ctx, secRes.Name, metav1.GetOptions{})

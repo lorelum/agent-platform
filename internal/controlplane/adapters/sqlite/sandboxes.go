@@ -413,7 +413,7 @@ func (s *Store) ClaimNextQueuedSandbox(ctx context.Context, now time.Time, globa
 		}
 
 		activeRows, err := q.QueryContext(ctx,
-			`SELECT caller_id, COUNT(*) FROM sandboxes WHERE state IN (?, ?, ?) GROUP BY caller_id`,
+			`SELECT caller_id, COUNT(*) FROM sandboxes WHERE state IN (?, ?) OR (state = ? AND (pod_cleaned = 0 OR secret_cleaned = 0)) GROUP BY caller_id`,
 			sandbox.StateProvisioning, sandbox.StateReady, sandbox.StateTerminating)
 		if err != nil {
 			return fmt.Errorf("count active sandboxes: %w", err)
@@ -514,7 +514,7 @@ func (s *Store) ClaimNextQueuedSandbox(ctx context.Context, now time.Time, globa
 // ListActiveSandboxes returns lightweight scheduling refs for all non-terminal, non-queued rows.
 func (s *Store) ListActiveSandboxes(ctx context.Context) ([]sandbox.ActiveSandboxRef, error) {
 	rows, err := s.db.QueryContext(ctx,
-		`SELECT id, state, COALESCE(unresolved_since, ''),
+		`SELECT id, state, COALESCE(unresolved_since, ''), pod_cleaned AND secret_cleaned,
 		        EXISTS (SELECT 1 FROM sandbox_uploads u WHERE u.sandbox_id = sandboxes.id AND u.status IN (?, ?)),
 		        EXISTS (SELECT 1 FROM sandbox_execs e WHERE e.sandbox_id = sandboxes.id AND e.dispatch_confirmed = 0 AND e.status IN (?, ?))
 		 FROM sandboxes WHERE state IN (?, ?, ?)
@@ -530,7 +530,7 @@ func (s *Store) ListActiveSandboxes(ctx context.Context) ([]sandbox.ActiveSandbo
 	for rows.Next() {
 		var ref sandbox.ActiveSandboxRef
 		var hasPendingUpload, hasPendingExec int
-		if err := rows.Scan(&ref.ID, &ref.State, &ref.UnresolvedSince, &hasPendingUpload, &hasPendingExec); err != nil {
+		if err := rows.Scan(&ref.ID, &ref.State, &ref.UnresolvedSince, &ref.PhysicalCleaned, &hasPendingUpload, &hasPendingExec); err != nil {
 			return nil, fmt.Errorf("scan active sandbox ref: %w", err)
 		}
 		ref.HasPendingUpload = hasPendingUpload == 1
@@ -559,19 +559,28 @@ func (s *Store) BeginGatewayAuthRegister(ctx context.Context, id, instanceID, to
 	return n == 1, nil
 }
 
-func (s *Store) RecordGatewayAuthOutcome(ctx context.Context, id, op, instanceID string, cleaned bool, now time.Time) error {
-	nowStr := sandbox.FormatTimestamp(now)
-	cleanedInt := boolToInt(cleaned)
+func (s *Store) ConfirmGatewayAuthRegister(ctx context.Context, id, instanceID string, now time.Time) error {
 	_, err := s.db.ExecContext(ctx,
-		`UPDATE sandboxes SET
-			gateway_auth_op = ?,
-			gateway_instance_id = CASE WHEN ? != '' THEN ? ELSE gateway_instance_id END,
-			gateway_auth_cleaned = CASE WHEN ? = 1 THEN 1 ELSE gateway_auth_cleaned END,
-			updated_at = ?
-		 WHERE id = ? AND gateway_auth_op IN (?, ?)`,
-		op, instanceID, instanceID, cleanedInt, nowStr, id, sandbox.OpUnknown, sandbox.OpNeverStarted)
+		`UPDATE sandboxes SET gateway_auth_op = ?, gateway_instance_id = ?, updated_at = ?
+		 WHERE id = ? AND gateway_auth_op = ?`,
+		sandbox.OpSucceeded, instanceID, sandbox.FormatTimestamp(now), id, sandbox.OpUnknown)
 	if err != nil {
-		return fmt.Errorf("record sandbox gateway auth outcome: %w", err)
+		return fmt.Errorf("confirm sandbox gateway registration: %w", err)
+	}
+	return nil
+}
+
+// A confirmed rejection ends provisioning in the same write. A concurrent
+// DELETE may already own the termination reason, but no revocation is owed.
+func (s *Store) RejectGatewayAuthRegister(ctx context.Context, id, reason string, now time.Time) error {
+	_, err := s.db.ExecContext(ctx,
+		`UPDATE sandboxes SET gateway_auth_op = ?, gateway_auth_cleaned = 1,
+			state = ?, termination_reason = COALESCE(termination_reason, ?), updated_at = ?
+		 WHERE id = ? AND gateway_auth_op = ? AND state IN (?, ?)`,
+		sandbox.OpRejected, sandbox.StateTerminating, reason, sandbox.FormatTimestamp(now),
+		id, sandbox.OpUnknown, sandbox.StateProvisioning, sandbox.StateTerminating)
+	if err != nil {
+		return fmt.Errorf("reject sandbox gateway registration: %w", err)
 	}
 	return nil
 }

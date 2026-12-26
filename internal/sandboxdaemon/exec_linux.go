@@ -64,6 +64,16 @@ func collectAdoptedChildren() []int {
 	return pids
 }
 
+// While the leader runs, only collect exited adoptees. cmd.Wait exclusively
+// owns the leader; live workers, including detached ones, remain untouched.
+func reapExitedChildren(leader int) {
+	for _, pid := range collectAdoptedChildren() {
+		if pid != leader {
+			_, _ = syscall.Wait4(pid, nil, syscall.WNOHANG, nil)
+		}
+	}
+}
+
 // reapProcessTree cleans up remaining descendants strictly AFTER the leader has
 // already been reaped by cmd.Wait (so Wait4 never races cmd.Wait).
 //

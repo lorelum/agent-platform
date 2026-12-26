@@ -19,6 +19,8 @@ func signalProcessGroup(_ int, _ bool) error {
 	return errExecUnsupportedOS
 }
 
+func reapExitedChildren(int) {}
+
 func reapProcessTree(_ int, _ time.Time) bool {
 	return false
 }

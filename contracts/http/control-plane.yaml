@@ -7491,6 +7491,9 @@ components:
         - cancelled_in_queue
         - queue_timeout
         - provisioning_failed
+        - gateway_capacity_exhausted
+        - gateway_unavailable
+        - gateway_registration_unknown
         - provisioning_timeout
         - cancelled_during_provisioning
         - deleted_by_caller

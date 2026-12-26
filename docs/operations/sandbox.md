@@ -83,6 +83,12 @@ go run ./cmd/sandbox-smoke \
 
 ### 6. 异常排查、排空与未决人工处置
 
+执行授权只存在 Gateway 进程内。管理面与 `:8082` 必须指向同一有效实例；自托管使用单副本 `Recreate`，更新期间服务会中断，勿并行扩容或在长任务中滚动替换。重启会丢失原授权，后续模型请求可能返回 401。已 Ready 的现场仍可读日志、导出和删除；CP 不补签、不重放。
+
+Create 的 202 只代表入队。轮询原 ID 的 `terminationReason`：`gateway_capacity_exhausted` 表示网关明确拒绝登记（含墓碑的登记池已满），等待旧授权到期；`gateway_unavailable` 表示实例探测失败，检查管理面连通性与配置；`gateway_registration_unknown` 表示 PUT 结果不明，不要自动重发。其他准备失败仍可能是 `provisioning_failed`。
+
+原 Pod 和 Secret 均确认清理后释放全局和 Caller 算力槽。仅剩撤权的记录仍为 `terminating`，不开始保留期；重启后继续撤权。未知登记可能晚于 DELETE 生效，单次 DELETE 成功不足以结案，须等确认失效或授权到期。
+
 - **Sandbox 处于 `writeFenced: true`**：表示存在未确认结果的上传或 Exec，CP 后台协调器会自动按原 Pod UID 向 daemon 核对并在窗口内解封或按 `write_fence_timeout` 回收。调用方或运维无需也不应通过高频 `GET` 推进协调；如不再需要该现场，可直接调用 `DELETE` 立即回收。
 - **Pod 异常退出或丢失**：查看 `GET /v1/sandboxes/{sandboxId}` 的 `terminationReason`（`oom_killed`、`deadline_exceeded`、`pod_lost`、`daemon_unhealthy` 等）及 `kubectl -n ap-sandbox describe pod sbx-<id>`。CP 绝不会自动创建替身 Pod 重跑历史命令。
 - **未决清理记录（`unresolved_since`）**：若发生创建回执 `unknown` 后持续 404、同名非归属对象冲突或删 Pod 卡死，CP 会安全保底不盲删、不提前释放活跃配额。按 [deploy/self-hosted/sandbox/README.md#53-未决清理记录unresolved_since安全人工核对与结案路径](../../deploy/self-hosted/sandbox/README.md#53-未决清理记录unresolved_since安全人工核对与结案路径) 停 CP、备份 SQLite、核对集群审计日志后按精确 `creation_id` 结案，严禁直接手改 `state='terminated'`。

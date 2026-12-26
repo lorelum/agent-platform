@@ -6,12 +6,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/lorelum/agent-platform/internal/controlplane/sandbox"
 	"io"
 	"net/http"
-	"net/url"
-
-	"github.com/lorelum/agent-platform/internal/controlplane/execution"
-	"github.com/lorelum/agent-platform/internal/controlplane/sandbox"
 )
 
 var errSandboxGatewayRedirect = errors.New("sandbox gateway redirect refused")
@@ -52,19 +49,13 @@ func (a *SandboxGatewayAdapter) RegisterSandboxAuthorization(ctx context.Context
 			Err:     &Error{Operation: "register sandbox execution", Status: http.StatusServiceUnavailable, Err: ErrNotConfigured},
 		}
 	}
-	raw, err := json.Marshal(execution.Authorization{
-		TokenSHA256:   auth.TokenSHA256,
-		Protocols:     append([]string(nil), auth.Protocols...),
-		Models:        append([]string(nil), auth.Models...),
-		MaxRequests:   auth.MaxRequests,
-		MaxConcurrent: auth.MaxConcurrent,
-		ExpiresAt:     auth.ExpiresAt.UTC(),
-	})
+	auth.ExpiresAt = auth.ExpiresAt.UTC()
+	raw, err := json.Marshal(authorizationRequest(auth))
 	if err != nil {
 		return sandbox.GatewayRegisterOutcome{Outcome: sandbox.OpRejected, Err: fmt.Errorf("encode sandbox authorization: %w", err)}
 	}
 
-	reqPath := "/admin/executions/" + url.PathEscape(authID) + "/authorization"
+	reqPath := authorizationPath(authID)
 	req, err := a.client.newRequest(ctx, http.MethodPut, reqPath, io.NopCloser(bytes.NewReader(raw)))
 	if err != nil {
 		return sandbox.GatewayRegisterOutcome{Outcome: sandbox.OpRejected, Err: err}
@@ -86,14 +77,11 @@ func (a *SandboxGatewayAdapter) RegisterSandboxAuthorization(ctx context.Context
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		return classifyRegisterRejection(resp)
 	}
-	out, err := decodeJSONResponse[ExecutionRegistration](resp, "register sandbox execution")
+	instanceID, err := decodeRegistration(resp, authID)
 	if err != nil {
 		return sandbox.GatewayRegisterOutcome{Outcome: sandbox.OpUnknown, Err: err}
 	}
-	if out.ExecutionID != authID || out.InstanceID == "" || out.Revoked {
-		return sandbox.GatewayRegisterOutcome{Outcome: sandbox.OpUnknown, Err: errors.New("invalid execution registration response")}
-	}
-	return sandbox.GatewayRegisterOutcome{Outcome: sandbox.OpSucceeded, InstanceID: out.InstanceID}
+	return sandbox.GatewayRegisterOutcome{Outcome: sandbox.OpSucceeded, InstanceID: instanceID}
 }
 
 func (a *SandboxGatewayAdapter) RevokeSandboxAuthorization(ctx context.Context, authID string) sandbox.GatewayRevokeOutcome {
@@ -105,12 +93,11 @@ func (a *SandboxGatewayAdapter) RevokeSandboxAuthorization(ctx context.Context, 
 
 func classifyRegisterRejection(resp *http.Response) sandbox.GatewayRegisterOutcome {
 	defer resp.Body.Close()
-	body, _ := io.ReadAll(io.LimitReader(resp.Body, 4<<10))
+	body, readErr := io.ReadAll(io.LimitReader(resp.Body, 4<<10))
 	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, maxResponseBytes))
 
 	gwErr := remoteStatus("register sandbox execution", resp.StatusCode)
-	outcome := sandbox.OpUnknown
-	if resp.Header.Get("X-Gateway-Instance-Id") != "" {
+	if ids := resp.Header.Values("X-Gateway-Instance-Id"); readErr == nil && len(ids) == 1 && ids[0] != "" {
 		var payload struct {
 			Code string `json:"code"`
 		}
@@ -118,9 +105,9 @@ func classifyRegisterRejection(resp *http.Response) sandbox.GatewayRegisterOutco
 			if (resp.StatusCode == http.StatusBadRequest && payload.Code == "invalid_authorization") ||
 				(resp.StatusCode == http.StatusUnauthorized && payload.Code == "unauthorized") ||
 				(resp.StatusCode == http.StatusServiceUnavailable && payload.Code == "registry_full") {
-				outcome = sandbox.OpRejected
+				return sandbox.GatewayRegisterOutcome{Outcome: sandbox.OpRejected, CapacityExhausted: payload.Code == "registry_full", Err: gwErr}
 			}
 		}
 	}
-	return sandbox.GatewayRegisterOutcome{Outcome: outcome, Err: gwErr}
+	return sandbox.GatewayRegisterOutcome{Outcome: sandbox.OpUnknown, Err: gwErr}
 }

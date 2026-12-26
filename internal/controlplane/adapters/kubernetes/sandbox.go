@@ -13,6 +13,7 @@ import (
 	"unicode/utf8"
 
 	daemonv1 "github.com/lorelum/agent-platform/contracts/sandbox/daemon/v1"
+	"github.com/lorelum/agent-platform/internal/controlplane/sandbox"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -54,29 +55,7 @@ func sandboxMutationContext(ctx context.Context) context.Context {
 	return context.WithValue(ctx, sandboxMutationRequest{}, true)
 }
 
-// SandboxOpOutcome classifies external K8s mutations per #576 / #578.
-// AlreadyExists is distinct from Rejected because an object with the stable name
-// already exists and must be inspected for ownership/UID rather than treated as absent.
-type SandboxOpOutcome string
-
-const (
-	OutcomeNeverStarted  SandboxOpOutcome = "never_started"
-	OutcomeAlreadyExists SandboxOpOutcome = "already_exists"
-	OutcomeRejected      SandboxOpOutcome = "rejected"
-	OutcomeSucceeded     SandboxOpOutcome = "succeeded"
-	OutcomeUnknown       SandboxOpOutcome = "unknown"
-)
-
-// SandboxPodPhase is a project-owned Pod phase enum (no k8s.io types leaked to callers).
-type SandboxPodPhase string
-
-const (
-	PodPhasePending   SandboxPodPhase = "Pending"
-	PodPhaseRunning   SandboxPodPhase = "Running"
-	PodPhaseSucceeded SandboxPodPhase = "Succeeded"
-	PodPhaseFailed    SandboxPodPhase = "Failed"
-	PodPhaseUnknown   SandboxPodPhase = "Unknown"
-)
+var _ sandbox.Runtime = (*SandboxAdapter)(nil)
 
 // SandboxAdapter owns A2's Kubernetes operations, independent provision vs cleanup
 // rate-limited clientsets, per-instance mTLS issuance, and CP -> daemon client.
@@ -138,6 +117,17 @@ func (c *Client) NewSandboxAdapter(execNamespace string) (*SandboxAdapter, error
 	return newSandboxAdapter(provisionCS, cleanupCS, c.namespace, execNamespace)
 }
 
+// NewSandboxAdapterWithClientset wires an injected clientset and local daemon
+// listener for integration tests. Production uses Client.NewSandboxAdapter.
+func NewSandboxAdapterWithClientset(cs kubernetes.Interface, cpNamespace, execNamespace string, port int) (*SandboxAdapter, error) {
+	a, err := newSandboxAdapter(cs, cs, cpNamespace, execNamespace)
+	if err != nil {
+		return nil, err
+	}
+	a.daemonPortOverride = port
+	return a, nil
+}
+
 func newSandboxAdapter(provisionClient, cleanupClient kubernetes.Interface, cpNamespace, execNamespace string) (*SandboxAdapter, error) {
 	if provisionClient == nil || cleanupClient == nil {
 		return nil, errors.New("sandbox adapter requires non-nil provision and cleanup clientsets")
@@ -171,101 +161,37 @@ func (a *SandboxAdapter) withRequestTimeout(ctx context.Context) (context.Contex
 	return context.WithTimeout(ctx, a.requestTimeout)
 }
 
-// ObjectCreateResult reports the outcome of creating a single Secret or Pod.
-type ObjectCreateResult struct {
-	Name    string
-	UID     string
-	Outcome SandboxOpOutcome
-	Err     error
-}
-
-// ObservedSecret reports ownership-checked observation of a sandbox instance Secret.
-type ObservedSecret struct {
-	Exists     bool
-	Name       string
-	UID        string
-	Owned      bool
-	CreationID string
-}
-
-// ObservedPod reports ownership-checked observation of a sandbox Pod without leaking k8s.io types.
-type ObservedPod struct {
-	Exists              bool
-	Name                string
-	UID                 string
-	IP                  string
-	Phase               SandboxPodPhase
-	Deleting            bool
-	PodReason           string
-	ContainerTerminated bool
-	ExitCode            int32
-	TerminationReason   string
-	FinishedAt          time.Time
-	Owned               bool
-	CreationID          string
-}
-
-// DeleteResult distinguishes delete requested (Gone=false) from confirmed absent (Gone=true),
-// and surfaces UID precondition mismatches without deleting a substitute object.
-type DeleteResult struct {
-	Outcome     SandboxOpOutcome
-	Gone        bool
-	UIDMismatch bool
-	Err         error
-}
-
-// CreateSandboxSecret issues a fresh per-sandbox TLS leaf and creates the Pod Secret
-// using the dedicated provision clientset.
-func (a *SandboxAdapter) CreateSandboxSecret(ctx context.Context, sandboxID string, deadlineAt time.Time) ObjectCreateResult {
-	return a.createSandboxSecret(ctx, sandboxID, "", deadlineAt, "")
-}
-
-// CreateSandboxSecretWithCreationID creates the per-sandbox TLS Secret carrying a
-// persisted creation token label so crash recovery can prove ownership before UID is saved.
-func (a *SandboxAdapter) CreateSandboxSecretWithCreationID(ctx context.Context, sandboxID, creationID string, deadlineAt time.Time) ObjectCreateResult {
-	if !IsValidSandboxCreationID(creationID) {
-		return ObjectCreateResult{Name: SandboxSecretName(sandboxID), Outcome: OutcomeNeverStarted, Err: errors.New("invalid sandbox creationId")}
-	}
-	return a.createSandboxSecret(ctx, sandboxID, creationID, deadlineAt, "")
-}
-
-// CreateSandboxSecretWithGatewayToken creates the per-sandbox Secret with TLS material
+// CreateSecret creates the per-sandbox Secret with TLS material
 // and (when gatewayToken is non-empty) stores the instance gateway token under an
 // unprojected Secret key (never mounted into /run/ap-tls/).
-func (a *SandboxAdapter) CreateSandboxSecretWithGatewayToken(ctx context.Context, sandboxID, creationID string, deadlineAt time.Time, gatewayToken string) ObjectCreateResult {
+func (a *SandboxAdapter) CreateSecret(ctx context.Context, sandboxID, creationID string, deadlineAt time.Time, gatewayToken string) sandbox.CreateResult {
 	if !IsValidSandboxCreationID(creationID) {
-		return ObjectCreateResult{Name: SandboxSecretName(sandboxID), Outcome: OutcomeNeverStarted, Err: errors.New("invalid sandbox creationId")}
+		return sandbox.CreateResult{Name: SandboxSecretName(sandboxID), Outcome: sandbox.OpNeverStarted, Err: errors.New("invalid sandbox creationId")}
 	}
 	if gatewayToken != "" {
 		if !utf8.ValidString(gatewayToken) || strings.TrimSpace(gatewayToken) != gatewayToken || strings.ContainsAny(gatewayToken, " \t\r\n\x00") {
-			return ObjectCreateResult{Name: SandboxSecretName(sandboxID), Outcome: OutcomeNeverStarted, Err: errors.New("invalid sandbox gateway token")}
+			return sandbox.CreateResult{Name: SandboxSecretName(sandboxID), Outcome: sandbox.OpNeverStarted, Err: errors.New("invalid sandbox gateway token")}
 		}
 	}
-	return a.createSandboxSecret(ctx, sandboxID, creationID, deadlineAt, gatewayToken)
-}
-
-func (a *SandboxAdapter) createSandboxSecret(ctx context.Context, sandboxID, creationID string, deadlineAt time.Time, gatewayToken string) ObjectCreateResult {
 	name := SandboxSecretName(sandboxID)
 	if !daemonv1.IsValidSandboxID(sandboxID) {
-		return ObjectCreateResult{Name: name, Outcome: OutcomeNeverStarted, Err: errors.New("invalid sandboxId")}
+		return sandbox.CreateResult{Name: name, Outcome: sandbox.OpNeverStarted, Err: errors.New("invalid sandboxId")}
 	}
 	a.mu.RLock()
 	trust := a.trust
 	a.mu.RUnlock()
 	if trust == nil {
-		return ObjectCreateResult{Name: name, Outcome: OutcomeNeverStarted, Err: errors.New("sandbox TLS trust not configured")}
+		return sandbox.CreateResult{Name: name, Outcome: sandbox.OpNeverStarted, Err: errors.New("sandbox TLS trust not configured")}
 	}
 	data, err := trust.issueInstanceSecretData(sandboxID, deadlineAt, a.now())
 	if err != nil {
-		return ObjectCreateResult{Name: name, Outcome: OutcomeNeverStarted, Err: err}
+		return sandbox.CreateResult{Name: name, Outcome: sandbox.OpNeverStarted, Err: err}
 	}
 	if gatewayToken != "" {
 		data[SandboxGatewayTokenSecretKey] = []byte(gatewayToken)
 	}
 	labels := SandboxOwnershipLabels(sandboxID)
-	if creationID != "" {
-		labels[LabelSandboxCreationID] = creationID
-	}
+	labels[LabelSandboxCreationID] = creationID
 	sec := &corev1.Secret{
 		ObjectMeta: metav1.ObjectMeta{
 			Name:      name,
@@ -279,24 +205,24 @@ func (a *SandboxAdapter) createSandboxSecret(ctx context.Context, sandboxID, cre
 	defer cancel()
 	created, err := a.provisionClient.CoreV1().Secrets(a.execNamespace).Create(sandboxMutationContext(callCtx), sec, metav1.CreateOptions{})
 	if err != nil {
-		return ObjectCreateResult{Name: name, Outcome: classifyCreateError(err), Err: fmt.Errorf("create sandbox Secret: %w", err)}
+		return sandbox.CreateResult{Name: name, Outcome: classifyCreateError(err), Err: fmt.Errorf("create sandbox Secret: %w", err)}
 	}
-	return ObjectCreateResult{Name: created.Name, UID: string(created.UID), Outcome: OutcomeSucceeded}
+	return sandbox.CreateResult{Name: created.Name, UID: string(created.UID), Outcome: sandbox.OpSucceeded}
 }
 
-// ReadSandboxGatewayToken reads the unprojected gateway-token key from the original
+// ReadSecretGatewayToken reads the unprojected gateway-token key from the original
 // instance Secret ONLY after verifying exact Secret UID, ownership labels, creationID,
 // and SHA-256 digest match. Never includes the token value in errors.
-func (a *SandboxAdapter) ReadSandboxGatewayToken(ctx context.Context, sandboxID, expectedSecretUID, expectedCreationID, expectedTokenSHA256 string) (string, error) {
+func (a *SandboxAdapter) ReadSecretGatewayToken(ctx context.Context, sandboxID, expectedSecretUID, expectedCreationID, expectedTokenSHA256 string) (string, error) {
 	if !daemonv1.IsValidSandboxID(sandboxID) || expectedSecretUID == "" || !IsValidSandboxCreationID(expectedCreationID) || !daemonv1.IsValidSHA256Hex(expectedTokenSHA256) {
-		return "", fmt.Errorf("%w: invalid gateway Secret verification parameters", ErrSandboxSecretInvalid)
+		return "", fmt.Errorf("%w: invalid gateway Secret verification parameters", sandbox.ErrRuntimeSecretInvalid)
 	}
 	name := SandboxSecretName(sandboxID)
 	callCtx, cancel := a.withRequestTimeout(ctx)
 	defer cancel()
 	sec, err := a.provisionClient.CoreV1().Secrets(a.execNamespace).Get(callCtx, name, metav1.GetOptions{})
 	if apierrors.IsNotFound(err) {
-		return "", fmt.Errorf("%w: Secret not found", ErrSandboxSecretInvalid)
+		return "", fmt.Errorf("%w: Secret not found", sandbox.ErrRuntimeSecretInvalid)
 	}
 	if err != nil {
 		return "", fmt.Errorf("get sandbox Secret for gateway token: %w", err)
@@ -304,64 +230,64 @@ func (a *SandboxAdapter) ReadSandboxGatewayToken(ctx context.Context, sandboxID,
 	if string(sec.UID) != expectedSecretUID ||
 		!sandboxLabelsMatch(sec.Labels, SandboxOwnershipLabels(sandboxID)) ||
 		sec.Labels[LabelSandboxCreationID] != expectedCreationID {
-		return "", fmt.Errorf("%w: Secret UID, ownership labels, or creation-id mismatch", ErrSandboxSecretInvalid)
+		return "", fmt.Errorf("%w: Secret UID, ownership labels, or creation-id mismatch", sandbox.ErrRuntimeSecretInvalid)
 	}
 	raw, ok := sec.Data[SandboxGatewayTokenSecretKey]
 	if !ok || len(raw) == 0 {
-		return "", fmt.Errorf("%w: Secret missing gateway token key", ErrSandboxSecretInvalid)
+		return "", fmt.Errorf("%w: Secret missing gateway token key", sandbox.ErrRuntimeSecretInvalid)
 	}
 	tok := string(raw)
 	if !utf8.ValidString(tok) || strings.TrimSpace(tok) != tok || strings.ContainsAny(tok, " \t\r\n\x00") {
-		return "", fmt.Errorf("%w: Secret gateway token format invalid", ErrSandboxSecretInvalid)
+		return "", fmt.Errorf("%w: Secret gateway token format invalid", sandbox.ErrRuntimeSecretInvalid)
 	}
 	sum := sha256.Sum256(raw)
 	if hex.EncodeToString(sum[:]) != expectedTokenSHA256 {
-		return "", fmt.Errorf("%w: Secret gateway token digest mismatch", ErrSandboxSecretInvalid)
+		return "", fmt.Errorf("%w: Secret gateway token digest mismatch", sandbox.ErrRuntimeSecretInvalid)
 	}
 	return tok, nil
 }
 
-// CreateSandboxPod renders and creates the Pod using the dedicated provision clientset.
-func (a *SandboxAdapter) CreateSandboxPod(ctx context.Context, spec SandboxPodSpec) ObjectCreateResult {
+// CreatePod renders and creates the Pod using the dedicated provision clientset.
+func (a *SandboxAdapter) CreatePod(ctx context.Context, spec sandbox.PodSpec) sandbox.CreateResult {
 	name := SandboxPodName(spec.SandboxID)
 	pod, err := renderSandboxPod(a.execNamespace, spec, a.now())
 	if err != nil {
-		return ObjectCreateResult{Name: name, Outcome: OutcomeNeverStarted, Err: err}
+		return sandbox.CreateResult{Name: name, Outcome: sandbox.OpNeverStarted, Err: err}
 	}
 	callCtx, cancel := a.withRequestTimeout(ctx)
 	defer cancel()
 	created, err := a.provisionClient.CoreV1().Pods(a.execNamespace).Create(sandboxMutationContext(callCtx), pod, metav1.CreateOptions{})
 	if err != nil {
-		return ObjectCreateResult{Name: name, Outcome: classifyCreateError(err), Err: fmt.Errorf("create sandbox Pod: %w", err)}
+		return sandbox.CreateResult{Name: name, Outcome: classifyCreateError(err), Err: fmt.Errorf("create sandbox Pod: %w", err)}
 	}
-	return ObjectCreateResult{Name: created.Name, UID: string(created.UID), Outcome: OutcomeSucceeded}
+	return sandbox.CreateResult{Name: created.Name, UID: string(created.UID), Outcome: sandbox.OpSucceeded}
 }
 
-// GetSandboxSecret reads and verifies ownership of the instance Secret using the provision budget.
-func (a *SandboxAdapter) GetSandboxSecret(ctx context.Context, sandboxID string) (ObservedSecret, error) {
+// GetSecret reads and verifies ownership of the instance Secret using the provision budget.
+func (a *SandboxAdapter) GetSecret(ctx context.Context, sandboxID string) (sandbox.ObservedSecret, error) {
 	return a.getSandboxSecret(ctx, a.provisionClient, sandboxID)
 }
 
-// GetSandboxSecretForCleanup reads and verifies ownership of the instance Secret using the cleanup budget.
-func (a *SandboxAdapter) GetSandboxSecretForCleanup(ctx context.Context, sandboxID string) (ObservedSecret, error) {
+// GetSecretForCleanup reads and verifies ownership of the instance Secret using the cleanup budget.
+func (a *SandboxAdapter) GetSecretForCleanup(ctx context.Context, sandboxID string) (sandbox.ObservedSecret, error) {
 	return a.getSandboxSecret(ctx, a.cleanupClient, sandboxID)
 }
 
-func (a *SandboxAdapter) getSandboxSecret(ctx context.Context, cs kubernetes.Interface, sandboxID string) (ObservedSecret, error) {
+func (a *SandboxAdapter) getSandboxSecret(ctx context.Context, cs kubernetes.Interface, sandboxID string) (sandbox.ObservedSecret, error) {
 	if !daemonv1.IsValidSandboxID(sandboxID) {
-		return ObservedSecret{}, errors.New("invalid sandboxId")
+		return sandbox.ObservedSecret{}, errors.New("invalid sandboxId")
 	}
 	name := SandboxSecretName(sandboxID)
 	callCtx, cancel := a.withRequestTimeout(ctx)
 	defer cancel()
 	sec, err := cs.CoreV1().Secrets(a.execNamespace).Get(callCtx, name, metav1.GetOptions{})
 	if apierrors.IsNotFound(err) {
-		return ObservedSecret{Exists: false, Name: name}, nil
+		return sandbox.ObservedSecret{Exists: false, Name: name}, nil
 	}
 	if err != nil {
-		return ObservedSecret{}, fmt.Errorf("get sandbox Secret: %w", err)
+		return sandbox.ObservedSecret{}, fmt.Errorf("get sandbox Secret: %w", err)
 	}
-	return ObservedSecret{
+	return sandbox.ObservedSecret{
 		Exists:     true,
 		Name:       sec.Name,
 		UID:        string(sec.UID),
@@ -370,37 +296,37 @@ func (a *SandboxAdapter) getSandboxSecret(ctx context.Context, cs kubernetes.Int
 	}, nil
 }
 
-// GetSandboxPod reads current K8s Pod UID, IP, phase, deletion/termination state, and
+// GetPod reads current K8s Pod UID, IP, phase, deletion/termination state, and
 // ownership using the normal provision/observation budget.
-func (a *SandboxAdapter) GetSandboxPod(ctx context.Context, sandboxID string) (ObservedPod, error) {
+func (a *SandboxAdapter) GetPod(ctx context.Context, sandboxID string) (sandbox.ObservedPod, error) {
 	return a.getSandboxPod(ctx, a.provisionClient, sandboxID)
 }
 
-// GetSandboxPodForCleanup reads current K8s Pod state using the isolated cleanup budget.
-func (a *SandboxAdapter) GetSandboxPodForCleanup(ctx context.Context, sandboxID string) (ObservedPod, error) {
+// GetPodForCleanup reads current K8s Pod state using the isolated cleanup budget.
+func (a *SandboxAdapter) GetPodForCleanup(ctx context.Context, sandboxID string) (sandbox.ObservedPod, error) {
 	return a.getSandboxPod(ctx, a.cleanupClient, sandboxID)
 }
 
-func (a *SandboxAdapter) getSandboxPod(ctx context.Context, cs kubernetes.Interface, sandboxID string) (ObservedPod, error) {
+func (a *SandboxAdapter) getSandboxPod(ctx context.Context, cs kubernetes.Interface, sandboxID string) (sandbox.ObservedPod, error) {
 	if !daemonv1.IsValidSandboxID(sandboxID) {
-		return ObservedPod{}, errors.New("invalid sandboxId")
+		return sandbox.ObservedPod{}, errors.New("invalid sandboxId")
 	}
 	name := SandboxPodName(sandboxID)
 	callCtx, cancel := a.withRequestTimeout(ctx)
 	defer cancel()
 	pod, err := cs.CoreV1().Pods(a.execNamespace).Get(callCtx, name, metav1.GetOptions{})
 	if apierrors.IsNotFound(err) {
-		return ObservedPod{Exists: false, Name: name}, nil
+		return sandbox.ObservedPod{Exists: false, Name: name}, nil
 	}
 	if err != nil {
-		return ObservedPod{}, fmt.Errorf("get sandbox Pod: %w", err)
+		return sandbox.ObservedPod{}, fmt.Errorf("get sandbox Pod: %w", err)
 	}
-	obs := ObservedPod{
+	obs := sandbox.ObservedPod{
 		Exists:     true,
 		Name:       pod.Name,
 		UID:        string(pod.UID),
 		IP:         pod.Status.PodIP,
-		Phase:      SandboxPodPhase(pod.Status.Phase),
+		Phase:      string(pod.Status.Phase),
 		Deleting:   pod.DeletionTimestamp != nil,
 		PodReason:  pod.Status.Reason,
 		Owned:      sandboxLabelsMatch(pod.Labels, SandboxOwnershipLabels(sandboxID)),
@@ -418,22 +344,22 @@ func (a *SandboxAdapter) getSandboxPod(ctx context.Context, cs kubernetes.Interf
 	return obs, nil
 }
 
-// DeleteSandboxPod deletes only the exact Pod matching expectedUID via Preconditions.UID
+// DeletePod deletes only the exact Pod matching expectedUID via Preconditions.UID
 // using the isolated cleanup budget. Accepted delete (Gone=false) != confirmed gone (Gone=true).
-func (a *SandboxAdapter) DeleteSandboxPod(ctx context.Context, sandboxID, expectedUID string) DeleteResult {
+func (a *SandboxAdapter) DeletePod(ctx context.Context, sandboxID, expectedUID string) sandbox.DeleteResult {
 	if !daemonv1.IsValidSandboxID(sandboxID) || expectedUID == "" {
-		return DeleteResult{Outcome: OutcomeNeverStarted, Err: errors.New("valid sandboxId and expectedUID are required")}
+		return sandbox.DeleteResult{Outcome: sandbox.OpNeverStarted, Err: errors.New("valid sandboxId and expectedUID are required")}
 	}
-	obs, err := a.GetSandboxPodForCleanup(ctx, sandboxID)
+	obs, err := a.GetPodForCleanup(ctx, sandboxID)
 	if err != nil {
-		return DeleteResult{Outcome: OutcomeUnknown, Err: err}
+		return sandbox.DeleteResult{Outcome: sandbox.OpUnknown, Err: err}
 	}
 	if !obs.Exists {
-		return DeleteResult{Outcome: OutcomeSucceeded, Gone: true}
+		return sandbox.DeleteResult{Outcome: sandbox.OpSucceeded, Gone: true}
 	}
 	if !obs.Owned || obs.UID != expectedUID {
-		return DeleteResult{
-			Outcome:     OutcomeRejected,
+		return sandbox.DeleteResult{
+			Outcome:     sandbox.OpRejected,
 			UIDMismatch: true,
 			Err:         fmt.Errorf("refusing to delete sandbox Pod %s: ownership or UID mismatch", obs.Name),
 		}
@@ -447,22 +373,22 @@ func (a *SandboxAdapter) DeleteSandboxPod(ctx context.Context, sandboxID, expect
 	return classifyDeleteResult("Pod", err)
 }
 
-// DeleteSandboxSecret deletes only the exact Secret matching expectedUID via Preconditions.UID
+// DeleteSecret deletes only the exact Secret matching expectedUID via Preconditions.UID
 // using the isolated cleanup budget.
-func (a *SandboxAdapter) DeleteSandboxSecret(ctx context.Context, sandboxID, expectedUID string) DeleteResult {
+func (a *SandboxAdapter) DeleteSecret(ctx context.Context, sandboxID, expectedUID string) sandbox.DeleteResult {
 	if !daemonv1.IsValidSandboxID(sandboxID) || expectedUID == "" {
-		return DeleteResult{Outcome: OutcomeNeverStarted, Err: errors.New("valid sandboxId and expectedUID are required")}
+		return sandbox.DeleteResult{Outcome: sandbox.OpNeverStarted, Err: errors.New("valid sandboxId and expectedUID are required")}
 	}
-	obs, err := a.GetSandboxSecretForCleanup(ctx, sandboxID)
+	obs, err := a.GetSecretForCleanup(ctx, sandboxID)
 	if err != nil {
-		return DeleteResult{Outcome: OutcomeUnknown, Err: err}
+		return sandbox.DeleteResult{Outcome: sandbox.OpUnknown, Err: err}
 	}
 	if !obs.Exists {
-		return DeleteResult{Outcome: OutcomeSucceeded, Gone: true}
+		return sandbox.DeleteResult{Outcome: sandbox.OpSucceeded, Gone: true}
 	}
 	if !obs.Owned || obs.UID != expectedUID {
-		return DeleteResult{
-			Outcome:     OutcomeRejected,
+		return sandbox.DeleteResult{
+			Outcome:     sandbox.OpRejected,
 			UIDMismatch: true,
 			Err:         fmt.Errorf("refusing to delete sandbox Secret %s: ownership or UID mismatch", obs.Name),
 		}
@@ -485,39 +411,39 @@ func sandboxLabelsMatch(got, want map[string]string) bool {
 	return true
 }
 
-func classifyCreateError(err error) SandboxOpOutcome {
+func classifyCreateError(err error) string {
 	if apierrors.IsAlreadyExists(err) {
-		return OutcomeAlreadyExists
+		return sandbox.OpAlreadyExists
 	}
 	if apierrors.IsInvalid(err) || apierrors.IsForbidden(err) || apierrors.IsBadRequest(err) || apierrors.IsUnauthorized(err) {
-		return OutcomeRejected
+		return sandbox.OpRejected
 	}
 	var statusErr *apierrors.StatusError
 	if errors.As(err, &statusErr) {
 		code := int(statusErr.ErrStatus.Code)
 		if code >= http.StatusBadRequest && code < http.StatusInternalServerError && code != http.StatusRequestTimeout && code != http.StatusTooManyRequests {
-			return OutcomeRejected
+			return sandbox.OpRejected
 		}
 	}
-	return OutcomeUnknown
+	return sandbox.OpUnknown
 }
 
-func classifyDeleteResult(what string, err error) DeleteResult {
+func classifyDeleteResult(what string, err error) sandbox.DeleteResult {
 	if err == nil {
-		return DeleteResult{Outcome: OutcomeSucceeded, Gone: false}
+		return sandbox.DeleteResult{Outcome: sandbox.OpSucceeded, Gone: false}
 	}
 	if apierrors.IsNotFound(err) {
-		return DeleteResult{Outcome: OutcomeSucceeded, Gone: true}
+		return sandbox.DeleteResult{Outcome: sandbox.OpSucceeded, Gone: true}
 	}
 	if apierrors.IsConflict(err) {
-		return DeleteResult{
-			Outcome:     OutcomeRejected,
+		return sandbox.DeleteResult{
+			Outcome:     sandbox.OpRejected,
 			UIDMismatch: true,
 			Err:         fmt.Errorf("delete sandbox %s UID precondition conflict: %w", what, err),
 		}
 	}
 	if apierrors.IsForbidden(err) || apierrors.IsInvalid(err) || apierrors.IsBadRequest(err) {
-		return DeleteResult{Outcome: OutcomeRejected, Err: fmt.Errorf("delete sandbox %s rejected: %w", what, err)}
+		return sandbox.DeleteResult{Outcome: sandbox.OpRejected, Err: fmt.Errorf("delete sandbox %s rejected: %w", what, err)}
 	}
-	return DeleteResult{Outcome: OutcomeUnknown, Err: fmt.Errorf("delete sandbox %s outcome unknown: %w", what, err)}
+	return sandbox.DeleteResult{Outcome: sandbox.OpUnknown, Err: fmt.Errorf("delete sandbox %s outcome unknown: %w", what, err)}
 }

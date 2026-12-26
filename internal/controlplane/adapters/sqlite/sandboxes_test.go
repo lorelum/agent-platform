@@ -326,7 +326,7 @@ func TestSandboxB2SQLiteNetworkCASAndDequeueGuards(t *testing.T) {
 			continue
 		}
 		if tc.gateway {
-			if err := store.RecordGatewayAuthOutcome(ctx, tc.id, sandbox.OpSucceeded, "gw-inst-1", false, now); err != nil {
+			if err := store.ConfirmGatewayAuthRegister(ctx, tc.id, "gw-inst-1", now); err != nil {
 				t.Fatal(err)
 			}
 		} else if _, err := store.db.ExecContext(ctx, `UPDATE sandboxes SET gateway_auth_op = 'succeeded' WHERE id = ?`, tc.id); err != nil {
@@ -336,6 +336,29 @@ func TestSandboxB2SQLiteNetworkCASAndDequeueGuards(t *testing.T) {
 			t.Fatalf("after confirmation %s: %v, %v", tc.id, ok, err)
 		}
 	}
+
+	for id, want := range map[string]string{
+		"11111111-1111-4111-8111-111111111106": sandbox.ReasonGatewayCapacityExhausted,
+		"11111111-1111-4111-8111-111111111107": sandbox.ReasonCancelledDuringProvisioning,
+	} {
+		seedRow(id, id, sandbox.NetworkGatewayOnly, sandbox.StateProvisioning, "sha256:fp-gw")
+		if ok, err := store.BeginGatewayAuthRegister(ctx, id, "gw-inst-1", "abcd", now); err != nil || !ok {
+			t.Fatalf("begin registration: %v %v", ok, err)
+		}
+		if want == sandbox.ReasonCancelledDuringProvisioning {
+			if _, _, err := store.RequestDeleteSandbox(ctx, "caller-a", id, now); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := store.RejectGatewayAuthRegister(ctx, id, sandbox.ReasonGatewayCapacityExhausted, now); err != nil {
+			t.Fatal(err)
+		}
+		row, err := store.GetSandboxInternal(ctx, id)
+		if err != nil || row.State != sandbox.StateTerminating || row.TerminationReason != want || !row.GatewayAuthCleaned {
+			t.Fatalf("registration rejection: state=%s reason=%s cleaned=%v err=%v", row.State, row.TerminationReason, row.GatewayAuthCleaned, err)
+		}
+	}
+
 	// ClaimNextQueuedSandbox: skips unknown network and enforces gateway policy fingerprint on internet-gateway.
 	const (
 		qUnknown  = "22222222-2222-4222-8222-222222222201"

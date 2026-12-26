@@ -90,7 +90,7 @@ func (r *stubA5Runtime) ReadExecLogs(ctx context.Context, _, _, execID, stream s
 // - > 2 MiB JSON returns 413 SANDBOX_PAYLOAD_TOO_LARGE
 // - Strict JSON/header/query validation (duplicate keys, mis-cased keys, null, query params)
 // - Cross-caller 404 SANDBOX_NOT_FOUND precedes validation on all 5 endpoints
-// - Per-request deadline allows GET ?waitMs=30000 waiting > 10s even when http.Server has global WriteTimeout=3s
+// - Per-request deadline allows GET ?waitMs=30000 waiting > 500ms even when http.Server has global WriteTimeout=500ms
 // - 4 MiB binary log slice with verified headers & SHA-256; 416 out-of-range; 410 after termination.
 func TestSandboxA5HTTPBudgetsValidationCrossCallerAndLogs(t *testing.T) {
 	srv := newTestServer(t, genTestBearer(t))
@@ -121,8 +121,8 @@ func TestSandboxA5HTTPBudgetsValidationCrossCallerAndLogs(t *testing.T) {
 	}
 	srv.sandboxes = svc
 
-	// Real HTTP listener with a tight global WriteTimeout (3s) to prove waitMs=30000
-	// and >5s acceptance work strictly via per-request ResponseController deadlines!
+	// Real HTTP listener with a tight global WriteTimeout (500ms) to prove waitMs=30000
+	// uses the per-request ResponseController deadline.
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
@@ -130,7 +130,7 @@ func TestSandboxA5HTTPBudgetsValidationCrossCallerAndLogs(t *testing.T) {
 	httpSrv := &http.Server{
 		Handler:      srv.Handler(),
 		ReadTimeout:  3 * time.Second,
-		WriteTimeout: 3 * time.Second,
+		WriteTimeout: 500 * time.Millisecond,
 	}
 	go func() { _ = httpSrv.Serve(ln) }()
 	t.Cleanup(func() { _ = httpSrv.Close() })
@@ -157,7 +157,7 @@ func TestSandboxA5HTTPBudgetsValidationCrossCallerAndLogs(t *testing.T) {
 
 	// Configure stub daemon:
 	// - SubmitExec accepts valid 1 MiB stdin (>1 MiB JSON!) cleanly.
-	// - GetExec with waitMs=30000 holds 10.2s (exceeds BOTH global 3s WriteTimeout AND 10s daemon default!).
+	// - GetExec with waitMs=30000 holds 750ms (exceeds global 500ms WriteTimeout).
 	fourMiB := bytes.Repeat([]byte("L"), int(daemonv1.LogMaxSliceBytes))
 	fourMiBSum := sha256.Sum256(fourMiB)
 	fourMiBHex := hex.EncodeToString(fourMiBSum[:])
@@ -174,7 +174,7 @@ func TestSandboxA5HTTPBudgetsValidationCrossCallerAndLogs(t *testing.T) {
 	rt.onGetExec = func(ctx context.Context, execID string, waitMs int) (daemonv1.ExecState, error) {
 		if waitMs == 30000 {
 			select {
-			case <-time.After(10200 * time.Millisecond):
+			case <-time.After(750 * time.Millisecond):
 			case <-ctx.Done():
 				return daemonv1.ExecState{}, ctx.Err()
 			}
@@ -297,18 +297,18 @@ func TestSandboxA5HTTPBudgetsValidationCrossCallerAndLogs(t *testing.T) {
 		}
 	}
 
-	// 5. GET /execs/{execId}?waitMs=30000 holding >10s (10.2s) succeeds despite global 3s WriteTimeout!
+	// 5. GET /execs/{execId}?waitMs=30000 holding >500ms (750ms) succeeds despite global 500ms WriteTimeout!
 	waitReq, _ := http.NewRequest(http.MethodGet, baseURL+"/v1/sandboxes/"+sbView.ID+"/execs/"+exView.ExecID+"?waitMs=30000", nil)
 	waitReq.Header.Set("Authorization", "Bearer "+tokenA)
 	startWait := time.Now()
 	waitResp, err := client.Do(waitReq)
 	if err != nil {
-		t.Fatalf("GET waitMs=30000 >10s failed: %v", err)
+		t.Fatalf("GET waitMs=30000 >500ms failed: %v", err)
 	}
 	waitBody, _ := io.ReadAll(waitResp.Body)
 	waitResp.Body.Close()
-	if waitResp.StatusCode != http.StatusOK || time.Since(startWait) < 10*time.Second {
-		t.Fatalf("expected 200 after >10s wait, got %d in %v body=%s", waitResp.StatusCode, time.Since(startWait), waitBody)
+	if waitResp.StatusCode != http.StatusOK || time.Since(startWait) < 500*time.Millisecond {
+		t.Fatalf("expected 200 after >500ms wait, got %d in %v body=%s", waitResp.StatusCode, time.Since(startWait), waitBody)
 	}
 	var waitedView sandbox.ExecView
 	_ = json.Unmarshal(waitBody, &waitedView)

@@ -12,6 +12,7 @@ import (
 	"time"
 
 	daemonv1 "github.com/lorelum/agent-platform/contracts/sandbox/daemon/v1"
+	"github.com/lorelum/agent-platform/internal/controlplane/sandbox"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
@@ -116,13 +117,13 @@ func TestSandboxB1PodRenderingSecretWhitelistAndTokenVerification(t *testing.T) 
 			} else {
 				spec.GatewayClusterIP = ""
 			}
-			if err := spec.Validate(now); err == nil {
+			if err := validateSandboxPod(spec, now); err == nil {
 				t.Fatal("accepted inconsistent gateway IP")
 			}
 		})
 	}
 
-	t.Run("ReadSandboxGatewayToken enforces original UID, labels, creationID, and SHA-256 digest", func(t *testing.T) {
+	t.Run("ReadSecretGatewayToken enforces original UID, labels, creationID, and SHA-256 digest", func(t *testing.T) {
 		caSec, clientSec := makeSandboxTrustSecrets(t, "agent-platform", false)
 		cs := fake.NewSimpleClientset(caSec, clientSec)
 		adapter, err := newSandboxAdapter(cs, cs, "agent-platform", "ap-sandbox")
@@ -142,9 +143,9 @@ func TestSandboxB1PodRenderingSecretWhitelistAndTokenVerification(t *testing.T) 
 		sum := sha256.Sum256([]byte(secretToken))
 		wantSHA := hex.EncodeToString(sum[:])
 
-		res := adapter.CreateSandboxSecretWithGatewayToken(ctx, testSandboxID, cid, time.Now().UTC().Add(30*time.Minute), secretToken)
-		if res.Outcome != OutcomeSucceeded {
-			t.Fatalf("CreateSandboxSecretWithGatewayToken = %+v", res)
+		res := adapter.CreateSecret(ctx, testSandboxID, cid, time.Now().UTC().Add(30*time.Minute), secretToken)
+		if res.Outcome != sandbox.OpSucceeded {
+			t.Fatalf("CreateSecret = %+v", res)
 		}
 		// Fake clientset does not populate UID automatically; assign deterministic UID.
 		sec, err := cs.CoreV1().Secrets("ap-sandbox").Get(ctx, res.Name, metav1.GetOptions{})
@@ -156,31 +157,31 @@ func TestSandboxB1PodRenderingSecretWhitelistAndTokenVerification(t *testing.T) 
 			t.Fatal(err)
 		}
 
-		gotTok, err := adapter.ReadSandboxGatewayToken(ctx, testSandboxID, "sec-uid-orig", cid, wantSHA)
+		gotTok, err := adapter.ReadSecretGatewayToken(ctx, testSandboxID, "sec-uid-orig", cid, wantSHA)
 		if err != nil || gotTok != secretToken {
-			t.Fatalf("ReadSandboxGatewayToken valid = %q err=%v", gotTok, err)
+			t.Fatalf("ReadSecretGatewayToken valid = %q err=%v", gotTok, err)
 		}
-		// Wrong UID, wrong creationID, wrong digest all fail with ErrSandboxSecretInvalid and never echo token.
+		// Wrong UID, wrong creationID, wrong digest all fail with sandbox.ErrRuntimeSecretInvalid and never echo token.
 		for name, call := range map[string]func() (string, error){
 			"wrong UID": func() (string, error) {
-				return adapter.ReadSandboxGatewayToken(ctx, testSandboxID, "sec-uid-other", cid, wantSHA)
+				return adapter.ReadSecretGatewayToken(ctx, testSandboxID, "sec-uid-other", cid, wantSHA)
 			},
 			"wrong creationID": func() (string, error) {
-				return adapter.ReadSandboxGatewayToken(ctx, testSandboxID, "sec-uid-orig", strings.Repeat("b", 32), wantSHA)
+				return adapter.ReadSecretGatewayToken(ctx, testSandboxID, "sec-uid-orig", strings.Repeat("b", 32), wantSHA)
 			},
 			"wrong digest": func() (string, error) {
-				return adapter.ReadSandboxGatewayToken(ctx, testSandboxID, "sec-uid-orig", cid, strings.Repeat("0", 64))
+				return adapter.ReadSecretGatewayToken(ctx, testSandboxID, "sec-uid-orig", cid, strings.Repeat("0", 64))
 			},
 		} {
-			if _, err := call(); !errors.Is(err, ErrSandboxSecretInvalid) || strings.Contains(err.Error(), secretToken) {
-				t.Fatalf("%s: err=%v, want ErrSandboxSecretInvalid without leaking token", name, err)
+			if _, err := call(); !errors.Is(err, sandbox.ErrRuntimeSecretInvalid) || strings.Contains(err.Error(), secretToken) {
+				t.Fatalf("%s: err=%v, want sandbox.ErrRuntimeSecretInvalid without leaking token", name, err)
 			}
 		}
 		// Tampered ownership label rejected.
 		sec.Labels[LabelSandboxID] = "tampered"
 		_, _ = cs.CoreV1().Secrets("ap-sandbox").Update(ctx, sec, metav1.UpdateOptions{})
-		if _, err := adapter.ReadSandboxGatewayToken(ctx, testSandboxID, "sec-uid-orig", cid, wantSHA); !errors.Is(err, ErrSandboxSecretInvalid) {
-			t.Fatalf("tampered label err=%v, want ErrSandboxSecretInvalid", err)
+		if _, err := adapter.ReadSecretGatewayToken(ctx, testSandboxID, "sec-uid-orig", cid, wantSHA); !errors.Is(err, sandbox.ErrRuntimeSecretInvalid) {
+			t.Fatalf("tampered label err=%v, want sandbox.ErrRuntimeSecretInvalid", err)
 		}
 	})
 }
@@ -241,20 +242,20 @@ func TestSandboxB1ReadyCapabilityNegotiationAndPerExecMTLSHeaders(t *testing.T) 
 		adapter, closeSrv := newTestA4AdapterWithCustomDaemon(t, sandboxID, podUID, mux)
 		defer closeSrv()
 
-		if _, err := adapter.VerifySandboxReady(context.Background(), SandboxReadyExpectation{
+		if _, err := adapter.VerifyReady(context.Background(), sandbox.ReadyExpectation{
 			SandboxID: sandboxID, PodUID: podUID, Network: daemonv1.NetworkNone, DeadlineAt: deadline, IdleTimeoutSeconds: 300,
 		}); err != nil {
 			t.Fatalf("old daemon must stay compatible with network=none: %v", err)
 		}
-		if _, err := adapter.VerifySandboxReady(context.Background(), SandboxReadyExpectation{
+		if _, err := adapter.VerifyReady(context.Background(), sandbox.ReadyExpectation{
 			SandboxID: sandboxID, PodUID: podUID, Network: daemonv1.NetworkGatewayOnly, DeadlineAt: deadline, IdleTimeoutSeconds: 300,
-		}); !errors.Is(err, ErrSandboxIdentityInvalid) {
+		}); !errors.Is(err, sandbox.ErrRuntimeIdentityInvalid) {
 			t.Fatalf("old daemon MUST be rejected for network=gateway-only, got %v", err)
 		}
 		for _, mode := range []string{daemonv1.NetworkInternet, daemonv1.NetworkInternetGateway} {
-			if _, err := adapter.VerifySandboxReady(context.Background(), SandboxReadyExpectation{
+			if _, err := adapter.VerifyReady(context.Background(), sandbox.ReadyExpectation{
 				SandboxID: sandboxID, PodUID: podUID, Network: mode, DeadlineAt: deadline, IdleTimeoutSeconds: 300,
-			}); !errors.Is(err, ErrSandboxIdentityInvalid) {
+			}); !errors.Is(err, sandbox.ErrRuntimeIdentityInvalid) {
 				t.Fatalf("old daemon MUST be rejected for network=%s, got %v", mode, err)
 			}
 		}
@@ -306,17 +307,17 @@ func TestSandboxB1ReadyCapabilityNegotiationAndPerExecMTLSHeaders(t *testing.T) 
 		}
 		for _, tc := range cases {
 			reportedNet, reportedInj, reportedLimit = tc.gotNet, tc.gotInj, tc.limit
-			resp, err := adapter.VerifySandboxReady(context.Background(), SandboxReadyExpectation{
+			resp, err := adapter.VerifyReady(context.Background(), sandbox.ReadyExpectation{
 				SandboxID: sandboxID, PodUID: podUID, Network: tc.wantNet, DeadlineAt: deadline, IdleTimeoutSeconds: 300,
 			})
 			if tc.wantOK && err != nil {
-				t.Fatalf("VerifySandboxReady(want=%s, got=%s/%v limit=%d) unexpected err: %v", tc.wantNet, tc.gotNet, tc.gotInj, tc.limit, err)
+				t.Fatalf("VerifyReady(want=%s, got=%s/%v limit=%d) unexpected err: %v", tc.wantNet, tc.gotNet, tc.gotInj, tc.limit, err)
 			}
 			if tc.wantOK && resp.ExecMaxTimeoutSeconds != tc.limit {
 				t.Fatalf("%s: got limit %d, want %d", tc.wantNet, resp.ExecMaxTimeoutSeconds, tc.limit)
 			}
-			if !tc.wantOK && !errors.Is(err, ErrSandboxIdentityInvalid) {
-				t.Fatalf("VerifySandboxReady(want=%s, got=%s/%v limit=%d) err=%v, want ErrSandboxIdentityInvalid", tc.wantNet, tc.gotNet, tc.gotInj, tc.limit, err)
+			if !tc.wantOK && !errors.Is(err, sandbox.ErrRuntimeIdentityInvalid) {
+				t.Fatalf("VerifyReady(want=%s, got=%s/%v limit=%d) err=%v, want sandbox.ErrRuntimeIdentityInvalid", tc.wantNet, tc.gotNet, tc.gotInj, tc.limit, err)
 			}
 		}
 	})
@@ -362,37 +363,37 @@ func TestSandboxB1ReadyCapabilityNegotiationAndPerExecMTLSHeaders(t *testing.T) 
 		adapter, closeSrv := newTestA4AdapterWithCustomDaemon(t, sandboxID, podUID, mux)
 		defer closeSrv()
 
-		if _, err := adapter.VerifySandboxReady(context.Background(), SandboxReadyExpectation{
+		if _, err := adapter.VerifyReady(context.Background(), sandbox.ReadyExpectation{
 			SandboxID: sandboxID, PodUID: podUID, Network: daemonv1.NetworkGatewayOnly, DeadlineAt: deadline, IdleTimeoutSeconds: 300,
 		}); err != nil {
 			t.Fatalf("gateway-only ready failed: %v", err)
 		}
-		if _, err := adapter.VerifySandboxReady(context.Background(), SandboxReadyExpectation{
+		if _, err := adapter.VerifyReady(context.Background(), sandbox.ReadyExpectation{
 			SandboxID: sandboxID, PodUID: podUID, Network: daemonv1.NetworkNone, DeadlineAt: deadline, IdleTimeoutSeconds: 300,
-		}); !errors.Is(err, ErrSandboxIdentityInvalid) {
+		}); !errors.Is(err, sandbox.ErrRuntimeIdentityInvalid) {
 			t.Fatalf("gateway-only daemon must be rejected for none expectation, got %v", err)
 		}
 
 		// Pre-dial failure if injectGateway=true without creds.
-		_, _, err := adapter.SubmitSandboxExec(context.Background(), sandboxID, podUID, daemonv1.ExecRequest{
+		_, _, err := adapter.SubmitExec(context.Background(), sandboxID, podUID, daemonv1.ExecRequest{
 			ExecID: execID, OpKey: "op-nocreds", RequestFingerprint: fp,
 			Argv: []string{"true"}, Cwd: "/work/workspace",
 			EffectiveDeadlineAt: daemonv1.FormatTimestamp(deadline),
 			InjectGateway:       true,
 		}, nil)
-		if !errors.Is(err, ErrSandboxPreDialFailed) {
+		if !errors.Is(err, sandbox.ErrRuntimePreDialFailed) {
 			t.Fatalf("missing creds must fail pre-dial, got %v", err)
 		}
 
 		// Valid injectGateway=true delivers mTLS headers.
-		_, status, err := adapter.SubmitSandboxExec(context.Background(), sandboxID, podUID, daemonv1.ExecRequest{
+		_, status, err := adapter.SubmitExec(context.Background(), sandboxID, podUID, daemonv1.ExecRequest{
 			ExecID: execID, OpKey: "op-inj", RequestFingerprint: fp,
 			Argv: []string{"true"}, Cwd: "/work/workspace",
 			EffectiveDeadlineAt: daemonv1.FormatTimestamp(deadline),
 			InjectGateway:       true,
-		}, &SandboxGatewayExecCredentials{URL: daemonv1.GatewayExecURL, Token: "ephemeral-sbx-tok"})
+		}, &sandbox.GatewayExecCredentials{URL: daemonv1.GatewayExecURL, Token: "ephemeral-sbx-tok"})
 		if err != nil || status != http.StatusAccepted {
-			t.Fatalf("SubmitSandboxExec injected failed: status=%d err=%v", status, err)
+			t.Fatalf("SubmitExec injected failed: status=%d err=%v", status, err)
 		}
 		if gotURL != daemonv1.GatewayExecURL || gotToken != "ephemeral-sbx-tok" {
 			t.Fatal("daemon received unexpected gateway credentials")

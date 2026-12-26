@@ -160,12 +160,8 @@ func TestSandboxRuntimeLifecycleWithRealDaemonAndClientGoFake(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	rt, err := NewSandboxRuntime(adapter)
-	if err != nil {
-		t.Fatal(err)
-	}
 	store, _ := sqlitetest.New(t)
-	svc, err := sandbox.New(store, rt, sandbox.Options{
+	svc, err := sandbox.New(store, adapter, sandbox.Options{
 		GlobalMaxActive: 2,
 		GlobalMaxQueued: 4,
 		Callers:         []sandbox.CallerPolicy{{CallerID: "caller-a", MaxActive: 2, MaxQueued: 4}},
@@ -204,12 +200,12 @@ func TestSandboxRuntimeLifecycleWithRealDaemonAndClientGoFake(t *testing.T) {
 		t.Fatalf("unexpected UIDs: secret=%q pod=%q", createdSecUID, createdPodUID)
 	}
 
-	// Verify ObservedPod and ObservedSecret carry persisted CreationID.
-	obsPod, err := rt.GetPod(ctx, created.ID)
+	// Verify sandbox.ObservedPod and sandbox.ObservedSecret carry persisted CreationID.
+	obsPod, err := adapter.GetPod(ctx, created.ID)
 	if err != nil || !obsPod.Exists || !obsPod.Owned || obsPod.CreationID == "" {
 		t.Fatalf("observed Pod missing creationId: %+v err=%v", obsPod, err)
 	}
-	obsSec, err := rt.GetSecret(ctx, created.ID)
+	obsSec, err := adapter.GetSecret(ctx, created.ID)
 	if err != nil || !obsSec.Exists || !obsSec.Owned || obsSec.CreationID != obsPod.CreationID {
 		t.Fatalf("observed Secret creationId mismatch: %+v err=%v", obsSec, err)
 	}

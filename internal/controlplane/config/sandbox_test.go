@@ -79,6 +79,17 @@ func TestLoadSandboxTimeLimits(t *testing.T) {
 	}
 }
 
+func TestSandboxTemplateWorkdir(t *testing.T) {
+	for _, dir := range []string{"/work/outputs", "/work/workspace/", "/work/workspace/sub/", `/work/workspace/a\b`, "/work/workspace/" + strings.Repeat("a", 1024), "/work/workspace/" + strings.Repeat("a/", 100) + "b"} {
+		if validateSandboxWorkdir(dir) == nil {
+			t.Errorf("accepted invalid defaultWorkdir %q", dir)
+		}
+	}
+	if err := validateSandboxWorkdir("/work/workspace/project"); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestLoadSandboxDisabledByDefault(t *testing.T) {
 	clearK8sEnv(t)
 	t.Setenv("CONTROL_PLANE_SANDBOX_ENABLED", "")

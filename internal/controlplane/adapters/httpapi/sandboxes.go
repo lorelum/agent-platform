@@ -18,10 +18,10 @@ import (
 )
 
 const (
-	maxSandboxJSONBodyBytes  = 64 << 10
-	exportRequestReadTimeout = 10 * time.Second
-	execRequestReadTimeout   = 15 * time.Second
-	execLogWriteTimeout      = 15 * time.Second
+	maxSandboxJSONBodyBytes = 64 << 10
+	smallRequestReadTimeout = 10 * time.Second
+	execRequestReadTimeout  = 15 * time.Second
+	execLogWriteTimeout     = 15 * time.Second
 )
 
 type sandboxCallerIDKey struct{}
@@ -146,6 +146,7 @@ func (s *Server) handleGetSandboxTemplate(w http.ResponseWriter, r *http.Request
 func (s *Server) handleCreateSandbox(w http.ResponseWriter, r *http.Request) {
 	keyVals := r.Header.Values("Idempotency-Key")
 	if len(keyVals) != 1 || !utf8.ValidString(keyVals[0]) {
+		abortUnreadRequestBody(w, r)
 		writeAPIError(w, http.StatusBadRequest, "INVALID_ARGUMENT", "single valid Idempotency-Key header is required")
 		return
 	}
@@ -397,9 +398,7 @@ func (s *Server) handleExportSandbox(w http.ResponseWriter, r *http.Request) {
 	}
 
 	rc := http.NewResponseController(w)
-	_ = rc.SetReadDeadline(time.Now().Add(exportRequestReadTimeout))
-	req, err := decodeSandboxExportRequest(w, r)
-	_ = rc.SetReadDeadline(time.Time{})
+	req, err := readSandboxJSONBody(w, r, daemonv1.ExportMaxRequestBodyBytes, smallRequestReadTimeout)
 	if err != nil {
 		writeSandboxError(w, err)
 		return
@@ -467,26 +466,6 @@ func (s *Server) handleExportSandbox(w http.ResponseWriter, r *http.Request) {
 			panic(http.ErrAbortHandler)
 		}
 	}
-}
-
-func decodeSandboxExportRequest(w http.ResponseWriter, r *http.Request) (daemonv1.ExportRequest, error) {
-	if r.ContentLength > daemonv1.ExportMaxRequestBodyBytes {
-		return daemonv1.ExportRequest{}, sandbox.ErrPayloadTooLarge
-	}
-	defer r.Body.Close()
-	raw, err := io.ReadAll(http.MaxBytesReader(w, r.Body, daemonv1.ExportMaxRequestBodyBytes))
-	if err != nil {
-		var maxErr *http.MaxBytesError
-		if errors.As(err, &maxErr) {
-			return daemonv1.ExportRequest{}, sandbox.ErrPayloadTooLarge
-		}
-		return daemonv1.ExportRequest{}, &sandbox.ValidationError{Message: "invalid sandbox export request"}
-	}
-	req, parseErr := daemonv1.ParseStrictExportRequest(raw)
-	if parseErr != nil {
-		return daemonv1.ExportRequest{}, &sandbox.ValidationError{Message: parseErr.Error()}
-	}
-	return req, nil
 }
 
 type cpDeadlineBodyReader struct {
@@ -647,11 +626,7 @@ func singleQueryParam(q map[string][]string, name string) (string, bool) {
 // or duplicate keys, null values for non-nullable fields or label entries, non-integer
 // numbers, unknown fields, and trailing data.
 func decodeSandboxCreateRequest(w http.ResponseWriter, r *http.Request, limit int64) (sandbox.CreateRequest, error) {
-	if r.ContentLength > limit {
-		return sandbox.CreateRequest{}, errors.New("request body too large")
-	}
-	defer r.Body.Close()
-	raw, err := io.ReadAll(http.MaxBytesReader(w, r.Body, limit))
+	raw, err := readSandboxJSONBody(w, r, limit, smallRequestReadTimeout)
 	if err != nil {
 		return sandbox.CreateRequest{}, err
 	}
@@ -935,7 +910,7 @@ func (s *Server) handleKillSandboxExec(w http.ResponseWriter, r *http.Request) {
 		writeAPIError(w, http.StatusBadRequest, "INVALID_ARGUMENT", "duplicate request header")
 		return
 	}
-	raw, err := readSandboxExecBody(w, r, maxSandboxJSONBodyBytes)
+	raw, err := readSandboxJSONBody(w, r, maxSandboxJSONBodyBytes, execRequestReadTimeout)
 	if err != nil {
 		writeSandboxError(w, err)
 		return
@@ -1034,13 +1009,13 @@ func (s *Server) handleGetSandboxExecLogs(w http.ResponseWriter, r *http.Request
 	}
 }
 
-func readSandboxExecBody(w http.ResponseWriter, r *http.Request, limit int64) ([]byte, error) {
+func readSandboxJSONBody(w http.ResponseWriter, r *http.Request, limit int64, timeout time.Duration) ([]byte, error) {
 	if r.ContentLength > limit {
 		abortUnreadRequestBody(w, r)
 		return nil, sandbox.ErrPayloadTooLarge
 	}
 	rc := http.NewResponseController(w)
-	_ = rc.SetReadDeadline(time.Now().Add(execRequestReadTimeout))
+	_ = rc.SetReadDeadline(time.Now().Add(timeout))
 	raw, err := io.ReadAll(http.MaxBytesReader(w, r.Body, limit))
 	if err != nil {
 		abortUnreadRequestBody(w, r)
@@ -1048,14 +1023,14 @@ func readSandboxExecBody(w http.ResponseWriter, r *http.Request, limit int64) ([
 		if errors.As(err, &maxErr) {
 			return nil, sandbox.ErrPayloadTooLarge
 		}
-		return nil, &sandbox.ValidationError{Message: "invalid exec request body"}
+		return nil, &sandbox.ValidationError{Message: "invalid JSON request body"}
 	}
 	_ = rc.SetReadDeadline(time.Time{})
 	return raw, nil
 }
 
 func decodeSandboxExecRequest(w http.ResponseWriter, r *http.Request) (sandbox.ExecRequest, error) {
-	raw, err := readSandboxExecBody(w, r, daemonv1.ExecMaxRequestBodyBytes)
+	raw, err := readSandboxJSONBody(w, r, daemonv1.ExecMaxRequestBodyBytes, execRequestReadTimeout)
 	if err != nil {
 		return sandbox.ExecRequest{}, err
 	}

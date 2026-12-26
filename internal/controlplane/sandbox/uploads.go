@@ -156,7 +156,7 @@ type ExportParams struct {
 	CallerID    string
 	SandboxID   string
 	IdleTimeout time.Duration
-	Request     daemonv1.ExportRequest
+	Request     []byte
 }
 
 // ExportResult holds the verified daemon export stream and endpoint budgets.
@@ -539,8 +539,10 @@ func (s *Service) Export(ctx context.Context, params ExportParams) (ExportResult
 	if err != nil {
 		return ExportResult{}, err
 	}
-	if err := validateExportRequest(params.Request); err != nil {
-		return ExportResult{}, err
+	// Forward the exact validated bytes. Re-encoding paths or adding the
+	// default format can exceed the same 16 KiB limit on existing daemons.
+	if _, err := daemonv1.ParseStrictExportRequest(params.Request); err != nil {
+		return ExportResult{}, &ValidationError{Message: err.Error()}
 	}
 	if IsTerminalState(sb.State) {
 		return ExportResult{}, ErrContentUnavailable
@@ -585,11 +587,7 @@ func (s *Service) Export(ctx context.Context, params ExportParams) (ExportResult
 		idleTimeout = DefaultStreamIdleTimeout
 	}
 
-	req := params.Request
-	if req.Format == "" {
-		req.Format = daemonv1.ExportFormatTarGzip
-	}
-	stream, err := s.runtime.StreamExport(ctx, sb.ID, sb.PodUID, req, maxDur, idleTimeout)
+	stream, err := s.runtime.StreamExport(ctx, sb.ID, sb.PodUID, params.Request, maxDur, idleTimeout)
 	if err != nil {
 		return ExportResult{}, mapExportRuntimeError(err)
 	}
@@ -598,29 +596,6 @@ func (s *Service) Export(ctx context.Context, params ExportParams) (ExportResult
 		MaxDuration: maxDur,
 		IdleTimeout: idleTimeout,
 	}, nil
-}
-
-func validateExportRequest(req daemonv1.ExportRequest) error {
-	if len(req.Paths) < 1 || len(req.Paths) > daemonv1.ExportMaxPaths {
-		return invalidArg("paths must contain between 1 and 64 entries")
-	}
-	if len(req.Exclude) > daemonv1.ExportMaxExcludes {
-		return invalidArg("exclude must contain at most 32 entries")
-	}
-	if req.Format != "" && req.Format != daemonv1.ExportFormatTarGzip {
-		return invalidArg("unsupported export format")
-	}
-	for _, p := range req.Paths {
-		if err := daemonv1.ValidateExportPath(p); err != nil {
-			return invalidArg(err.Error())
-		}
-	}
-	for _, ex := range req.Exclude {
-		if err := daemonv1.ValidateExportExclude(ex); err != nil {
-			return invalidArg(err.Error())
-		}
-	}
-	return nil
 }
 
 func mapExportRuntimeError(err error) error {
