@@ -10,6 +10,7 @@ import (
 	"time"
 
 	daemonv1 "github.com/lorelum/agent-platform/contracts/sandbox/daemon/v1"
+	"github.com/lorelum/agent-platform/internal/controlplane/sandbox"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -24,33 +25,6 @@ const (
 	sandboxActiveDeadlinePad = 60 // seconds backstop above deadlineAt
 	sandboxTLSSecretMode     = int32(0440)
 )
-
-// SandboxPodSpec defines project-owned (k8s-type-free) inputs for rendering a
-// Sandbox Pod using the single frozen ImageVolume layout.
-type SandboxPodSpec struct {
-	SandboxID                  string
-	CreationID                 string
-	Network                    string
-	GatewayClusterIP           string
-	TemplateImage              string
-	DaemonImage                string
-	UID                        int64
-	GID                        int64
-	DeadlineAt                 time.Time
-	IdleTimeoutSeconds         int
-	CPURequestMillis           int64
-	CPULimitMillis             int64
-	MemoryRequestMiB           int64
-	MemoryLimitMiB             int64
-	EphemeralStorageRequestMiB int64
-	EphemeralStorageLimitMiB   int64
-	WorkVolumeMiB              int64
-	DaemonStateMiB             int64
-	// TemplateEnv holds optional non-sensitive template environment variables.
-	// Any AP_* or HOME/TMPDIR key is rejected so untrusted template env cannot
-	// override trusted daemon identity or mount paths.
-	TemplateEnv map[string]string
-}
 
 // SandboxPodName returns the deterministic, DNS-1123 safe Pod name for sandboxID.
 func SandboxPodName(sandboxID string) string { return "sbx-" + sandboxID }
@@ -105,8 +79,8 @@ func IsValidSandboxCreationID(v string) bool {
 	return true
 }
 
-// Validate checks all A2 security, pinned-digest, budget, and env invariants (fail-closed).
-func (s SandboxPodSpec) Validate(now time.Time) error {
+// validateSandboxPod checks all A2 security, pinned-digest, budget, and env invariants (fail-closed).
+func validateSandboxPod(s sandbox.PodSpec, now time.Time) error {
 	if !daemonv1.IsValidSandboxID(s.SandboxID) {
 		return errors.New("invalid sandboxId")
 	}
@@ -175,11 +149,11 @@ func mibQuantity(mib int64) resource.Quantity {
 	return *resource.NewQuantity(mib<<20, resource.BinarySI)
 }
 
-func renderSandboxPod(execNamespace string, spec SandboxPodSpec, now time.Time) (*corev1.Pod, error) {
+func renderSandboxPod(execNamespace string, spec sandbox.PodSpec, now time.Time) (*corev1.Pod, error) {
 	if execNamespace == "" {
 		return nil, errors.New("execution namespace is required")
 	}
-	if err := spec.Validate(now); err != nil {
+	if err := validateSandboxPod(spec, now); err != nil {
 		return nil, err
 	}
 

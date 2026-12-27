@@ -7,10 +7,12 @@ import (
 	"fmt"
 	"os"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
 	daemonv1 "github.com/lorelum/agent-platform/contracts/sandbox/daemon/v1"
+	"github.com/lorelum/agent-platform/internal/controlplane/sandbox"
 )
 
 const reclaimMaxConsecErrors = 3
@@ -18,14 +20,14 @@ const reclaimMaxConsecErrors = 3
 type sandboxReclaimTarget struct {
 	sandboxID     string
 	podUID        string
-	podUnknown    bool // true ONLY after OutcomeUnknown; NEVER set on AlreadyExists
+	podUnknown    bool // true ONLY after sandbox.OpUnknown; NEVER set on AlreadyExists
 	secretUID     string
-	secretUnknown bool // true ONLY after OutcomeUnknown; NEVER set on AlreadyExists
+	secretUnknown bool // true ONLY after sandbox.OpUnknown; NEVER set on AlreadyExists
 	pollInterval  time.Duration
 }
 
 // reclaimSandboxTrial executes the single bounded cleanup path:
-//  1. Resolves UID+ownership only if creation returned OutcomeUnknown (never touches AlreadyExists).
+//  1. Resolves UID+ownership only if creation returned sandbox.OpUnknown (never touches AlreadyExists).
 //  2. Deletes Pod by Preconditions.UID and confirms disappearance BEFORE touching Secret.
 //  3. Deletes Secret by Preconditions.UID and confirms disappearance.
 func reclaimSandboxTrial(adapter *SandboxAdapter, deadline time.Duration, target sandboxReclaimTarget) error {
@@ -40,11 +42,11 @@ func reclaimSandboxTrial(adapter *SandboxAdapter, deadline time.Duration, target
 
 	if err := reclaimOneObject(ctx, "Pod", SandboxPodName(target.sandboxID), target.podUID, target.podUnknown, target.pollInterval,
 		func(c context.Context) (bool, bool, string, error) {
-			obs, err := adapter.GetSandboxPodForCleanup(c, target.sandboxID)
+			obs, err := adapter.GetPodForCleanup(c, target.sandboxID)
 			return obs.Exists, obs.Owned, obs.UID, err
 		},
-		func(c context.Context, uid string) DeleteResult {
-			return adapter.DeleteSandboxPod(c, target.sandboxID, uid)
+		func(c context.Context, uid string) sandbox.DeleteResult {
+			return adapter.DeletePod(c, target.sandboxID, uid)
 		},
 	); err != nil {
 		return err
@@ -52,11 +54,11 @@ func reclaimSandboxTrial(adapter *SandboxAdapter, deadline time.Duration, target
 
 	return reclaimOneObject(ctx, "Secret", SandboxSecretName(target.sandboxID), target.secretUID, target.secretUnknown, target.pollInterval,
 		func(c context.Context) (bool, bool, string, error) {
-			obs, err := adapter.GetSandboxSecretForCleanup(c, target.sandboxID)
+			obs, err := adapter.GetSecretForCleanup(c, target.sandboxID)
 			return obs.Exists, obs.Owned, obs.UID, err
 		},
-		func(c context.Context, uid string) DeleteResult {
-			return adapter.DeleteSandboxSecret(c, target.sandboxID, uid)
+		func(c context.Context, uid string) sandbox.DeleteResult {
+			return adapter.DeleteSecret(c, target.sandboxID, uid)
 		},
 	)
 }
@@ -67,7 +69,7 @@ func reclaimOneObject(
 	createUnknown bool,
 	pollInterval time.Duration,
 	get func(context.Context) (exists, owned bool, uid string, err error),
-	del func(context.Context, string) DeleteResult,
+	del func(context.Context, string) sandbox.DeleteResult,
 ) error {
 	if uid == "" {
 		if !createUnknown {
@@ -87,7 +89,7 @@ func reclaimOneObject(
 	}
 
 	res := del(ctx, uid)
-	if res.Outcome != OutcomeSucceeded {
+	if res.Outcome != sandbox.OpSucceeded {
 		return fmt.Errorf("delete %s %s (uid=%s, outcome=%s): %w", kind, name, uid, res.Outcome, res.Err)
 	}
 	if res.Gone {
@@ -186,6 +188,7 @@ func TestSandboxA2LiveSmoke(t *testing.T) {
 	}
 
 	sandboxID := randomUUIDv4(t)
+	creationID := strings.ReplaceAll(randomUUIDv4(t), "-", "")
 	now := time.Now().UTC()
 	deadlineAt := now.Add(10 * time.Minute)
 	const idleTimeoutSec = 300
@@ -200,22 +203,23 @@ func TestSandboxA2LiveSmoke(t *testing.T) {
 		}
 	})
 
-	secRes := adapter.CreateSandboxSecret(ctx, sandboxID, deadlineAt)
+	secRes := adapter.CreateSecret(ctx, sandboxID, creationID, deadlineAt, "")
 	switch secRes.Outcome {
-	case OutcomeSucceeded:
+	case sandbox.OpSucceeded:
 		target.secretUID = secRes.UID
-	case OutcomeUnknown:
+	case sandbox.OpUnknown:
 		target.secretUnknown = true
 		t.Fatalf("CreateSandboxSecret outcome unknown for %s: %v", secRes.Name, secRes.Err)
-	case OutcomeAlreadyExists:
+	case sandbox.OpAlreadyExists:
 		// AlreadyExists is NOT proof this smoke run created the object; leave untouched.
 		t.Fatalf("unexpected pre-existing Secret %s (refusing to claim or delete): %v", secRes.Name, secRes.Err)
 	default:
 		t.Fatalf("CreateSandboxSecret failed (%s): %v", secRes.Outcome, secRes.Err)
 	}
 
-	spec := SandboxPodSpec{
+	spec := sandbox.PodSpec{
 		SandboxID:                  sandboxID,
+		CreationID:                 creationID,
 		TemplateImage:              templateImg,
 		DaemonImage:                daemonImg,
 		UID:                        uid,
@@ -231,21 +235,21 @@ func TestSandboxA2LiveSmoke(t *testing.T) {
 		WorkVolumeMiB:              1024,
 		DaemonStateMiB:             256,
 	}
-	podRes := adapter.CreateSandboxPod(ctx, spec)
+	podRes := adapter.CreatePod(ctx, spec)
 	switch podRes.Outcome {
-	case OutcomeSucceeded:
+	case sandbox.OpSucceeded:
 		target.podUID = podRes.UID
-	case OutcomeUnknown:
+	case sandbox.OpUnknown:
 		target.podUnknown = true
-		t.Fatalf("CreateSandboxPod outcome unknown for %s: %v", podRes.Name, podRes.Err)
-	case OutcomeAlreadyExists:
+		t.Fatalf("CreatePod outcome unknown for %s: %v", podRes.Name, podRes.Err)
+	case sandbox.OpAlreadyExists:
 		// AlreadyExists is NOT proof this smoke run created the object; leave untouched.
 		t.Fatalf("unexpected pre-existing Pod %s (refusing to claim or delete): %v", podRes.Name, podRes.Err)
 	default:
-		t.Fatalf("CreateSandboxPod failed (%s): %v", podRes.Outcome, podRes.Err)
+		t.Fatalf("CreatePod failed (%s): %v", podRes.Outcome, podRes.Err)
 	}
 
-	expect := SandboxReadyExpectation{
+	expect := sandbox.ReadyExpectation{
 		SandboxID:          sandboxID,
 		PodUID:             podRes.UID,
 		DeadlineAt:         deadlineAt,
@@ -253,23 +257,23 @@ func TestSandboxA2LiveSmoke(t *testing.T) {
 	}
 	var ready daemonv1.ReadyResponse
 	if err := waitBounded(ctx, time.Second, 5, func(c context.Context) (bool, error) {
-		obs, err := adapter.GetSandboxPod(c, sandboxID)
+		obs, err := adapter.GetPod(c, sandboxID)
 		if err != nil {
 			return false, err
 		}
 		if obs.Exists && obs.ContainerTerminated {
 			return false, errWaitAbort{fmt.Errorf("sandbox container terminated before ready: reason=%s exit=%d", obs.TerminationReason, obs.ExitCode)}
 		}
-		if !obs.Exists || !obs.Owned || obs.UID != podRes.UID || obs.Phase != PodPhaseRunning || obs.Deleting || obs.IP == "" {
+		if !obs.Exists || !obs.Owned || obs.UID != podRes.UID || obs.Phase != sandbox.PodPhaseRunning || obs.Deleting || obs.IP == "" {
 			return false, nil
 		}
-		resp, err := adapter.VerifySandboxReady(c, expect)
+		resp, err := adapter.VerifyReady(c, expect)
 		if err == nil {
 			ready = resp
 			return true, nil
 		}
-		if errors.Is(err, ErrSandboxTLSIdentity) || errors.Is(err, ErrSandboxIdentityInvalid) {
-			return false, errWaitAbort{fmt.Errorf("VerifySandboxReady rejected identity/contract: %w", err)}
+		if errors.Is(err, sandbox.ErrRuntimeTLSIdentity) || errors.Is(err, sandbox.ErrRuntimeIdentityInvalid) {
+			return false, errWaitAbort{fmt.Errorf("VerifyReady rejected identity/contract: %w", err)}
 		}
 		return false, nil
 	}); err != nil {
@@ -291,12 +295,12 @@ func TestSandboxA2LiveSmoke(t *testing.T) {
 	}
 	reclaimAdapter = adapter2
 
-	st, err := adapter2.GetSandboxDaemonStatus(ctx, sandboxID, podRes.UID)
+	st, err := adapter2.GetDaemonStatus(ctx, sandboxID, podRes.UID)
 	if err != nil || st.Lifecycle != daemonv1.LifecycleRunning {
-		t.Fatalf("reconnected GetSandboxDaemonStatus: st=%+v err=%v", st, err)
+		t.Fatalf("reconnected GetDaemonStatus: st=%+v err=%v", st, err)
 	}
-	if _, err := adapter2.StopSandboxDaemon(ctx, sandboxID, podRes.UID, daemonv1.StopRequest{Reason: daemonv1.StopReasonDeletedByCaller}); err != nil {
-		t.Fatalf("StopSandboxDaemon: %v", err)
+	if _, err := adapter2.StopDaemon(ctx, sandboxID, podRes.UID, daemonv1.StopRequest{Reason: daemonv1.StopReasonDeletedByCaller}); err != nil {
+		t.Fatalf("StopDaemon: %v", err)
 	}
 }
 

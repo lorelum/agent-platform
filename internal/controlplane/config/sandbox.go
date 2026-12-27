@@ -9,7 +9,6 @@ import (
 	"fmt"
 	"io"
 	"net/netip"
-	"path"
 	"regexp"
 	"strings"
 	"unicode"
@@ -191,14 +190,9 @@ func validateStrictPinnedDigest(raw, label string) error {
 }
 
 func validateSandboxWorkdir(w string) error {
-	if w == SandboxDefaultWorkdir {
-		return nil
-	}
-	if !strings.HasPrefix(w, SandboxDefaultWorkdir+"/") || strings.ContainsRune(w, 0) || strings.HasSuffix(w, "/") {
+	cwd, err := daemonv1.NormalizeExecCwd(w)
+	if err != nil || cwd != w || (w != SandboxDefaultWorkdir && !strings.HasPrefix(w, SandboxDefaultWorkdir+"/")) {
 		return errors.New("sandbox template defaultWorkdir must be /work/workspace or a clean subpath beneath it")
-	}
-	if path.Clean(w) != w {
-		return errors.New("sandbox template defaultWorkdir must be normalized without dot segments")
 	}
 	return nil
 }

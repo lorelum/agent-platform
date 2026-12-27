@@ -167,7 +167,7 @@ func TestSandboxB1PolicyBindingAcrossQueueProvisioningAndReady(t *testing.T) {
 			ExitCode: &zero, ReapClean: &clean, StartedAt: &nowStr, FinishedAt: &nowStr,
 		}, http.StatusAccepted, nil, true
 	}
-	rt.onStreamExport = func(_ context.Context, _, _ string, _ daemonv1.ExportRequest, _, _ time.Duration) (*sandbox.ExportStream, error, bool) {
+	rt.onStreamExport = func(_ context.Context, _, _ string, _ []byte, _, _ time.Duration) (*sandbox.ExportStream, error, bool) {
 		return &sandbox.ExportStream{
 			ContentType: "multipart/mixed; boundary=b1", ExportFormat: daemonv1.ExportHeaderFormatV1,
 			Source: daemonv1.SourceSandbox, Body: io.NopCloser(strings.NewReader("ok")),
@@ -249,7 +249,7 @@ func TestSandboxB1PolicyBindingAcrossQueueProvisioningAndReady(t *testing.T) {
 		}
 		expRes, err := svcChanged.Export(ctx, sandbox.ExportParams{
 			CallerID: "caller-gw", SandboxID: readySB.ID,
-			Request: daemonv1.ExportRequest{Paths: []string{"workspace"}, Format: daemonv1.ExportFormatTarGzip},
+			Request: []byte(`{"paths":["workspace"]}`),
 		})
 		if err != nil {
 			t.Fatalf("%s: Export broken: %v", tc.name, err)
@@ -394,6 +394,31 @@ func TestSandboxB1PermissionsExecInjectionAndDisabledCleanup(t *testing.T) {
 func TestSandboxB1RecoveryAndUnifiedCleanupBoundaries(t *testing.T) {
 	ctx := context.Background()
 
+	for _, reason := range []string{sandbox.ReasonGatewayCapacityExhausted, sandbox.ReasonGatewayUnavailable} {
+		t.Run(reason, func(t *testing.T) {
+			clock := newFakeClock(time.Now().UTC().Truncate(time.Second))
+			store, _ := sqlitetest.New(t)
+			rt := newFakeRuntime(clock)
+			gw := newFakeGateway("gw-inst-1")
+			if reason == sandbox.ReasonGatewayUnavailable {
+				gw.instanceErr = errors.New("offline")
+			} else {
+				gw.registerHook = func(context.Context, string, sandbox.GatewayAuthorization) (sandbox.GatewayRegisterOutcome, bool) {
+					return sandbox.GatewayRegisterOutcome{Outcome: sandbox.OpRejected, CapacityExhausted: true}, true
+				}
+			}
+			svc := newB1Service(t, store, rt, gw, "10.96.0.82", clock, nil)
+			sb, created, err := svc.Create(ctx, "caller-gw", "k-register", sandbox.CreateRequest{Template: "codex-sandbox"})
+			if err != nil || !created || sb.State != sandbox.StateQueued {
+				t.Fatalf("accept: %+v %v", sb, err)
+			}
+			stepAndWait(ctx, svc, 3)
+			view, err := svc.Get(ctx, "caller-gw", sb.ID)
+			if err != nil || view.State != sandbox.StateTerminated || view.TerminationReason == nil || *view.TerminationReason != reason || rt.secretCreates != 0 || rt.podCreates != 0 {
+				t.Fatalf("gateway failure: %+v %v", view, err)
+			}
+		})
+	}
 	t.Run("crash after gateway PUT before Secret never re-signs and revokes auth", func(t *testing.T) {
 		clock := newFakeClock(time.Date(2026, 12, 25, 12, 0, 0, 0, time.UTC))
 		store, _ := sqlitetest.New(t)
@@ -416,7 +441,7 @@ func TestSandboxB1RecoveryAndUnifiedCleanupBoundaries(t *testing.T) {
 		if ok, err := store.BeginGatewayAuthRegister(ctx, sb.ID, "gw-inst-1", strings.Repeat("f", 64), clock.Now()); err != nil || !ok {
 			t.Fatalf("BeginGatewayAuthRegister: %v %v", ok, err)
 		}
-		if err := store.RecordGatewayAuthOutcome(ctx, sb.ID, sandbox.OpSucceeded, "gw-inst-1", false, clock.Now()); err != nil {
+		if err := store.ConfirmGatewayAuthRegister(ctx, sb.ID, "gw-inst-1", clock.Now()); err != nil {
 			t.Fatal(err)
 		}
 
@@ -481,10 +506,13 @@ func TestSandboxB1RecoveryAndUnifiedCleanupBoundaries(t *testing.T) {
 		stepAndWait(ctx, svc, 4)
 
 		rec, _ := store.GetSandboxInternal(ctx, sb.ID)
-		if rec.State != sandbox.StateTerminating || rec.GatewayAuthCleaned || !rec.PodCleaned || !rec.SecretCleaned || gw.registerCalls != 1 {
+		if rec.State != sandbox.StateTerminating || rec.TerminationReason != sandbox.ReasonGatewayRegistrationUnknown || rec.GatewayAuthCleaned || !rec.PodCleaned || !rec.SecretCleaned || gw.registerCalls != 1 {
 			t.Fatalf("unknown PUT must stay terminating with physical cleaned and 1 PUT: %+v puts=%d", rec, gw.registerCalls)
 		}
 
+		if gw.revokeCalls != 1 {
+			t.Fatalf("expected one prompt revoke without repeated DELETEs on nudges, got %d", gw.revokeCalls)
+		}
 		clock.Advance(35 * time.Second)
 		stepAndWait(ctx, svc, 2)
 		rec1, _ := store.GetSandboxInternal(ctx, sb.ID)
@@ -511,6 +539,58 @@ func TestSandboxB1RecoveryAndUnifiedCleanupBoundaries(t *testing.T) {
 		if rec3.State != sandbox.StateTerminated || !rec3.GatewayAuthCleaned || revokesAfterExpiry != revokesBeforeExpiry {
 			t.Fatalf("expired unknown auth must finalize without remote revoke: state=%q cleaned=%v revokes=%d->%d",
 				rec3.State, rec3.GatewayAuthCleaned, revokesBeforeExpiry, revokesAfterExpiry)
+		}
+	})
+
+	t.Run("blocked revocation during Pod outage releases the physical cleanup slot", func(t *testing.T) {
+		clock := newFakeClock(time.Now().UTC().Truncate(time.Second))
+		store, _ := sqlitetest.New(t)
+		rt, gw := newFakeRuntime(clock), newFakeGateway("gw-inst-1")
+		svc := newTestService(t, store, rt, clock, func(o *sandbox.Options) {
+			o.CleanupConcurrency = 1
+			o.Gateway, o.GatewayClusterIP = gw, "192.0.2.10"
+			o.Callers[0].Gateway = &sandbox.CallerGatewayPolicy{Models: []string{"gpt-5.4"}, MaxRequests: 10, MaxConcurrent: 1}
+		})
+		create := func(network string) string {
+			sb, _, err := svc.Create(ctx, "caller-a", network, sandbox.CreateRequest{Template: defaultTemplate().Name, Network: &network})
+			if err != nil {
+				t.Fatal(err)
+			}
+			return sb.ID
+		}
+		model, offline := create(sandbox.NetworkGatewayOnly), create(sandbox.NetworkNone)
+		stepAndWait(ctx, svc, 4)
+		rt.onGetPod = func(_ context.Context, id string, cleanup bool) (sandbox.ObservedPod, error, bool) {
+			if cleanup && id == model {
+				return sandbox.ObservedPod{}, errors.New("Pod observation unavailable"), true
+			}
+			return sandbox.ObservedPod{}, nil, false
+		}
+		started, release := make(chan struct{}), make(chan struct{})
+		gw.revokeHook = func(ctx context.Context, _ string) (sandbox.GatewayRevokeOutcome, bool) {
+			close(started)
+			select {
+			case <-release:
+			case <-ctx.Done():
+			}
+			return sandbox.GatewayRevokeOutcome{Outcome: sandbox.OpUnknown}, true
+		}
+		_, _, _ = svc.Delete(ctx, "caller-a", model)
+		svc.Step(ctx)
+		select {
+		case <-started:
+		case <-time.After(time.Second):
+			close(release)
+			svc.WaitIdle()
+			t.Fatal("no revocation while Pod cleanup stalled")
+		}
+		_, _, err := svc.Delete(ctx, "caller-a", offline)
+		svc.Step(ctx)
+		close(release)
+		svc.WaitIdle()
+		row, readErr := store.GetSandboxInternal(ctx, offline)
+		if err != nil || readErr != nil || !row.PodCleaned || !row.SecretCleaned {
+			t.Fatalf("offline cleanup blocked: %+v %v %v", row, err, readErr)
 		}
 	})
 
@@ -548,15 +628,71 @@ func TestSandboxB1RecoveryAndUnifiedCleanupBoundaries(t *testing.T) {
 			return sandbox.GatewayRevokeOutcome{Outcome: sandbox.OpUnknown, Err: errors.New("down")}, true
 		}
 		gw.mu.Unlock()
+		rt.onGetSecret = func(context.Context, string, bool) (sandbox.ObservedSecret, error, bool) {
+			return sandbox.ObservedSecret{}, errors.New("secret unavailable"), true
+		}
 		_, _, _ = svc.Delete(ctx, "caller-gw", sbB.ID)
-		stepAndWait(ctx, svc, 4)
+		stepAndWait(ctx, svc, 1)
+		clock.Advance(35 * time.Second)
+		stepAndWait(ctx, svc, 1)
+		if row, err := store.GetSandboxInternal(ctx, sbB.ID); err != nil || row.UnresolvedSince == "" || row.SecretCleaned {
+			t.Fatalf("missing unresolved Secret: %+v %v", row, err)
+		}
+		rt.onGetSecret = nil
+		clock.Advance(2 * time.Second)
+		stepAndWait(ctx, svc, 1)
 		recB, _ := store.GetSandboxInternal(ctx, sbB.ID)
+		if recB.UnresolvedSince != "" || recB.UnresolvedDetail != "" {
+			t.Fatalf("stale Secret warning after handoff: %s", recB.UnresolvedDetail)
+		}
+		before := gw.revokeCalls
+		stepAndWait(ctx, svc, 1)
+		if gw.revokeCalls == before {
+			t.Fatal("resolved Secret throttled first revocation")
+		}
 		if recB.State != sandbox.StateTerminating || !recB.PodCleaned || !recB.SecretCleaned || recB.GatewayAuthCleaned {
 			t.Fatalf("unreachable gateway must not block physical cleanup: %+v", recB)
 		}
-		gw.mu.Lock()
+		// Restart with both budgets set to one. The obligation remains, but no
+		// original resources remain to charge against the next offline sandbox.
+		svc, err := sandbox.New(store, rt, sandbox.Options{
+			GlobalMaxActive: 1, GlobalMaxQueued: 1, CleanupConcurrency: 1,
+			Callers:   []sandbox.CallerPolicy{{CallerID: "caller-gw", MaxActive: 1, MaxQueued: 1}},
+			Templates: []sandbox.TemplateSpec{gatewayCodexTemplate()}, Gateway: gw, Now: clock.Now,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		offline, _, err := svc.Create(ctx, "caller-gw", "k-offline", sandbox.CreateRequest{Template: "codex-sandbox", Network: strPtr(sandbox.NetworkNone)})
+		if err != nil {
+			t.Fatal(err)
+		}
+		stepAndWait(ctx, svc, 3)
+		if view, err := svc.Get(ctx, "caller-gw", offline.ID); err != nil || view.State != sandbox.StateReady {
+			t.Fatalf("single-slot none blocked: %+v %v", view, err)
+		}
+		if row, err := store.GetSandboxInternal(ctx, sbB.ID); err != nil || row.State != sandbox.StateTerminating || row.GatewayAuthCleaned || row.RetentionExpiresAt != "" {
+			t.Fatalf("lost revocation: %+v %v", row, err)
+		}
+		// Hold one revocation across a whole scheduling pass. With a shared
+		// single cleanup slot the offline Pod would never be dispatched.
+		release := make(chan struct{})
+		gw.revokeHook = func(ctx context.Context, _ string) (sandbox.GatewayRevokeOutcome, bool) {
+			select {
+			case <-release:
+			case <-ctx.Done():
+			}
+			return sandbox.GatewayRevokeOutcome{Outcome: sandbox.OpUnknown}, true
+		}
+		svc.Step(ctx)
+		_, _, deleteErr := svc.Delete(ctx, "caller-gw", offline.ID)
+		svc.Step(ctx)
+		close(release)
+		svc.WaitIdle()
+		if row, err := store.GetSandboxInternal(ctx, offline.ID); deleteErr != nil || err != nil || !row.PodCleaned || !row.SecretCleaned {
+			t.Fatalf("revocation blocked physical cleanup: %+v %v %v", row, deleteErr, err)
+		}
 		gw.revokeHook = nil
-		gw.mu.Unlock()
 		clock.Advance(2 * time.Second)
 		stepAndWait(ctx, svc, 4)
 		if gotB, _ := svc.Get(ctx, "caller-gw", sbB.ID); gotB.State != sandbox.StateTerminated {
@@ -596,7 +732,7 @@ func TestSandboxB1RecoveryAndUnifiedCleanupBoundaries(t *testing.T) {
 
 		// Post-Ready gateway restart does NOT kill live sandbox.
 		rt.onVerifyReady = nil
-		rt.onStreamExport = func(_ context.Context, _, _ string, _ daemonv1.ExportRequest, _, _ time.Duration) (*sandbox.ExportStream, error, bool) {
+		rt.onStreamExport = func(_ context.Context, _, _ string, _ []byte, _, _ time.Duration) (*sandbox.ExportStream, error, bool) {
 			return &sandbox.ExportStream{ContentType: "multipart/mixed; boundary=b1", ExportFormat: daemonv1.ExportHeaderFormatV1, Source: daemonv1.SourceSandbox, Body: io.NopCloser(strings.NewReader("ok"))}, nil, true
 		}
 		sbLive, _, _ := svc.Create(ctx, "caller-gw", "k-live", sandbox.CreateRequest{Template: "codex-sandbox"})
@@ -611,7 +747,7 @@ func TestSandboxB1RecoveryAndUnifiedCleanupBoundaries(t *testing.T) {
 		}
 		expRes, err := svc.Export(ctx, sandbox.ExportParams{
 			CallerID: "caller-gw", SandboxID: sbLive.ID,
-			Request: daemonv1.ExportRequest{Paths: []string{"workspace"}, Format: daemonv1.ExportFormatTarGzip},
+			Request: []byte(`{"paths":["workspace"]}`),
 		})
 		if err != nil {
 			t.Fatalf("Export after gateway restart failed: %v", err)

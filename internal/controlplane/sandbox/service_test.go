@@ -70,7 +70,7 @@ type fakeRuntime struct {
 	onStreamUpload           func(ctx context.Context, req sandbox.UploadStreamRequest) (daemonv1.UploadState, int, error, bool)
 	onGetUpload              func(ctx context.Context, sandboxID, expectedPodUID, uploadKey string, useCleanupBudget bool) (daemonv1.UploadState, error, bool)
 	onFenceUploadAbsent      func(ctx context.Context, sandboxID, expectedPodUID, uploadKey string, useCleanupBudget bool) (daemonv1.UploadFenceAbsentResponse, error, bool)
-	onStreamExport           func(ctx context.Context, sandboxID, expectedPodUID string, req daemonv1.ExportRequest, maxDuration, idleTimeout time.Duration) (*sandbox.ExportStream, error, bool)
+	onStreamExport           func(ctx context.Context, sandboxID, expectedPodUID string, req []byte, maxDuration, idleTimeout time.Duration) (*sandbox.ExportStream, error, bool)
 	onSubmitExec             func(ctx context.Context, sandboxID, expectedPodUID string, req daemonv1.ExecRequest, gwCreds *sandbox.GatewayExecCredentials) (daemonv1.ExecState, int, error, bool)
 	onListExecs         func(ctx context.Context, sandboxID, expectedPodUID string, useCleanupBudget bool) ([]daemonv1.ExecState, error, bool)
 	onGetExec           func(ctx context.Context, sandboxID, expectedPodUID, execID string, waitMs int, useCleanupBudget bool) (daemonv1.ExecState, error, bool)
@@ -389,7 +389,7 @@ func (f *fakeRuntime) FenceUploadAbsent(ctx context.Context, sandboxID, expected
 	return daemonv1.UploadFenceAbsentResponse{}, sandbox.ErrRuntimeDaemonUnreachable
 }
 
-func (f *fakeRuntime) StreamExport(ctx context.Context, sandboxID, expectedPodUID string, req daemonv1.ExportRequest, maxDuration, idleTimeout time.Duration) (*sandbox.ExportStream, error) {
+func (f *fakeRuntime) StreamExport(ctx context.Context, sandboxID, expectedPodUID string, req []byte, maxDuration, idleTimeout time.Duration) (*sandbox.ExportStream, error) {
 	f.mu.Lock()
 	hook := f.onStreamExport
 	f.mu.Unlock()

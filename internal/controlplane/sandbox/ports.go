@@ -23,11 +23,13 @@ type AcceptParams struct {
 // ActiveSandboxRef is a lightweight scheduling projection of a non-terminal,
 // non-queued Sandbox (avoids decoding snapshot JSON on every scheduler pass).
 type ActiveSandboxRef struct {
-	ID               string
-	State            string
-	UnresolvedSince  string
-	HasPendingUpload bool
-	HasPendingExec   bool
+	ID                  string
+	State               string
+	UnresolvedSince     string
+	PhysicalCleaned     bool
+	UnknownRegistration bool
+	HasPendingUpload    bool
+	HasPendingExec      bool
 }
 
 // DequeueDecision returns the caller's current authorization, active limit,
@@ -65,7 +67,8 @@ type Store interface {
 	ListActiveSandboxes(ctx context.Context) ([]ActiveSandboxRef, error)
 
 	BeginGatewayAuthRegister(ctx context.Context, id, instanceID, tokenSHA256 string, now time.Time) (bool, error)
-	RecordGatewayAuthOutcome(ctx context.Context, id, op, instanceID string, cleaned bool, now time.Time) error
+	ConfirmGatewayAuthRegister(ctx context.Context, id, instanceID string, now time.Time) error
+	RejectGatewayAuthRegister(ctx context.Context, id, reason string, now time.Time) error
 	MarkSandboxGatewayAuthCleaned(ctx context.Context, id string, now time.Time) error
 
 	BeginSecretCreate(ctx context.Context, id string, now time.Time) (bool, error)
@@ -164,9 +167,10 @@ type GatewayAuthorization struct {
 
 // GatewayRegisterOutcome classifies a single-shot PUT /admin/executions/{id}/authorization call.
 type GatewayRegisterOutcome struct {
-	Outcome    string // OpSucceeded, OpRejected, OpUnknown
-	InstanceID string
-	Err        error
+	CapacityExhausted bool   // only a confirmed registry_full rejection
+	Outcome           string // OpSucceeded, OpRejected, OpUnknown
+	InstanceID        string
+	Err               error
 }
 
 // GatewayRevokeOutcome classifies a DELETE /admin/executions/{id}/authorization call.
@@ -307,7 +311,7 @@ type Runtime interface {
 	StreamUpload(ctx context.Context, req UploadStreamRequest) (daemonv1.UploadState, int, error)
 	GetUpload(ctx context.Context, sandboxID, expectedPodUID, uploadKey string, useCleanupBudget bool) (daemonv1.UploadState, error)
 	FenceUploadAbsent(ctx context.Context, sandboxID, expectedPodUID, uploadKey string, useCleanupBudget bool) (daemonv1.UploadFenceAbsentResponse, error)
-	StreamExport(ctx context.Context, sandboxID, expectedPodUID string, req daemonv1.ExportRequest, maxDuration, idleTimeout time.Duration) (*ExportStream, error)
+	StreamExport(ctx context.Context, sandboxID, expectedPodUID string, req []byte, maxDuration, idleTimeout time.Duration) (*ExportStream, error)
 
 	// A5/B1 daemon exec operations.
 	SubmitExec(ctx context.Context, sandboxID, expectedPodUID string, req daemonv1.ExecRequest, gwCreds *GatewayExecCredentials) (daemonv1.ExecState, int, error)

@@ -389,10 +389,18 @@ func (r *execRunner) runProcess(
 	if immediateCancel != nil {
 		cancelReq = immediateCancel
 	} else {
+		var reapTick <-chan time.Time
+		if os.Getpid() == 1 {
+			ticker := time.NewTicker(250 * time.Millisecond)
+			defer ticker.Stop()
+			reapTick = ticker.C
+		}
 		for !leaderDone && cancelReq == nil {
 			select {
 			case waitErr = <-waitDone:
 				leaderDone = true
+			case <-reapTick:
+				reapExitedChildren(pgid)
 			case intent := <-session.rec.cancelCh:
 				cp := intent
 				cancelReq = &cp

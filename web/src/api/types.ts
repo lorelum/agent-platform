@@ -4188,7 +4188,7 @@ export interface components {
         /** @enum {string} */
         SandboxState: "queued" | "provisioning" | "ready" | "terminating" | "terminated" | "cancelled";
         /** @enum {string} */
-        SandboxTerminationReason: "cancelled_in_queue" | "queue_timeout" | "provisioning_failed" | "provisioning_timeout" | "cancelled_during_provisioning" | "deleted_by_caller" | "idle_timeout" | "deadline_exceeded" | "pod_lost" | "oom_killed" | "daemon_unhealthy" | "write_fence_timeout";
+        SandboxTerminationReason: "cancelled_in_queue" | "queue_timeout" | "provisioning_failed" | "gateway_capacity_exhausted" | "gateway_unavailable" | "gateway_registration_unknown" | "provisioning_timeout" | "cancelled_during_provisioning" | "deleted_by_caller" | "idle_timeout" | "deadline_exceeded" | "pod_lost" | "oom_killed" | "daemon_unhealthy" | "write_fence_timeout";
         SandboxResourceProfile: {
             name: string;
             /** Format: int64 */

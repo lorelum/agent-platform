@@ -20,6 +20,7 @@ import (
 	"time"
 
 	daemonv1 "github.com/lorelum/agent-platform/contracts/sandbox/daemon/v1"
+	"github.com/lorelum/agent-platform/internal/controlplane/adapters/kubernetes/k8stest/sandboxpki"
 	"github.com/lorelum/agent-platform/internal/controlplane/sandbox"
 	"github.com/lorelum/agent-platform/internal/sandboxdaemon"
 	corev1 "k8s.io/api/core/v1"
@@ -30,13 +31,13 @@ import (
 	k8stesting "k8s.io/client-go/testing"
 )
 
-func setupLiveA4AdapterAndDaemon(t *testing.T, limits *sandboxdaemon.StreamLimits) (*SandboxRuntime, *SandboxAdapter, *fake.Clientset, sandboxdaemon.Layout, time.Time) {
+func setupLiveA4AdapterAndDaemon(t *testing.T, limits *sandboxdaemon.StreamLimits) (*SandboxAdapter, *fake.Clientset, sandboxdaemon.Layout, time.Time) {
 	t.Helper()
 	ctx := context.Background()
 	now := time.Now().UTC().Truncate(time.Second)
 	deadlineAt := now.Add(30 * time.Minute)
 
-	sSecret, cSecret := makeSandboxTrustSecretsWithTTL(t, "agents", false, 48*time.Hour, 48*time.Hour, 48*time.Hour)
+	sSecret, cSecret := sandboxpki.TrustSecrets(t, "agents", false, 48*time.Hour, 48*time.Hour, 48*time.Hour)
 	cs := fake.NewSimpleClientset(sSecret, cSecret)
 	cs.PrependReactor("create", "secrets", func(a k8stesting.Action) (bool, runtime.Object, error) {
 		sec := a.(k8stesting.CreateAction).GetObject().(*corev1.Secret)
@@ -57,8 +58,8 @@ func setupLiveA4AdapterAndDaemon(t *testing.T, limits *sandboxdaemon.StreamLimit
 	}
 
 	const testCreationID = "0123456789abcdef0123456789abcdef"
-	secRes := adapter.CreateSandboxSecretWithCreationID(ctx, testSandboxID, testCreationID, deadlineAt)
-	if secRes.Outcome != OutcomeSucceeded {
+	secRes := adapter.CreateSecret(ctx, testSandboxID, testCreationID, deadlineAt, "")
+	if secRes.Outcome != sandbox.OpSucceeded {
 		t.Fatalf("create instance secret: %+v", secRes)
 	}
 	instSec, err := cs.CoreV1().Secrets("ap-sandbox").Get(ctx, secRes.Name, metav1.GetOptions{})
@@ -133,11 +134,7 @@ func setupLiveA4AdapterAndDaemon(t *testing.T, limits *sandboxdaemon.StreamLimit
 		t.Fatal(err)
 	}
 
-	rt, err := NewSandboxRuntime(adapter)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return rt, adapter, cs, layout, deadlineAt
+	return adapter, cs, layout, deadlineAt
 }
 
 type trickleReader struct {
@@ -170,7 +167,7 @@ func (r *trickleReader) Read(p []byte) (int, error) {
 }
 
 func TestSandboxRuntimeStreamingExceedsOld5s10sTimeoutsWithoutBlockingControlRPC(t *testing.T) {
-	rt, _, cs, layout, deadlineAt := setupLiveA4AdapterAndDaemon(t, nil)
+	rt, cs, layout, deadlineAt := setupLiveA4AdapterAndDaemon(t, nil)
 	ctx := context.Background()
 
 	// Build a valid tar.gz directory archive (~22 chunks * 500ms = ~11s > old 5s K8s AND > old 10s daemon timeouts).
@@ -268,10 +265,7 @@ func TestSandboxRuntimeStreamingExceedsOld5s10sTimeoutsWithoutBlockingControlRPC
 	}
 
 	// Verify streaming export over real mTLS and full body read lifecycle.
-	expStream, err := rt.StreamExport(ctx, testSandboxID, testPodUID, daemonv1.ExportRequest{
-		Paths:  []string{"workspace/data.txt"},
-		Format: daemonv1.ExportFormatTarGzip,
-	}, 30*time.Second, 30*time.Second)
+	expStream, err := rt.StreamExport(ctx, testSandboxID, testPodUID, []byte(`{"paths":["workspace/data.txt"]}`), 30*time.Second, 30*time.Second)
 	if err != nil {
 		t.Fatalf("StreamExport failed: %v", err)
 	}
@@ -304,7 +298,7 @@ func TestSandboxRuntimeStreamingExceedsOld5s10sTimeoutsWithoutBlockingControlRPC
 //   - An early 409 response while body is still streaming MUST return cleanly without leaking writeLoop.
 func TestSandboxRuntimeDirectionalUploadIdleMultiplesAndStall(t *testing.T) {
 	const shortIdle = 400 * time.Millisecond
-	rt, _, _, layout, deadlineAt := setupLiveA4AdapterAndDaemon(t, &sandboxdaemon.StreamLimits{
+	rt, _, layout, deadlineAt := setupLiveA4AdapterAndDaemon(t, &sandboxdaemon.StreamLimits{
 		UploadIdleTimeout: shortIdle,
 		ExportIdleTimeout: shortIdle,
 	})
@@ -411,7 +405,7 @@ func TestSandboxRuntimeExportPreflightExceedsIdleWithinTotalBudget(t *testing.T)
 	now := time.Now().UTC().Truncate(time.Second)
 	deadlineAt := now.Add(30 * time.Minute)
 
-	sSecret, cSecret := makeSandboxTrustSecretsWithTTL(t, "agents", false, 48*time.Hour, 48*time.Hour, 48*time.Hour)
+	sSecret, cSecret := sandboxpki.TrustSecrets(t, "agents", false, 48*time.Hour, 48*time.Hour, 48*time.Hour)
 	cs := fake.NewSimpleClientset(sSecret, cSecret)
 	cs.PrependReactor("create", "secrets", func(a k8stesting.Action) (bool, runtime.Object, error) {
 		sec := a.(k8stesting.CreateAction).GetObject().(*corev1.Secret)
@@ -431,8 +425,8 @@ func TestSandboxRuntimeExportPreflightExceedsIdleWithinTotalBudget(t *testing.T)
 		t.Fatal(err)
 	}
 	const cid = "0123456789abcdef0123456789abcdef"
-	secRes := adapter.CreateSandboxSecretWithCreationID(ctx, testSandboxID, cid, deadlineAt)
-	if secRes.Outcome != OutcomeSucceeded {
+	secRes := adapter.CreateSecret(ctx, testSandboxID, cid, deadlineAt, "")
+	if secRes.Outcome != sandbox.OpSucceeded {
 		t.Fatalf("create secret: %+v", secRes)
 	}
 	instSec, err := cs.CoreV1().Secrets("ap-sandbox").Get(ctx, secRes.Name, metav1.GetOptions{})
@@ -496,15 +490,9 @@ func TestSandboxRuntimeExportPreflightExceedsIdleWithinTotalBudget(t *testing.T)
 	if _, err := cs.CoreV1().Pods("ap-sandbox").Create(ctx, pod, metav1.CreateOptions{}); err != nil {
 		t.Fatal(err)
 	}
-	rt, err := NewSandboxRuntime(adapter)
-	if err != nil {
-		t.Fatal(err)
-	}
 
 	// 1. Slow preflight (650ms > 300ms idle, < 3s total budget) MUST succeed!
-	stream, err := rt.StreamExport(ctx, testSandboxID, testPodUID, daemonv1.ExportRequest{
-		Paths: []string{"workspace"}, Format: daemonv1.ExportFormatTarGzip,
-	}, 3*time.Second, shortIdle)
+	stream, err := adapter.StreamExport(ctx, testSandboxID, testPodUID, []byte(`{"paths":["workspace"]}`), 3*time.Second, shortIdle)
 	if err != nil {
 		t.Fatalf("export with preflight > idleTimeout within total budget failed: %v", err)
 	}
@@ -516,9 +504,7 @@ func TestSandboxRuntimeExportPreflightExceedsIdleWithinTotalBudget(t *testing.T)
 
 	// 2. Post-header streaming stall (> shortIdle) MUST time out!
 	stallAfterHeaders = true
-	stream2, err := rt.StreamExport(ctx, testSandboxID, testPodUID, daemonv1.ExportRequest{
-		Paths: []string{"workspace"}, Format: daemonv1.ExportFormatTarGzip,
-	}, 3*time.Second, shortIdle)
+	stream2, err := adapter.StreamExport(ctx, testSandboxID, testPodUID, []byte(`{"paths":["workspace"]}`), 3*time.Second, shortIdle)
 	if err != nil {
 		t.Fatalf("expected headers before post-header stall: %v", err)
 	}
@@ -537,7 +523,7 @@ func TestSandboxRuntimeUploadPostEOFProcessingExceedsIdleWithinTotalBudget(t *te
 	now := time.Now().UTC().Truncate(time.Second)
 	deadlineAt := now.Add(30 * time.Minute)
 
-	sSecret, cSecret := makeSandboxTrustSecretsWithTTL(t, "agents", false, 48*time.Hour, 48*time.Hour, 48*time.Hour)
+	sSecret, cSecret := sandboxpki.TrustSecrets(t, "agents", false, 48*time.Hour, 48*time.Hour, 48*time.Hour)
 	cs := fake.NewSimpleClientset(sSecret, cSecret)
 	cs.PrependReactor("create", "secrets", func(a k8stesting.Action) (bool, runtime.Object, error) {
 		sec := a.(k8stesting.CreateAction).GetObject().(*corev1.Secret)
@@ -557,8 +543,8 @@ func TestSandboxRuntimeUploadPostEOFProcessingExceedsIdleWithinTotalBudget(t *te
 		t.Fatal(err)
 	}
 	const cid = "fedcba9876543210fedcba9876543210"
-	secRes := adapter.CreateSandboxSecretWithCreationID(ctx, testSandboxID, cid, deadlineAt)
-	if secRes.Outcome != OutcomeSucceeded {
+	secRes := adapter.CreateSecret(ctx, testSandboxID, cid, deadlineAt, "")
+	if secRes.Outcome != sandbox.OpSucceeded {
 		t.Fatalf("create secret: %+v", secRes)
 	}
 	instSec, err := cs.CoreV1().Secrets("ap-sandbox").Get(ctx, secRes.Name, metav1.GetOptions{})
@@ -630,12 +616,8 @@ func TestSandboxRuntimeUploadPostEOFProcessingExceedsIdleWithinTotalBudget(t *te
 	if _, err := cs.CoreV1().Pods("ap-sandbox").Create(ctx, pod, metav1.CreateOptions{}); err != nil {
 		t.Fatal(err)
 	}
-	rt, err := NewSandboxRuntime(adapter)
-	if err != nil {
-		t.Fatal(err)
-	}
 
-	receipt, code, err := rt.StreamUpload(ctx, sandbox.UploadStreamRequest{
+	receipt, code, err := adapter.StreamUpload(ctx, sandbox.UploadStreamRequest{
 		SandboxID:        testSandboxID,
 		ExpectedPodUID:   testPodUID,
 		UploadKey:        "up-post-eof-slow",

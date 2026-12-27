@@ -19,7 +19,9 @@
   ├─ TS ops-runtime ← CP 认证 TCP IPC :4600：受限文件/加载操作
   └─ 原生模型请求 → 网关常驻入口 :8080 → 对应协议出口
 
-临时执行：CP → inputs / task / collector → 产物交付
+AP Sandbox：Caller → CP /v1/sandboxes → 独立执行命名空间 → daemon（mTLS、原 Pod UID）
+  可选模型出口 → 网关执行入口 :8082
+旧 Pi 临时执行：CP → inputs / task / collector → 产物交付
   task → 网关执行入口 :8082：逐请求临时授权
   inputs/collector ↔ CP：execution/protocol 签名协议（不是 worker IPC）
 ```
@@ -41,6 +43,7 @@ Paseo/原生客户端拥有原生 thread/turn/session。CP 对 AP 自定义 OMP 
 | `internal/controlplane/assembly/mcp` | 统一 stdio/HTTP 来源、Secret 敏感输入、精确接受快照/名字范围、显式应用、阶段结果及脱敏原生配置回读 | MCP 代理、自动安装、OAuth、手工采纳或会话真源 |
 | `internal/controlplane/assembly/plugins` | 公共 Git/HTTPS/npm marketplace 清单发现与条目库、原生 Plugin 显式安装/启停/更新及 Hook 审阅信任编排 | 后台同步、第二份 Worker 插件期望态、独立 Hook 编辑器；安装成功或启用状态不替代 Hook 信任 |
 | `internal/controlplane/usecase` | 创建时校验 Responses 生效上游、Codex profile、必选 GitHub 与可选 Lark，并原子固定首次输入；显式整组更新与必要配置准备；资源就绪后首次装配 | 已创建环境的 GitHub 补绑定、切换/断开，Lark 显式注入政策，全局 Manager、第二个 reconciler 或装配状态机 |
+| `internal/controlplane/sandbox` | 临时工作区受理、排队、现场操作与回收；SQLite 保存键和清理事实，Kubernetes `SandboxAdapter` 实现 Runtime | Pi 的签名流程、任务编排或模型转发 |
 | `internal/controlplane/execution` | 执行事实、终止/产物、资源契约；`environment` 管任务镜像准入，`service` 管运行交付，`protocol`/`pod` 保持签名与 Pod 程序边界 | 常驻 wake 或会话治理 |
 | `internal/controlplane/agentrun` | 私有定义版本、来源请求幂等、一次性 Run 派发、证据与结果 | 原生交互、任务环境调度 |
 | `internal/controlplane/native/{codex,omp,pi,paseo}` | 原生格式、参数、路径、发现、身份及加载语义 | HTTP、SQLite、client-go、完整环境登记对象 |
@@ -59,6 +62,8 @@ cmd/control-plane：构造真实依赖
 SQLite / Kubernetes / IPC / 外部 API adapter → 实现对应端口
 cmd/llm-gateway → gateway；CP 仅经管理 HTTP 客户端访问网关
 ```
+
+[AP Sandbox](../adr/0038-ephemeral-sandbox-domain.md) 是后续临时执行的唯一演进方向。迁移期间 `/v1/executions`、Pi wrapper、收集和交付仍完整运行。两域共享 SQLite 事务和 `gatewayclient` 的授权协议，不互相调用编排逻辑；内部 `/admin/executions` 不随旧公开 API 退场。
 
 领域不导入 SQLite 等技术实现。SQLite 文件按能力实现存取，调用领域拥有的不变量；它不再定义跨域 DTO。HTTP 负责认证、解码、错误/响应映射及静态资源；导入选择、catalog 引用、装配预览/应用政策由所属能力处理。跨域端口使用明确输入，不把装配临时字段塞回 `environment.Container`。
 
@@ -92,7 +97,8 @@ Skills、指令和 MCP 分别取得自己的最小准入事实；指令与 MCP �
 | MCP | 已接受实例 Secret、摘要和成功写者的精确平台名字范围；原生敏感文件只在内存卷重建 | 不读最新来源、不接管手工同名项、不恢复手工依赖/下载缓存、不从 Reload ACK 推断连接或工具采用；原登记丢失不从现场补造 |
 | GitHub | 创建时固定的共享连接引用及该连接当前 OAuth 凭据；同账号重新授权只更新共享 Secret，无需重建 Pod | 不切换/断开已有关联，不为历史未关联环境补关联；不恢复旧凭据快照；purge 不删共享连接/Secret |
 | Lark | 最后接受的应用选择及当前共享 Secret，从真源重建固定 worker 交付；原 worker-content 内各配置完整 config/data；默认 bot，user 由 CLI 自行刷新 | 不回退到创建时选择、不跨 worker 复制授权、不覆盖原生刷新结果；Secret 写入不证明投影或原生采用，缓存 token 调用成功不证明新 appSecret 已采用；移除不等于 logout/撤权，引用仍存在时由 DB 外键拒绝删除配置/Secret |
-| 临时执行 | 固定环境/runtime digest、执行/终止/产物事实 | 停止、收集、交付不可混为一个状态 |
+| AP Sandbox | 原 Pod/Secret 身份、操作键、网关登记和清理义务 | 物理清理后释放算力，撤权未决仍为 terminating；不补签、不在替身 Pod 重放 |
+| 旧 Pi 执行 | 固定环境/runtime digest、执行/终止/产物事实 | 停止、收集、交付不可混为一个状态 |
 | AP 自定义 Run | 已绑定 revision、内容 ID、Pod UID 和 Run ID，原实例持久观察 | 不向替代 Pod 重放，不从 SDK 历史猜测执行结果 |
 
 release/wake、Pod 替换、恢复与显式再次应用/程序维护不同。配置失败或未知保留 Pod；不以重建掩盖错误或暗中升级。orphan adopt 不猜测无法证明的来源、快照或身份。purge 仅清环境所属资源及引用。
@@ -114,7 +120,8 @@ release/wake、Pod 替换、恢复与显式再次应用/程序维护不同。配
 | 运维控制台 / 管理客户端 ↔ CP | [CP HTTP](../../contracts/http/control-plane.yaml) 对应 `internal/controlplane/adapters/httpapi`。只有这份 HTTP 契约进入 [web 的 gen:api](../../web/package.json)，生成 `web/src/api/types.ts`。 |
 | CP ↔ 网关管理面 | [Gateway HTTP](../../contracts/http/gateway.yaml) 对照 `internal/controlplane/adapters/gatewayclient` 与 `internal/gateway`。 |
 | CP ↔ worker 内 TS 运维 runtime | [Worker ops IPC](../../contracts/ipc/worker-ops.schema.json) 对照 `internal/controlplane/adapters/workerops` 与 `workers/ops-runtime`。 |
-| CP ↔ 临时执行 Pod | [签名协议与客户端](../../internal/controlplane/execution/protocol) 对照 `internal/controlplane/execution/pod` 的 inputs / collector。 |
+| CP ↔ Sandbox | [独立 daemon 协议](../../contracts/sandbox/daemon/v1/protocol.md)；`cmd/sandbox-smoke` 从公开 HTTP 验收。 |
+| CP ↔ Pi 临时执行 Pod | [签名协议与客户端](../../internal/controlplane/execution/protocol) 对照 `internal/controlplane/execution/pod` 的 inputs / collector。 |
 | Paseo Central ↔ AP | [私有准入 HTTP](../../contracts/http/paseo-admission.yaml) 与 [Central ↔ AP 会话](../../contracts/agent-run/v1/paseo.md) 规定准入、观测与自定义会话语义。 |
 | Paseo Central ↔ Worker bridge | [Worker bridge v2](../../contracts/worker-bridge/v2/protocol.md)、[工作区协议 v1](../../contracts/worker-bridge/workspace-read/v1/protocol.md) 与 [Codex terminal activity](../../contracts/http/worker-codex-terminal-activity.yaml)，对照 `internal/workerbridge`。 |
 | CP ↔ Worker Run host | [Agent Run v1](../../contracts/agent-run/v1/protocol.md) 规定私网派发、回读与状态语义，对照 `internal/controlplane/adapters/runworker` 与 `internal/workerbridge`。 |

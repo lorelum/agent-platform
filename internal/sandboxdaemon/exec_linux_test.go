@@ -726,8 +726,16 @@ func TestDaemonExecLinuxPID1OrphanAndSetsidReap(t *testing.T) {
 		const idOrphan = "33333333-3333-4333-8333-333333333601"
 		code, _, errResp := h.postExec(daemonv1.ExecRequest{
 			ExecID: idOrphan, OpKey: "pid1-orphan",
-			// Double-fork + setsid grandchild inherits stdout pipe and sleeps 30s.
-			Argv: []string{"sh", "-c", "echo leader-done; (setsid sh -c 'sleep 30' &) ; exit 0"},
+			// The leader cannot exit successfully until PID 1 reaps the short-lived
+			// orphan. The detached worker must survive until leader exit, holding stdout.
+			Argv: []string{"sh", "-ec", `
+ sh -c 'sleep 0.1 & echo $! > short; setsid sleep 30 & echo $! > worker'
+ short=$(cat short); worker=$(cat worker)
+ for i in $(seq 1 60); do
+   if [ ! -e /proc/$short ]; then kill -0 "$worker"; exit 0; fi
+   sleep 0.05
+ done
+ exit 7`},
 		})
 		if code != http.StatusAccepted {
 			t.Fatalf("pid1 submit = %d %+v", code, errResp)
@@ -735,6 +743,16 @@ func TestDaemonExecLinuxPID1OrphanAndSetsidReap(t *testing.T) {
 		st := h.waitExec(idOrphan, 5000)
 		if st.Status != daemonv1.ExecStatusSucceeded || st.ReapClean == nil || !*st.ReapClean {
 			t.Fatalf("PID 1 failed to cleanly reap setsid/double-fork descendant: %+v", st)
+		}
+		// Kill while a detached child holds stdout. The leader's status must
+		// still come from cmd.Wait, and a later round must be safe to start.
+		const killID = "33333333-3333-4333-8333-333333333603"
+		if code, _, e := h.postExec(daemonv1.ExecRequest{ExecID: killID, OpKey: "pid1-kill", Argv: []string{"sh", "-c", "setsid sleep 30 & wait"}}); code != http.StatusAccepted {
+			t.Fatalf("submit kill case: %d %v", code, e)
+		}
+		h.doReq(t.Context(), http.MethodPost, daemonv1.ExecKillPath(killID), map[string]int{"gracePeriodSeconds": 0})
+		if killed := h.waitExec(killID, 5000); killed.Status != daemonv1.ExecStatusCancelled || killed.ReapClean == nil || !*killed.ReapClean {
+			t.Fatalf("kill: %+v", killed)
 		}
 		// Subsequent round succeeds cleanly on the same PID 1 daemon.
 		const idNext = "33333333-3333-4333-8333-333333333602"

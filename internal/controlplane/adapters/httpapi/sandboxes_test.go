@@ -75,7 +75,7 @@ func (noopSandboxRuntime) GetUpload(context.Context, string, string, string, boo
 func (noopSandboxRuntime) FenceUploadAbsent(context.Context, string, string, string, bool) (daemonv1.UploadFenceAbsentResponse, error) {
 	return daemonv1.UploadFenceAbsentResponse{}, sandbox.ErrRuntimeDaemonUnreachable
 }
-func (noopSandboxRuntime) StreamExport(context.Context, string, string, daemonv1.ExportRequest, time.Duration, time.Duration) (*sandbox.ExportStream, error) {
+func (noopSandboxRuntime) StreamExport(context.Context, string, string, []byte, time.Duration, time.Duration) (*sandbox.ExportStream, error) {
 	return nil, sandbox.ErrRuntimeDaemonUnreachable
 }
 func (noopSandboxRuntime) SubmitExec(context.Context, string, string, daemonv1.ExecRequest, *sandbox.GatewayExecCredentials) (daemonv1.ExecState, int, error) {

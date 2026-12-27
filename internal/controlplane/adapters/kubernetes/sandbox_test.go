@@ -2,19 +2,12 @@ package k8s
 
 import (
 	"context"
-	"crypto/ecdsa"
-	"crypto/elliptic"
-	"crypto/rand"
 	"crypto/tls"
-	"crypto/x509"
 	"encoding/json"
-	"encoding/pem"
 	"errors"
-	"math/big"
 	"net"
 	"net/http"
 	"net/http/httptest"
-	"net/url"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -25,6 +18,8 @@ import (
 	"time"
 
 	daemonv1 "github.com/lorelum/agent-platform/contracts/sandbox/daemon/v1"
+	"github.com/lorelum/agent-platform/internal/controlplane/adapters/kubernetes/k8stest/sandboxpki"
+	"github.com/lorelum/agent-platform/internal/controlplane/sandbox"
 	"github.com/lorelum/agent-platform/internal/sandboxdaemon"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -45,8 +40,8 @@ const (
 	testDaemonImg   = "registry.example.internal/ap/ap-sandbox-daemon@sha256:2222222222222222222222222222222222222222222222222222222222222222"
 )
 
-func validTestSandboxSpec(now time.Time) SandboxPodSpec {
-	return SandboxPodSpec{
+func validTestSandboxSpec(now time.Time) sandbox.PodSpec {
+	return sandbox.PodSpec{
 		SandboxID:                  testSandboxID,
 		TemplateImage:              testTemplateImg,
 		DaemonImage:                testDaemonImg,
@@ -66,83 +61,8 @@ func validTestSandboxSpec(now time.Time) SandboxPodSpec {
 	}
 }
 
-func makeSandboxTrustSecretsWithTTL(t *testing.T, cpNamespace string, sharedCA bool, serverCATTL, clientCATTL, cpLeafTTL time.Duration) (*corev1.Secret, *corev1.Secret) {
-	t.Helper()
-	now := time.Now().UTC()
-	genCA := func(serial int64, ttl time.Duration) (*x509.Certificate, *ecdsa.PrivateKey, []byte, []byte) {
-		key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
-		if err != nil {
-			t.Fatal(err)
-		}
-		tmpl := &x509.Certificate{
-			SerialNumber:          big.NewInt(serial),
-			NotBefore:             now.Add(-time.Hour),
-			NotAfter:              now.Add(ttl),
-			IsCA:                  true,
-			BasicConstraintsValid: true,
-			KeyUsage:              x509.KeyUsageCertSign | x509.KeyUsageCRLSign,
-		}
-		der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, key.Public(), key)
-		if err != nil {
-			t.Fatal(err)
-		}
-		cert, err := x509.ParseCertificate(der)
-		if err != nil {
-			t.Fatal(err)
-		}
-		privDER, err := x509.MarshalPKCS8PrivateKey(key)
-		if err != nil {
-			t.Fatal(err)
-		}
-		return cert, key, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}), pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: privDER})
-	}
-
-	sCA, sKey, sCertPEM, sKeyPEM := genCA(1, serverCATTL)
-	cCA, cKey, cCertPEM := sCA, sKey, sCertPEM
-	if !sharedCA {
-		cCA, cKey, cCertPEM, _ = genCA(2, clientCATTL)
-	}
-
-	leafKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
-	if err != nil {
-		t.Fatal(err)
-	}
-	u, _ := url.Parse(daemonv1.CPClientSPIFFE)
-	leafTmpl := &x509.Certificate{
-		SerialNumber:          big.NewInt(3),
-		NotBefore:             now.Add(-time.Minute),
-		NotAfter:              now.Add(cpLeafTTL),
-		BasicConstraintsValid: true,
-		KeyUsage:              x509.KeyUsageDigitalSignature,
-		ExtKeyUsage:           []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth},
-		URIs:                  []*url.URL{u},
-	}
-	leafDER, err := x509.CreateCertificate(rand.Reader, leafTmpl, cCA, leafKey.Public(), cKey)
-	if err != nil {
-		t.Fatal(err)
-	}
-	leafPrivDER, err := x509.MarshalPKCS8PrivateKey(leafKey)
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	caSec := &corev1.Secret{
-		ObjectMeta: metav1.ObjectMeta{Name: DefaultSandboxServerCASecret, Namespace: cpNamespace},
-		Data:       map[string][]byte{corev1.TLSCertKey: sCertPEM, corev1.TLSPrivateKeyKey: sKeyPEM},
-	}
-	clientSec := &corev1.Secret{
-		ObjectMeta: metav1.ObjectMeta{Name: DefaultSandboxClientSecret, Namespace: cpNamespace},
-		Data: map[string][]byte{
-			"ca.crt":                cCertPEM,
-			corev1.TLSCertKey:       pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: leafDER}),
-			corev1.TLSPrivateKeyKey: pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: leafPrivDER}),
-		},
-	}
-	return caSec, clientSec
-}
-
 func makeSandboxTrustSecrets(t *testing.T, cpNamespace string, sharedCA bool) (*corev1.Secret, *corev1.Secret) {
-	return makeSandboxTrustSecretsWithTTL(t, cpNamespace, sharedCA, 72*time.Hour, 72*time.Hour, 24*time.Hour)
+	return sandboxpki.TrustSecrets(t, cpNamespace, sharedCA, 72*time.Hour, 72*time.Hour, 24*time.Hour)
 }
 
 func TestRenderSandboxPodSecurityAndLayoutBaseline(t *testing.T) {
@@ -241,37 +161,37 @@ func TestSandboxAdapterBudgetRoutingTimeoutCapAndTLSExpirySeparation(t *testing.
 	}
 
 	now := time.Now().UTC()
-	if res := adapter.CreateSandboxPod(context.Background(), validTestSandboxSpec(now)); res.Outcome != OutcomeSucceeded {
-		t.Fatalf("CreateSandboxPod: %+v", res)
+	if res := adapter.CreatePod(context.Background(), validTestSandboxSpec(now)); res.Outcome != sandbox.OpSucceeded {
+		t.Fatalf("CreatePod: %+v", res)
 	}
-	if _, err := adapter.GetSandboxPod(context.Background(), testSandboxID); err != nil {
-		t.Fatalf("GetSandboxPod: %v", err)
+	if _, err := adapter.GetPod(context.Background(), testSandboxID); err != nil {
+		t.Fatalf("GetPod: %v", err)
 	}
 	if cleanReqs.Load() != 0 {
 		t.Fatalf("normal Create and Get must not touch cleanupClient, got cleanReqs=%d", cleanReqs.Load())
 	}
 
-	// Daemon calls: VerifySandboxReady & GetSandboxDaemonStatus read via provisionClient;
-	// IdleFenceSandbox & StopSandboxDaemon read via cleanupClient (still verifying UID/IP).
+	// Daemon calls: VerifyReady & GetDaemonStatus read via provisionClient;
+	// IdleFence & StopDaemon read via cleanupClient (still verifying UID/IP).
 	provBefore := provReqs.Load()
 	cleanBefore := cleanReqs.Load()
-	_, _ = adapter.VerifySandboxReady(context.Background(), SandboxReadyExpectation{
+	_, _ = adapter.VerifyReady(context.Background(), sandbox.ReadyExpectation{
 		SandboxID: testSandboxID, PodUID: testPodUID, DeadlineAt: now.Add(30 * time.Minute), IdleTimeoutSeconds: 300,
 	})
-	_, _ = adapter.GetSandboxDaemonStatus(context.Background(), testSandboxID, testPodUID)
+	_, _ = adapter.GetDaemonStatus(context.Background(), testSandboxID, testPodUID)
 	if provReqs.Load() != provBefore+2 || cleanReqs.Load() != cleanBefore {
 		t.Fatalf("Ready/Status must query provisionClient only: provDelta=%d cleanDelta=%d", provReqs.Load()-provBefore, cleanReqs.Load()-cleanBefore)
 	}
 	provBefore = provReqs.Load()
 	cleanBefore = cleanReqs.Load()
-	_, _ = adapter.IdleFenceSandbox(context.Background(), testSandboxID, testPodUID)
-	_, _ = adapter.StopSandboxDaemon(context.Background(), testSandboxID, testPodUID, daemonv1.StopRequest{Reason: daemonv1.StopReasonDeletedByCaller})
+	_, _ = adapter.IdleFence(context.Background(), testSandboxID, testPodUID)
+	_, _ = adapter.StopDaemon(context.Background(), testSandboxID, testPodUID, daemonv1.StopRequest{Reason: daemonv1.StopReasonDeletedByCaller})
 	if provReqs.Load() != provBefore || cleanReqs.Load() != cleanBefore+2 {
 		t.Fatalf("IdleFence/Stop must query cleanupClient only: provDelta=%d cleanDelta=%d", provReqs.Load()-provBefore, cleanReqs.Load()-cleanBefore)
 	}
 
-	if del := adapter.DeleteSandboxPod(context.Background(), testSandboxID, testPodUID); del.Outcome != OutcomeSucceeded {
-		t.Fatalf("DeleteSandboxPod: %+v", del)
+	if del := adapter.DeletePod(context.Background(), testSandboxID, testPodUID); del.Outcome != sandbox.OpSucceeded {
+		t.Fatalf("DeletePod: %+v", del)
 	}
 	if cleanReqs.Load() < 2 {
 		t.Fatalf("expected cleanup Get+Delete to hit cleanupClient, got %d", cleanReqs.Load())
@@ -288,7 +208,7 @@ func TestSandboxAdapterBudgetRoutingTimeoutCapAndTLSExpirySeparation(t *testing.
 	}
 
 	// 3. Server CA with 23h left MUST still load for restart reconnect, but MUST refuse new issuance!
-	ca23h, cl23h := makeSandboxTrustSecretsWithTTL(t, "agent-platform", false, 23*time.Hour, 72*time.Hour, 24*time.Hour)
+	ca23h, cl23h := sandboxpki.TrustSecrets(t, "agent-platform", false, 23*time.Hour, 72*time.Hour, 24*time.Hour)
 	a23, err := newSandboxAdapter(fake.NewSimpleClientset(ca23h, cl23h), fake.NewSimpleClientset(), "agent-platform", "ap-sandbox")
 	if err != nil {
 		t.Fatal(err)
@@ -299,12 +219,12 @@ func TestSandboxAdapterBudgetRoutingTimeoutCapAndTLSExpirySeparation(t *testing.
 	}); err != nil {
 		t.Fatalf("CA with 23h left must still load for reconnect: %v", err)
 	}
-	if res := a23.CreateSandboxSecret(context.Background(), testSandboxID, now.Add(30*time.Minute)); res.Outcome != OutcomeNeverStarted {
+	if res := a23.CreateSecret(context.Background(), testSandboxID, "0123456789abcdef0123456789abcdef", now.Add(30*time.Minute), ""); res.Outcome != sandbox.OpNeverStarted {
 		t.Fatalf("expected new issuance rejected when server CA < 24h, got %+v", res)
 	}
 
 	for _, tt := range []struct{ ca, leaf time.Duration }{{7 * time.Hour, 24 * time.Hour}, {72 * time.Hour, 7 * time.Hour}} {
-		server, client := makeSandboxTrustSecretsWithTTL(t, "agent-platform", false, 72*time.Hour, tt.ca, tt.leaf)
+		server, client := sandboxpki.TrustSecrets(t, "agent-platform", false, 72*time.Hour, tt.ca, tt.leaf)
 		short, err := newSandboxAdapter(fake.NewSimpleClientset(server, client), fake.NewSimpleClientset(), "agent-platform", "ap-sandbox")
 		if err != nil {
 			t.Fatal(err)
@@ -312,7 +232,7 @@ func TestSandboxAdapterBudgetRoutingTimeoutCapAndTLSExpirySeparation(t *testing.
 		if err := short.ConfigureSandboxTLS(context.Background(), SandboxTLSRefs{ServerCASecret: DefaultSandboxServerCASecret, ClientSecret: DefaultSandboxClientSecret}); err != nil {
 			t.Fatal(err)
 		}
-		if res := short.CreateSandboxSecret(context.Background(), testSandboxID, now.Add(8*time.Hour)); res.Outcome != OutcomeNeverStarted {
+		if res := short.CreateSecret(context.Background(), testSandboxID, "0123456789abcdef0123456789abcdef", now.Add(8*time.Hour), ""); res.Outcome != sandbox.OpNeverStarted {
 			t.Fatalf("issued beyond client trust lifetime %+v: %+v", tt, res)
 		}
 	}
@@ -343,7 +263,7 @@ func TestSandboxAdapterOutcomesUIDDeleteAndUnifiedCleanup(t *testing.T) {
 	execFake.PrependReactor("delete", "pods", func(a k8stesting.Action) (bool, runtime.Object, error) {
 		da := a.(k8stesting.DeleteActionImpl)
 		if da.DeleteOptions.Preconditions == nil || da.DeleteOptions.Preconditions.UID == nil {
-			t.Error("DeleteSandboxPod MUST set Preconditions.UID")
+			t.Error("DeletePod MUST set Preconditions.UID")
 		} else {
 			deletePrecondUID = *da.DeleteOptions.Preconditions.UID
 		}
@@ -367,23 +287,23 @@ func TestSandboxAdapterOutcomesUIDDeleteAndUnifiedCleanup(t *testing.T) {
 	}
 
 	now := time.Now().UTC()
-	res1 := adapter.CreateSandboxPod(context.Background(), validTestSandboxSpec(now))
-	if res1.Outcome != OutcomeSucceeded || res1.UID != testPodUID {
+	res1 := adapter.CreatePod(context.Background(), validTestSandboxSpec(now))
+	if res1.Outcome != sandbox.OpSucceeded || res1.UID != testPodUID {
 		t.Fatalf("first create failed: %+v", res1)
 	}
 	// AlreadyExists is its own explicit outcome (must inspect, not treat as absent).
-	resDup := adapter.CreateSandboxPod(context.Background(), validTestSandboxSpec(now))
-	if resDup.Outcome != OutcomeAlreadyExists {
-		t.Fatalf("expected OutcomeAlreadyExists, got %+v", resDup)
+	resDup := adapter.CreatePod(context.Background(), validTestSandboxSpec(now))
+	if resDup.Outcome != sandbox.OpAlreadyExists {
+		t.Fatalf("expected sandbox.OpAlreadyExists, got %+v", resDup)
 	}
 	// Wrong UID delete rejected without deleting Pod.
-	badDel := adapter.DeleteSandboxPod(context.Background(), testSandboxID, testOtherPodUID)
-	if badDel.Outcome != OutcomeRejected || !badDel.UIDMismatch {
+	badDel := adapter.DeletePod(context.Background(), testSandboxID, testOtherPodUID)
+	if badDel.Outcome != sandbox.OpRejected || !badDel.UIDMismatch {
 		t.Fatalf("expected UID mismatch rejection, got %+v", badDel)
 	}
 	// Matching UID delete passes Preconditions.UID and returns Gone=false (requested != gone).
-	okDel := adapter.DeleteSandboxPod(context.Background(), testSandboxID, testPodUID)
-	if okDel.Outcome != OutcomeSucceeded || okDel.Gone || deletePrecondUID != testPodUID {
+	okDel := adapter.DeletePod(context.Background(), testSandboxID, testPodUID)
+	if okDel.Outcome != sandbox.OpSucceeded || okDel.Gone || deletePrecondUID != testPodUID {
 		t.Fatalf("unexpected delete result: %+v precond=%q", okDel, deletePrecondUID)
 	}
 
@@ -525,15 +445,15 @@ func TestSandboxAdapterEndToEndMTLSContractChecksAndErrorIsolation(t *testing.T)
 
 	now := time.Now().UTC().Truncate(time.Second)
 	deadlineAt := now.Add(30 * time.Minute)
-	secRes := adapter.CreateSandboxSecret(context.Background(), testSandboxID, deadlineAt)
-	if secRes.Outcome != OutcomeSucceeded {
+	secRes := adapter.CreateSecret(context.Background(), testSandboxID, "0123456789abcdef0123456789abcdef", deadlineAt, "")
+	if secRes.Outcome != sandbox.OpSucceeded {
 		t.Fatalf("CreateSandboxSecret: %+v", secRes)
 	}
 	spec := validTestSandboxSpec(now)
 	spec.DeadlineAt = deadlineAt
-	podRes := adapter.CreateSandboxPod(context.Background(), spec)
-	if podRes.Outcome != OutcomeSucceeded {
-		t.Fatalf("CreateSandboxPod: %+v", podRes)
+	podRes := adapter.CreatePod(context.Background(), spec)
+	if podRes.Outcome != sandbox.OpSucceeded {
+		t.Fatalf("CreatePod: %+v", podRes)
 	}
 
 	storedSec, err := execFake.CoreV1().Secrets("ap-sandbox").Get(context.Background(), SandboxSecretName(testSandboxID), metav1.GetOptions{})
@@ -591,19 +511,19 @@ func TestSandboxAdapterEndToEndMTLSContractChecksAndErrorIsolation(t *testing.T)
 	}()
 
 	// 1. Full frozen contract check passes on exact match, rejects mismatched deadline/idleTimeout!
-	expect := SandboxReadyExpectation{
+	expect := sandbox.ReadyExpectation{
 		SandboxID:          testSandboxID,
 		PodUID:             testPodUID,
 		DeadlineAt:         deadlineAt,
 		IdleTimeoutSeconds: 300,
 	}
-	if _, err := adapter.VerifySandboxReady(context.Background(), expect); err != nil {
-		t.Fatalf("VerifySandboxReady: %v", err)
+	if _, err := adapter.VerifyReady(context.Background(), expect); err != nil {
+		t.Fatalf("VerifyReady: %v", err)
 	}
 	wrongExpect := expect
 	wrongExpect.IdleTimeoutSeconds = 600
-	if _, err := adapter.VerifySandboxReady(context.Background(), wrongExpect); !errors.Is(err, ErrSandboxIdentityInvalid) {
-		t.Fatalf("expected ErrSandboxIdentityInvalid on idleTimeout mismatch, got %v", err)
+	if _, err := adapter.VerifyReady(context.Background(), wrongExpect); !errors.Is(err, sandbox.ErrRuntimeIdentityInvalid) {
+		t.Fatalf("expected sandbox.ErrRuntimeIdentityInvalid on idleTimeout mismatch, got %v", err)
 	}
 
 	// 2. Pod with DeletionTimestamp set is refused before dialing!
@@ -611,26 +531,26 @@ func TestSandboxAdapterEndToEndMTLSContractChecksAndErrorIsolation(t *testing.T)
 	delTime := metav1.NewTime(now)
 	livePod.DeletionTimestamp = &delTime
 	_, _ = execFake.CoreV1().Pods("ap-sandbox").Update(context.Background(), livePod, metav1.UpdateOptions{})
-	if _, err := adapter.VerifySandboxReady(context.Background(), expect); !errors.Is(err, ErrSandboxPodNotRunning) {
-		t.Fatalf("expected ErrSandboxPodNotRunning for deleting Pod, got %v", err)
+	if _, err := adapter.VerifyReady(context.Background(), expect); !errors.Is(err, sandbox.ErrRuntimePodNotRunning) {
+		t.Fatalf("expected sandbox.ErrRuntimePodNotRunning for deleting Pod, got %v", err)
 	}
 	livePod.DeletionTimestamp = nil
 	_, _ = execFake.CoreV1().Pods("ap-sandbox").Update(context.Background(), livePod, metav1.UpdateOptions{})
 
-	// 3. Reused IP serving another sandbox's cert returns ErrSandboxTLSIdentity (NOT Unreachable) and NEVER leaks Pod IP!
+	// 3. Reused IP serving another sandbox's cert returns sandbox.ErrRuntimeTLSIdentity (NOT Unreachable) and NEVER leaks Pod IP!
 	_ = execFake.Tracker().Add(&corev1.Pod{
 		ObjectMeta: metav1.ObjectMeta{Name: SandboxPodName(testSandboxID2), Namespace: "ap-sandbox", UID: testPodUID, Labels: SandboxOwnershipLabels(testSandboxID2)},
 		Status:     corev1.PodStatus{Phase: corev1.PodRunning, PodIP: "127.0.0.1"},
 	})
-	_, tlsErr := adapter.GetSandboxDaemonStatus(context.Background(), testSandboxID2, testPodUID)
-	if !errors.Is(tlsErr, ErrSandboxTLSIdentity) {
-		t.Fatalf("expected ErrSandboxTLSIdentity on wrong-instance cert, got %v", tlsErr)
+	_, tlsErr := adapter.GetDaemonStatus(context.Background(), testSandboxID2, testPodUID)
+	if !errors.Is(tlsErr, sandbox.ErrRuntimeTLSIdentity) {
+		t.Fatalf("expected sandbox.ErrRuntimeTLSIdentity on wrong-instance cert, got %v", tlsErr)
 	}
 	if strings.Contains(tlsErr.Error(), "127.0.0.1") {
 		t.Fatalf("error message must not leak Pod IP: %v", tlsErr)
 	}
 
-	// 4. Null/empty 2xx body is rejected with ErrSandboxIdentityInvalid.
+	// 4. Null/empty 2xx body is rejected with sandbox.ErrRuntimeIdentityInvalid.
 	nullLn, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
@@ -650,16 +570,16 @@ func TestSandboxAdapterEndToEndMTLSContractChecksAndErrorIsolation(t *testing.T)
 	go func() { _ = nullSrv.Serve(tls.NewListener(nullLn, srv.HTTPServer().TLSConfig)) }()
 	defer nullLn.Close()
 	adapter.daemonPortOverride = nullPort
-	if _, err := adapter.GetSandboxDaemonStatus(context.Background(), testSandboxID, testPodUID); !errors.Is(err, ErrSandboxIdentityInvalid) {
-		t.Fatalf("expected ErrSandboxIdentityInvalid on null 2xx body, got %v", err)
+	if _, err := adapter.GetDaemonStatus(context.Background(), testSandboxID, testPodUID); !errors.Is(err, sandbox.ErrRuntimeIdentityInvalid) {
+		t.Fatalf("expected sandbox.ErrRuntimeIdentityInvalid on null 2xx body, got %v", err)
 	}
 	adapter.daemonPortOverride = port
 
-	// 5. Disconnected daemon returns ErrSandboxDaemonUnreachable without leaking Pod IP.
+	// 5. Disconnected daemon returns sandbox.ErrRuntimeDaemonUnreachable without leaking Pod IP.
 	rawLn.Close()
-	_, netErr := adapter.GetSandboxDaemonStatus(context.Background(), testSandboxID, testPodUID)
-	if !errors.Is(netErr, ErrSandboxDaemonUnreachable) || errors.Is(netErr, ErrSandboxTLSIdentity) {
-		t.Fatalf("expected ErrSandboxDaemonUnreachable, got %v", netErr)
+	_, netErr := adapter.GetDaemonStatus(context.Background(), testSandboxID, testPodUID)
+	if !errors.Is(netErr, sandbox.ErrRuntimeDaemonUnreachable) || errors.Is(netErr, sandbox.ErrRuntimeTLSIdentity) {
+		t.Fatalf("expected sandbox.ErrRuntimeDaemonUnreachable, got %v", netErr)
 	}
 	if strings.Contains(netErr.Error(), "127.0.0.1") {
 		t.Fatalf("unreachable error must not leak Pod IP: %v", netErr)
@@ -696,35 +616,35 @@ func TestSandboxMutationsNeverReplayOrFollowRedirect(t *testing.T) {
 
 	type mutationCase struct {
 		name string
-		run  func(a *SandboxAdapter) (SandboxOpOutcome, error)
+		run  func(a *SandboxAdapter) (string, error)
 	}
 	now := time.Now().UTC().Truncate(time.Second)
 	mutations := []mutationCase{
 		{
 			name: "create-secret",
-			run: func(a *SandboxAdapter) (SandboxOpOutcome, error) {
-				res := a.CreateSandboxSecret(context.Background(), testSandboxID, now.Add(30*time.Minute))
+			run: func(a *SandboxAdapter) (string, error) {
+				res := a.CreateSecret(context.Background(), testSandboxID, "0123456789abcdef0123456789abcdef", now.Add(30*time.Minute), "")
 				return res.Outcome, res.Err
 			},
 		},
 		{
 			name: "create-pod",
-			run: func(a *SandboxAdapter) (SandboxOpOutcome, error) {
-				res := a.CreateSandboxPod(context.Background(), validTestSandboxSpec(now))
+			run: func(a *SandboxAdapter) (string, error) {
+				res := a.CreatePod(context.Background(), validTestSandboxSpec(now))
 				return res.Outcome, res.Err
 			},
 		},
 		{
 			name: "delete-pod",
-			run: func(a *SandboxAdapter) (SandboxOpOutcome, error) {
-				res := a.DeleteSandboxPod(context.Background(), testSandboxID, testPodUID)
+			run: func(a *SandboxAdapter) (string, error) {
+				res := a.DeletePod(context.Background(), testSandboxID, testPodUID)
 				return res.Outcome, res.Err
 			},
 		},
 		{
 			name: "delete-secret",
-			run: func(a *SandboxAdapter) (SandboxOpOutcome, error) {
-				res := a.DeleteSandboxSecret(context.Background(), testSandboxID, "sec-uid-1")
+			run: func(a *SandboxAdapter) (string, error) {
+				res := a.DeleteSecret(context.Background(), testSandboxID, "sec-uid-1")
 				return res.Outcome, res.Err
 			},
 		},
@@ -794,8 +714,8 @@ func TestSandboxMutationsNeverReplayOrFollowRedirect(t *testing.T) {
 				}
 
 				outcome, opErr := mc.run(adapter)
-				if outcome != OutcomeUnknown {
-					t.Fatalf("expected OutcomeUnknown on HTTP %d, got %s (err=%v)", status, outcome, opErr)
+				if outcome != sandbox.OpUnknown {
+					t.Fatalf("expected sandbox.OpUnknown on HTTP %d, got %s (err=%v)", status, outcome, opErr)
 				}
 				if status == http.StatusTemporaryRedirect && !errors.Is(opErr, errSandboxMutationRedirect) {
 					t.Fatalf("expected errSandboxMutationRedirect on 3xx, got %v", opErr)
@@ -810,7 +730,7 @@ func TestSandboxMutationsNeverReplayOrFollowRedirect(t *testing.T) {
 	}
 
 	// Control check: verify the exact same Retry-After: 0 response IS retried by
-	// client-go on a Sandbox read (GetSandboxPod), proving mutations really suppressed it.
+	// client-go on a Sandbox read (GetPod), proving mutations really suppressed it.
 	t.Run("read-still-retries-retry-after", func(t *testing.T) {
 		var gets atomic.Int32
 		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
@@ -838,9 +758,9 @@ func TestSandboxMutationsNeverReplayOrFollowRedirect(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		obs, err := adapter.GetSandboxPod(context.Background(), testSandboxID)
+		obs, err := adapter.GetPod(context.Background(), testSandboxID)
 		if err != nil || !obs.Exists || obs.UID != testPodUID {
-			t.Fatalf("expected GetSandboxPod to succeed after Retry-After retry, obs=%+v err=%v", obs, err)
+			t.Fatalf("expected GetPod to succeed after Retry-After retry, obs=%+v err=%v", obs, err)
 		}
 		if gets.Load() != 2 {
 			t.Fatalf("expected exactly 2 GET attempts (initial 503 + 1 retry), got %d", gets.Load())

@@ -269,7 +269,7 @@ func TestSandboxB2RevocationAcrossQueueProvisioningFastPathAndReady(t *testing.T
 			EOF: true, SliceSHA256: strings.Repeat("a", 64), Source: daemonv1.SourceSandbox, Data: []byte("ok"),
 		}, nil, true
 	}
-	rt.onStreamExport = func(_ context.Context, _, _ string, _ daemonv1.ExportRequest, _, _ time.Duration) (*sandbox.ExportStream, error, bool) {
+	rt.onStreamExport = func(_ context.Context, _, _ string, _ []byte, _, _ time.Duration) (*sandbox.ExportStream, error, bool) {
 		return &sandbox.ExportStream{
 			ContentType: "multipart/mixed; boundary=b2", ExportFormat: daemonv1.ExportHeaderFormatV1,
 			Source: daemonv1.SourceSandbox, Body: io.NopCloser(strings.NewReader("ok")),
@@ -421,7 +421,7 @@ func TestSandboxB2RevocationAcrossQueueProvisioningFastPathAndReady(t *testing.T
 	}
 	exp, err := svcDisabled.Export(ctx, sandbox.ExportParams{
 		CallerID: "caller-both", SandboxID: readySB.ID,
-		Request: daemonv1.ExportRequest{Paths: []string{"workspace"}},
+		Request: []byte(`{"paths":["workspace"]}`),
 	})
 	if err != nil {
 		t.Fatalf("Export on already-Ready sandbox blocked after internet disabled: %v", err)

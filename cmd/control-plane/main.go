@@ -237,10 +237,6 @@ func assembleSandboxService(ctx context.Context, cfg *config.Config, store *sqli
 	}); err != nil {
 		return nil, fmt.Errorf("sandbox TLS: %w", err)
 	}
-	sandboxRuntime, err := k8s.NewSandboxRuntime(sandboxAdapter)
-	if err != nil {
-		return nil, fmt.Errorf("sandbox runtime: %w", err)
-	}
 	var gwAuthorizer sandbox.GatewayAuthorizer
 	if gateway != nil && cfg.GatewayAdminToken != "" {
 		gwAdapter, err := gatewayclient.NewSandboxGatewayAdapter(gateway)
@@ -253,7 +249,7 @@ func assembleSandboxService(ctx context.Context, cfg *config.Config, store *sqli
 	for _, c := range cfg.SandboxCallers {
 		callers = append(callers, c.CallerPolicy)
 	}
-	svc, err := sandbox.New(store, sandboxRuntime, sandbox.Options{
+	svc, err := sandbox.New(store, sandboxAdapter, sandbox.Options{
 		GlobalMaxActive:  cfg.SandboxGlobalMaxActive,
 		GlobalMaxQueued:  cfg.SandboxGlobalMaxQueued,
 		TimeLimits:       cfg.SandboxTimeLimits,

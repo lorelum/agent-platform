@@ -10,7 +10,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/lorelum/agent-platform/internal/controlplane/execution"
 	"github.com/lorelum/agent-platform/internal/controlplane/sandbox"
 )
 
@@ -29,7 +28,7 @@ func TestSandboxGatewayAdapterRegisterRevokeAndErrorClassification(t *testing.T)
 
 	t.Run("converts Authorization on single-shot PUT and reuses RevokeExecution", func(t *testing.T) {
 		var putCount, delCount atomic.Int32
-		var gotAuth execution.Authorization
+		var gotAuth authorizationRequest
 		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			w.Header().Set("X-Gateway-Instance-Id", "gw-inst-1")
 			w.Header().Set("Content-Type", "application/json")
@@ -108,6 +107,9 @@ func TestSandboxGatewayAdapterRegisterRevokeAndErrorClassification(t *testing.T)
 				}
 				adapter, _ := NewSandboxGatewayAdapter(client)
 				res := adapter.RegisterSandboxAuthorization(ctx, "sbx-id-2", sampleAuth)
+				if res.CapacityExhausted != (tc.wantOutcome == sandbox.OpRejected && tc.status == http.StatusServiceUnavailable) {
+					t.Fatalf("unexpected capacity classification: %+v", res)
+				}
 				if res.Outcome != tc.wantOutcome {
 					t.Fatalf("outcome = %q, want %q (err=%v)", res.Outcome, tc.wantOutcome, res.Err)
 				}

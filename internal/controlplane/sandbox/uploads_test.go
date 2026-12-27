@@ -148,7 +148,7 @@ func TestUploadBackgroundRecoveryWithoutPollingAndFenceAbsentArbitration(t *test
 	// While fenced, export MUST be rejected with ErrWriteFenced.
 	if _, expErr := svc.Export(ctx, sandbox.ExportParams{
 		CallerID: "caller-a", SandboxID: sb.ID,
-		Request: daemonv1.ExportRequest{Paths: []string{"workspace"}, Format: daemonv1.ExportFormatTarGzip},
+		Request: []byte(`{"paths":["workspace"]}`),
 	}); !errors.Is(expErr, sandbox.ErrWriteFenced) {
 		t.Fatalf("expected ErrWriteFenced for export while upload unknown, got %v", expErr)
 	}
@@ -314,7 +314,7 @@ func TestStartingBusyVsRestartWriteFencedAndDeletePodLossCleanup(t *testing.T) {
 	}
 	if _, err := svc.Export(ctx, sandbox.ExportParams{
 		CallerID: "caller-a", SandboxID: sb.ID,
-		Request: daemonv1.ExportRequest{Paths: []string{"workspace"}, Format: daemonv1.ExportFormatTarGzip},
+		Request: []byte(`{"paths":["workspace"]}`),
 	}); !errors.Is(err, sandbox.ErrBusy) {
 		t.Fatalf("expected ErrBusy for export during active starting, got %v", err)
 	}
@@ -349,7 +349,7 @@ func TestStartingBusyVsRestartWriteFencedAndDeletePodLossCleanup(t *testing.T) {
 	}
 	if _, err := svc2.Export(ctx, sandbox.ExportParams{
 		CallerID: "caller-a", SandboxID: sb.ID,
-		Request: daemonv1.ExportRequest{Paths: []string{"workspace"}, Format: daemonv1.ExportFormatTarGzip},
+		Request: []byte(`{"paths":["workspace"]}`),
 	}); !errors.Is(err, sandbox.ErrWriteFenced) {
 		t.Fatalf("expected ErrWriteFenced for export after CP restart, got %v", err)
 	}
@@ -368,7 +368,7 @@ func TestStartingBusyVsRestartWriteFencedAndDeletePodLossCleanup(t *testing.T) {
 	}
 	if _, err := svc2.Export(ctx, sandbox.ExportParams{
 		CallerID: "caller-a", SandboxID: sb.ID,
-		Request: daemonv1.ExportRequest{Paths: []string{"workspace"}, Format: daemonv1.ExportFormatTarGzip},
+		Request: []byte(`{"paths":["workspace"]}`),
 	}); !errors.Is(err, sandbox.ErrContentUnavailable) {
 		t.Fatalf("expected ErrContentUnavailable for export on terminated sandbox, got %v", err)
 	}
