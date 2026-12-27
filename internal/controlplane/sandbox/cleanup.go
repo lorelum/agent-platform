@@ -9,18 +9,28 @@ import (
 
 // ---- Unified cleanup reconciliation (physical Pod->Secret + gateway auth -> Finalize once) ----
 
-func (s *Service) reconcileTerminating(ctx context.Context, id string) bool {
+func (s *Service) reconcileTerminating(ctx context.Context, id string, slot chan struct{}) bool {
+	defer func() { <-slot }()
 	rec, err := s.store.GetSandboxInternal(ctx, id)
 	if err != nil || rec.State != StateTerminating {
 		return false
 	}
 
-	// Attempt revocation even when physical cleanup is still pending.
-	wasClean := rec.PodCleaned && rec.SecretCleaned
 	physicalDone := s.reconcileTerminatingPhysical(ctx, &rec)
-	if physicalDone && !wasClean && !rec.GatewayAuthCleaned {
-		// Hand off to the revocation budget and wake dequeue immediately.
-		return true
+	if slot == s.cleanupSem && !rec.GatewayAuthCleaned {
+		if physicalDone {
+			// Wake dequeue immediately and let the next pass handle revocation.
+			return true
+		}
+		// Keep exclusive ownership of this ID, but never wait for the gateway
+		// with a physical cleanup slot held. Retry next pass if the pool is busy.
+		select {
+		case s.revokeSem <- struct{}{}:
+			<-slot
+			slot = s.revokeSem
+		default:
+			return false
+		}
 	}
 	gwDone := s.reconcileGatewayAuthCleanup(ctx, &rec, physicalDone)
 	if !physicalDone || !gwDone {

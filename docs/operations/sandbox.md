@@ -83,11 +83,13 @@ go run ./cmd/sandbox-smoke \
 
 ### 6. 异常排查、排空与未决人工处置
 
-执行授权只存在 Gateway 进程内。管理面与 `:8082` 必须指向同一有效实例；自托管使用单副本 `Recreate`，更新期间服务会中断，勿并行扩容或在长任务中滚动替换。重启会丢失原授权，后续模型请求可能返回 401。已 Ready 的现场仍可读日志、导出和删除；CP 不补签、不重放。
+执行授权只存在 Gateway 进程内。管理面与 `:8082` 必须指向同一有效实例；自托管使用单副本 `Recreate`。**升级会同时中断常驻 Worker 的 `:8080` 和临时执行的 `:8082`**，新请求可能失败，在途推理流也可能断开。按[共享网关升级说明](gateway-and-executions.md)安排维护窗口，提前暂停新模型任务并等在途任务结束，不要并行扩容。重启会丢失原授权，后续模型请求可能返回 401。已 Ready 的现场仍可读日志、导出和删除；CP 不补签、不重放。
 
 Create 的 202 只代表入队。轮询原 ID 的 `terminationReason`：`gateway_capacity_exhausted` 表示网关明确拒绝登记（含墓碑的登记池已满），等待旧授权到期；`gateway_unavailable` 表示实例探测失败，检查管理面连通性与配置；`gateway_registration_unknown` 表示 PUT 结果不明，不要自动重发。其他准备失败仍可能是 `provisioning_failed`。
 
 原 Pod 和 Secret 均确认清理后释放全局和 Caller 算力槽。仅剩撤权的记录仍为 `terminating`，不开始保留期；重启后继续撤权。未知登记可能晚于 DELETE 生效，单次 DELETE 成功不足以结案，须等确认失效或授权到期。
+
+仅剩撤权的记录数达到全局或当前 Caller 的 `maxActive` 时，暂停对应范围内 `gateway-only`、`internet-gateway` 的新出队；已启动的现场仍可能进入撤权阶段。`none`、`internet` 可以越过这些等待项，仍受原有队列和算力配额约束。撤权恢复后自动继续出队，排队超时规则不变。
 
 - **Sandbox 处于 `writeFenced: true`**：表示存在未确认结果的上传或 Exec，CP 后台协调器会自动按原 Pod UID 向 daemon 核对并在窗口内解封或按 `write_fence_timeout` 回收。调用方或运维无需也不应通过高频 `GET` 推进协调；如不再需要该现场，可直接调用 `DELETE` 立即回收。
 - **Pod 异常退出或丢失**：查看 `GET /v1/sandboxes/{sandboxId}` 的 `terminationReason`（`oom_killed`、`deadline_exceeded`、`pod_lost`、`daemon_unhealthy` 等）及 `kubectl -n ap-sandbox describe pod sbx-<id>`。CP 绝不会自动创建替身 Pod 重跑历史命令。

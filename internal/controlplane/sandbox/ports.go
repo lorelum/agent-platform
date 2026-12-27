@@ -23,12 +23,13 @@ type AcceptParams struct {
 // ActiveSandboxRef is a lightweight scheduling projection of a non-terminal,
 // non-queued Sandbox (avoids decoding snapshot JSON on every scheduler pass).
 type ActiveSandboxRef struct {
-	ID               string
-	State            string
-	UnresolvedSince  string
-	PhysicalCleaned  bool
-	HasPendingUpload bool
-	HasPendingExec   bool
+	ID                  string
+	State               string
+	UnresolvedSince     string
+	PhysicalCleaned     bool
+	UnknownRegistration bool
+	HasPendingUpload    bool
+	HasPendingExec      bool
 }
 
 // DequeueDecision returns the caller's current authorization, active limit,

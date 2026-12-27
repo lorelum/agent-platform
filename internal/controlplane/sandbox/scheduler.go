@@ -102,7 +102,11 @@ func (s *Service) Step(ctx context.Context) {
 		}
 	}
 	sort.SliceStable(refs, func(i, j int) bool {
-		return s.lastChecked[refs[i].ID].Before(s.lastChecked[refs[j].ID])
+		a, b := s.lastChecked[refs[i].ID], s.lastChecked[refs[j].ID]
+		if a.Equal(b) {
+			return !refs[i].UnknownRegistration && refs[j].UnknownRegistration
+		}
+		return a.Before(b)
 	})
 	s.mu.Unlock()
 
@@ -111,7 +115,7 @@ func (s *Service) Step(ctx context.Context) {
 			return
 		}
 		var interval time.Duration
-		if ref.UnresolvedSince != "" {
+		if ref.UnresolvedSince != "" || (ref.PhysicalCleaned && ref.UnknownRegistration) {
 			interval = s.unresolvedPollInterval
 		} else if ref.State == StateReady && !ref.HasPendingUpload && !ref.HasPendingExec {
 			interval = readyPollInterval
@@ -130,14 +134,14 @@ func (s *Service) Step(ctx context.Context) {
 			if ref.PhysicalCleaned {
 				sem = s.revokeSem
 			}
-			s.tryDispatch(ctx, ref.ID, sem, s.reconcileTerminating)
+			s.tryDispatch(ctx, ref.ID, sem)
 		} else {
-			s.tryDispatch(ctx, ref.ID, s.provisionSem, s.reconcileActive)
+			s.tryDispatch(ctx, ref.ID, s.provisionSem)
 		}
 	}
 }
 
-func (s *Service) tryDispatch(ctx context.Context, id string, sem chan struct{}, fn func(context.Context, string) bool) {
+func (s *Service) tryDispatch(ctx context.Context, id string, sem chan struct{}) {
 	if ctx.Err() != nil {
 		return
 	}
@@ -159,17 +163,24 @@ func (s *Service) tryDispatch(ctx context.Context, id string, sem chan struct{},
 
 	go func() {
 		defer s.wg.Done()
-		shouldNudge := false
-		defer func() {
-			s.mu.Lock()
-			delete(s.inFlight, id)
-			s.lastChecked[id] = s.now()
-			s.mu.Unlock()
+		var shouldNudge bool
+		if sem == s.provisionSem {
+			shouldNudge = s.reconcileActive(ctx, id)
 			<-sem
-			if shouldNudge && ctx.Err() == nil {
-				s.nudge()
-			}
-		}()
-		shouldNudge = fn(ctx, id)
+		} else {
+			shouldNudge = s.reconcileTerminating(ctx, id, sem)
+		}
+		s.mu.Lock()
+		delete(s.inFlight, id)
+		if shouldNudge && sem == s.cleanupSem {
+			// The first revocation after physical cleanup is not a retry.
+			delete(s.lastChecked, id)
+		} else {
+			s.lastChecked[id] = s.now()
+		}
+		s.mu.Unlock()
+		if shouldNudge && ctx.Err() == nil {
+			s.nudge()
+		}
 	}()
 }

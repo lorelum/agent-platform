@@ -153,6 +153,7 @@ func (s *Server) handleCreateSandbox(w http.ResponseWriter, r *http.Request) {
 	createKey := keyVals[0]
 	req, err := decodeSandboxCreateRequest(w, r, maxSandboxJSONBodyBytes)
 	if err != nil {
+		// Create treats oversized JSON as INVALID_ARGUMENT (400), not upload-style 413.
 		writeAPIError(w, http.StatusBadRequest, "INVALID_ARGUMENT", "invalid sandbox create request")
 		return
 	}

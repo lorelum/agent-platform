@@ -295,6 +295,38 @@ func TestSandboxB2SQLiteNetworkCASAndDequeueGuards(t *testing.T) {
 		}
 	}
 
+	// Independently exercise each limit with an unresolved PUT ahead of a
+	// gateway request. Internet-only work can still pass the blocked head.
+	const debt = "33333333-3333-4333-8333-333333333301"
+	const model = "33333333-3333-4333-8333-333333333302"
+	const public = "33333333-3333-4333-8333-333333333303"
+	seedRow(debt, debt, sandbox.NetworkGatewayOnly, sandbox.StateTerminating, "fp")
+	if _, err := store.db.ExecContext(ctx, `UPDATE sandboxes SET pod_cleaned=1, secret_cleaned=1,
+		gateway_auth_op='unknown', gateway_auth_cleaned=0 WHERE id=?`, debt); err != nil {
+		t.Fatal(err)
+	}
+	seedRow(model, model, sandbox.NetworkInternetGateway, sandbox.StateQueued, "fp")
+	claim := func(global, caller int, want bool) {
+		t.Helper()
+		ok, err := store.ClaimNextQueuedSandbox(ctx, now, global, func(_, _ string) sandbox.DequeueDecision {
+			return sandbox.DequeueDecision{Authorized: true, MaxActive: caller, GatewayPolicyFingerprint: "fp"}
+		})
+		if err != nil || ok != want {
+			t.Fatalf("global=%d caller=%d claimed=%v want=%v err=%v", global, caller, ok, want, err)
+		}
+	}
+	claim(1, 2, false)
+	claim(2, 1, false)
+	seedRow(public, public, sandbox.NetworkInternet, sandbox.StateQueued, "")
+	claim(1, 1, true)
+	if row, err := store.GetSandboxInternal(ctx, public); err != nil || row.State != sandbox.StateProvisioning {
+		t.Fatalf("internet-only work blocked: %s %v", row.State, err)
+	}
+	if err := store.MarkSandboxGatewayAuthCleaned(ctx, debt, now); err != nil {
+		t.Fatal(err)
+	}
+	claim(2, 2, true)
+
 	const (
 		idNone    = "11111111-1111-4111-8111-111111111101"
 		idNet     = "11111111-1111-4111-8111-111111111102"

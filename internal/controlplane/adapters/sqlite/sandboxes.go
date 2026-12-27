@@ -413,22 +413,26 @@ func (s *Store) ClaimNextQueuedSandbox(ctx context.Context, now time.Time, globa
 		}
 
 		activeRows, err := q.QueryContext(ctx,
-			`SELECT caller_id, COUNT(*) FROM sandboxes WHERE state IN (?, ?) OR (state = ? AND (pod_cleaned = 0 OR secret_cleaned = 0)) GROUP BY caller_id`,
+			`SELECT caller_id, COUNT(*) FILTER (WHERE pod_cleaned = 0 OR secret_cleaned = 0),
+			        COUNT(*) FILTER (WHERE pod_cleaned = 1 AND secret_cleaned = 1 AND gateway_auth_cleaned = 0)
+			 FROM sandboxes WHERE state IN (?, ?, ?) GROUP BY caller_id`,
 			sandbox.StateProvisioning, sandbox.StateReady, sandbox.StateTerminating)
 		if err != nil {
 			return fmt.Errorf("count active sandboxes: %w", err)
 		}
-		globalActive := 0
-		perCallerActive := make(map[string]int)
+		type usage struct{ active, pendingRevokes int }
+		var global usage
+		byCaller := make(map[string]usage)
 		for activeRows.Next() {
 			var cid string
-			var cnt int
-			if err := activeRows.Scan(&cid, &cnt); err != nil {
+			var u usage
+			if err := activeRows.Scan(&cid, &u.active, &u.pendingRevokes); err != nil {
 				activeRows.Close()
 				return fmt.Errorf("scan active sandbox count: %w", err)
 			}
-			perCallerActive[cid] = cnt
-			globalActive += cnt
+			byCaller[cid] = u
+			global.active += u.active
+			global.pendingRevokes += u.pendingRevokes
 		}
 		if err := activeRows.Err(); err != nil {
 			activeRows.Close()
@@ -436,7 +440,7 @@ func (s *Store) ClaimNextQueuedSandbox(ctx context.Context, now time.Time, globa
 		}
 		activeRows.Close()
 
-		if globalActive >= globalMaxActive {
+		if global.active >= globalMaxActive {
 			return nil
 		}
 
@@ -466,11 +470,17 @@ func (s *Store) ClaimNextQueuedSandbox(ctx context.Context, now time.Time, globa
 			if !decision.Authorized || decision.MaxActive <= 0 {
 				continue
 			}
-			if daemonv1.NetworkRequiresGateway(network) && (policyFP == "" || decision.GatewayPolicyFingerprint != policyFP) {
+			u := byCaller[cid]
+			if u.active >= decision.MaxActive {
 				continue
 			}
-			if perCallerActive[cid] >= decision.MaxActive {
-				continue
+			if daemonv1.NetworkRequiresGateway(network) {
+				// Allow one wave of outstanding revocations, plus already active
+				// work. Skip blocked candidates so non-model work can still run.
+				if global.pendingRevokes >= globalMaxActive || u.pendingRevokes >= decision.MaxActive ||
+					policyFP == "" || decision.GatewayPolicyFingerprint != policyFP {
+					continue
+				}
 			}
 			selectedID, selectedTTL, selectedProv = id, ttlSec, provSec
 			break
@@ -515,11 +525,12 @@ func (s *Store) ClaimNextQueuedSandbox(ctx context.Context, now time.Time, globa
 func (s *Store) ListActiveSandboxes(ctx context.Context) ([]sandbox.ActiveSandboxRef, error) {
 	rows, err := s.db.QueryContext(ctx,
 		`SELECT id, state, COALESCE(unresolved_since, ''), pod_cleaned AND secret_cleaned,
+		        gateway_auth_op = ? AND gateway_auth_cleaned = 0,
 		        EXISTS (SELECT 1 FROM sandbox_uploads u WHERE u.sandbox_id = sandboxes.id AND u.status IN (?, ?)),
 		        EXISTS (SELECT 1 FROM sandbox_execs e WHERE e.sandbox_id = sandboxes.id AND e.dispatch_confirmed = 0 AND e.status IN (?, ?))
 		 FROM sandboxes WHERE state IN (?, ?, ?)
 		 ORDER BY updated_at ASC, id ASC`,
-		sandbox.UploadStatusStarting, sandbox.UploadStatusUnknown,
+		sandbox.OpUnknown, sandbox.UploadStatusStarting, sandbox.UploadStatusUnknown,
 		sandbox.ExecStatusStarting, sandbox.ExecStatusUnknown,
 		sandbox.StateProvisioning, sandbox.StateReady, sandbox.StateTerminating)
 	if err != nil {
@@ -530,7 +541,7 @@ func (s *Store) ListActiveSandboxes(ctx context.Context) ([]sandbox.ActiveSandbo
 	for rows.Next() {
 		var ref sandbox.ActiveSandboxRef
 		var hasPendingUpload, hasPendingExec int
-		if err := rows.Scan(&ref.ID, &ref.State, &ref.UnresolvedSince, &ref.PhysicalCleaned, &hasPendingUpload, &hasPendingExec); err != nil {
+		if err := rows.Scan(&ref.ID, &ref.State, &ref.UnresolvedSince, &ref.PhysicalCleaned, &ref.UnknownRegistration, &hasPendingUpload, &hasPendingExec); err != nil {
 			return nil, fmt.Errorf("scan active sandbox ref: %w", err)
 		}
 		ref.HasPendingUpload = hasPendingUpload == 1
@@ -742,7 +753,8 @@ func (s *Store) MarkSandboxPodCleaned(ctx context.Context, id string, now time.T
 func (s *Store) MarkSandboxSecretCleaned(ctx context.Context, id string, now time.Time) error {
 	nowStr := sandbox.FormatTimestamp(now)
 	_, err := s.db.ExecContext(ctx,
-		`UPDATE sandboxes SET secret_cleaned = 1, updated_at = ? WHERE id = ?`, nowStr, id)
+		`UPDATE sandboxes SET secret_cleaned = 1, unresolved_since = NULL,
+			unresolved_detail = NULL, updated_at = ? WHERE id = ?`, nowStr, id)
 	if err != nil {
 		return fmt.Errorf("mark sandbox secret cleaned: %w", err)
 	}

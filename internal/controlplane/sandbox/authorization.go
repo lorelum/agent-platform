@@ -118,7 +118,7 @@ func (s *Service) ensureGatewayAuthForProvisioning(ctx context.Context, rec *San
 		switch res.Outcome {
 		case OpSucceeded:
 			if res.InstanceID == "" {
-				return "", false, s.failProvisioning(ctx, rec.ID, ReasonGatewayRegistrationUnknown, false)
+				return "", false, s.failProvisioning(persistCtx, rec.ID, ReasonGatewayRegistrationUnknown, false)
 			}
 			// Retain late in-flight confirmation even if caller concurrently deleted (state=terminating).
 			if err := s.store.ConfirmGatewayAuthRegister(persistCtx, rec.ID, res.InstanceID, s.now()); err != nil {
@@ -126,7 +126,7 @@ func (s *Service) ensureGatewayAuthForProvisioning(ctx context.Context, rec *San
 				return "", false, false
 			}
 			if res.InstanceID != instanceID {
-				return "", false, s.failProvisioning(ctx, rec.ID, ReasonProvisioningFailed, false)
+				return "", false, s.failProvisioning(persistCtx, rec.ID, ReasonProvisioningFailed, false)
 			}
 			refreshed, err := s.store.GetSandboxInternal(persistCtx, rec.ID)
 			if err != nil || refreshed.State != StateProvisioning {
