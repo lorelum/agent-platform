@@ -10,7 +10,6 @@ import (
 	"testing"
 
 	"github.com/lorelum/agent-platform/internal/controlplane/assembly/agentconfig"
-	execenv "github.com/lorelum/agent-platform/internal/controlplane/execution/environment"
 	"github.com/lorelum/agent-platform/internal/controlplane/native/codex"
 	"github.com/lorelum/agent-platform/internal/controlplane/support/apperr"
 	"github.com/lorelum/agent-platform/internal/controlplane/usecase"
@@ -23,7 +22,7 @@ import (
 	"k8s.io/client-go/kubernetes/fake"
 )
 
-func TestResidentCandidateAndMappingDoNotUpgradeExistingWorker(t *testing.T) {
+func TestResidentCandidateDoesNotUpgradeExistingWorker(t *testing.T) {
 	ctx := context.Background()
 	store, err := storage.Open(ctx, filepath.Join(t.TempDir(), "resident.db"))
 	if err != nil {
@@ -89,9 +88,6 @@ func TestResidentCandidateAndMappingDoNotUpgradeExistingWorker(t *testing.T) {
 	candidate.Agents["codex"] = environment.ResidentImage{Repository: "ghcr.io/example/codex-assets", Tag: "baseline-v2.1"}
 	if err := store.SetResidentCandidate(ctx, candidate); err != nil {
 		t.Fatal(err)
-	}
-	if err := store.CreateFrameworkImage(ctx, &execenv.FrameworkImage{Framework: "codex", Repository: "ghcr.io/example/obsolete", Tag: "baseline-v9.0"}); !errors.Is(err, apperr.ErrInvalid) {
-		t.Fatalf("retired resident mapping accepted: %v", err)
 	}
 	cs.ClearActions()
 	if err := reconciler.ReconcileOnce(ctx); err != nil {

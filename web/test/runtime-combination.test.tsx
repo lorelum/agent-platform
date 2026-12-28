@@ -129,7 +129,6 @@ it('shows registered capability versions and refreshes them after candidate regi
   let registered: typeof old | typeof next = old;
   let submitted: unknown;
   vi.stubGlobal('fetch', vi.fn(async (path: string, init?: RequestInit) => {
-    if (path === '/v1/framework-images') return Response.json({ items: [] });
     if (path === '/v1/resident-candidate') {
       if (init?.method === 'PUT') {
         submitted = JSON.parse(String(init.body));

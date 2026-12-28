@@ -39,7 +39,6 @@ func TestSandboxMigrationPreservesLegacyResourcesAndOwnership(t *testing.T) {
 	mustExec(`INSERT INTO accounts (id, username, password_hash, admin, enabled, credential_revision) VALUES ('usr-1', 'owner1', '$2a$10$hashplaceholder', 0, 1, 1)`)
 	mustExec(`INSERT INTO containers (id, name, framework, status, owner_user_id) VALUES ('ctr-legacy1', 'legacy-worker', 'codex', 'running', 'usr-1')`)
 	mustExec(`INSERT INTO catalog_profiles (id, framework, name, data_json, owner_user_id) VALUES ('prof-1', 'codex', 'default-prof', '{}', 'usr-1')`)
-	mustExec(`INSERT INTO executions (id, caller_id, idempotency_key, request_hash, environment_name, environment_image, runtime_image, protocols, models, max_requests, max_concurrent, input_sha256, input_bytes, reserved_artifact_bytes, created_at, call_snapshot, dependencies, cp_image) VALUES ('exe-1', 'legacy-exec-caller', 'k-old', 'h1', 'env1', 'img1', 'rt1', '["responses"]', '["m1"]', 10, 1, 'sha', 12, 100, '2026-12-20T00:00:00Z', '{}', '[]', 'cp1')`)
 	mustExec(`INSERT INTO audit_logs (id, who, action, target, detail_json) VALUES ('aud-1', 'usr-1', 'container.create', 'container:ctr-legacy1', '{"ok":true}')`)
 	if err := rawDB.Close(); err != nil {
 		t.Fatal(err)
@@ -61,7 +60,7 @@ func TestSandboxMigrationPreservesLegacyResourcesAndOwnership(t *testing.T) {
 	}
 	defer store.Close()
 
-	// Verify legacy container ownership, catalog profile, execution history, and audit log survived.
+	// Verify legacy container ownership, catalog profile, and audit log survived.
 	ownerCtx := accounts.WithAccess(ctx, accounts.Access{ActorID: "usr-1", OwnerID: "usr-1"})
 	ctr, err := store.GetContainer(ownerCtx, "ctr-legacy1")
 	if err != nil || ctr.Name != "legacy-worker" || ctr.OwnerUserID != "usr-1" {
@@ -70,10 +69,6 @@ func TestSandboxMigrationPreservesLegacyResourcesAndOwnership(t *testing.T) {
 	prof, err := store.GetCatalogProfile(ownerCtx, "prof-1")
 	if err != nil || prof.Name != "default-prof" {
 		t.Fatalf("legacy catalog profile lost: %+v err=%v", prof, err)
-	}
-	ex, err := store.GetExecution(ctx, "legacy-exec-caller", "exe-1")
-	if err != nil || ex.EnvironmentName != "env1" {
-		t.Fatalf("legacy execution lost: %+v err=%v", ex, err)
 	}
 	var auditCount int
 	if err := store.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM audit_logs WHERE id = 'aud-1' AND who = 'usr-1'`).Scan(&auditCount); err != nil || auditCount != 1 {

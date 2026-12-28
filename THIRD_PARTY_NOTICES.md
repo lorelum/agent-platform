@@ -37,13 +37,6 @@ In addition to Go, npm, and Debian base-image dependencies (each governed by its
 - **Usage**: Packaged in `codex-assets` (`agents/codex/resident/Dockerfile`).
 - **In-Image License & Notices**: `/opt/agent-assets/codex/licenses/codex/LICENSE` and `/opt/agent-assets/codex/licenses/codex/NOTICE` in `codex-assets` (exported to `/opt/agents/codex/licenses/codex/{LICENSE,NOTICE}` in the resident Worker; verbatim from upstream `openai/codex` tag `rust-v0.179.0`), alongside installed package metadata under `node_modules/@openai/codex` and bundled voice runtime notices under `node_modules/@openai/codex-linux-x64/vendor/x86_64-unknown-linux-musl/codex-resources/voice/NOTICE.md` and `voice/licenses/`.
 
-## Pi (`@earendil-works/pi-coding-agent`)
-
-- **License**: MIT License
-- **Upstream**: <https://www.npmjs.com/package/@earendil-works/pi-coding-agent>
-- **Usage**: Packaged in `pi-runtime` (`agents/pi/execution/Dockerfile`).
-- **In-Image License**: `/rt/pi/licenses/pi/LICENSE` in `pi-runtime` (copied into the execution pod runtime volume alongside `/rt/pi/node_modules/@earendil-works/pi-coding-agent`; verbatim from upstream `earendil-works/pi` tag `v1.5.0`).
-
 ## GitHub CLI (`gh`)
 
 - **License**: MIT License

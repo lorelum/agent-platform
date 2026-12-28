@@ -257,9 +257,6 @@ func (c *Config) validateSandbox() error {
 	if c.K8sNamespace == SandboxExecutionNamespace {
 		return errors.New("CP/worker namespace must be isolated from fixed sandbox execution namespace ap-sandbox")
 	}
-	if c.AdmissionNamespace != "" && c.AdmissionNamespace == SandboxExecutionNamespace {
-		return errors.New("admission namespace must be isolated from fixed sandbox execution namespace ap-sandbox")
-	}
 	if c.SandboxServerCASecret == "" || c.SandboxClientSecret == "" || c.SandboxServerCASecret == c.SandboxClientSecret {
 		return errors.New("sandbox TLS requires two distinct Secret names")
 	}
@@ -297,9 +294,8 @@ func (c *Config) validateSandbox() error {
 				return fmt.Errorf("sandbox caller %q has invalid token (must be >= 32 bytes with no whitespace)", caller.CallerID)
 			}
 			if (c.APIToken != "" && subtle.ConstantTimeCompare([]byte(tok), []byte(c.APIToken)) == 1) ||
-				(c.ExecutionToken != "" && subtle.ConstantTimeCompare([]byte(tok), []byte(c.ExecutionToken)) == 1) ||
 				(c.GatewayAdminToken != "" && subtle.ConstantTimeCompare([]byte(tok), []byte(c.GatewayAdminToken)) == 1) {
-				return fmt.Errorf("sandbox caller %q token must not reuse management, execution, or gateway credentials", caller.CallerID)
+				return fmt.Errorf("sandbox caller %q token must not reuse management or gateway credentials", caller.CallerID)
 			}
 			sum := sha256.Sum256([]byte(tok))
 			if _, dup := seenTokens[sum]; dup {

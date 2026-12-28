@@ -60,8 +60,8 @@ npm run dev -- --host 127.0.0.1
 | 本地启动控制台与账号管理 | Go、Node.js 24、SQLite | 仅验证控制面 API、账号与配置界面，不运行集群 Worker |
 | 创建与管理常驻 Worker | Linux `amd64` Kubernetes（支持 `ImageVolume` + 双 `subPath` + `hostUsers: false` + 默认 `StorageClass`）、发布镜像与集群 Secret | 仓库提供官方最小自托管 Kustomize 套件（[`deploy/self-hosted/`](deploy/self-hosted/)）与 `bootstrap-certs.sh`；当前已适配 Codex、OMP 两种常驻 Agent，创建时可按需选配 |
 | 运行自定义 Agent 与自动化 | 已启用 AP Custom 的常驻 Worker（当前基于 OMP）+ 模型接入 | 公开版本支持创建个人配置，默认提供原生工具与 `save_result`（Markdown 结果文件），不预置业务 Skill/MCP 或官方业务预设；运行在每会话独立的 `/run/agent/work` 沙箱内 |
-| Paseo 原生交互与 API 续聊 | 配套适配版 `paseo-central` 镜像、集群内/私网连通性与 mTLS 证书 | **不支持直接对接未适配的 upstream Paseo**；发布的 `paseo-central` 镜像以 `SKIP_WEB_UI=true` 构建，仅提供客户端 `/ws` 接入与 Worker 路由（不含内置 Paseo Web UI）。无 Central 时，控制台、临时任务与 API 自定义 Agent Run 仍可独立运行 |
-| 独立临时任务（Execution Pod） | 额外配置的 Execution 命名空间与准入环境 | 通过执行 API 创建一次性独立 Pod，交付输入并收集输出，见 [OpenAPI 契约](contracts/http/control-plane.yaml) |
+| Paseo 原生交互与 API 续聊 | 配套适配版 `paseo-central` 镜像、集群内/私网连通性与 mTLS 证书 | **不支持直接对接未适配的 upstream Paseo**；发布的 `paseo-central` 镜像以 `SKIP_WEB_UI=true` 构建，仅提供客户端 `/ws` 接入与 Worker 路由（不含内置 Paseo Web UI）。无 Central 时，控制台、AP Sandbox 与 API 自定义 Agent Run 仍可独立运行 |
+| AP Sandbox 临时隔离现场 | 独立 Sandbox 执行域、固定模板与 Caller 凭据 | 通过 Sandbox API 在独立 Pod 中操作工作区、执行命令并在线导出文件；默认无网，详见[部署与接入指南](docs/operations/sandbox.md) |
 
 - **目标架构与拓扑**：当前发布镜像仅提供 **`linux/amd64`**；控制面为**单副本 SQLite（`replicas: 1`、`Recreate`）**，不支持多副本 HA。
 - **`paseo-central` 镜像获取与本地复现**：本仓库通过 [deploy/paseo/source.env](deploy/paseo/source.env) 锁定适配版 Paseo 源码提交与 Node 基础镜像 digest，随平台版本一同推送至 `ghcr.io/lorelum/agent-platform/paseo-central:<tag>`；如需在本地复现与 CI 一致的构建：
@@ -134,7 +134,6 @@ AgentPlatform 的构建离不开优秀的开源社区与上游项目，特别感
 
 - [**Paseo**](https://www.npmjs.com/package/@getpaseo/server)：提供客户端接入与远程 Agent 会话交互能力。
 - [**OpenAI Codex CLI**](https://github.com/openai/codex) 与 [**OMP**](https://www.npmjs.com/package/@oh-my-pi/pi-coding-agent)：提供常驻开发环境中的原生编码 Agent 运行时与 SDK 能力。
-- [**Pi**](https://www.npmjs.com/package/@earendil-works/pi-coding-agent)：提供独立临时任务（Execution Pod）的编码 Agent 执行运行时。
 - [**a13n**](https://github.com/converge-ai-labs/agent-foundation)（`converge-ai-labs/agent-foundation`）：在自有基础设施上运行与管理 AI Agent 的开源实践与思路启发。
 
 同时也感谢 [Bun](https://github.com/oven-sh/bun)、[GitHub CLI](https://github.com/cli/cli)、[Lark CLI](https://github.com/larksuite/cli) 等底层运行时与工具项目。完整上游许可证与再分发声明见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。

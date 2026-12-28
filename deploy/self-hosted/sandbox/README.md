@@ -1,6 +1,6 @@
 # AP Sandbox 独立执行域部署与现场验证
 
-本目录交付 [总体设计 #576](https://github.com/lorelum/agent-platform/issues/576) 与 [A2 #578](https://github.com/lorelum/agent-platform/issues/578) 的独立执行域清单（默认无网，可选模型网关）、证书引导与现场验证步骤。与 [deploy/self-hosted/](../kustomization.yaml) 完全独立，不与旧 Pi `agent-executions` / `collector` 混用，也不影响常驻 Worker。完整自托管部署前置、入口代理要求、黑盒验收（`cmd/sandbox-smoke`）与外部 HTTP 接入说明见 [AP Sandbox 部署与接入指南](../../../docs/operations/sandbox.md)（平台运维总入口见 [ops-runbook.md](../../../docs/operations/ops-runbook.md)）。
+本目录交付 [总体设计 #576](https://github.com/lorelum/agent-platform/issues/576) 与 [A2 #578](https://github.com/lorelum/agent-platform/issues/578) 的独立执行域清单（默认无网，可选模型网关）、证书引导与现场验证步骤。独立于 [deploy/self-hosted/](../kustomization.yaml) 渲染，不改变常驻 Worker。完整自托管部署前置、入口代理要求、黑盒验收（`cmd/sandbox-smoke`）与外部 HTTP 接入说明见 [AP Sandbox 部署与接入指南](../../../docs/operations/sandbox.md)（平台运维总入口见 [ops-runbook.md](../../../docs/operations/ops-runbook.md)）。
 
 ## 1. 部署执行域（先建域与配额，再做前置探针）
 
@@ -133,14 +133,14 @@ EOF
 
 ## 5. CP 启用配置、Caller 轮换、排空与未决人工核对（切片 A3）
 
-Sandbox 在 CP 侧默认关闭，独立于 `CONTROL_PLANE_EXECUTION_TOKEN`、旧 Pi 准入和 LLM 网关运行（纯 Sandbox 无网模式可无网关冷启动）。
+Sandbox 在 CP 侧默认关闭；默认无网模式可在未部署 LLM 网关时冷启动。
 
 ### 5.1 最小启用环境变量
 
 - `CONTROL_PLANE_SANDBOX_ENABLED=true`（需先配置 `CONTROL_PLANE_K8S_*`；执行域固定使用 `ap-sandbox`，不通过环境变量切换，且 CP/Worker 命名空间与准入命名空间不得为 `ap-sandbox`）
 - `CONTROL_PLANE_SANDBOX_SERVER_CA_SECRET` / `CONTROL_PLANE_SANDBOX_CLIENT_SECRET`（默认 `sandbox-server-ca` / `sandbox-cp-client`，位于 CP 命名空间）
 - `CONTROL_PLANE_SANDBOX_GLOBAL_MAX_ACTIVE`（默认 `8`）与 `CONTROL_PLANE_SANDBOX_GLOBAL_MAX_QUEUED`（默认 `32`）
-- `CONTROL_PLANE_SANDBOX_CALLERS_JSON`（**仅来自集群 Secret**，JSON 数组，不入 Git/日志；每项须显式给出 `callerId`、至少一个 ≥32 字节且不与管理/旧执行/网关 Token 重复的 `tokens`、`maxActive` 与 `maxQueued`，`0` 表示永久禁止新受理）：
+- `CONTROL_PLANE_SANDBOX_CALLERS_JSON`（**仅来自集群 Secret**，JSON 数组，不入 Git/日志；每项须显式给出 `callerId`、至少一个 ≥32 字节且不与管理或网关 Token 重复的 `tokens`、`maxActive` 与 `maxQueued`，`0` 表示关闭对应的容量）：
   ```json
   [
     {
@@ -404,4 +404,4 @@ Sandbox 在 CP 侧默认关闭，独立于 `CONTROL_PLANE_EXECUTION_TOKEN`、旧
 1. 停止 Sandbox 新接入；
 2. 保留 CP 和网关管理权限，经 CP 删除现场，确认原 Pod、实例 Secret 和授权清理完成；
 3. 卸载专属执行域：`kubectl delete -k deploy/self-hosted/sandbox`；
-4. 按需清理 CP 命名空间 `sandbox-server-ca` / `sandbox-cp-client` Secret；全程不触碰旧 Pi 执行域与常驻 Worker 资源。
+4. 按需清理 CP 命名空间 `sandbox-server-ca` / `sandbox-cp-client` Secret；全程不触碰常驻 Worker 资源。

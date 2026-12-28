@@ -71,7 +71,7 @@ func TestRESTLogReaderErrors(t *testing.T) {
 	if _, err := reader.ReadContainerLogs(context.Background(), "", "codex", LogOptions{TailLines: 1}); err != ErrNoDeployment {
 		t.Fatalf("no deployment err=%v", err)
 	}
-	if _, err := reader.ReadContainerLogs(context.Background(), "deploy", "pi", LogOptions{TailLines: 1}); !strings.Contains(err.Error(), "unsupported framework") {
+	if _, err := reader.ReadContainerLogs(context.Background(), "deploy", "unsupported", LogOptions{TailLines: 1}); !strings.Contains(err.Error(), "unsupported framework") {
 		t.Fatalf("unsupported framework err=%v", err)
 	}
 	if _, err := reader.ReadContainerLogs(context.Background(), "deploy", "codex", LogOptions{TailLines: 0}); err == nil {

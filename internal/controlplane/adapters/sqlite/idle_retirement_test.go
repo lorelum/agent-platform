@@ -66,8 +66,7 @@ func TestIdleRetirementUpgradeAndSchemaOnlyDown(t *testing.T) {
 	legacy := &Store{db: db}
 	for i, policy := range []any{nil, "", `{"exempt":false,"idleForMinutes":1}`, "{broken"} {
 		id := []string{"null", "empty", "enabled", "malformed"}[i]
-		// Legacy schema predates framework_images: seed historical rows with SQL,
-		// not the current registration method whose invariant did not exist then.
+		// Seed records in the historical schema without current registration rules.
 		if _, err := db.Exec(`INSERT INTO containers(id,name,framework,status,config_json,created_at) VALUES(?,?,'codex','creating','{"model":"m"}',?)`, id, id, []string{"2020-01-01 00:00:03", "2020-01-01 00:00:01", "2020-01-01 00:00:02", "2020-01-01 00:00:04"}[i]); err != nil {
 			t.Fatal(err)
 		}

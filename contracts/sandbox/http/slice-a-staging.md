@@ -9,7 +9,7 @@
 
 ## 1. 认证、Caller 权限与存在性隐藏
 
-- **专用认证**：所有 `/v1/sandbox*` 与 `/v1/sandboxes*` 端点仅接受专用 Caller Bearer（`Authorization: Bearer <sandbox-api-key>`）。CP 管理 Token、本地用户 Cookie 与旧 `ExecutionToken` 均返 `401 UNAUTHORIZED`。Sandbox 独立开关未启用时统一返 `503 SANDBOX_UNAVAILABLE`。
+- **专用认证**：所有 `/v1/sandbox*` 与 `/v1/sandboxes*` 端点仅接受专用 Caller Bearer（`Authorization: Bearer <sandbox-api-key>`）。仅提供 CP 管理 Token 或本地用户 Cookie 时返回 `401 UNAUTHORIZED`。Sandbox 独立开关未启用时统一返 `503 SANDBOX_UNAVAILABLE`。
 - **稳定归属**：`callerId`（`^[a-z0-9][a-z0-9._-]{0,63}$`）仅由服务端凭据映射决定，轮换 Key 不改归属与幂等域。
 - **跨归属 `404` 优先级**：
   - **查回或操作已有资源的端点**（`GET/DELETE /v1/sandboxes/{sandboxId}`、`GET /v1/sandbox/create-keys/{createKey}`、`GET .../upload-keys/{uploadKey}`、`GET .../exec-keys/{opKey}`、`GET/POST .../execs/{execId}*`）：认证后优先校验目标资源/键存在且 `callerId` 匹配，再执行参数（`400`）、状态（`409`/`410`）或能力检查；不存在、已过期清理或归属他人均返完全同形的 **`404 SANDBOX_NOT_FOUND`**（`"sandbox not found"`）。

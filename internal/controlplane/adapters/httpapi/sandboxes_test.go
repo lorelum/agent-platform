@@ -103,8 +103,6 @@ func newSandboxHTTPServer(t *testing.T) (srv *Server, tokenA, tokenB, tokenZero 
 	tokenA = genTestBearer(t)
 	tokenB = genTestBearer(t)
 	tokenZero = genTestBearer(t)
-	srv.cfg.ExecutionToken = genTestBearer(t)
-	srv.cfg.ExecutionCallerID = "legacy-exec"
 	srv.cfg.SandboxEnabled = true
 	srv.cfg.SandboxGlobalMaxActive = 4
 	srv.cfg.SandboxGlobalMaxQueued = 4
@@ -182,11 +180,10 @@ func TestSandboxDisabledReturnsUniform503(t *testing.T) {
 func TestSandboxAuthIsolationDuplicateHeadersAndRotation(t *testing.T) {
 	srv, tokenA, tokenB, _ := newSandboxHTTPServer(t)
 
-	// Management token, legacy execution token, cookie, missing token, and duplicate Authorization headers must all fail with 401.
+	// Management token, cookie, missing token, and duplicate Authorization headers must all fail with 401.
 	for name, tok := range map[string]string{
 		"none":       "",
 		"management": srv.cfg.APIToken,
-		"execution":  srv.cfg.ExecutionToken,
 		"wrong":      genTestBearer(t),
 	} {
 		rec := doSandboxReq(t, srv.Handler(), http.MethodGet, "/v1/sandbox/capabilities", tok, "", "")
@@ -226,8 +223,8 @@ func TestSandboxAuthIsolationDuplicateHeadersAndRotation(t *testing.T) {
 		t.Fatalf("duplicate Idempotency-Key got %d %s", recDupKey.Code, recDupKey.Body.String())
 	}
 
-	// Sandbox bearer must NOT access management or legacy execution routes.
-	for _, path := range []string{"/v1/containers", "/v1/environments", "/v1/executions/exe-1"} {
+	// Sandbox bearer must not access management routes.
+	for _, path := range []string{"/v1/containers", "/v1/gateway/config"} {
 		rec := doSandboxReq(t, srv.Handler(), http.MethodGet, path, tokenA, "", "")
 		if rec.Code != http.StatusUnauthorized {
 			t.Fatalf("sandbox bearer on %s got %d, want 401", path, rec.Code)

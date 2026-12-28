@@ -9,7 +9,6 @@ updates:
     directories:
       - /web
       - /workers/ops-runtime
-      - /agents/pi/execution
       - /workers/resident
       - /agents/codex/resident
       - /agents/omp/resident
@@ -32,7 +31,6 @@ updates:
       - /workers/resident
       - /agents/codex/resident
       - /agents/omp/resident
-      - /agents/pi/execution
     schedule:
       interval: weekly
     open-pull-requests-limit: 0

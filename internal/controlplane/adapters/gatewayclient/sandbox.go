@@ -14,7 +14,7 @@ import (
 var errSandboxGatewayRedirect = errors.New("sandbox gateway redirect refused")
 
 // SandboxGatewayAdapter bridges HTTPClient to sandbox.GatewayAuthorizer using an
-// isolated http.Client copy that refuses all 3xx redirects without altering Pi's client.
+// isolated http.Client copy that refuses redirects without altering management requests.
 type SandboxGatewayAdapter struct {
 	client *HTTPClient
 }

@@ -27,9 +27,8 @@ src/
 │  ├─ environments/    常驻环境列表/创建/详情（概览、Agents、资源、诊断）、连接弹窗与生命周期
 │  ├─ assembly/        Codex/OMP 原生配置、Skills、用户指令、MCP、Plugin/Hook、外部 CLI（GitHub/Lark）与公共资源库
 │  ├─ custom-agents/   自定义 Agent Profile/版本、逐 Worker 分配、定时/事件自动化与 Run 结果
-│  ├─ executions/      临时任务环境、准入与执行详情
 │  ├─ gateway/         独立三协议默认上游、预置组管理与目录探测
-│  ├─ runtime-assets/  常驻完整候选 JSON 登记与 Pi 执行镜像映射
+│  ├─ runtime-assets/  常驻完整候选 JSON 登记
 │  └─ Accounts.tsx     个人账号与管理员用户管理
 ├─ App.tsx       路由装配、角色门禁与查询缓存
 └─ styles.css    浅深主题 token 与共享基础样式
@@ -45,7 +44,7 @@ src/
 - **进程内会话与失效**：会话保存在 CP 进程内存中（上限 256），CP 重启、过期、改密、重置或禁用账号均需重新登录。cookie 写请求校验 `Origin` 匹配请求 scheme/Host，反代须透传外部 `Host` 与 `X-Forwarded-Proto`。
 - **首次改密强制门禁**：管理员创建或重置普通账号生成一次性随机临时密码（仅在当前弹窗显示一次，不缓存到存储）。持临时密码登录后固定进入个人账号页，必须修改为新密码并重登，待改密期间服务端仅放行会话查询、改密与注销。
 - **角色与资源隔离**：
-  - 管理员专属入口：`/gateway`、`/runtime-assets`、`/execution-environments`、`/users`；在环境列表可通过「我的环境 / 全部环境（管理）」切换个人与维护上下文。
+  - 管理员专属入口：`/gateway`、`/runtime-assets`、`/users`；在环境列表可通过「我的环境 / 全部环境（管理）」切换个人与维护上下文。
   - 普通用户可访问个人隔离范围的 `/environments`、`/agent-config/codex`、`/agent-config/omp`、`/skills`、`/instructions`、`/mcp`、`/plugins`、`/external-cli`、`/custom-agents`、`/account`。
 - **浏览器存储边界**：`localStorage` 仅存主题和侧栏偏好；OMP 明文凭据、连接密码弹窗内容与未保存草稿仅留当前内存，关闭弹窗或退出即清除。
 

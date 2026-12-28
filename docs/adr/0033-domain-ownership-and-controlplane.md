@@ -29,8 +29,7 @@
 | `controlplane/assembly/connections` | GitHub 稳定账号/OAuth 与 Lark 稳定 appId 命名配置、共享引用/删除政策；Lark 受限原生操作的公开输入与 Secret 保存事实，不拥有用户 token | [ADR 0035](./0035-external-connections-github-and-lark.md) |
 | `controlplane/assembly/mcp` | 统一 stdio/HTTP 来源、Secret 敏感输入、精确接受快照/名字范围、显式应用、阶段结果与脱敏只读回读 | [ADR 0037](./0037-mcp-and-native-plugin-governance.md) |
 | `controlplane/assembly/plugins` | 原生 marketplace 清单发现、Plugin 显式应用/启停/更新及 Hook 审阅信任分离 | [ADR 0037](./0037-mcp-and-native-plugin-governance.md) |
-| `controlplane/execution` | 临时任务环境准入、生命周期、Pod 签名协议与运行/收集/交付 | [ADR 0020](./0020-pi-ephemeral-execution.md) |
-| `controlplane/sandbox` / `ap-sandbox-daemon` | 独立临时隔离沙箱域：Caller 归属与隔离、固定模板快照、三类操作键占位与只读查回、有界队列/预算与单写者回收、实例级 mTLS 与 Pod UID 校验、单活动互斥与原子空闲封锁、在线流式文件与串行 Exec（Proposed，替代旧 `execution`；并存期保留 ADR 0020） | [ADR 0038](./0038-ephemeral-sandbox-domain.md) |
+| `controlplane/sandbox` / `ap-sandbox-daemon` | 独立临时隔离沙箱域：Caller 归属与隔离、固定模板快照、三类操作键占位与只读查回、有界队列/预算与单写者回收、实例级 mTLS 与 Pod UID 校验、单活动互斥与原子空闲封锁、在线流式文件与串行 Exec | [ADR 0038](./0038-ephemeral-sandbox-domain.md)（Proposed） |
 | `controlplane/agentrun` | 账号私有的 OMP 定义版本、一次性 C/R 受理、派发与汇报。SQLite 保存所用 revision 和目标 Pod，Worker 监管独立进程并保存 SDK 历史 | [ADR 0018](./0018-retire-cp-sessions.md#ap-自定义-omp-run) |
 | `controlplane/usecase` | 创建输入的原子受理、显式整组更新、首次装配及账号启停与 worker 的薄协调；GitHub 创建必选且固定，Lark 创建可选、运行中可显式注入 | 本文 |
 | `gateway` | 独立三协议服务、管理写与逐请求执行授权 | [ADR 0003](./0003-llm-gateway-v2.md)、[ADR 0021](./0021-gateway-protocol-groups-execution-auth.md) |
@@ -40,9 +39,9 @@
 
 领域定义模型、不变量和所需窄端口；`controlplane/adapters/sqlite` 实现持久化、既有迁移与跨域原子事务。环境、固定组合、首次输入、幂等和引用守卫在同一 DB 事务受理；保留环境/创建互斥的范围和顺序。Secret/DB 非分布式事务，只有未受理资源才允许失败清理，不能补偿删除已接受资源。
 
-`controlplane/native/{codex,omp,pi,paseo}` 只拥有原生格式、路径、参数、provider 和加载语义，不依赖 HTTP、SQLite、client-go 或完整环境对象。`controlplane/adapters/{httpapi,sqlite,kubernetes,workerops,runworker,github,gatewayclient,registry}` 处理外部技术。Kubernetes 只解释资源与准备后的投影（且 `internal/controlplane/adapters/kubernetes` 是仓库唯一允许直接导入 `k8s.io/*` 的目录树），OCI 组合准入规则仍归 execution。CP 通过管理 API 访问网关，不导入网关内核。`internal/controlplane/` 下按职责归组上述控制面领域、协调层、适配器、启动配置与共享基础支持包。
+`controlplane/native/{codex,omp,paseo}` 只拥有原生格式、路径、参数、provider 和加载语义，不依赖 HTTP、SQLite、client-go 或完整环境对象。`controlplane/adapters/{httpapi,sqlite,kubernetes,workerops,runworker,github,gatewayclient}` 处理外部技术。Kubernetes 只解释资源与准备后的投影，且 `internal/controlplane/adapters/kubernetes` 是仓库唯一允许直接导入 `k8s.io/*` 的目录树。CP 通过管理 API 访问网关，不导入网关内核。`internal/controlplane/` 下按职责归组上述控制面领域、协调层、适配器、启动配置与共享基础支持包。
 
-`web` 按 `environments`/`assembly`/`custom-agents`/`executions`/`gateway`/`runtime-assets` 组织实际业务，共享 UI/API 基础设施仅保留真实复用。契约源见 [架构地图](../architecture/README.md#运行资产前端与契约)。`workers/resident` 拥有公共启动、工具和 supervisor，`agents/<agent>/<mode>` 只交付专属资产。
+`web` 按实际业务组织功能，共享 UI/API 基础设施仅保留真实复用。契约源见 [架构地图](../architecture/README.md#运行资产前端与契约)。`workers/resident` 拥有公共启动、工具和 supervisor，`agents/<agent>/resident` 只交付专属资产。
 
 `internal/workerbridge/runhost` 执行并监管已接受的 Run。`agents/omp/resident/runner` 从固定只读 OMP 资产挂载启动 SDK。`agentrun` 的后台派发处理自己的 C/R 记录，与环境和装配 reconciler 独立。
 

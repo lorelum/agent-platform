@@ -2,6 +2,7 @@ package environment
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	apperr "github.com/lorelum/agent-platform/internal/controlplane/support/apperr"
 	secretpolicy "github.com/lorelum/agent-platform/internal/controlplane/support/secretpolicy"
@@ -226,6 +227,10 @@ type ResidentCombination struct {
 	OMPCustomImageVolumeVersion string `json:"ompCustomImageVolumeVersion,omitempty"`
 }
 
+// ErrResidentCandidateUnavailable means the published combination cannot satisfy
+// the requested agent selection or has not been registered.
+var ErrResidentCandidateUnavailable = errors.New("resident candidate unavailable")
+
 type ResidentImage struct {
 	Repository string `json:"repository"`
 	Tag        string `json:"tag"`
@@ -304,7 +309,7 @@ func (c ResidentCombination) ForAgents(agents []string) (ResidentCombination, er
 		}
 		image, ok := c.Agents[name]
 		if !ok {
-			return ResidentCombination{}, fmt.Errorf("complete candidate lacks %s asset: %w", name, workerimage.ErrFrameworkImageUnavailable)
+			return ResidentCombination{}, fmt.Errorf("complete candidate lacks %s asset: %w", name, ErrResidentCandidateUnavailable)
 		}
 		selected[name] = image
 	}

@@ -34,8 +34,6 @@ func TestExecPlaneSandboxAccessEvidenceSanitizedAndStreamingFlushPreserved(t *te
 	const (
 		sbxAuthID     = "sbx-11111111-1111-4111-8111-111111111111"
 		sbxToken      = "sbx-secret-bearer-token-do-not-log-123456"
-		piAuthID      = "pi-exec-legacy-1"
-		piToken       = "pi-secret-bearer-token-do-not-log-654321"
 		upstreamKey   = "upstream-api-secret-key-do-not-log"
 		secretReqBody = "TOP-SECRET-PROMPT-BODY-PAYLOAD"
 		secretRspBody = "TOP-SECRET-RESPONSE-CHUNK"
@@ -71,16 +69,6 @@ func TestExecPlaneSandboxAccessEvidenceSanitizedAndStreamingFlushPreserved(t *te
 	auth := NewExecAuth(func() time.Time { return now })
 	if err := auth.Register(sbxAuthID, ExecAuthorization{
 		TokenSHA256:   tokenDigest(sbxToken),
-		Protocols:     []string{"responses"},
-		Models:        []string{"gpt-5.4"},
-		MaxRequests:   10,
-		MaxConcurrent: 2,
-		ExpiresAt:     now.Add(time.Hour),
-	}); err != nil {
-		t.Fatal(err)
-	}
-	if err := auth.Register(piAuthID, ExecAuthorization{
-		TokenSHA256:   tokenDigest(piToken),
 		Protocols:     []string{"responses"},
 		Models:        []string{"gpt-5.4"},
 		MaxRequests:   10,
@@ -162,22 +150,5 @@ func TestExecPlaneSandboxAccessEvidenceSanitizedAndStreamingFlushPreserved(t *te
 	}
 	if logBuf.String() != beforeRejected {
 		t.Fatalf("rejected request must not log forward evidence:\n%s", logBuf.String())
-	}
-
-	// 3. Legacy Pi execution (non-sbx- ID) MUST NOT emit sandbox_exec_forward and still succeeds.
-	piReq, _ := http.NewRequest(http.MethodPost, execSrv.URL+"/v1/responses",
-		strings.NewReader(`{"model":"gpt-5.4","input":"pi"}`))
-	piReq.Header.Set("Authorization", "Bearer "+piToken)
-	piResp, err := execSrv.Client().Do(piReq)
-	if err != nil {
-		t.Fatal(err)
-	}
-	_, _ = io.ReadAll(piResp.Body)
-	_ = piResp.Body.Close()
-	if piResp.StatusCode != http.StatusOK {
-		t.Fatalf("legacy Pi status = %d, want 200", piResp.StatusCode)
-	}
-	if strings.Contains(logBuf.String(), piAuthID) || strings.Count(logBuf.String(), "sandbox_exec_forward") != 1 {
-		t.Fatalf("legacy Pi execution must not log sandbox_exec_forward:\n%s", logBuf.String())
 	}
 }

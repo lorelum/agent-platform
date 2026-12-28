@@ -1,9 +1,7 @@
 package gatewayclient
 
 import (
-	"bytes"
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -49,18 +47,6 @@ func (c *HTTPClient) ExecutionInstance(ctx context.Context) (string, error) {
 		return "", &Error{Operation: "execution instance", Status: http.StatusBadGateway, Code: "instance_missing", Err: errors.New("gateway execution instance missing")}
 	}
 	return instance, nil
-}
-
-func (c *HTTPClient) registerExecution(ctx context.Context, id string, in authorizationRequest) (string, error) {
-	body, err := json.Marshal(in)
-	if err != nil {
-		return "", fmt.Errorf("encode execution authorization: %w", err)
-	}
-	resp, err := c.adminRequest(ctx, http.MethodPut, authorizationPath(id), bytes.NewReader(body))
-	if err != nil {
-		return "", err
-	}
-	return decodeRegistration(resp, id)
 }
 
 func decodeRegistration(resp *http.Response, id string) (string, error) {

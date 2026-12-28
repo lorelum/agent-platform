@@ -324,30 +324,3 @@ func TestLoadInClusterIgnoredWhenExplicitEnvPresent(t *testing.T) {
 		t.Fatal("部分显式 env 即使 in-cluster 可用也应报不完整")
 	}
 }
-
-func TestLoadEnvironmentAdmissionConfiguration(t *testing.T) {
-	setKubernetesEnv(t)
-
-	t.Setenv("CONTROL_PLANE_ADMISSION_NAMESPACE", "execution-admission")
-	t.Setenv("CONTROL_PLANE_ENVIRONMENT_REGISTRIES", "ghcr.io/tasks/, registry.example:5000/team/")
-	cfg, err := Load()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if cfg.AdmissionNamespace != "execution-admission" || len(cfg.EnvironmentRegistries) != 2 {
-		t.Fatalf("admission config: %+v", cfg)
-	}
-	t.Setenv("CONTROL_PLANE_ADMISSION_NAMESPACE", "")
-	if _, err := Load(); err == nil {
-		t.Fatal("partial admission config accepted")
-	}
-	t.Setenv("CONTROL_PLANE_ADMISSION_NAMESPACE", "agents")
-	if _, err := Load(); err == nil {
-		t.Fatal("worker namespace reused for admission")
-	}
-	t.Setenv("CONTROL_PLANE_ADMISSION_NAMESPACE", "execution-admission")
-	t.Setenv("CONTROL_PLANE_ENVIRONMENT_REGISTRIES", "ghcr.io/tasks/../")
-	if _, err := Load(); err == nil {
-		t.Fatal("invalid registry prefix accepted")
-	}
-}

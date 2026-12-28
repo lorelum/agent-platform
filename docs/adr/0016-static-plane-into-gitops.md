@@ -26,7 +26,7 @@
 
 本仓库先合入代码、main CI 成功并发布不可复用 tag；CP/网关通过外部 GitOps 仓库镜像 bump 后由 Flux rollout，不在发布 PR 预引未存在镜像。
 
-常驻程序采用完整候选和实例固定组合，只有显式整组更新改变旧实例，不用 per-framework env 驱动常驻自动升级，见 [ADR 0029](./0029-multi-agent-resident-environment.md)。`framework_images` 中临时 Pi runtime 的 digest 准入仍属执行领域。
+常驻程序采用完整候选和实例固定组合，只有显式整组更新改变旧实例，不用 per-framework env 驱动常驻自动升级，见 [ADR 0029](./0029-multi-agent-resident-environment.md)。
 
 恢复需静态面、匹配 DB、数据卷与 Secret 分别可用；Flux 拉回清单不代表数据已恢复。回退不能只 revert 源码而忽略 DB 格式、身份和已接受组合。密钥值始终在集群侧，不进入 Git。
 

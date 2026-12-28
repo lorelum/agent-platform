@@ -1,6 +1,6 @@
 # Architecture Decision Records (ADR)
 
-ADR 记录当前架构、必要理由与安全/恢复边界；与实现同步修正文档，不保存日期、取代链或修订流水账。运维步骤归 `docs/operations/`。
+ADR 记录当前架构、必要理由与安全/恢复边界；与实现同步修正，不保存日期或修订流水账。仍影响升级或恢复的退役决策可简短保留并标明 `Retired`。运维步骤归 `docs/operations/`。
 
 ## 约定
 
@@ -12,7 +12,7 @@ ADR 记录当前架构、必要理由与安全/恢复边界；与实现同步修
 
 ## 索引
 
-| 编号 | 当前设计 | 状态 |
+| 编号 | 决策 | 状态 |
 |---|---|---|
 | 0001 | [Go 编排面与 TS 运维执行端](./0001-go-migration.md) | Accepted |
 | 0002 | [Central Paseo 与 Worker 运维拓扑](./0002-worker-runtime-appserver-topology.md) | Accepted |
@@ -31,7 +31,7 @@ ADR 记录当前架构、必要理由与安全/恢复边界；与实现同步修
 | 0017 | [手动资源释放与活动判定边界](./0017-retire-automatic-idle.md) | Accepted |
 | 0018 | [CP 资源治理、独立唤醒与 AP 自定义 Run](./0018-retire-cp-sessions.md) | Accepted |
 | 0019 | [网关管理写采用 persist-first 确认](./0019-gateway-persist-first.md) | Accepted |
-| 0020 | [Pi 临时执行的信任、授权与收集边界](./0020-pi-ephemeral-execution.md) | Accepted |
+| 0020 | [Pi 临时执行的信任、授权与收集边界](./0020-pi-ephemeral-execution.md) | Retired |
 | 0021 | [三协议槽与临时执行授权](./0021-gateway-protocol-groups-execution-auth.md) | Accepted |
 | 0022 | [llm-gateway 按协议服务，不适配 agent](./0022-client-neutral-gateway.md) | Accepted |
 | 0023 | [常驻交互经 Paseo，配置失败保留 Pod](./0023-paseo-resident-catalog.md) | Accepted |

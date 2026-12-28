@@ -9,7 +9,7 @@
 - 平台运维总入口：[ops-runbook.md](ops-runbook.md)
 - 架构与信任边界决策：[ADR 0038](../adr/0038-ephemeral-sandbox-domain.md)
 
-默认仅开放无网模式 `network: "none"`，不依赖模型网关、公网出站或旧 Pi 执行服务，不改变现有控制台、常驻 Worker 与旧 `execution` 入口。可选的 B1 模型网关出口（`gateway-only`）与 B2 受控公网出站（`internet` / `internet-gateway`）均默认关闭，启用与前置安全验证见 [deploy/self-hosted/sandbox/README.md](../../deploy/self-hosted/sandbox/README.md#6-b1-模型网关出口gateway-only可选)。
+默认仅开放无网模式 `network: "none"`，不依赖模型网关或公网出站，不改变常驻 Worker。可选的 B1 模型网关出口（`gateway-only`）与 B2 受控公网出站（`internet` / `internet-gateway`）均默认关闭，启用与前置安全验证见 [deploy/self-hosted/sandbox/README.md](../../deploy/self-hosted/sandbox/README.md#6-b1-模型网关出口gateway-only可选)。
 
 ---
 
@@ -44,10 +44,10 @@
 2. **固定 digest 模板**：
    通过 `CONTROL_PLANE_SANDBOX_TEMPLATES_JSON` 声明 `linux/amd64` 模板，镜像与 daemon 均须为规范 `repository@sha256:<64-lower-hex>`（不含 tag，例如 Docker Hub 官方镜像使用 `index.docker.io/library/<repo>@sha256:...`），显式指定非 root `uid` / `gid` 与 `defaultWorkdir`（默认 `/work/workspace`）。模板镜像无需预装任何 AP 程序。
 3. **Caller 凭据与无损轮换**：
-   - `CONTROL_PLANE_SANDBOX_CALLERS_JSON` **仅来自集群 Secret**，严禁入 Git、ConfigMap 或日志。每个 Caller 显式指定 `callerId`、至少一个 ≥ 32 字节且不与管理 Token/旧执行 Token/网关 Token 重复的 `tokens`、`maxActive` 与 `maxQueued`。
+   - `CONTROL_PLANE_SANDBOX_CALLERS_JSON` **仅来自集群 Secret**，严禁入 Git、ConfigMap 或日志。每个 Caller 显式指定 `callerId`、至少一个 ≥ 32 字节且不与管理或网关 Token 重复的 `tokens`、`maxActive` 与 `maxQueued`。
    - **无损轮换**：保持 `callerId` 不变，在 `tokens` 数组先追加新密钥并重启 CP → 调用方切换新密钥 → 移除旧密钥并重启 CP。资源归属与三类操作键作用域不变。
 4. **启用与关闭**：
-   - 启用：`CONTROL_PLANE_SANDBOX_ENABLED=true`（不依赖 `CONTROL_PLANE_EXECUTION_TOKEN` 或模型网关，无网关即可冷启动）。按节点可用 CPU/内存 Request 余量合理设置 `CONTROL_PLANE_SANDBOX_GLOBAL_MAX_ACTIVE` 与 `CONTROL_PLANE_SANDBOX_GLOBAL_MAX_QUEUED`（`standard` 档默认单实例请求 `1000m` CPU / `2048Mi` 内存）。
+   - 启用：`CONTROL_PLANE_SANDBOX_ENABLED=true`（不依赖模型网关，无网关即可冷启动）。按节点可用 CPU/内存 Request 余量合理设置 `CONTROL_PLANE_SANDBOX_GLOBAL_MAX_ACTIVE` 与 `CONTROL_PLANE_SANDBOX_GLOBAL_MAX_QUEUED`（`standard` 档默认单实例请求 `1000m` CPU / `2048Mi` 内存）。
    - 可选网络能力（默认均关闭）：模型网关能力由 `CONTROL_PLANE_SANDBOX_GATEWAY_CLUSTER_IP` 与 Caller `gateway` 控制；受控公网出站由 `CONTROL_PLANE_SANDBOX_INTERNET_ENABLED=true` 与 Caller `allowInternet: true` 独立控制（须先在部署侧完成 CNI、DNS、节点与回流隔离实测，再开启开关，详见 [deploy/self-hosted/sandbox/README.md](../../deploy/self-hosted/sandbox/README.md#7-b2-受控公网出站与通用基座按任务装配internet--internet-gateway可选)）。
    - 关闭/排空：先将 `CONTROL_PLANE_SANDBOX_GLOBAL_MAX_ACTIVE=0`（或将 Caller `maxActive` 置 `0`）并重启 CP 阻断新受理；待所有实例收敛至 `terminated`/`cancelled` 且 `kubectl -n ap-sandbox get pods,secrets -l app.kubernetes.io/name=ap-sandbox` 清零后再关闭开关或轮换 CA。
 
@@ -101,7 +101,7 @@ Create 的 202 只代表入队。轮询原 ID 的 `terminationReason`：`gateway
 
 ### 1. 认证与发现
 
-所有请求携带专用 Caller 凭据：`Authorization: Bearer $AP_SANDBOX_TOKEN`（管理 Token、网页 Cookie 与旧 `ExecutionToken` 均返回 `401 UNAUTHORIZED`）。跨 Caller 访问任何资源或操作键均返回与“不存在”完全同形的 `404 SANDBOX_NOT_FOUND`。
+所有请求携带专用 Caller 凭据：`Authorization: Bearer $AP_SANDBOX_TOKEN`（仅提供管理 Token 或网页 Cookie 返回 `401 UNAUTHORIZED`）。跨 Caller 访问任何资源或操作键均返回与“不存在”完全同形的 `404 SANDBOX_NOT_FOUND`。
 
 ```bash
 # 1. 查询能力、配额与限额

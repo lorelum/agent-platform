@@ -191,13 +191,13 @@ func TestActivateValidationRejects(t *testing.T) {
 	if err := app.ActivateCatalogProfile(ctx, "ctr-run", "prof-zero", "op-test"); !errors.Is(err, codex.ErrInvalidSpec) {
 		t.Fatalf("零值字段条目期望受理拒绝（全深度校验），got %v", err)
 	}
-	if err := createFixtureContainer(store, ctx, &environment.Container{ID: "ctr-pi", Name: "pi", Framework: "pi", Status: "running", ConfigJSON: "{}"}); err != nil {
+	if err := createFixtureContainer(store, ctx, &environment.Container{ID: "ctr-omp", Name: "omp", Framework: "omp", Status: "running", ConfigJSON: "{}"}); err != nil {
 		t.Fatal(err)
 	}
-	if err := store.CreateCatalogProfile(ctx, &agentconfig.CatalogProfile{ID: "prof-pi", Framework: "pi", Name: "pi", DataJSON: `{}`}); err != nil {
+	if err := store.CreateCatalogProfile(ctx, &agentconfig.CatalogProfile{ID: "prof-omp", Framework: "omp", Name: "omp", DataJSON: `{}`}); err != nil {
 		t.Fatal(err)
 	}
-	if err := app.ActivateCatalogProfile(ctx, "ctr-pi", "prof-pi", "op-test"); !errors.Is(err, apperr.ErrConflict) {
+	if err := app.ActivateCatalogProfile(ctx, "ctr-omp", "prof-omp", "op-test"); !errors.Is(err, apperr.ErrConflict) {
 		t.Fatalf("non-Codex catalog activation must be rejected: %v", err)
 	}
 	got, err := store.GetContainer(ctx, "ctr-run")

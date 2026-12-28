@@ -19,7 +19,6 @@ import (
 	"github.com/lorelum/agent-platform/internal/controlplane/adapters/github"
 	httpsrv "github.com/lorelum/agent-platform/internal/controlplane/adapters/httpapi"
 	"github.com/lorelum/agent-platform/internal/controlplane/adapters/kubernetes"
-	"github.com/lorelum/agent-platform/internal/controlplane/adapters/registry"
 	"github.com/lorelum/agent-platform/internal/controlplane/adapters/runworker"
 	"github.com/lorelum/agent-platform/internal/controlplane/adapters/sqlite"
 	"github.com/lorelum/agent-platform/internal/controlplane/adapters/workerops"
@@ -32,8 +31,6 @@ import (
 	"github.com/lorelum/agent-platform/internal/controlplane/assembly/skills"
 	"github.com/lorelum/agent-platform/internal/controlplane/config"
 	residentenv "github.com/lorelum/agent-platform/internal/controlplane/environment"
-	"github.com/lorelum/agent-platform/internal/controlplane/execution/environment"
-	execservice "github.com/lorelum/agent-platform/internal/controlplane/execution/service"
 	"github.com/lorelum/agent-platform/internal/controlplane/native/codex"
 	"github.com/lorelum/agent-platform/internal/controlplane/native/omp"
 	"github.com/lorelum/agent-platform/internal/controlplane/sandbox"
@@ -47,9 +44,6 @@ func main() {
 		}
 		return
 	}
-	if handled, code := runExecPodCommand(os.Args[1:]); handled {
-		os.Exit(code)
-	}
 	if handled, err := runAccountCommand(context.Background(), os.Args[1:], os.Stdin, os.Stdout); handled {
 		if err != nil {
 			log.Fatal(err)
@@ -59,20 +53,10 @@ func main() {
 	// --adopt-worker <id>：存量 worker 纳管登记（#91，一次执行退出）——
 	// 读现网快照 → 归属校验 → owned Secret 读回 → DB（running + refs adopted）。
 	adoptID := flag.String("adopt-worker", "", "存量 worker 纳管登记（container id；执行后退出）")
-	imageOptions := registerWorkerImageFlags(flag.CommandLine)
 	flag.Parse()
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	if imageOptions.requested() {
-		if *adoptID != "" {
-			log.Fatal("worker image configuration and adopt-worker are mutually exclusive")
-		}
-		if err := configureWorkerImage(ctx, imageOptions, os.Stdout); err != nil {
-			log.Fatalf("configure worker image: %v", err)
-		}
-		return
-	}
 
 	// 1. config（env 加载；fail-closed：非法值启动即退出）
 	cfg, err := config.Load()
@@ -117,11 +101,6 @@ func main() {
 		os.Exit(1)
 	}
 	defer app.cleanup()
-
-	if app.execSvc != nil {
-		go app.execSvc.RunCleanup(ctx, time.Hour)
-		go app.execSvc.RunReconcile(ctx)
-	}
 
 	httpServer := &http.Server{
 		Addr:    cfg.ListenAddr,
@@ -202,16 +181,13 @@ type assembledControlPlane struct {
 	server     *httpsrv.Server
 	lifecycle  *residentenv.Service
 	agentRuns  *agentrun.Service
-	execSvc    *execservice.Service
 	sandboxSvc *sandbox.Service
 	k8sClient  *k8s.Client
 	cleanup    func()
 }
 
-// assembleSandboxService wires the independent Sandbox service using fixed execution
-// namespace ap-sandbox, reusing k8sClient, SQLite, Sandbox TLS trust, and (when
-// gateway admin credentials are configured) the existing gatewayclient without
-// touching registry or legacy Pi admission.
+// assembleSandboxService wires the fixed ap-sandbox namespace, SQLite, Sandbox
+// TLS trust and optional gateway authorization.
 func assembleSandboxService(ctx context.Context, cfg *config.Config, store *sqlite.Store, k8sClient *k8s.Client, gateway *gatewayclient.HTTPClient, logger *slog.Logger) (*sandbox.Service, error) {
 	if !cfg.SandboxEnabled {
 		return nil, nil
@@ -390,7 +366,7 @@ func assembleControlPlane(ctx context.Context, cfg *config.Config, store *sqlite
 		return nil, fmt.Errorf("mcp recovery: %w", err)
 	}
 
-	// gateway 客户端：启动期构造一次，HTTP 管理代理与 execution 共用。
+	// HTTP 管理代理与 Sandbox 模型授权共用网关管理客户端。
 	gateway, err := gatewayclient.NewHTTPClient(cfg.GatewayAdminURL, cfg.GatewayAdminToken, nil)
 	if err != nil {
 		logger.Error("gateway client 配置非法", "err", err)
@@ -438,36 +414,6 @@ func assembleControlPlane(ctx context.Context, cfg *config.Config, store *sqlite
 		lifecycle.SetRunReleaseCoordinator(agentRuns)
 	}
 
-	var envService *environment.Service
-	if cfg.AdmissionNamespace != "" {
-		envService = environment.New(store, registry.RegistryClient{}, k8sClient, cfg.AdmissionNamespace, cfg.EnvironmentRegistries)
-	}
-
-	var execSvc *execservice.Service
-	if cfg.ExecutionToken != "" {
-		files, err := execservice.OpenFileStore(execservice.StoreRoot)
-		if err != nil {
-			logger.Error("execution store 打开失败", "err", err)
-			return nil, fmt.Errorf("execution store: %w", err)
-		}
-		closers = append(closers, func() { _ = files.Close() })
-		execSvc = execservice.New(store, files, envService, logger)
-		if err := execSvc.SetOrchestration(k8sClient, gateway, cfg.ExecutionCPImage); err != nil {
-			logger.Error("execution dependencies missing")
-			return nil, fmt.Errorf("execution orchestration: %w", err)
-		}
-		_, instanceErr := waitExecutionGatewayInstance(ctx, gateway.ExecutionInstance, executionGatewayBudget, executionGatewayInterval)
-		if instanceErr != nil {
-			logger.Error("execution gateway instance unavailable", "reason", executionGatewayReason(instanceErr))
-			return nil, fmt.Errorf("execution gateway instance: %w", instanceErr)
-		}
-		// 在提供执行服务之前同步回收崩溃残留：此时没有活跃写入者。
-		if err := execSvc.Recover(ctx); err != nil {
-			logger.Error("execution 残留回收失败", "err", err)
-			return nil, fmt.Errorf("execution recovery: %w", err)
-		}
-	}
-
 	sandboxSvc, err := assembleSandboxService(ctx, cfg, store, k8sClient, gateway, logger)
 	if err != nil {
 		logger.Error("sandbox initialization failed", "err", err)
@@ -488,7 +434,7 @@ func assembleControlPlane(ctx context.Context, cfg *config.Config, store *sqlite
 	srv := httpsrv.NewServer(httpsrv.ServerDeps{
 		Config: cfg,
 		Repositories: httpsrv.Repositories{
-			Containers: store, Combinations: store, Catalog: store, TaskAssets: store,
+			Containers: store, Combinations: store, Catalog: store,
 			Skills: store, Instructions: store, Connections: store, Audit: store, Health: store,
 		},
 		Logger:          logger,
@@ -508,8 +454,6 @@ func assembleControlPlane(ctx context.Context, cfg *config.Config, store *sqlite
 		MCP:             mcpService,
 		Plugins:         pluginService,
 		PublicLibrary:   store,
-		Environments:    envService,
-		Executions:      execSvc,
 		Sandboxes:       sandboxSvc,
 		RuntimeSnapshot: runtimeSnap,
 	})
@@ -519,7 +463,6 @@ func assembleControlPlane(ctx context.Context, cfg *config.Config, store *sqlite
 		server:     srv,
 		lifecycle:  lifecycle,
 		agentRuns:  agentRuns,
-		execSvc:    execSvc,
 		sandboxSvc: sandboxSvc,
 		k8sClient:  k8sClient,
 		cleanup:    closeAll,

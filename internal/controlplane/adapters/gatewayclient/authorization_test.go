@@ -47,7 +47,7 @@ func TestExecutionInstanceReadsHeaderFromAdminConfigOnly(t *testing.T) {
 	}
 }
 
-// 远端状态留在 Error.Remote 供启动分类；缺头是带 Code 的类型化错误。
+// 保留远端 HTTP 状态；缺失实例响应头返回类型化错误。
 func TestExecutionInstanceErrorsKeepRemoteStatusOrCode(t *testing.T) {
 	for _, tc := range []struct {
 		name       string

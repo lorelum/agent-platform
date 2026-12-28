@@ -31,16 +31,3 @@ func TestValidateRejectsCredentialWithoutEcho(t *testing.T) {
 		t.Fatalf("credential accepted or echoed in error: %v", err)
 	}
 }
-
-func TestValidateFramework(t *testing.T) {
-	for _, f := range []string{"codex", "pi", "a-", "a", strings.Repeat("a", 63)} {
-		if err := ValidateFramework(f); err != nil {
-			t.Errorf("%q: %v", f, err)
-		}
-	}
-	for _, f := range []string{"", "Codex", "1pi", "pi_foo", "pi/foo", "a\n", strings.Repeat("a", 64)} {
-		if err := ValidateFramework(f); err == nil {
-			t.Errorf("%q accepted", f)
-		}
-	}
-}

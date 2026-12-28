@@ -141,7 +141,7 @@ func newServer(cfg *config.Config, store *sqlite.Store, logger *slog.Logger, gat
 	if creator == nil {
 		creator = newHTTPTestCreator(store, nil, nil, nil, cfg, logger)
 	}
-	repositories := Repositories{Containers: store, Combinations: store, Catalog: store, TaskAssets: store, Skills: store, Instructions: store, Connections: store, Audit: store, Health: store}
+	repositories := Repositories{Containers: store, Combinations: store, Catalog: store, Skills: store, Instructions: store, Connections: store, Audit: store, Health: store}
 	server := NewServer(ServerDeps{
 		Config:       cfg,
 		Repositories: repositories,

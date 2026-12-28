@@ -198,7 +198,7 @@ func TestAssembleControlPlaneOptionalModes(t *testing.T) {
 	ctx := context.Background()
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
 
-	t.Run("local HTTP/DB mode without K8s, Admission, or Execution", func(t *testing.T) {
+	t.Run("local HTTP/DB mode without Kubernetes", func(t *testing.T) {
 		store, _ := sqlitetest.New(t)
 		accountService, err := accounts.NewWithMinCostForTest(store)
 		if err != nil {
@@ -226,9 +226,6 @@ func TestAssembleControlPlaneOptionalModes(t *testing.T) {
 		defer app.cleanup()
 		if app.k8sClient != nil {
 			t.Fatal("local mode unexpectedly initialized K8s client")
-		}
-		if app.execSvc != nil {
-			t.Fatal("disabled Execution unexpectedly initialized execution service")
 		}
 
 		req := func(method, path, body string) *httptest.ResponseRecorder {
@@ -267,59 +264,13 @@ func TestAssembleControlPlaneOptionalModes(t *testing.T) {
 			t.Fatalf("GET /v1/containers/ctr-local/logs without K8s = %d %s, want 503", rec.Code, rec.Body.String())
 		}
 
-		// Without AdmissionNamespace, environment admission remains disabled (503).
-		if rec := req(http.MethodPut, "/v1/environments/task", `{"image":"ghcr.io/allowed/img:v1"}`); rec.Code != http.StatusServiceUnavailable || !strings.Contains(rec.Body.String(), "ENVIRONMENT_ADMISSION_UNAVAILABLE") {
-			t.Fatalf("PUT /v1/environments/task without Admission = %d %s", rec.Code, rec.Body.String())
-		}
-
-		// Without ExecutionToken, execution endpoint rejects without starting execution service.
-		if rec := req(http.MethodPost, "/v1/executions", ""); rec.Code != http.StatusUnauthorized {
-			t.Fatalf("POST /v1/executions without Execution = %d %s, want 401", rec.Code, rec.Body.String())
-		}
 		// Without SandboxEnabled, Sandbox endpoints return uniform 503 SANDBOX_UNAVAILABLE.
 		if rec := req(http.MethodGet, "/v1/sandbox/capabilities", ""); rec.Code != http.StatusServiceUnavailable || !strings.Contains(rec.Body.String(), "SANDBOX_UNAVAILABLE") {
 			t.Fatalf("GET /v1/sandbox/capabilities without Sandbox = %d %s", rec.Code, rec.Body.String())
 		}
 	})
 
-	t.Run("Admission enabled while Execution remains disabled", func(t *testing.T) {
-		store, _ := sqlitetest.New(t)
-		accountService, err := accounts.NewWithMinCostForTest(store)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if _, err := accountService.Initialize(ctx, "operator", rand.Text()); err != nil {
-			t.Fatal(err)
-		}
-
-		cfg := &config.Config{
-			APIToken:              "admin-token",
-			GatewayAdminURL:       "http://127.0.0.1:18080",
-			AdmissionNamespace:    "agent-admission",
-			EnvironmentRegistries: []string{"ghcr.io/allowed/"},
-		}
-		app, err := assembleControlPlane(ctx, cfg, store, logger)
-		if err != nil {
-			t.Fatalf("assemble admission mode: %v", err)
-		}
-		defer app.cleanup()
-		if app.execSvc != nil {
-			t.Fatal("disabled Execution unexpectedly initialized execution service")
-		}
-
-		// With admin initialized, invalid JSON passes requireAuth and enters the wired
-		// environment admission handler (400), rather than failing auth or returning 503.
-		r := httptest.NewRequest(http.MethodPut, "/v1/environments/task", strings.NewReader(`{invalid`))
-		r.Header.Set("Authorization", "Bearer admin-token")
-		r.Header.Set("Content-Type", "application/json")
-		rec := httptest.NewRecorder()
-		app.server.Handler().ServeHTTP(rec, r)
-		if rec.Code != http.StatusBadRequest {
-			t.Fatalf("PUT /v1/environments/task with Admission = %d %s, want 400", rec.Code, rec.Body.String())
-		}
-	})
-
-	t.Run("Pure Sandbox assembly without gateway, admission, or ExecutionToken", func(t *testing.T) {
+	t.Run("Pure Sandbox assembly without gateway", func(t *testing.T) {
 		// Generate runtime Sandbox Server CA, Client CA, and CP Client leaf Secrets.
 		now := time.Now().UTC()
 		genCA := func(serial int64) (*x509.Certificate, *ecdsa.PrivateKey, []byte, []byte) {
@@ -398,7 +349,7 @@ func TestAssembleControlPlaneOptionalModes(t *testing.T) {
 
 		store, _ := sqlitetest.New(t)
 		cfg := &config.Config{
-			// Unreachable gateway + empty GatewayAdminToken + no ExecutionToken + no AdmissionNamespace!
+			// The gateway is unreachable and no admin token is configured.
 			GatewayAdminURL:        "http://127.0.0.1:1",
 			K8sAPIURL:              k8sSrv.URL,
 			K8sToken:               "fake-k8s-sa-token",
@@ -512,7 +463,7 @@ func TestAssembleControlPlaneOptionalModes(t *testing.T) {
 			return rec
 		}
 
-		// Capabilities & templates work offline with zero gateway / zero Registry.
+		// Capabilities and templates work offline.
 		if rec := do(http.MethodGet, "/v1/sandbox/capabilities", "", ""); rec.Code != http.StatusOK {
 			t.Fatalf("capabilities: %d %s", rec.Code, rec.Body.String())
 		}

@@ -111,11 +111,8 @@ func TestLoadSandboxValidAndZeroActiveAllowed(t *testing.T) {
 		{"callerId": "caller-blocked", "tokens": []string{tok3}, "maxActive": 0, "maxQueued": 0},
 	})
 	t.Setenv("CONTROL_PLANE_SANDBOX_CALLERS_JSON", string(callersRaw))
-	// Pure Sandbox mode must not require gateway admin token, execution token, or admission namespace.
+	// Pure Sandbox mode must not require gateway admin credentials.
 	t.Setenv("CONTROL_PLANE_GATEWAY_ADMIN_TOKEN", "")
-	t.Setenv("CONTROL_PLANE_EXECUTION_TOKEN", "")
-	t.Setenv("CONTROL_PLANE_EXECUTION_CALLER_ID", "")
-	t.Setenv("CONTROL_PLANE_ADMISSION_NAMESPACE", "")
 
 	cfg, err := Load()
 	if err != nil {
@@ -144,12 +141,6 @@ func TestLoadSandboxRejectsInvalidAndNeverEchoesSecrets(t *testing.T) {
 		if _, err := Load(); err == nil {
 			t.Fatal("CP namespace equal to fixed ap-sandbox must be rejected")
 		}
-		setValidSandboxEnv(t)
-		t.Setenv("CONTROL_PLANE_ADMISSION_NAMESPACE", SandboxExecutionNamespace)
-		t.Setenv("CONTROL_PLANE_ENVIRONMENT_REGISTRIES", "registry.example.internal/tasks/")
-		if _, err := Load(); err == nil {
-			t.Fatal("admission namespace equal to fixed ap-sandbox must be rejected")
-		}
 	})
 
 	t.Run("caller secret reuse, duplicates, ambiguity, and redaction", func(t *testing.T) {
@@ -163,21 +154,6 @@ func TestLoadSandboxRejectsInvalidAndNeverEchoesSecrets(t *testing.T) {
 		err := func() error { _, err := Load(); return err }()
 		if err == nil || strings.Contains(err.Error(), sharedSecret) {
 			t.Fatalf("reuse of APIToken must fail without echoing secret: %v", err)
-		}
-
-		// Reuse legacy execution token
-		setValidSandboxEnv(t)
-		t.Setenv("CONTROL_PLANE_TOKEN", randomTestToken(t))
-		t.Setenv("CONTROL_PLANE_GATEWAY_ADMIN_TOKEN", randomTestToken(t))
-		t.Setenv("CONTROL_PLANE_ADMISSION_NAMESPACE", "ap-admission")
-		t.Setenv("CONTROL_PLANE_ENVIRONMENT_REGISTRIES", "registry.example.internal/tasks/")
-		t.Setenv("CONTROL_PLANE_EXECUTION_CP_IMAGE", "registry.example.internal/ap/cp@sha256:3333333333333333333333333333333333333333333333333333333333333333")
-		t.Setenv("CONTROL_PLANE_EXECUTION_CALLER_ID", "legacy-caller")
-		t.Setenv("CONTROL_PLANE_EXECUTION_TOKEN", sharedSecret)
-		t.Setenv("CONTROL_PLANE_SANDBOX_CALLERS_JSON", string(raw))
-		err = func() error { _, err := Load(); return err }()
-		if err == nil || strings.Contains(err.Error(), sharedSecret) {
-			t.Fatalf("reuse of ExecutionToken must fail without echoing secret: %v", err)
 		}
 
 		// Duplicate token across callers

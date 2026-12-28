@@ -137,7 +137,7 @@ func TestSandboxGatewayAdapterRegisterRevokeAndErrorClassification(t *testing.T)
 		}
 	})
 
-	t.Run("isolated client copy refuses all 3xx redirects without forwarding credentials or mutating Pi client", func(t *testing.T) {
+	t.Run("isolated client refuses redirects without forwarding credentials or mutating the management client", func(t *testing.T) {
 		var sinkHits atomic.Int32
 		sink := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			sinkHits.Add(1)
@@ -180,7 +180,6 @@ func TestSandboxGatewayAdapterRegisterRevokeAndErrorClassification(t *testing.T)
 		if sinkHits.Load() != 0 {
 			t.Fatalf("redirect target must receive 0 requests, got %d", sinkHits.Load())
 		}
-		// Original HTTPClient used by Pi must NOT have its CheckRedirect mutated.
 		if origClient.http.CheckRedirect != nil {
 			t.Fatal("NewSandboxGatewayAdapter must not mutate the original HTTPClient's http.Client")
 		}

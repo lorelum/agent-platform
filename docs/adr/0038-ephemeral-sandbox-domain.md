@@ -5,7 +5,7 @@
 
 ## 决策摘要
 
-新建独立的临时隔离沙箱运行域（AP Sandbox），采用「一沙箱一临时 Pod + 单容器非 root 静态守护进程 `ap-sandbox-daemon` + 纯在线现场交付」架构，替代绑定单次 Pi 调用的旧 `execution` 域（[ADR 0020](./0020-pi-ephemeral-execution.md) 在新旧并存期保持有效，待切片 D 实际退场时再同步状态）。控制面（CP）拥有 Caller 归属、固定模板快照、预算队列、三类客户端操作键与回收真源；Kubernetes 拥有 Pod UID、当前 IP 与容器终止事实；daemon 经独立实例级 mTLS 接受控制，管理单活动互斥、原子空闲封锁、工作卷上传/导出与单前台串行 Exec，其回报结果明确标为 `source=sandbox`，不宣称防篡改审计。不扩展旧 `/v1/executions`，不使用 K8s `pods/exec`，不在 CP 持久化文件或原始 `stdin`，首期不承接恶意第三方多租户代码。
+AP Sandbox 采用「一沙箱一临时 Pod + 单容器非 root 静态守护进程 `ap-sandbox-daemon` + 纯在线现场交付」架构，不接管已退役旧 Pi 服务的记录和清理。控制面（CP）拥有 Caller 归属、固定模板快照、预算队列、三类客户端操作键与回收真源；Kubernetes 拥有 Pod UID、当前 IP 与容器终止事实；daemon 经独立实例级 mTLS 接受控制，管理单活动互斥、原子空闲封锁、工作卷上传/导出与单前台串行 Exec，其回报结果明确标为 `source=sandbox`，不宣称防篡改审计。不使用 K8s `pods/exec`，不在 CP 持久化文件或原始 `stdin`，首期不承接恶意第三方多租户代码。
 
 ## 背景与关键约束
 
@@ -13,7 +13,7 @@
 
 1. **受控内网自托管定位与证据诚实**：自托管仅服务形态，不提供公共托管，以 CP HTTP 作为唯一外部编程入口，明确不负责客户端 CLI / SDK / Skill 或上层业务编排；面向受控研发/评测团队认可的镜像与脚本，单容器同 UID 现场自报事实不能替代独立防篡改审计或外部 Verifier 判分。
 2. **无循环依赖的实例身份绑定**：Pod UID 与 IP 在建 Pod 后产生，预签证书不能依赖它们；CP 重启后必须依据持久受控信任根并重新核对 K8s 当前 Pod UID 与 IP，无损接回原现场、拒绝错连。
-3. **无网独立运行与最小权限网络扩展**：`network=none` 默认不依赖模型网关、公网策略或旧 `ExecutionToken`，且与常驻 Worker 的命名空间、凭据根和 K8s 限流配额完全隔离。模型网关（`gateway-only`）与受控公网出站（`internet` / `internet-gateway`）均默认关闭并采用独立部署开关与 Caller 权限，互不隐式联动，也不改动常驻 Worker。
+3. **无网独立运行与最小权限网络扩展**：`network=none` 默认不依赖模型网关或公网策略，且与常驻 Worker 的命名空间、凭据根和 K8s 限流配额完全隔离。模型网关（`gateway-only`）与受控公网出站（`internet` / `internet-gateway`）均默认关闭并采用独立部署开关与 Caller 权限，互不隐式联动，也不改动常驻 Worker。
 4. **不可重放与断线找回**：CP 不存文件字节、原始 `stdin` 与敏感 `env`，调用方须凭客户端预留键做只读 GET 找回，严禁把未命中、过期或未知当作自动重放许可。
 5. **非特权与可靠回收**：遵循 PSA `restricted` 与 `restartPolicy: Never`，取消特权 `collector`；空闲回收不得误杀在途大上传，资源回收须按匹配 UID 确认 Pod 消失后再删 Secret 并只释放一次预算。
 
@@ -21,7 +21,7 @@
 
 ```text
 经授权的外部 HTTP 调用方（评测程序 / 自动化服务 / 外部系统）
-  │  专用 Caller Bearer（CP HTTP 为唯一外部编程入口；独立于管理 Token / 用户 Cookie / 旧 ExecutionToken）
+  │  专用 Caller Bearer（CP HTTP 为唯一外部编程入口；独立于管理 Token / 用户 Cookie）
   ▼
 CP HTTP + controlplane/sandbox（SQLite 追加迁移 + 独立 K8s 创建/清理限流）
   │  独立 Sandbox 信任根 mTLS :4701（预签 sandboxId 实例证书 + 每次重连核对 K8s UID/IP + 协议版本）
@@ -52,7 +52,7 @@ CP HTTP + controlplane/sandbox（SQLite 追加迁移 + 独立 K8s 创建/清理�
 ## 不变量、安全与恢复边界
 
 - **信任与存在性隐藏**：
-  - 专用 Sandbox Caller Bearer 独立于管理 Token、用户 Cookie 与旧 `ExecutionToken`；`callerId` 仅由服务端凭据映射决定，轮换密钥不改变归属与幂等域。
+  - 专用 Sandbox Caller Bearer 独立于管理 Token 和用户 Cookie；`callerId` 仅由服务端凭据映射决定，轮换密钥不改变归属与幂等域。
   - 任意带 `sandboxId` 或三类键的端点先校验归属：跨 Caller、不存在与已过期清理返回完全相同的 `404` 结构，不泄露他人资源存在性；列表先按 `callerId` 过滤再分页；`403` 仅用于不泄露他人资源存在性的能力/策略拒绝。
   - 上游模型 Key、CP 管理密钥、Caller API Key、CP 客户端私钥、用户外部凭据与 K8s SA Token 均不进沙箱；普通 `env` 禁覆盖 `AP_*`。模型网关与公网出站均默认关闭，新请求按「公网部署开关（`422 SANDBOX_INTERNET_CAPABILITY_DISABLED`）→ 模型部署能力（`422 SANDBOX_MODEL_CAPABILITY_DISABLED`）→ Caller 权限（`403 SANDBOX_CAPABILITY_FORBIDDEN`）」校验，网关运行时不可达（`503`）语义分离，均不静默降级；模板 `defaultNetwork` 不授予权限，但部署关闭时仍允许启动、恢复及接受显式降级。
   - **公网模式信任边界（B2）**：`internet` 不依赖网关部署且绝不获发模型令牌或 `HostAliases`，仅 `gateway-only` 与 `internet-gateway` 允许登记网关授权、连接执行入口 `:8082` 并按轮 `injectGateway=true` 注入凭据。AP 仓库基线保持默认双向拒绝，不自带公网或 DNS 放行规则，不新增 Sandbox 用户 Ingress、NodePort 或宿主端口；部署者须在目标集群实测证明 Pod/Service CIDR、其他现场、K8s API、本机节点、局域网、VPN、元数据、未防护地址族及公网回流均被隔离后方可启用公网，不能仅凭 RFC1918 排除表或静态渲染声明安全。允许公网出站意味着代码、配置与在途临时凭据均可外传，单容器同 UID 不是凭据隔离边界，安装阶段不主动注入模型令牌，且联网模式不替代严格离线评测。
@@ -76,4 +76,4 @@ CP HTTP + controlplane/sandbox（SQLite 追加迁移 + 独立 K8s 创建/清理�
 
 - 总体设计与关联议题：[#576](https://github.com/lorelum/agent-platform/issues/576)、A1 [#577](https://github.com/lorelum/agent-platform/issues/577)、A2 [#578](https://github.com/lorelum/agent-platform/issues/578)、A3 [#579](https://github.com/lorelum/agent-platform/issues/579)、B1 [#588](https://github.com/lorelum/agent-platform/issues/588)、B2 [#590](https://github.com/lorelum/agent-platform/issues/590)
 - 契约真源：[Sandbox 契约导航](../../contracts/sandbox/README.md)、[CP ↔ daemon 协议 v1](../../contracts/sandbox/daemon/v1/protocol.md)、[切片 A 公开 HTTP 暂存合同](../../contracts/sandbox/http/slice-a-staging.md)、[切片 A 正反例](../../contracts/sandbox/http/slice-a-examples.md)（公开字段随 A3/A4/A5 移交 [control-plane.yaml](../../contracts/http/control-plane.yaml)）
-- 关联 ADR：[ADR 0020（旧 Pi 临时执行，并存期仍适用）](./0020-pi-ephemeral-execution.md)、[ADR 0033（领域边界总纲）](./0033-domain-ownership-and-controlplane.md)、[ADR 0036（Worker Bridge mTLS 范式对照）](./0036-worker-bridge-mtls-and-terminal.md)
+- 关联 ADR：[ADR 0020（已退役旧 Pi 服务）](./0020-pi-ephemeral-execution.md)、[ADR 0033（领域边界总纲）](./0033-domain-ownership-and-controlplane.md)、[ADR 0036（Worker Bridge mTLS 范式对照）](./0036-worker-bridge-mtls-and-terminal.md)

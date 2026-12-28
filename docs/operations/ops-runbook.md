@@ -9,7 +9,7 @@
 | 常驻镜像候选、整组更新、Central/Worker Bridge 证书、AP Custom、数据保留与 `--adopt-worker` 恢复 | [常驻环境与 Paseo 运维](resident-and-paseo.md) |
 | OMP、GitHub OAuth、Lark CLI、Skills、用户指令、MCP、原生 Plugin/Hook 与公共资源库 | [装配与外部集成运维](assembly-and-integrations.md) |
 | 本地账号初始化/恢复、管理 Bearer 轮换、用户启停与多用户资源归属迁移 | [账号与资源归属运维](accounts-and-access.md) |
-| LLM 网关三协议/预置组运维、Pi 临时执行环境准入与 Execution 限额/清理 | [网关与临时执行运维](gateway-and-executions.md) |
+| LLM 网关三协议、预置组、升级窗口与旧 Pi 服务切换前置 | [网关运维与升级前置](gateway-and-executions.md) |
 | AP Sandbox 自托管部署、代理要求、黑盒验收与外部 HTTP 接入指南 | [AP Sandbox 部署与接入指南](sandbox.md)（执行域清单与现场探针见 [deploy/self-hosted/sandbox/README.md](../../deploy/self-hosted/sandbox/README.md)） |
 | CP SQLite 迁移演练、跨版本存储升级与备份回退 | [控制面存储升级与恢复](storage-upgrades.md) |
 
@@ -18,7 +18,7 @@
 ## 依赖与镜像漏洞
 
 - Dependabot dependency graph 与 alerts 用于发现依赖漏洞；`.github/dependabot.yml` 默认关闭常规版本升级 PR，安全更新需经过 PR 与 CI 检查，禁止自动合并。
-- 常驻基座、Codex 与 OMP 资产均保留标准 `package.json` / `package-lock.json` 供漏洞识别；Pi 镜像冒烟直接比对锁文件实际 CLI 版本。Pi musl 负向冒烟默认从 `mirror.gcr.io` 拉取固定 digest，镜像源不可达时可通过 `MUSL_IMAGE` 指定同一 digest 的可达镜像源。
+- 常驻基座、Codex 与 OMP 资产均保留标准 `package.json` / `package-lock.json` 供漏洞识别。
 - Dependabot 告警不等于线上实际运行版本，也不覆盖镜像系统包漏洞。合并依赖更新后，必须按发布流程重建镜像、经外部 GitOps/静态清单更新 CP/网关，并登记常驻候选后显式更新实例，才能修复线上环境。
 
 ## 访问控制面 API
