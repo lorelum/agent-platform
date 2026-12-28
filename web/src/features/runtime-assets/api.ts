@@ -16,7 +16,7 @@ export async function getResidentCandidateOptional(): Promise<Schemas['ResidentC
   try {
     return await getResidentCandidate();
   } catch (error) {
-    if (error instanceof ApiError && error.status === 404) return null;
+    if (error instanceof ApiError && error.status === 422 && error.code === 'MODEL_UNAVAILABLE') return null;
     throw error;
   }
 }
