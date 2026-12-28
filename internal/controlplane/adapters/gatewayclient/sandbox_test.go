@@ -26,7 +26,7 @@ func TestSandboxGatewayAdapterRegisterRevokeAndErrorClassification(t *testing.T)
 		ExpiresAt:     exp,
 	}
 
-	t.Run("converts Authorization on single-shot PUT and reuses RevokeExecution", func(t *testing.T) {
+	t.Run("registers once and revokes the same authorization", func(t *testing.T) {
 		var putCount, delCount atomic.Int32
 		var gotAuth authorizationRequest
 		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

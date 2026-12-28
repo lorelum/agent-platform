@@ -35,10 +35,6 @@ func NewSandboxGatewayAdapter(client *HTTPClient) (*SandboxGatewayAdapter, error
 	return &SandboxGatewayAdapter{client: &clientCopy}, nil
 }
 
-func (a *SandboxGatewayAdapter) ExecutionInstance(ctx context.Context) (string, error) {
-	return a.client.ExecutionInstance(ctx)
-}
-
 // RegisterSandboxAuthorization sends a single-shot (GetBody == nil) PUT reusing
 // gatewayclient's request and registration decoding. Only explicit rejections
 // from an identified gateway rule out a pending registration.
@@ -77,7 +73,7 @@ func (a *SandboxGatewayAdapter) RegisterSandboxAuthorization(ctx context.Context
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		return classifyRegisterRejection(resp)
 	}
-	instanceID, err := decodeRegistration(resp, authID)
+	instanceID, err := decodeAuthorization(resp, authID, false)
 	if err != nil {
 		return sandbox.GatewayRegisterOutcome{Outcome: sandbox.OpUnknown, Err: err}
 	}
@@ -85,7 +81,11 @@ func (a *SandboxGatewayAdapter) RegisterSandboxAuthorization(ctx context.Context
 }
 
 func (a *SandboxGatewayAdapter) RevokeSandboxAuthorization(ctx context.Context, authID string) sandbox.GatewayRevokeOutcome {
-	if err := a.client.RevokeExecution(ctx, authID); err != nil {
+	resp, err := a.client.adminRequest(ctx, http.MethodDelete, authorizationPath(authID), nil)
+	if err == nil {
+		_, err = decodeAuthorization(resp, authID, true)
+	}
+	if err != nil {
 		return sandbox.GatewayRevokeOutcome{Outcome: sandbox.OpUnknown, Err: err}
 	}
 	return sandbox.GatewayRevokeOutcome{Outcome: sandbox.OpSucceeded}

@@ -36,7 +36,11 @@ func TestExecutionInstanceReadsHeaderFromAdminConfigOnly(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	id, err := client.ExecutionInstance(context.Background())
+	adapter, err := NewSandboxGatewayAdapter(client)
+	if err != nil {
+		t.Fatal(err)
+	}
+	id, err := adapter.ExecutionInstance(context.Background())
 	if err != nil || id != "gw-7" {
 		t.Fatalf("ExecutionInstance = %q, %v; want gw-7", id, err)
 	}
@@ -72,7 +76,11 @@ func TestExecutionInstanceErrorsKeepRemoteStatusOrCode(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			_, err = client.ExecutionInstance(context.Background())
+			adapter, err := NewSandboxGatewayAdapter(client)
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, err = adapter.ExecutionInstance(context.Background())
 			var gwErr *Error
 			if !errors.As(err, &gwErr) {
 				t.Fatalf("err = %v (%T); want *Error", err, err)
