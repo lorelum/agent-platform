@@ -59,7 +59,7 @@ SQLite / Kubernetes / IPC / 外部 API adapter → 实现对应端口
 cmd/llm-gateway → gateway；CP 仅经管理 HTTP 客户端访问网关
 ```
 
-[AP Sandbox](../adr/0038-ephemeral-sandbox-domain.md) 管理临时隔离现场，按需经 `gatewayclient` 使用内部 `/admin/executions` 临时授权。它不接管已在仓库退役的旧 Pi 服务；升级前由部署方[排空旧版本](../operations/gateway-and-executions.md#从启用了旧-pi-服务的版本升级)，SQLite 迁移保持原样。
+[AP Sandbox](../adr/0038-ephemeral-sandbox-domain.md) 为每个临时工作区创建独立 Pod。控制面按 Caller 隔离请求，保存操作键和执行状态，通过 mTLS 访问 daemon。文件与日志留在现场，调用方在回收前读取或导出。模型访问由 `gatewayclient` 通过内部 `/admin/executions` 接口登记和撤销临时授权。
 
 领域不导入 SQLite 等技术实现。SQLite 文件按能力实现存取，调用领域拥有的不变量；它不再定义跨域 DTO。HTTP 负责认证、解码、错误/响应映射及静态资源；导入选择、catalog 引用、装配预览/应用政策由所属能力处理。跨域端口使用明确输入，不把装配临时字段塞回 `environment.Container`。
 

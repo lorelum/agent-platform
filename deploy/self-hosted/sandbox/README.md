@@ -1,6 +1,6 @@
 # AP Sandbox 独立执行域部署与现场验证
 
-本目录交付 [总体设计 #576](https://github.com/lorelum/agent-platform/issues/576) 与 [A2 #578](https://github.com/lorelum/agent-platform/issues/578) 的独立执行域清单（默认无网，可选模型网关）、证书引导与现场验证步骤。独立于 [deploy/self-hosted/](../kustomization.yaml) 渲染，不改变常驻 Worker。完整自托管部署前置、入口代理要求、黑盒验收（`cmd/sandbox-smoke`）与外部 HTTP 接入说明见 [AP Sandbox 部署与接入指南](../../../docs/operations/sandbox.md)（平台运维总入口见 [ops-runbook.md](../../../docs/operations/ops-runbook.md)）。
+本目录包含 AP Sandbox 执行域清单、证书引导与现场验证步骤。执行域独立于[平台清单](../kustomization.yaml)渲染，不改变常驻 Worker。部署要求、入口代理与黑盒验收见 [AP Sandbox 部署与接入指南](../../../docs/operations/sandbox.md)。
 
 ## 1. 部署执行域（先建域与配额，再做前置探针）
 
@@ -131,7 +131,7 @@ EOF
      - `AP_SANDBOX_TEMPLATE_IMAGE="...@sha256:..."`、`AP_SANDBOX_DAEMON_IMAGE="...@sha256:..."`
    - 完成后立即删除该临时测试 Pod，并核对 `kubectl -n ap-sandbox get pods,secrets` 无残留试验资源，常驻工作区不受影响。
 
-## 5. CP 启用配置、Caller 轮换、排空与未决人工核对（切片 A3）
+## 5. CP 启用配置、Caller 轮换、排空与未决人工核对
 
 Sandbox 在 CP 侧默认关闭；默认无网模式可在未部署 LLM 网关时冷启动。
 
@@ -246,7 +246,7 @@ Sandbox 在 CP 侧默认关闭；默认无网模式可在未部署 LLM 网关时
      ```
 5. **拉起 CP 验证自动收尾**：恢复 `replicas=1` 后，CP 清理器将继续删除剩余已确认资源（如已知 `secret_uid`），确认清零后由 CP 自行置 `terminated`、起算 24h 保留并释放一次活跃配额。
 
-## 6. B1 模型网关出口（`gateway-only`，可选）
+## 6. 模型网关出口（`gateway-only`，可选）
 
 默认关闭；未设置 `CONTROL_PLANE_SANDBOX_GATEWAY_CLUSTER_IP` 时，Sandbox 保持纯无网模式（`none`），不依赖 Gateway。
 
@@ -285,7 +285,7 @@ Sandbox 在 CP 侧默认关闭；默认无网模式可在未部署 LLM 网关时
 5. 用可达对照验证 `gateway-only` 只通执行端口，拒绝真实管理/普通 Service 地址、公网和 TCP/UDP 53。对照 `none` 要直接测执行 Service IP，不能把无法解析当作端口隔离。
 6. 记录镜像版本、资源预留和上限、采样间隔。按 Ready 空闲、启动、等模型、工具执行、退出后空闲及销毁采样，前后建议各 60 秒。优先看已有 cgroup v2 `cpu.stat`、`memory.current`、`memory.peak`、`memory.stat` 的 anon/file、`pids.current`、`pids.peak`、`pids.max`，辅以 kubelet stats。分开记录 `/tmp`、HOME（各 256 MiB）、`/work` 及共享镜像；报告回落、残留和缺测项，采样最大值仅是峰值下界，不为采样增加节点权限。
 
-## 7. B2 受控公网出站与通用基座按任务装配（`internet` / `internet-gateway`，可选）
+## 7. 受控公网出站与通用基座按任务装配（`internet` / `internet-gateway`，可选）
 
 默认关闭；未设置 `CONTROL_PLANE_SANDBOX_INTERNET_ENABLED=true` 时，升级不改变既有 `none` / `gateway-only` 行为。**AP 只决定谁能选哪种网络模式以及 Pod 标签，集群和部署者负责实际能连到哪里。**
 
@@ -314,7 +314,7 @@ Sandbox 在 CP 侧默认关闭；默认无网模式可在未部署 LLM 网关时
 | 最终模式 | 公网与受控 DNS（部署侧） | AP 模型授权与 `:8082` | 所需部署开关与 Caller 权限 |
 | --- | --- | --- | --- |
 | `none` | 否 | 否 | 无 |
-| `gateway-only` | 否 | 是（沿用 B1 固定解析） | `CONTROL_PLANE_SANDBOX_GATEWAY_CLUSTER_IP` + Caller `gateway` |
+| `gateway-only` | 否 | 是（固定地址解析） | `CONTROL_PLANE_SANDBOX_GATEWAY_CLUSTER_IP` + Caller `gateway` |
 | `internet` | 是 | 否（不发令牌、无 `HostAliases`） | `CONTROL_PLANE_SANDBOX_INTERNET_ENABLED=true` + Caller `allowInternet: true` |
 | `internet-gateway` | 是 | 是 | 以上两项均启用且 Caller 同时具备 `allowInternet: true` 与 `gateway` |
 
@@ -371,9 +371,9 @@ Sandbox 在 CP 侧默认关闭；默认无网模式可在未部署 LLM 网关时
    - `/work/tools`、`/work/bin`、`/work/cache` 不加入 Export 白名单，防止缓存与二进制污染导出结果；任务销毁时随 `/work` 卷一同释放，其他现场不可见。
    - 依赖与安全纪律：固定工具版本并核对发行包校验和；注意 CLI 安装本身不等于已完成第三方账号登录；安装阶段通过普通 Exec（`injectGateway: false`）执行，避免向安装脚本暴露模型令牌。
 
-### 7.5 可重复联合实验步骤（B1 基线对照与 B2 动态装配）
+### 7.5 对照验证离线交付与联网装配
 
-1. **留存 B1 无公网基线**：先用相同通用基座（在上传限额与兼容性允许时离线交付同版本资产；若环境不同须标明不可直接比较项）、固定 Codex 版本、相同模型和等价任务，按 §6.2 跑通一次 `network=gateway-only` 对照记录。
+1. **记录无公网基线**：先用相同通用基座（在上传限额与兼容性允许时离线交付同版本资产；若环境不同须标明不可直接比较项）、固定 Codex 版本、相同模型和等价任务，按 §6.2 跑通一次 `network=gateway-only` 对照记录。
 2. **验证真实四模式网络矩阵**：分别创建 `none`、`gateway-only`、`internet`、`internet-gateway` 四个现场，核对：
    - `none`：公网、DNS 与 `:8082` 均不通，`injectGateway=true` 返 `422 SANDBOX_INJECT_GATEWAY_DISALLOWED`；
    - `gateway-only`：仅 `:8082` 通，公网与 DNS 不通；

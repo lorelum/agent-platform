@@ -9,7 +9,9 @@
 - 平台运维总入口：[ops-runbook.md](ops-runbook.md)
 - 架构与信任边界决策：[ADR 0038](../adr/0038-ephemeral-sandbox-domain.md)
 
-默认仅开放无网模式 `network: "none"`，不依赖模型网关或公网出站，不改变常驻 Worker。可选的 B1 模型网关出口（`gateway-only`）与 B2 受控公网出站（`internet` / `internet-gateway`）均默认关闭，启用与前置安全验证见 [deploy/self-hosted/sandbox/README.md](../../deploy/self-hosted/sandbox/README.md#6-b1-模型网关出口gateway-only可选)。
+网络默认关闭。`gateway-only` 提供受限模型访问；`internet` 允许受控公网出站；`internet-gateway` 同时需要两项授权。配置与连通性验证见[执行域部署说明](../../deploy/self-hosted/sandbox/README.md)。
+
+使用 `GET /v1/sandboxes?state=ready&limit=20` 查询当前 Caller 的就绪现场。省略 `state` 可查询其他状态；`limit` 默认 20、最大 100，使用 `cursor` 翻页。`ready` 表示现场就绪，不表示命令正在运行或模型授权有效。
 
 ---
 
@@ -48,7 +50,7 @@
    - **无损轮换**：保持 `callerId` 不变，在 `tokens` 数组先追加新密钥并重启 CP → 调用方切换新密钥 → 移除旧密钥并重启 CP。资源归属与三类操作键作用域不变。
 4. **启用与关闭**：
    - 启用：`CONTROL_PLANE_SANDBOX_ENABLED=true`（不依赖模型网关，无网关即可冷启动）。按节点可用 CPU/内存 Request 余量合理设置 `CONTROL_PLANE_SANDBOX_GLOBAL_MAX_ACTIVE` 与 `CONTROL_PLANE_SANDBOX_GLOBAL_MAX_QUEUED`（`standard` 档默认单实例请求 `1000m` CPU / `2048Mi` 内存）。
-   - 可选网络能力（默认均关闭）：模型网关能力由 `CONTROL_PLANE_SANDBOX_GATEWAY_CLUSTER_IP` 与 Caller `gateway` 控制；受控公网出站由 `CONTROL_PLANE_SANDBOX_INTERNET_ENABLED=true` 与 Caller `allowInternet: true` 独立控制（须先在部署侧完成 CNI、DNS、节点与回流隔离实测，再开启开关，详见 [deploy/self-hosted/sandbox/README.md](../../deploy/self-hosted/sandbox/README.md#7-b2-受控公网出站与通用基座按任务装配internet--internet-gateway可选)）。
+   - 可选网络能力（默认均关闭）：模型网关能力由 `CONTROL_PLANE_SANDBOX_GATEWAY_CLUSTER_IP` 与 Caller `gateway` 控制；受控公网出站由 `CONTROL_PLANE_SANDBOX_INTERNET_ENABLED=true` 与 Caller `allowInternet: true` 独立控制（须先在部署侧完成 CNI、DNS、节点与回流隔离实测，再开启开关，详见 [deploy/self-hosted/sandbox/README.md](../../deploy/self-hosted/sandbox/README.md)）。
    - 关闭/排空：先将 `CONTROL_PLANE_SANDBOX_GLOBAL_MAX_ACTIVE=0`（或将 Caller `maxActive` 置 `0`）并重启 CP 阻断新受理；待所有实例收敛至 `terminated`/`cancelled` 且 `kubectl -n ap-sandbox get pods,secrets -l app.kubernetes.io/name=ap-sandbox` 清零后再关闭开关或轮换 CA。
 
 ### 4. 反向代理与 Ingress 传输要求

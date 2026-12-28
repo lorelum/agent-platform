@@ -1,6 +1,6 @@
 # AP Sandbox CP ↔ Daemon 内部协议 v1
 
-本协议定义控制面（CP）与沙箱容器内静态 Go 守护进程 `ap-sandbox-daemon` 之间的私网控制与数据面合同，对应 [ADR 0038](../../../../docs/adr/0038-ephemeral-sandbox-domain.md)、总体设计 [#576](https://github.com/lorelum/agent-platform/issues/576) 及切片 A1–A5（[#577](https://github.com/lorelum/agent-platform/issues/577)、[#578](https://github.com/lorelum/agent-platform/issues/578)、[#579](https://github.com/lorelum/agent-platform/issues/579)）。
+本协议定义控制面与沙箱内 `ap-sandbox-daemon` 之间的私网控制与数据传输。身份与交付边界见 [ADR 0038](../../../../docs/adr/0038-ephemeral-sandbox-domain.md)。
 
 - **调用方向**：严格单向 `CP → Sandbox Pod (:4701)`。调用方绝不直连 Pod；Pod 不回连 CP。
 - **事实边界**：单容器同 UID 模型下，daemon 回报的所有命令结果、日志与文件清单均标 `source: "sandbox"`，不宣称防篡改审计。
@@ -50,14 +50,14 @@ daemon 启动时从 Downward API（`metadata.uid`）读取 `podUid`，从启动�
   - `X-AP-Sandbox-ID` 不匹配 → `409 Conflict`（`code: "INSTANCE_MISMATCH"`）
   - `X-AP-Pod-UID` 不匹配 → `409 Conflict`（`code: "POD_UID_MISMATCH"`）
 - **在途升级与版本配对策略**：禁止静默降级或协商。
-  - 同一主版本 `v1` 增量交付端点（如 A2 → A4 新增 `/v1/uploads/*` 与 `/v1/exports`，A4 → A5 新增 `/v1/execs*`）升级时，应先排空旧 daemon 镜像的在途实例（或待其自然终结）后再将新模板钉定到含新端点的 daemon digest；若 CP 在过渡期接触到尚未实现对应切片的旧 daemon，旧路由统一返回 `404 NOT_FOUND`，CP **绝不得**把通用路由 `404 NOT_FOUND` 误判为业务缺失（如 `404 UPLOAD_NOT_FOUND`、`404 PATH_NOT_FOUND` 或 `404 EXEC_NOT_FOUND`），避免触发误封锁或误结案。
+  - `v1` 端点不兼容时先排空在途实例，再切换模板中的 daemon digest。通用路由错误 `404 NOT_FOUND` 不表示业务资源缺失。CP 仅按对应的 `UPLOAD_NOT_FOUND`、`PATH_NOT_FOUND` 或 `EXEC_NOT_FOUND` 处理缺失，避免误封锁或误结案。
   - 破坏性升级至 `v2` 仅允许二选一：（1）CP 同时兼容 `v1`（已固定 `v1` daemon digest 的在途沙箱）与 `v2`（新出队沙箱）；（2）停受理并排空所有在途 `v1` 沙箱后再升级 CP 与固定 daemon digest。
 
 ---
 
 ## 3. Pod 安全上下文、权限与布局约束
 
-A2 在目标集群实测一次并冻结唯一 daemon 布局（`ImageVolume` 直启或受信任 init 复制至只读卷）。Pod 必须满足：
+Pod 从只读 `ImageVolume` 直接启动 daemon，必须满足：
 
 - `restartPolicy: Never`（单容器生命周期内 PID 1 退出即容器终结，不原地重启）；
 - 独立 PID 命名空间，daemon 为 **PID 1**（负责回收孤儿进程）；
@@ -93,7 +93,7 @@ A2 在目标集群实测一次并冻结唯一 daemon 布局（`ImageVolume` 直�
 - `idleSince`：单调时钟 + UTC 时间戳。初始化于 daemon 自检完成进入 `running` 时刻；**仅在**已登记的 `activeOp` 结束释放时重置；所有只读端点（`/v1/ready`、`/v1/status`、`/v1/uploads/{key}` GET、`/v1/execs/{id}` GET、`/v1/execs/{id}/logs`）**绝不重置 `idleSince`**。
 - 内存去重与围栏表：`uploads[uploadKey]`、`fencedUploads[uploadKey]`、`execs[execId]`、`fencedExecs[execId]`。
 
-### 4.2 单活动登记与原子条件空闲封锁（A2/A3 接缝）
+### 4.2 单活动登记与原子条件空闲封锁
 
 **登记新活动（上传、稳定导出、Exec 共用）**：在短锁内原子检查：
 1. `lifecycle != "running"` → 按当前状态返回 `409 IDLE_FENCED` / `409 STOPPING` / `409 DEADLINE_EXPIRED` / `500 DAEMON_UNHEALTHY`。
@@ -156,24 +156,24 @@ A2 在目标集群实测一次并冻结唯一 daemon 布局（`ImageVolume` 直�
 
 ## 6. 端点规范（`:4701/v1/*`）
 
-| 切片 | 方法与路径 | 用途 | 是否重置 `idleSince` |
+| 职责 | 方法与路径 | 用途 | 是否重置 `idleSince` |
 | --- | --- | --- | --- |
-| **A2** | `GET /v1/ready` | 就绪握手、权限与布局核验 | 否 |
-| **A2** | `GET /v1/status` | 查询生命周期、当前活动与封锁状态 | 否 |
-| **A2** | `POST /v1/lifecycle/idle-fence` | 原子条件空闲封锁（幂等可查） | 否 |
-| **A2** | `POST /v1/lifecycle/stop` | 显式停止并退出 | 否 |
-| **A4** | `POST /v1/uploads/{uploadKey}` | 流式接收、校验摘要并原子提交 | 释放 `activeOp` 时重置 |
-| **A4** | `GET /v1/uploads/{uploadKey}` | 只读查询内存上传状态与回执 | 否 |
-| **A4** | `POST /v1/uploads/{uploadKey}/fence-absent` | 原子核验 `uploadKey` 是否存在；不存在则落内存拒绝围栏 | 否 |
-| **A4** | `POST /v1/exports` | 占锁稳定导出（`multipart/mixed` 归档 + 末尾完成清单） | 释放 `activeOp` 时重置 |
-| **A5** | `POST /v1/execs` | 同步受理（原子 claim + 锁外 spawn + 异步泵） | 释放 `activeOp` 时重置 |
-| **A5** | `GET /v1/execs` | 内部只读批量快照（每沙箱至多 256 条元数据，不含输入/日志） | 否 |
-| **A5** | `GET /v1/execs/{execId}` | 只读查询 Exec 状态（支持有界 `waitMs`） | 否 |
-| **A5** | `POST /v1/execs/{execId}/fence-absent` | 原子核验 `execId` 是否存在；不存在则落内存拒绝围栏 | 否 |
-| **A5** | `POST /v1/execs/{execId}/kill` | 终止在途 Exec 并回收进程组 | 否（由释放触发） |
-| **A5** | `GET /v1/execs/{execId}/logs` | 按流与字节偏移读取持久化日志切片 | 否 |
+| 生命周期 | `GET /v1/ready` | 就绪握手、权限与布局核验 | 否 |
+| 生命周期 | `GET /v1/status` | 查询生命周期、当前活动与封锁状态 | 否 |
+| 生命周期 | `POST /v1/lifecycle/idle-fence` | 原子条件空闲封锁（幂等可查） | 否 |
+| 生命周期 | `POST /v1/lifecycle/stop` | 显式停止并退出 | 否 |
+| 文件 | `POST /v1/uploads/{uploadKey}` | 流式接收、校验摘要并原子提交 | 释放 `activeOp` 时重置 |
+| 文件 | `GET /v1/uploads/{uploadKey}` | 只读查询内存上传状态与回执 | 否 |
+| 文件 | `POST /v1/uploads/{uploadKey}/fence-absent` | 原子核验 `uploadKey` 是否存在；不存在则落内存拒绝围栏 | 否 |
+| 文件 | `POST /v1/exports` | 占锁稳定导出（`multipart/mixed` 归档 + 末尾完成清单） | 释放 `activeOp` 时重置 |
+| 命令 | `POST /v1/execs` | 同步受理（原子 claim + 锁外 spawn + 异步泵） | 释放 `activeOp` 时重置 |
+| 命令 | `GET /v1/execs` | 内部只读批量快照（每沙箱至多 256 条元数据，不含输入/日志） | 否 |
+| 命令 | `GET /v1/execs/{execId}` | 只读查询 Exec 状态（支持有界 `waitMs`） | 否 |
+| 命令 | `POST /v1/execs/{execId}/fence-absent` | 原子核验 `execId` 是否存在；不存在则落内存拒绝围栏 | 否 |
+| 命令 | `POST /v1/execs/{execId}/kill` | 终止在途 Exec 并回收进程组 | 否（由释放触发） |
+| 命令 | `GET /v1/execs/{execId}/logs` | 按流与字节偏移读取持久化日志切片 | 否 |
 
-### 6.1 A2 端点
+### 6.1 生命周期端点
 
 `GET /v1/ready` 的 `execMaxTimeoutSeconds` 是单轮预算上限（整数 3600..25200 秒），不是剩余时间。新版 daemon 声明 25200；仅缺字段的旧 v1 按 3600，显式 null、类型或范围错误拒绝就绪。CP 在原 Pod UID 校验通过的就绪转移中保存原值，不按当时部署值裁剪；升级前已就绪记录按 3600。仅新键受部署与原 daemon 较小上限约束。旧 CP 仍限 3600；先升级 CP 再登记新 daemon digest。沿用 `effectiveDeadlineAt = min(派发前当前时间 + timeoutSeconds, deadlineAt)`，不重新计时或延长现场。
 
@@ -201,7 +201,7 @@ A2 在目标集群实测一次并冻结唯一 daemon 布局（`ImageVolume` 直�
 - **`POST /v1/lifecycle/idle-fence`**（CP 超时 `5s`）：见 §4.2；成功 `200 OK` 返回 `{ fenced: true, reason, fencedAt, idleSince }`；冲突返 `409 BUSY` 或 `409 NOT_IDLE`（§5 统一信封）。
 - **`POST /v1/lifecycle/stop`**（CP 超时 `5s`）：请求 `{ "reason": "deleted_by_caller", "gracePeriodSeconds": 2 }`。`reason` 枚举：`deleted_by_caller` / `deadline_exceeded` / `write_fence_timeout`（无条件停止）或 `reclaim_idle_fenced`（要求当前已 `idle_fenced`，否则 `409 NOT_IDLE_FENCED`）。`gracePeriodSeconds` `0..10`（默认 `2`）。返回 `200 OK` `{ "accepted": true, "lifecycle": "stopping", "reason": "...", "stoppedAt": "..." }`。
 
-### 6.2 A4 端点（流式原子上传、围栏与稳定导出）
+### 6.2 流式原子上传、围栏与稳定导出
 
 #### `POST /v1/uploads/{uploadKey}`
 
@@ -302,7 +302,7 @@ A2 在目标集群实测一次并冻结唯一 daemon 布局（`ImageVolume` 直�
   - **提交响应头前错误码约定**：规范路径/项数/格式非法返 `400 INVALID_ARGUMENT`；活沙箱请求目标不存在精确返 `404 PATH_NOT_FOUND`（与通用路由 `404 NOT_FOUND` 区分）；越界链接或特殊文件返 `422 SYMLINK_ESCAPES_ROOT` / `422 UNSUPPORTED_FILE_TYPE`；展开/单文件/条目或请求体超限返 `413 PAYLOAD_TOO_LARGE`；活动冲突返 `409 BUSY`。
   - 流中途发生 I/O 错、超限、取消或截止时，daemon **绝不发出 `complete: true`**，直接中止连接（不追加错误 JSON 或关闭边界）并释放锁。
 
-### 6.3 A5 端点（Exec 原子 Claim、异步泵、围栏、停止与日志）
+### 6.3 Exec 原子 Claim、异步泵、围栏、停止与日志
 
 #### `POST /v1/execs`
 

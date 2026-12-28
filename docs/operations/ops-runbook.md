@@ -9,7 +9,7 @@
 | 常驻镜像候选、整组更新、Central/Worker Bridge 证书、AP Custom、数据保留与 `--adopt-worker` 恢复 | [常驻环境与 Paseo 运维](resident-and-paseo.md) |
 | OMP、GitHub OAuth、Lark CLI、Skills、用户指令、MCP、原生 Plugin/Hook 与公共资源库 | [装配与外部集成运维](assembly-and-integrations.md) |
 | 本地账号初始化/恢复、管理 Bearer 轮换、用户启停与多用户资源归属迁移 | [账号与资源归属运维](accounts-and-access.md) |
-| LLM 网关三协议、预置组、升级窗口与旧 Pi 服务切换前置 | [网关运维与升级前置](gateway-and-executions.md) |
+| LLM 网关三协议、预置组、升级窗口和排空检查 | [网关运维](gateway-and-executions.md) |
 | AP Sandbox 自托管部署、代理要求、黑盒验收与外部 HTTP 接入指南 | [AP Sandbox 部署与接入指南](sandbox.md)（执行域清单与现场探针见 [deploy/self-hosted/sandbox/README.md](../../deploy/self-hosted/sandbox/README.md)） |
 | CP SQLite 迁移演练、跨版本存储升级与备份回退 | [控制面存储升级与恢复](storage-upgrades.md) |
 

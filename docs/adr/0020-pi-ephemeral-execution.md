@@ -9,4 +9,4 @@
 
 ## 退役边界
 
-[AP Sandbox 的设计](./0038-ephemeral-sandbox-domain.md)使用独立会话式现场与在线交付，不兼容旧 Pi API，也不接管其数据或清理。共享[网关临时授权](./0021-gateway-protocol-groups-execution-auth.md)继续使用。升级前由部署方在旧版本[停受理、排空、处理产物并准备回退](../operations/gateway-and-executions.md#从启用了旧-pi-服务的版本升级)。旧迁移与数据保留在回退窗口内；不以代码退役代替站点验收。
+站点升级前须按[运维手册](../operations/gateway-and-executions.md#从启用了旧-pi-服务的版本升级)完成排空、产物交付和备份。回退窗口内保留旧迁移与数据。
