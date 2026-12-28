@@ -1,6 +1,12 @@
 # AgentPlatform
 
-AgentPlatform 让你把编码 Agent 放在自己的 Kubernetes 集群中作为常驻环境运行。平台采用公共基座与独立 Agent 资产解耦的多 Agent 架构，当前已内置适配 **Codex** 与 **OMP**。即使关闭电脑或切换设备，代码工作区、环境状态与 Agent 会话仍随持久卷保留；你可以通过 Paseo 客户端接入同一个远程工作区，也可以通过 API、定时任务和事件规则驱动自定义 Agent 在隔离沙箱中完成任务并交付结果。
+AgentPlatform 是部署在自己 Kubernetes 集群中的编码 Agent 平台。你可以在常驻 Worker 上跨设备使用 **Codex** 和 **OMP**，用 **Agent Run** 执行自动化任务，也可以通过 **AP Sandbox** 的 HTTP API 创建临时工作区、运行命令或原生 Agent CLI，按需导出文件。
+
+| 你要做什么 | 使用方式 | 结果保存在何处 |
+| --- | --- | --- |
+| 在不同设备上继续开发 | [常驻 Worker 与 Paseo](docs/operations/resident-and-paseo.md) | 工作区与原生状态随持久卷保留，释放算力后可唤醒 |
+| 通过 API、定时计划或事件触发自定义 Agent | [Agent Run](docs/getting-started/first-agent-run.md) | 控制面记录会话和每轮运行，Agent 通过 `save_result` 交付 Markdown |
+| 在隔离环境中装工具、运行测试或评测 Agent | [AP Sandbox](docs/operations/sandbox.md) | 多轮命令共用同一临时工作区，调用方须在到期或删除前导出并保存文件 |
 
 [文档导航](docs/README.md) · [自托管部署指南](docs/getting-started/self-hosting.md) · [首次自定义 Agent 指南](docs/getting-started/first-agent-run.md) · [快速开始](#快速开始) · [架构地图](docs/architecture/README.md)
 
@@ -16,6 +22,7 @@ AgentPlatform 把这些工程边界收口到你自己的 Kubernetes 集群里：
 - **统一装配与隔离凭据**：通过控制面和内置 `llm-gateway-v2` 集中管理模型上游、GitHub/Lark 等外部连接、Skills、MCP、指令文件与插件，运行密钥留在集群 Secret 中不入库。
 - **自定义 Agent 与自动化交付**：创建个人自定义 Agent 配置，按 API、定时计划或事件规则在每会话独立的工作目录（`/run/agent/work`，不挂载 `/workspace`；原生工作区工具在断网沙箱内执行）中运行，并通过 `save_result` 产出持久化的 Markdown 结果文件（当前由启用 AP Custom 的 OMP Worker 提供）。
 - **从 API 启动，在 Paseo 续聊**：控制面持久记录每一轮 `conversation`、Run 与产物索引；启用配套 `paseo-central` 后，可以直接从 Paseo 客户端打开同一段对话继续工作。[会话契约](contracts/agent-run/v1/paseo.md)
+- **AP Sandbox 临时工作区**：每个 Sandbox 使用一个独立 Pod。你可以上传项目、安装 CLI、分轮执行命令、读取日志和导出指定文件。默认无网，模型网关和公网出站分别授权。创建、上传或执行的响应丢失时，按原操作键查回结果，不要重发任务。
 
 ---
 
@@ -23,10 +30,11 @@ AgentPlatform 把这些工程边界收口到你自己的 Kubernetes 集群里：
 
 ### 路径 A：完整自托管部署（Kubernetes，推荐）
 
-官方唯一验证的自托管路径位于 [`deploy/self-hosted/`](deploy/self-hosted/)（单套 Kustomize 清单 + 独立 mTLS 证书引导脚本），覆盖单副本控制面（SQLite + PVC）、无状态 `llm-gateway-v2` 及可选 `paseo-central` 组件：
+[`deploy/self-hosted/`](deploy/self-hosted/) 包含控制面（单副本 SQLite + PVC）、模型网关和可选的 Paseo Central。AP Sandbox 使用[单独的执行域清单](deploy/self-hosted/sandbox/)，不依赖常驻 Worker 或 Paseo。
 
 1. 阅读并按步骤执行 [**自托管部署指南**](docs/getting-started/self-hosting.md)（包含 `ImageVolume` + 双 `subPath` 前置探测、离线 `accounts-init`、候选登记与创建 Worker）。
-2. 完成首次自定义 Agent Run 与 `Release → Wake` 持久化验证：[**首次自定义 Agent Run 指南**](docs/getting-started/first-agent-run.md)。
+2. **常驻开发**：按[首次自定义 Agent Run 指南](docs/getting-started/first-agent-run.md)运行任务，验证 `Release → Wake` 后的工作区。
+3. **临时执行**：按 [AP Sandbox 部署与接入指南](docs/operations/sandbox.md)配置模板、证书和 Caller 凭据。通过 `POST /v1/sandboxes` 创建工作区，等状态为 `ready` 再上传文件、执行命令。用 `GET /v1/sandboxes?state=ready` 查询当前调用方的就绪现场。
 
 ### 路径 B：本地试用控制台（无需 Kubernetes）
 
@@ -60,8 +68,8 @@ npm run dev -- --host 127.0.0.1
 | 本地启动控制台与账号管理 | Go、Node.js 24、SQLite | 仅验证控制面 API、账号与配置界面，不运行集群 Worker |
 | 创建与管理常驻 Worker | Linux `amd64` Kubernetes（支持 `ImageVolume` + 双 `subPath` + `hostUsers: false` + 默认 `StorageClass`）、发布镜像与集群 Secret | 仓库提供官方最小自托管 Kustomize 套件（[`deploy/self-hosted/`](deploy/self-hosted/)）与 `bootstrap-certs.sh`；当前已适配 Codex、OMP 两种常驻 Agent，创建时可按需选配 |
 | 运行自定义 Agent 与自动化 | 已启用 AP Custom 的常驻 Worker（当前基于 OMP）+ 模型接入 | 公开版本支持创建个人配置，默认提供原生工具与 `save_result`（Markdown 结果文件），不预置业务 Skill/MCP 或官方业务预设；运行在每会话独立的 `/run/agent/work` 沙箱内 |
-| Paseo 原生交互与 API 续聊 | 配套适配版 `paseo-central` 镜像、集群内/私网连通性与 mTLS 证书 | **不支持直接对接未适配的 upstream Paseo**；发布的 `paseo-central` 镜像以 `SKIP_WEB_UI=true` 构建，仅提供客户端 `/ws` 接入与 Worker 路由（不含内置 Paseo Web UI）。无 Central 时，控制台、临时任务与 API 自定义 Agent Run 仍可独立运行 |
-| 独立临时任务（Execution Pod） | 额外配置的 Execution 命名空间与准入环境 | 通过执行 API 创建一次性独立 Pod，交付输入并收集输出，见 [OpenAPI 契约](contracts/http/control-plane.yaml) |
+| Paseo 原生交互与 API 续聊 | 配套适配版 `paseo-central` 镜像、集群内/私网连通性与 mTLS 证书 | **不支持直接对接未适配的 upstream Paseo**；发布的 `paseo-central` 镜像以 `SKIP_WEB_UI=true` 构建，仅提供客户端 `/ws` 接入与 Worker 路由（不含内置 Paseo Web UI）。无 Central 时，控制台、AP Sandbox 与 API 自定义 Agent Run 仍可独立运行 |
+| AP Sandbox 临时隔离现场 | 独立 Sandbox 执行域、固定模板与 Caller 凭据 | 通过 Sandbox API 在独立 Pod 中操作工作区、执行命令并在线导出文件；默认无网，详见[部署与接入指南](docs/operations/sandbox.md) |
 
 - **目标架构与拓扑**：当前发布镜像仅提供 **`linux/amd64`**；控制面为**单副本 SQLite（`replicas: 1`、`Recreate`）**，不支持多副本 HA。
 - **`paseo-central` 镜像获取与本地复现**：本仓库通过 [deploy/paseo/source.env](deploy/paseo/source.env) 锁定适配版 Paseo 源码提交与 Node 基础镜像 digest，随平台版本一同推送至 `ghcr.io/lorelum/agent-platform/paseo-central:<tag>`；如需在本地复现与 CI 一致的构建：
@@ -97,9 +105,12 @@ docker build --platform linux/amd64 \
 flowchart LR
   Web[Web 控制台 / API] --> CP[Go 控制面]
   CP -->|资源生命周期| K8s[Kubernetes]
+  Caller[外部程序] -->|Sandbox HTTP API| CP
+  CP -->|mTLS 文件与命令| Sandbox[AP Sandbox · 临时 Pod]
+  Sandbox -->|按需授权| GW[LLM Gateway v2]
   CP -->|配置与运维 IPC| Ops[Worker 运维 runtime]
   CP -->|Agent Run| Bridge[Worker bridge]
-  CP -->|模型路由管理| GW[LLM Gateway v2]
+  CP -->|模型路由管理| GW
   Client[Paseo 客户端] --> Central[Paseo Central]
   Central -->|原生交互| Bridge
   Central -->|AP 会话与续聊| CP
@@ -118,6 +129,7 @@ Paseo Central 负责客户端连接路由与 Host 交互；控制面持有账号
 | 按目标查找项目文档与契约入口 | [文档导航](docs/README.md) |
 | 从零在 Kubernetes 部署平台 | [自托管部署指南](docs/getting-started/self-hosting.md) · [部署目录入口](deploy/README.md) |
 | 跑通第一次自定义 Agent Run 与持久化验证 | [首次自定义 Agent Run 指南](docs/getting-started/first-agent-run.md) |
+| 创建临时工作区、执行命令、下载成果 | [AP Sandbox 接入指南](docs/operations/sandbox.md) · [API 与协议](contracts/sandbox/README.md) |
 | 日常运维、候选登记、镜像验证与恢复 | [运维手册](docs/operations/ops-runbook.md) · [常驻镜像与组合冒烟](workers/resident/README.md) |
 | 控制面数据库升级、回退与架构决策 | [控制面存储升级与恢复](docs/operations/storage-upgrades.md) · [架构决策（ADR）](docs/adr/) |
 | 前端控制台开发与认证边界 | [运维控制台说明](web/README.md) |
@@ -133,8 +145,8 @@ Paseo Central 负责客户端连接路由与 Host 交互；控制面持有账号
 AgentPlatform 的构建离不开优秀的开源社区与上游项目，特别感谢以下项目及其贡献者：
 
 - [**Paseo**](https://www.npmjs.com/package/@getpaseo/server)：提供客户端接入与远程 Agent 会话交互能力。
+- [**E2B**](https://github.com/e2b-dev/E2B)：AP Sandbox 的临时工作区、命令执行与文件交互设计参考了 E2B 的开源实践。
 - [**OpenAI Codex CLI**](https://github.com/openai/codex) 与 [**OMP**](https://www.npmjs.com/package/@oh-my-pi/pi-coding-agent)：提供常驻开发环境中的原生编码 Agent 运行时与 SDK 能力。
-- [**Pi**](https://www.npmjs.com/package/@earendil-works/pi-coding-agent)：提供独立临时任务（Execution Pod）的编码 Agent 执行运行时。
 - [**a13n**](https://github.com/converge-ai-labs/agent-foundation)（`converge-ai-labs/agent-foundation`）：在自有基础设施上运行与管理 AI Agent 的开源实践与思路启发。
 
 同时也感谢 [Bun](https://github.com/oven-sh/bun)、[GitHub CLI](https://github.com/cli/cli)、[Lark CLI](https://github.com/larksuite/cli) 等底层运行时与工具项目。完整上游许可证与再分发声明见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。

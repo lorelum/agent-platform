@@ -21,7 +21,7 @@
 
 ## 集群部署前置与核验
 
-1. **镜像可达性**：官方发布镜像支持匿名拉取。部署或恢复前，确认集群节点能拉取目标版本。仅当镜像仓库或代理要求认证时，才需在使用该镜像的命名空间（如 `agents`、`agent-admission`、`agent-executions`）中为相应 ServiceAccount 配置 `imagePullSecrets`。
+1. **镜像可达性**：官方发布镜像支持匿名拉取。部署或恢复前，确认集群节点能拉取目标版本。仅当镜像仓库或代理要求认证时，才需在使用该镜像的命名空间中为相应 ServiceAccount 配置 `imagePullSecrets`。
 2. **业务与 mTLS Secret**：按 `../platform/*.example` 及 [Central Paseo 准入和 Worker 证书](../../docs/operations/resident-and-paseo.md#central-paseo-准入和-worker-证书) 在集群中准备 `control-plane-secrets`、网关密钥、以及 5 组 Central/Bridge mTLS Secret（`paseo-cp-admission`、`paseo-central-admission`、`paseo-worker-ca`、`paseo-worker-probe`、`paseo-central-bridge`）。真实密钥值不入 Git、日志或普通文件，轮换走受限集群 Secret 操作。网关密钥由 watch 热载，其余按对应服务的重启要求处理。
 3. **恢复/应用静态期望态**：在部署方的外部 GitOps 仓库（或静态 K8s 清单）中确认 Namespace、RBAC、PVC、Service、Ingress、证书与静态 Deployment 就位，再运行 `./scripts/verify.sh`。不要在本仓寻找生产静态 manifest 或手工 apply 替代 GitOps。
 4. **客户端接入地址**：实例地址形如 `ctr-<hex12>.<worker-base-domain>`（例如 `ctr-<hex12>.agent.example.internal`）。AP 环境详情提供该实例的独立连接密码。
@@ -32,7 +32,7 @@
 
 发布提交先合入 `main` 并等待 push CI 产出不可变的 `sha-<short>` 镜像，再为该提交打新的 `baseline-vX.Y` tag 触发 `release-retag`。CP 和网关通过外部 GitOps 仓库 bump 镜像 tag 与 Flux rollout 更新。
 
-`resident-worker:baseline-vX.Y` 交付 Worker Bridge 和运维 runtime。Paseo 由 Central 提供。管理员须使用同一发布 run 产出的完整候选 artifact（`resident-candidate.json`）原子登记。单个 tag 存在不构成候选，不从 `framework_images` 拼装常驻目标。候选登记不更新旧实例；新建固定所选候选，旧实例只通过显式完整组合更新切换，受理时仍为 released 的实例保持零副本。Pi execution 映射独立管理。
+`resident-worker:baseline-vX.Y` 交付 Worker Bridge 和运维 runtime。Paseo 由 Central 提供。管理员须使用同一发布 run 产出的完整候选 artifact（`resident-candidate.json`）原子登记。单个 tag 存在不构成候选。候选登记不更新旧实例；新建固定所选候选，旧实例只通过显式完整组合更新切换，受理时仍为 released 的实例保持零副本。
 
 固定 Agent 集合内的组合更新、幂等重放、拆分组合恢复与故障处理见[常驻与 Paseo 运维手册](../../docs/operations/resident-and-paseo.md)。不支持原地加装 OMP、存量事实采集或一体式维护转换。更新前安排维护窗口并停止使用原生会话；`202` 仅表示目标受理，不保证进程、会话或投影已采用。
 

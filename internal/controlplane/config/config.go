@@ -13,21 +13,12 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/google/go-containerregistry/pkg/name"
 	daemonv1 "github.com/lorelum/agent-platform/contracts/sandbox/daemon/v1"
-	"github.com/lorelum/agent-platform/internal/controlplane/execution/environment"
 	"github.com/lorelum/agent-platform/internal/controlplane/sandbox"
 )
 
 // Config 控制面运行时配置。
 type Config struct {
-	AdmissionNamespace string
-	// ExecutionToken 执行 API 专用 Bearer（ADR 0020 决策 1），与 APIToken 分开，只能调用 /v1/executions*；
-	// ExecutionCallerID 是绑定该凭据的固定调用方 ID，幂等作用域用它而不是 token 值。二者全有或全无。
-	ExecutionToken        string
-	ExecutionCallerID     string
-	ExecutionCPImage      string
-	EnvironmentRegistries []string
 	// ListenAddr HTTP 监听地址（默认 :8080）
 	ListenAddr string
 	// DBPath SQLite 存储路径（默认 ~/.agent-platform/control-plane.db）
@@ -61,9 +52,8 @@ type Config struct {
 	PaseoExposureEnabled bool
 	PaseoDomainSuffix    string // hostname = ctr-<hex12>.<suffix>，多标签域，如 agent.example.internal
 
-	// Sandbox (Slice A/B1/B2 ephemeral Sandbox lifecycle) is independently disabled by default,
-	// uses the fixed execution namespace ap-sandbox, and does not depend on
-	// ExecutionToken or legacy Pi admission. Setting SandboxGatewayClusterIP enables
+	// Sandbox is disabled by default and uses the fixed namespace ap-sandbox.
+	// Setting SandboxGatewayClusterIP enables
 	// gateway model access backed by the existing llm-gateway admin client; setting
 	// SandboxInternetEnabled enables controlled public internet egress modes (Pod-labeled
 	// for deployer-managed egress/DNS policies).
@@ -135,11 +125,6 @@ func Load() (*Config, error) {
 		}
 	}
 	c := &Config{
-		AdmissionNamespace:      os.Getenv("CONTROL_PLANE_ADMISSION_NAMESPACE"),
-		ExecutionToken:          os.Getenv("CONTROL_PLANE_EXECUTION_TOKEN"),
-		ExecutionCallerID:       os.Getenv("CONTROL_PLANE_EXECUTION_CALLER_ID"),
-		ExecutionCPImage:        os.Getenv("CONTROL_PLANE_EXECUTION_CP_IMAGE"),
-		EnvironmentRegistries:   splitEnvironmentRegistries(os.Getenv("CONTROL_PLANE_ENVIRONMENT_REGISTRIES")),
 		ListenAddr:              envOr("CONTROL_PLANE_LISTEN", ":8080"),
 		DBPath:                  envOr("CONTROL_PLANE_DB", home+"/.agent-platform/control-plane.db"),
 		LogLevel:                envOr("CONTROL_PLANE_LOG_LEVEL", "info"),
@@ -246,38 +231,6 @@ func (c *Config) validate() error {
 	if c.RuntimeDialTemplate != "" && !strings.Contains(c.RuntimeDialTemplate, ":") && !strings.Contains(c.RuntimeDialTemplate, "{{port}}") {
 		return fmt.Errorf("非法 runtime 拨号模板 %q（须含端口或 {{port}} 占位符）", c.RuntimeDialTemplate)
 	}
-	if (c.ExecutionToken == "") != (c.ExecutionCallerID == "") {
-		return fmt.Errorf("execution token 与 caller id 必须同时设置")
-	}
-	if c.ExecutionToken != "" {
-		ref, imageErr := name.NewDigest(c.ExecutionCPImage, name.StrictValidation)
-		if imageErr != nil || ref.Name() != c.ExecutionCPImage || !regexp.MustCompile(`^sha256:[a-f0-9]{64}$`).MatchString(ref.DigestStr()) {
-			return fmt.Errorf("execution CP image must be an immutable repository@sha256:digest reference")
-		}
-		if !c.K8sConfigured || c.AdmissionNamespace == "" || c.GatewayAdminToken == "" {
-			return fmt.Errorf("execution requires Kubernetes, environment admission and gateway admin credentials")
-		}
-		if len(c.ExecutionToken) < 32 || c.ExecutionToken == c.APIToken {
-			return fmt.Errorf("execution token 至少 32 字节且必须不同于 CONTROL_PLANE_TOKEN")
-		}
-		if !callerIDRe.MatchString(c.ExecutionCallerID) {
-			return fmt.Errorf("非法 execution caller id %q", c.ExecutionCallerID)
-		}
-	}
-	if c.AdmissionNamespace != "" || len(c.EnvironmentRegistries) > 0 {
-		if c.AdmissionNamespace == "" || len(c.EnvironmentRegistries) == 0 || !c.K8sConfigured {
-			return fmt.Errorf("environment admission requires namespace, registry prefixes and Kubernetes configuration")
-		}
-		if !regexp.MustCompile(`^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$`).MatchString(c.AdmissionNamespace) {
-			return fmt.Errorf("invalid admission namespace")
-		}
-		if c.AdmissionNamespace == c.K8sNamespace {
-			return fmt.Errorf("admission namespace must be separate from worker namespace")
-		}
-		if err := environment.ValidatePrefixes(c.EnvironmentRegistries); err != nil {
-			return err
-		}
-	}
 	// Central admission requires Kubernetes lifecycle evidence and the existing domain suffix.
 	if c.PaseoExposureEnabled {
 		if !c.K8sConfigured {
@@ -329,15 +282,4 @@ func boolEnvOr(key string, def bool) (bool, error) {
 		return false, fmt.Errorf("非法 %s %q: %w", key, raw, err)
 	}
 	return v, nil
-}
-
-func splitEnvironmentRegistries(raw string) []string {
-	if raw == "" {
-		return nil
-	}
-	result := strings.Split(raw, ",")
-	for i := range result {
-		result[i] = strings.TrimSpace(result[i])
-	}
-	return result
 }

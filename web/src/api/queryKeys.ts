@@ -48,6 +48,5 @@ export const queryKeys = {
   runtimeAssets: {
     resident: () => ['resident-candidate'] as const,
     residentAgents: () => ['resident-agents'] as const,
-    executions: () => ['execution-environments'] as const,
   },
 } as const;

@@ -10,7 +10,7 @@ Paseo/原生客户端已经拥有真实交互与历史；CP 再维护 session/tu
 
 ## 设计
 
-Paseo/原生客户端拥有常驻交互、thread/turn/session 和原生历史。CP 不维护原生会话表、事件流转发或重连对账。临时执行是独立领域，见 [ADR 0020](./0020-pi-ephemeral-execution.md)。
+Paseo/原生客户端拥有常驻交互、thread/turn/session 和原生历史。CP 不维护原生会话表、事件流转发或重连对账。临时 Sandbox 是独立领域，见 [ADR 0038](./0038-ephemeral-sandbox-domain.md)。
 
 `POST /v1/containers/{id}/wake` 只受理资源准备：released 在已有环境锁内重读并 CAS 到 creating，返回 202；creating 为 202、running 为 200 幂等，failed/deleting 拒绝，忙返回冲突。running 表示资源就绪与运维 IPC 握手，不表示原生推理健康。
 

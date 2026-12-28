@@ -47,7 +47,8 @@
 - [账号与资源归属运维](operations/accounts-and-access.md)：离线 `accounts-init` / `accounts-recover`、账号归属与管理自动化 Bearer 边界。
 - [常驻环境与 Paseo 运维](operations/resident-and-paseo.md)：常驻 Worker 数据保留边界、AP Custom 约束、mTLS 信任根与证书轮换注意事项。
 - [配置装配与外部连接运维](operations/assembly-and-integrations.md)：Skills、MCP、指令文件、原生插件及 GitHub / 外部连接装配边界。
-- [网关与临时执行运维](operations/gateway-and-executions.md)：`llm-gateway-v2` 上游规则与独立临时 Pod 执行运维。
+- [AP Sandbox 部署与接入](operations/sandbox.md)：模板、网络授权、工作区生命周期、命令执行和文件交付。[HTTP 与内部协议](../contracts/sandbox/README.md)
+- [网关运维](operations/gateway-and-executions.md)：模型上游、临时授权、维护窗口与升级检查。
 - [控制面存储升级与恢复](operations/storage-upgrades.md)：SQLite 单写者迁移路径、版本升级数据兼容与卷/Secret 恢复边界。
 
 ---

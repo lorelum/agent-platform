@@ -1,6 +1,6 @@
-# AP Sandbox 切片 A 正反例与故障收敛样例
+# AP Sandbox 请求示例与故障恢复
 
-本文件配套正式 [CP OpenAPI（A3 生命周期 / A4 文件上传与导出 / A5 Exec 与日志）](../../http/control-plane.yaml)、[跨端点语义索引](./slice-a-staging.md) 与 [CP ↔ daemon 协议 v1](../daemon/v1/protocol.md)，逐条对照 [总体设计 #576](https://github.com/lorelum/agent-platform/issues/576) §4.3 的 **`1A`、`2`、`3`、`4`、`5A`、`8A`** 及 [#577](https://github.com/lorelum/agent-platform/issues/577) 验收边界。所有地址、凭据与摘要均为占位符；A3/A4/A5 正式字段定义均见 OpenAPI，此处仅给可互通样例与精确判据。
+公开字段见 [CP OpenAPI](../../http/control-plane.yaml)，幂等规则见[跨端点语义索引](./slice-a-staging.md)。[CP ↔ daemon 协议](../daemon/v1/protocol.md)仅用于内部协调。地址、凭据与摘要均为占位符。
 
 ---
 
@@ -92,10 +92,10 @@ Content-Type: application/json
   }
   ```
   > 过 24h 物理清理后同样返回上述 `404`。客户端**严禁把未命中、过期或未知当作可自动重放依据**；确认新开实验须生成新键。
-- **切片 A 拒绝模型（1A） vs 切片 B 网关不可达（1B，A 不发射）**：
-  - 1A 请求 `network: "gateway-only"` → `422 SANDBOX_MODEL_CAPABILITY_DISABLED`；
-  - 1B 已开放模型但 `:8082` 不可达 → `503 SANDBOX_GATEWAY_UNAVAILABLE`；
-  - 两者均严禁静默降级为 `none` 或启动未授权 Pod。
+- **区分准入拒绝与受理后的网关故障**：
+  - 部署未启用模型能力时请求 `network: "gateway-only"` → `422 SANDBOX_MODEL_CAPABILITY_DISABLED`。
+  - 创建已返回 `202`，准备 Pod 时无法获取网关实例 → 按原创建键查回现场，检查 `terminationReason: "gateway_unavailable"`。登记结果未确认则为 `gateway_registration_unknown`，不重发登记请求。
+  - 不自动降级为 `none`。现场 `ready` 也不保证下一次模型调用成功。
 
 ---
 

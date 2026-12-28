@@ -179,8 +179,7 @@ type GatewayRevokeOutcome struct {
 	Err     error
 }
 
-// GatewayAuthorizer is the narrow domain port for gateway execution-plane authorization,
-// keeping the sandbox domain decoupled from Pi execution service and gatewayclient adapters.
+// GatewayAuthorizer is the narrow domain port for gateway execution-plane authorization.
 type GatewayAuthorizer interface {
 	ExecutionInstance(ctx context.Context) (string, error)
 	RegisterSandboxAuthorization(ctx context.Context, authID string, auth GatewayAuthorization) GatewayRegisterOutcome

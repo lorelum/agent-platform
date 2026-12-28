@@ -10,7 +10,7 @@
 | 配置、Skills、MCP 与 Plugin 的应用 | `internal/controlplane/assembly/` 保存来源、接受内容和应用事实。`internal/controlplane/native/` 解释原生格式。分别验证文件交付、运行时加载和实际采用。 |
 | 普通原生会话 | Paseo Central 管理 Host 和客户端交互。`cmd/worker-bridge/`、`internal/workerbridge/` 负责 Worker 一侧的受认证连接与原生进程，共享定义在 `internal/workercontract/`。 |
 | 常驻 Worker 上的 AP 自定义会话和 Agent Run | `internal/controlplane/agentrun/` 管理 conversation、每轮 Run 和有序记录。Central 展示会话，Worker 保存独立 SDK 上下文。启动回执丢失时查询原 Run，避免重复发送 prompt。 |
-| 独立临时 Pod 执行 | `internal/controlplane/execution/` 管理准入、签名协议、输入和交付。Pi 镜像及 wrapper 在 `agents/pi/execution/`。 |
+| AP Sandbox 临时隔离现场 | `internal/controlplane/sandbox/` 管理受理、操作键与回收。`cmd/ap-sandbox-daemon/` 提供现场进程，私网协议与边界见 `contracts/sandbox/`。 |
 | 模型代理与网关管理 | `cmd/llm-gateway/` 和 `internal/gateway/`。网关数据面、管理面和执行入口各有鉴权边界。 |
 
 `cmd/control-plane/` 装配 Go 服务和依赖。本地无 Kubernetes 配置时可运行 HTTP/DB。常驻基座在 `workers/resident/`，专属资产在 `agents/{codex,omp}/resident/`，TS 运维命令由 `workers/ops-runtime/` 在 Worker 内执行。
@@ -24,7 +24,7 @@
 | Paseo Central ↔ Worker bridge | 核对 [bridge 协议与兼容样例](contracts/worker-bridge/v2/) 和[工作区读取协议](contracts/worker-bridge/workspace-read/v1/protocol.md)。协议变化须同时说明 Central 与 Worker 的版本配对、授权角色和目标 Pod 身份。 |
 | Agent Run 与 Paseo 续聊 | 分别对照 [CP ↔ Worker 协议](contracts/agent-run/v1/protocol.md) 和 [Central ↔ AP 会话契约](contracts/agent-run/v1/paseo.md)。覆盖 Pod 身份、回执丢失、重复请求和同一会话的历史恢复等受影响行为。 |
 | 常驻镜像或原生启动链 | 用实际三镜像执行 `python3 workers/resident/test/image-smoke.py BASE CODEX OMP`，参数依次为基座、Codex 和 OMP 资产镜像。身份风险改动另覆盖 `--identity`。 |
-| Go 领域、Web 或 Pi wrapper | Go 先测改动包，全量入口为 `go build ./cmd/...`、`go vet ./...`、`go test -race ./...`；涉及依赖或 Dockerfile 输入时运行 `bash scripts/check-k8s-imports.sh` 与 `bash scripts/check-image-inputs.sh`。Web 在 `web/` 运行 `npm ci && npm test && npm run build`。Pi 在 `agents/pi/execution/` 运行 `npm ci --ignore-scripts && npm test`。 |
+| Go 领域或 Web | Go 先测改动包，全量入口为 `go build ./cmd/...`、`go vet ./...`、`go test -race ./...`；涉及依赖或 Dockerfile 输入时运行 `bash scripts/check-k8s-imports.sh` 与 `bash scripts/check-image-inputs.sh`。Web 在 `web/` 运行 `npm ci && npm test && npm run build`。 |
 
 已发布的 SQLite 迁移按原样保留，schema 变化追加[迁移文件](internal/controlplane/adapters/sqlite/migrations/)。从受影响的旧 schema 准备有代表性的数据，用生产迁移路径打开副本，断言升级后仍能读到正确的资源、归属或历史。涉及卷和 Secret 时，分别说明恢复边界。[控制面存储升级与恢复](docs/operations/storage-upgrades.md)
 

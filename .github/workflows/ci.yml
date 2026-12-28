@@ -64,7 +64,6 @@ jobs:
         steps.filter.outputs.omp-assets == 'true' ||
         steps.production-ci.outputs.rebuild == 'true') && 'true' || 'false' }}
       llm-gateway-v2: ${{ (steps.filter.outputs.llm-gateway-v2 == 'true' || steps.production-ci.outputs.rebuild == 'true') && 'true' || 'false' }}
-      pi-runtime: ${{ (steps.filter.outputs.pi-runtime == 'true' || steps.production-ci.outputs.rebuild == 'true') && 'true' || 'false' }}
       ap-sandbox-daemon: ${{ (steps.filter.outputs.ap-sandbox-daemon == 'true' || steps.production-ci.outputs.rebuild == 'true') && 'true' || 'false' }}
       paseo-central: ${{ steps.filter.outputs.paseo-central == 'true' && 'true' || 'false' }}
 
@@ -205,9 +204,6 @@ jobs:
               - internal/gateway/**
               - '!**/*_test.go'
               - '!**/*.md'
-            pi-runtime:
-              - agents/pi/execution/**
-              - '!**/*.md'
             ap-sandbox-daemon:
               - .dockerignore
               - go.mod
@@ -226,7 +222,6 @@ jobs:
               - '**'
               - '!.github/workflows/ci.yml'
               - '!web/**'
-              - '!agents/pi/execution/**'
               - '!agents/omp/resident/runner/**'
               - '!workers/resident/test/{agent-run-image-probe.mjs,bridge-image-probe.mjs,bridge-image-smoke.sh}'
               - '!workers/resident/test/{github-native-probe.py,github-native-smoke.mjs,github-smoke.py,lark-smoke.mjs}'
@@ -249,7 +244,7 @@ jobs:
         run: |
           jq -e '. as $flags | all(("go", "web", "production-ci", "control-plane", "resident-worker",
             "codex-assets", "omp-assets", "resident-smoke", "resident-identity", "plugin-matrix",
-            "connector-smoke", "llm-gateway-v2", "pi-runtime", "ap-sandbox-daemon", "paseo-central");
+            "connector-smoke", "llm-gateway-v2", "ap-sandbox-daemon", "paseo-central");
             . as $key | $flags[$key] == "true" or $flags[$key] == "false")' <<< "$FLAGS" > /dev/null
 
   verify:
@@ -265,8 +260,7 @@ jobs:
       !cancelled() && (github.event_name == 'workflow_dispatch' ||
       (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/')) ||
       (needs.changes.result == 'success' && (github.event_name == 'push' ||
-      needs.changes.outputs.go == 'true' || needs.changes.outputs.web == 'true' ||
-      needs.changes.outputs.pi-runtime == 'true')))
+      needs.changes.outputs.go == 'true' || needs.changes.outputs.web == 'true')))
     env:
       CHECK_GO: ${{ needs.changes.outputs.go != 'false' }}
       CHECK_WEB: ${{ needs.changes.outputs.web == 'true' }}
@@ -280,7 +274,7 @@ jobs:
           go-version-file: go.mod
           cache: ${{ runner.environment != 'self-hosted' }}
       - name: Setup Node
-        if: env.CHECK_GO == 'true' || env.CHECK_WEB == 'true' || needs.changes.outputs.pi-runtime == 'true'
+        if: env.CHECK_GO == 'true' || env.CHECK_WEB == 'true'
         uses: actions/setup-node@v6
         with:
           node-version: 24
@@ -288,15 +282,7 @@ jobs:
           package-manager-cache: false
           cache-dependency-path: |
             workers/ops-runtime/package-lock.json
-            agents/pi/execution/package-lock.json
             web/package-lock.json
-      # Pi 包更新只验证 Pi，不连带执行无关 Go/前端测试。
-      - name: Pi runtime wrapper tests
-        if: needs.changes.outputs.pi-runtime == 'true'
-        working-directory: agents/pi/execution
-        run: |
-          npm ci --ignore-scripts --no-audit --no-fund --registry=${{ vars.CI_NPM_REGISTRY || 'https://registry.npmjs.org' }}
-          npm test
 
       - name: Verify Web and Go/TS in parallel
         if: env.CHECK_GO == 'true' || env.CHECK_WEB == 'true'
@@ -380,7 +366,6 @@ jobs:
       github.event_name == 'pull_request' && !github.event.pull_request.draft &&
       (needs.changes.outputs.control-plane == 'true' ||
       needs.changes.outputs.llm-gateway-v2 == 'true' ||
-      needs.changes.outputs.pi-runtime == 'true' ||
       needs.changes.outputs.ap-sandbox-daemon == 'true')
     permissions:
       contents: read
@@ -441,46 +426,6 @@ jobs:
           tags: agent-platform/llm-gateway-v2:ci
           cache-from: ${{ runner.environment != 'self-hosted' && 'type=gha,scope=llm-gateway-v2' || '' }}
 
-      - name: Build pi-runtime image
-        if: needs.changes.outputs.pi-runtime == 'true'
-        uses: docker/build-push-action@v7
-        with:
-          context: agents/pi/execution
-          file: agents/pi/execution/Dockerfile
-          build-args: NPM_REGISTRY=${{ vars.CI_NPM_REGISTRY || 'https://registry.npmjs.org' }}
-          push: false
-          load: true
-          tags: agent-platform/pi-runtime:ci
-          cache-from: ${{ runner.environment != 'self-hosted' && 'type=gha,scope=pi-runtime' || '' }}
-
-      # 把运行时注入 Node 22 / glibc 任务镜像，在 非 root + drop ALL + 只读根文件系统 下
-      # 对模拟模型端点跑 Pi 工具调用、--session 恢复、musl 失败可区分（不调用真实模型）
-      - name: Setup Node for pi-runtime smoke
-        if: needs.changes.outputs.pi-runtime == 'true'
-        uses: actions/setup-node@v6
-        with:
-          node-version: 24
-          package-manager-cache: false
-
-      - name: Smoke pi-runtime image
-        id: pi
-        if: needs.changes.outputs.pi-runtime == 'true'
-        timeout-minutes: 10
-        working-directory: agents/pi/execution
-        env:
-          RUNTIME_IMAGE: agent-platform/pi-runtime:ci
-          APSMOKE_RUN: ${{ github.run_id }}-${{ github.run_attempt }}
-        run: node test/image-smoke.mjs
-
-      # runner 被强杀时 finally 清理不会执行；自托管机与生产共用，按 label 兜底清理
-      - name: Cleanup pi-runtime smoke leftovers
-        if: always() && needs.changes.outputs.pi-runtime == 'true'
-        env:
-          APSMOKE_RUN: ${{ github.run_id }}-${{ github.run_attempt }}
-        run: |
-          docker ps -aq --filter "label=apsmoke=${APSMOKE_RUN}" | xargs -r docker rm -f
-          docker network ls -q --filter "label=apsmoke=${APSMOKE_RUN}" | xargs -r docker network rm
-          docker volume ls -q --filter "label=apsmoke=${APSMOKE_RUN}" | xargs -r docker volume rm -f
       - name: Build ap-sandbox-daemon image
         if: needs.changes.outputs.ap-sandbox-daemon == 'true'
         uses: docker/build-push-action@v7
@@ -506,7 +451,6 @@ jobs:
         run: |
           [[ '${{ needs.changes.outputs.control-plane }}' == false || '${{ steps.cp.outcome }}' == success ]]
           [[ '${{ needs.changes.outputs.llm-gateway-v2 }}' == false || '${{ steps.gateway.outcome }}' == success ]]
-          [[ '${{ needs.changes.outputs.pi-runtime }}' == false || '${{ steps.pi.outcome }}' == success ]]
           [[ '${{ needs.changes.outputs.ap-sandbox-daemon }}' == false || '${{ steps.sandbox-daemon.outcome }}' == success ]]
 
   resident-build:
@@ -727,7 +671,6 @@ jobs:
           WEB: ${{ needs.changes.outputs.web }}
           CP: ${{ needs.changes.outputs.control-plane }}
           GATEWAY: ${{ needs.changes.outputs.llm-gateway-v2 }}
-          PI: ${{ needs.changes.outputs.pi-runtime }}
           SANDBOX_DAEMON: ${{ needs.changes.outputs.ap-sandbox-daemon }}
           RESIDENT: ${{ needs.changes.outputs.resident-smoke }}
           PASEO: ${{ needs.changes.outputs.paseo-central }}
@@ -751,8 +694,8 @@ jobs:
             echo "$name: required=$required result=$result"
             [[ "$result" == success || ( "$required" == false && "$result" == skipped ) ]]
           }
-          require_group verify "$VERIFY_RESULT" "$GO" "$WEB" "$PI"
-          require_group images "$IMAGES_RESULT" "$CP" "$GATEWAY" "$PI" "$SANDBOX_DAEMON"
+          require_group verify "$VERIFY_RESULT" "$GO" "$WEB"
+          require_group images "$IMAGES_RESULT" "$CP" "$GATEWAY" "$SANDBOX_DAEMON"
           require_group resident "$RESIDENT_RESULT" "$RESIDENT"
           require_group paseo "$PASEO_RESULT" "$PASEO"
 
@@ -785,13 +728,12 @@ jobs:
         env:
           CP: ${{ needs.changes.outputs.control-plane }}
           GATEWAY: ${{ needs.changes.outputs.llm-gateway-v2 }}
-          PI: ${{ needs.changes.outputs.pi-runtime }}
           SANDBOX_DAEMON: ${{ needs.changes.outputs.ap-sandbox-daemon }}
         run: |
           bash scripts/ci-main-images.sh "${{ github.event.before }}" "ghcr.io/$IMAGE_REPOSITORY" \
-            control-plane "$CP" llm-gateway-v2 "$GATEWAY" pi-runtime "$PI" ap-sandbox-daemon "$SANDBOX_DAEMON"
+            control-plane "$CP" llm-gateway-v2 "$GATEWAY" ap-sandbox-daemon "$SANDBOX_DAEMON"
       - name: Set up Docker Buildx
-        if: steps.images.outputs.build-control-plane == 'true' || steps.images.outputs.build-llm-gateway-v2 == 'true' || steps.images.outputs.build-pi-runtime == 'true' || steps.images.outputs.build-ap-sandbox-daemon == 'true'
+        if: steps.images.outputs.build-control-plane == 'true' || steps.images.outputs.build-llm-gateway-v2 == 'true' || steps.images.outputs.build-ap-sandbox-daemon == 'true'
         uses: docker/setup-buildx-action@v4
         with:
           name: ${{ runner.environment == 'self-hosted' && 'agent-platform-ci' || '' }}
@@ -839,27 +781,6 @@ jobs:
           docker buildx imagetools create \
             -t "ghcr.io/${IMAGE_REPOSITORY}/llm-gateway-v2:sha-${SHORT_SHA}" \
             "${{ steps.images.outputs.source-llm-gateway-v2 }}"
-
-      - name: Build and push pi-runtime image
-        if: steps.images.outputs.build-pi-runtime == 'true'
-        uses: docker/build-push-action@v7
-        with:
-          context: agents/pi/execution
-          file: agents/pi/execution/Dockerfile
-          build-args: NPM_REGISTRY=${{ vars.CI_NPM_REGISTRY || 'https://registry.npmjs.org' }}
-          push: true
-          tags: |
-            ghcr.io/${{ env.IMAGE_REPOSITORY }}/pi-runtime:main
-            ghcr.io/${{ env.IMAGE_REPOSITORY }}/pi-runtime:sha-${{ env.SHORT_SHA }}
-          cache-from: ${{ runner.environment != 'self-hosted' && 'type=gha,scope=pi-runtime' || '' }}
-          cache-to: ${{ runner.environment != 'self-hosted' && 'type=gha,scope=pi-runtime,mode=max' || '' }}
-
-      - name: Alias pi-runtime sha tag (no rebuild)
-        if: steps.images.outputs.build-pi-runtime == 'false'
-        run: |
-          docker buildx imagetools create \
-            -t "ghcr.io/${IMAGE_REPOSITORY}/pi-runtime:sha-${SHORT_SHA}" \
-            "${{ steps.images.outputs.source-pi-runtime }}"
 
       - name: Build and push ap-sandbox-daemon image
         if: steps.images.outputs.build-ap-sandbox-daemon == 'true'
@@ -1159,7 +1080,7 @@ jobs:
             [[ -n "$image_name" ]] || continue
             retag_images+=("$image_name")
           done <<< "$manifest_image_names"
-          retag_images+=(llm-gateway-v2 pi-runtime paseo-central ap-sandbox-daemon)
+          retag_images+=(llm-gateway-v2 paseo-central ap-sandbox-daemon)
           for img in "${retag_images[@]}"; do
             echo ">> ${img}:${RELEASE_TAG} <- sha-${SHORT_SHA}"
             docker buildx imagetools create \

@@ -1,15 +1,15 @@
-# AP Sandbox 公开 HTTP 暂存合同（切片 A · 无网现场）
+# AP Sandbox HTTP 语义、限额与故障恢复
 
-> **暂存与移交说明（零双份真源）**：本文在切片 A1（[#577](https://github.com/lorelum/agent-platform/issues/577)）冻结切片 A 公开无网 HTTP 合同。按 [契约导航](../README.md) 约定，**A3（[#579](https://github.com/lorelum/agent-platform/issues/579)）、A4（[#582](https://github.com/lorelum/agent-platform/issues/582)）与 A5（[#583](https://github.com/lorelum/agent-platform/issues/583)）的全部路径、操作、Schema、响应头与错误码均已移交正式 [control-plane.yaml](../../http/control-plane.yaml) 并生成 `web/src/api/types.ts`**；本文仅保留跨端点共享语义、规范指纹算法与切片 A 限额摘要（零重复字段定义）。
+> [Control Plane OpenAPI](../../http/control-plane.yaml) 定义公开路径、字段、响应头与错误码。本文说明多次请求之间的约束和客户端恢复方式。
 
-- **适用范围**：仅离线（`network: "none"`）；拒绝模型能力与 `injectGateway: true`；不发布批次、网关或私有镜像直传假路由。
-- **关联合同**：[CP ↔ daemon 协议 v1](../daemon/v1/protocol.md)、[切片 A 正反例](./slice-a-examples.md)、[ADR 0038](../../../docs/adr/0038-ephemeral-sandbox-domain.md)。
+- **网络与模型**：`GET /v1/sandbox/capabilities` 返回当前 Caller 可用的网络模式。模型网关与公网出站分别授权；`injectGateway: true` 仅适用于含模型网关的现场。
+- **关联合同**：[CP ↔ daemon 协议 v1](../daemon/v1/protocol.md)、[请求与恢复示例](./slice-a-examples.md)、[ADR 0038](../../../docs/adr/0038-ephemeral-sandbox-domain.md)。
 
 ---
 
 ## 1. 认证、Caller 权限与存在性隐藏
 
-- **专用认证**：所有 `/v1/sandbox*` 与 `/v1/sandboxes*` 端点仅接受专用 Caller Bearer（`Authorization: Bearer <sandbox-api-key>`）。CP 管理 Token、本地用户 Cookie 与旧 `ExecutionToken` 均返 `401 UNAUTHORIZED`。Sandbox 独立开关未启用时统一返 `503 SANDBOX_UNAVAILABLE`。
+- **专用认证**：所有 `/v1/sandbox*` 与 `/v1/sandboxes*` 端点仅接受专用 Caller Bearer（`Authorization: Bearer <sandbox-api-key>`）。仅提供 CP 管理 Token 或本地用户 Cookie 时返回 `401 UNAUTHORIZED`。Sandbox 独立开关未启用时统一返 `503 SANDBOX_UNAVAILABLE`。
 - **稳定归属**：`callerId`（`^[a-z0-9][a-z0-9._-]{0,63}$`）仅由服务端凭据映射决定，轮换 Key 不改归属与幂等域。
 - **跨归属 `404` 优先级**：
   - **查回或操作已有资源的端点**（`GET/DELETE /v1/sandboxes/{sandboxId}`、`GET /v1/sandbox/create-keys/{createKey}`、`GET .../upload-keys/{uploadKey}`、`GET .../exec-keys/{opKey}`、`GET/POST .../execs/{execId}*`）：认证后优先校验目标资源/键存在且 `callerId` 匹配，再执行参数（`400`）、状态（`409`/`410`）或能力检查；不存在、已过期清理或归属他人均返完全同形的 **`404 SANDBOX_NOT_FOUND`**（`"sandbox not found"`）。
@@ -20,7 +20,7 @@
 
 ## 2. 统一错误信封与错误码
 
-非 2xx JSON 响应复用现行 [control-plane.yaml](../../http/control-plane.yaml) 的 `ErrorResponse` 结构（`{ "error": { "code", "message", "status", "traceId" } }`）；下表新增的 `SANDBOX_*` 错误码枚举由 A3/A4/A5 随各自实际发射该错误码的 Handler 增量加入 OpenAPI，不在 A1 提前写入未实现枚举。错误 `message` 脱敏，不泄露 Pod IP、Secret 名称/值、K8s 原始报错或命令 stderr。
+非 2xx JSON 响应使用 [OpenAPI](../../http/control-plane.yaml) 的 `ErrorResponse` 结构（`{ "error": { "code", "message", "status", "traceId" } }`）。错误 `message` 不泄露 Pod IP、Secret 名称或值、Kubernetes 原始错误或命令 stderr。
 
 | 语义分类 | HTTP | 错误码 | 说明与恢复动作 |
 | --- | --- | --- | --- |
@@ -42,7 +42,7 @@
 | 现场已终止 | `410` | `SANDBOX_TERMINATED` | 沙箱已删除、空闲回收或到截止期 |
 | 内容不可用 | `410` | `SANDBOX_CONTENT_UNAVAILABLE` | 在线文件或日志随 `emptyDir` 消失（已确认回执仍可 GET） |
 | 体积/条目超限 | `413` | `SANDBOX_PAYLOAD_TOO_LARGE` | 上传/导出体积、条目数、单文件或 Exec 请求体超限 |
-| 模型未开放（A） | `422` | `SANDBOX_MODEL_CAPABILITY_DISABLED` | 切片 A 未开放模型能力时请求 `network: "gateway-only"`；绝不降级 `none` |
+| 模型能力未启用 | `422` | `SANDBOX_MODEL_CAPABILITY_DISABLED` | 请求需要模型网关的网络模式，但部署没有启用模型能力；不降级为 `none` |
 | 禁止网关注入 | `422` | `SANDBOX_INJECT_GATEWAY_DISALLOWED` | 在 `network: "none"` 沙箱请求 `injectGateway: true` |
 | 永久超配额 | `422` | `SANDBOX_QUOTA_EXCEEDED` | 单请求永久超全局或该 Caller 有效上限，入队即拒 |
 | 校验失败 | `422` | `SANDBOX_DIGEST_MISMATCH` / `SANDBOX_ARCHIVE_INVALID` / `SANDBOX_EXEC_CWD_MISSING` | 上传摘要不符、归档含越界链接或特殊文件、Exec `cwd` 缺失 |
@@ -51,7 +51,6 @@
 | 队列已满 | `429` | `SANDBOX_QUEUE_FULL` | 全局或该 Caller 排队槽已满；附 `Retry-After` 头（活跃满但队列有位时正常入队 `queued`） |
 | 子系统未启用 | `503` | `SANDBOX_UNAVAILABLE` | CP 未启用 Sandbox 独立开关 |
 | 结果不明 | `503` / `504` | `SANDBOX_OPERATION_UNKNOWN` | CP 派发后失联/超时，已置 `unknown` 并写封锁；禁盲目重放，用键 GET 观察 |
-| *（切片 B 对比，A 不发射）* | `503` | `SANDBOX_GATEWAY_UNAVAILABLE` | *仅切片 B：已开启并配置模型能力但 `:8082` 网关不可达时发射，与 A 的 `422` 严格区分* |
 
 ---
 
@@ -72,7 +71,7 @@
 `requestFingerprint` 统一定义为 `"sha256:" + lowerHex(SHA256(canonicalUTF8JSON))`。序列化规则：UTF-8 编码、对象键按 Unicode 码点升序排列、无多余空白、不做 HTML 转义、整数无小数/指数。**哈希前先补齐省略的默认值**，确保省略字段与显式传入默认值得到同一指纹：
 
 - **`create` 规范对象**：`{idleTimeoutSeconds, labels, network, provisioningTimeoutSeconds, queueTimeoutSeconds, resourceProfile, template, ttlSeconds}`。
-  - 省略 `labels` 规约为 `{}`（键升序）；省略 `network` 规约为 `"none"`；省略超时按生效默认值补齐；省略 `resourceProfile` 取模板默认档。
+  - 省略 `labels` 规约为 `{}`（键升序）；省略 `network` 取创建时模板的 `defaultNetwork`（缺省 `none`）；省略超时按生效默认值补齐；省略 `resourceProfile` 取模板默认档。
   - **旧快照重放规则**：`POST /v1/sandboxes` 必须先查 `(callerId, createKey)`。若旧记录已存在，比较来访请求时，省略的默认项以**旧记录保存的初始模板/默认快照**补齐，绝不因后续模板更新把原重放误判为冲突或产生新实例。
 - **`upload` 规范对象**：`{contentSha256, mode, target}`。`contentSha256` 为小写 64 hex；`target` 去除尾斜杠（重复 `//`、`..` 直接 `400` 拒绝）。
 - **`exec` 规范对象**：`{argv, cwd, env, injectGateway, stdinSha256, timeoutSeconds}`。
@@ -86,7 +85,7 @@
 
 ---
 
-## 4. 切片 A 限额、超时与默认值总表
+## 4. 限额、超时与默认值
 
 | 类别 | 参数 | 默认值 | 允许范围 / 硬上限 | 说明 |
 | --- | --- | --- | --- | --- |
@@ -111,9 +110,9 @@
 
 ---
 
-## A3 能力发现、固定模板与沙箱生命周期（已移交正式 OpenAPI）
+## 能力发现、固定模板与沙箱生命周期
 
-> **正式真源**：A3（[#579](https://github.com/lorelum/agent-platform/issues/579)）已将下列 6 路径 / 8 操作与全部请求/响应/可空字段/错误码定义移交至 [contracts/http/control-plane.yaml](../../http/control-plane.yaml) 并生成 `web/src/api/types.ts`（零双份真源，此处不再保留重复字段表）：
+> 以下操作的请求和响应见 [OpenAPI](../../http/control-plane.yaml)：
 >
 > - `GET /v1/sandbox/capabilities`（`getSandboxCapabilities`）
 > - `GET /v1/sandbox/templates`（`listSandboxTemplates`）与 `GET /v1/sandbox/templates/{name}`（`getSandboxTemplate`）
@@ -125,9 +124,9 @@
 
 ---
 
-## A4 流式原子上传、上传键查回与稳定导出（已移交正式 OpenAPI）
+## 流式原子上传、上传键查回与稳定导出
 
-> **正式真源**：A4（[#582](https://github.com/lorelum/agent-platform/issues/582)）已将下列 3 路径 / 3 操作与全部请求头、响应头、Schema（`SandboxUploadReceipt`、`SandboxExportRequest`、`SandboxExportManifest`）及错误码移交至 [contracts/http/control-plane.yaml](../../http/control-plane.yaml) 并生成 `web/src/api/types.ts`（零双份真源，此处不再保留重复字段定义表）：
+> 以下操作的请求和响应见 [OpenAPI](../../http/control-plane.yaml)：
 >
 > - `POST /v1/sandboxes/{sandboxId}/uploads`（`uploadSandboxFiles`）
 > - `GET /v1/sandboxes/{sandboxId}/upload-keys/{uploadKey}`（`getSandboxUploadByKey`）
@@ -139,9 +138,9 @@
 
 ---
 
-## A5 Exec 同步受理、操作键查回、有界等待与日志流（已移交正式 OpenAPI）
+## Exec 同步受理、操作键查回、有界等待与日志流
 
-> **正式真源**：A5（[#583](https://github.com/lorelum/agent-platform/issues/583)）已将下列 5 路径 / 5 操作与全部请求体、响应头、Schema（`SandboxExecRequest`、`SandboxExecKillRequest`、`SandboxExecView`、`SandboxExecStatus`、`SandboxExecTerminatedBy`、`SandboxExecLogStream`）及错误码移交至 [contracts/http/control-plane.yaml](../../http/control-plane.yaml) 并生成 `web/src/api/types.ts`（零双份真源，此处不再保留重复字段定义表）：
+> 以下操作的请求和响应见 [OpenAPI](../../http/control-plane.yaml)：
 >
 > - `POST /v1/sandboxes/{sandboxId}/execs`（`createSandboxExec`）
 > - `GET /v1/sandboxes/{sandboxId}/execs/{execId}`（`getSandboxExec`）

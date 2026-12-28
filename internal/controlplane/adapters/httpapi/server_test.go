@@ -26,8 +26,6 @@ import (
 	"github.com/lorelum/agent-platform/internal/controlplane/assembly/mcp"
 	"github.com/lorelum/agent-platform/internal/controlplane/config"
 	"github.com/lorelum/agent-platform/internal/controlplane/environment"
-	taskenv "github.com/lorelum/agent-platform/internal/controlplane/execution/environment"
-	execservice "github.com/lorelum/agent-platform/internal/controlplane/execution/service"
 	"github.com/lorelum/agent-platform/internal/controlplane/usecase"
 	_ "modernc.org/sqlite"
 )
@@ -130,15 +128,15 @@ func TestHTTPFixturesIsolateWrites(t *testing.T) {
 	for _, name := range []string{"first", "after cleanup"} {
 		t.Run(name, func(t *testing.T) {
 			server := newTestServer(t, "test-token")
-			before := doReq(t, server.Handler(), http.MethodGet, "/v1/framework-images/pi", "test-token")
+			before := doReq(t, server.Handler(), http.MethodGet, "/v1/catalog/profiles/isolation-test", "test-token")
 			if before.Code != http.StatusNotFound {
 				t.Fatalf("another fixture's resource is visible: %d %s", before.Code, before.Body.String())
 			}
-			created := doBodyReq(t, server.Handler(), http.MethodPost, "/v1/framework-images", "test-token", `{"framework":"pi","repository":"ghcr.io/example/pi-worker","tag":"baseline-v2.15"}`)
+			created := doBodyReq(t, server.Handler(), http.MethodPost, "/v1/catalog/profiles", "test-token", `{"id":"isolation-test","framework":"codex","name":"isolation-test","data":{"entries":[{"displayName":"Example","model":"example","contextWindow":400000,"reasoningLevels":["low"]}]}}`)
 			if created.Code != http.StatusCreated {
 				t.Fatalf("independent creation failed: %d %s", created.Code, created.Body.String())
 			}
-			after := doReq(t, server.Handler(), http.MethodGet, "/v1/framework-images/pi", "test-token")
+			after := doReq(t, server.Handler(), http.MethodGet, "/v1/catalog/profiles/isolation-test", "test-token")
 			if after.Code != http.StatusOK {
 				t.Fatalf("fixture write not retained: %d %s", after.Code, after.Body.String())
 			}
@@ -957,7 +955,7 @@ func TestCreateContainerRouteAndIdempotency(t *testing.T) {
 	if rejected := doBodyReq(t, s.Handler(), http.MethodPost, "/v1/containers", "test-token", customBody); rejected.Code != http.StatusUnprocessableEntity {
 		t.Fatalf("Codex-only Worker enabled Custom: %d %s", rejected.Code, rejected.Body)
 	}
-	bad := doBodyReq(t, s.Handler(), http.MethodPost, "/v1/containers", "test-token", `{"name":"other","framework":"codex","agents":["pi"]}`)
+	bad := doBodyReq(t, s.Handler(), http.MethodPost, "/v1/containers", "test-token", `{"name":"other","framework":"codex","agents":["unsupported"]}`)
 	if bad.Code != http.StatusUnprocessableEntity || decodeError(t, bad).Error.Code != "CONFIG_INVALID" {
 		t.Fatalf("unknown agent=%d body=%s", bad.Code, bad.Body.String())
 	}
@@ -1266,30 +1264,13 @@ func TestNewServerWiresFullDepsAndInternalDefaults(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	cfg := &config.Config{
-		APIToken:          "admin-token",
-		ExecutionToken:    "exec-token",
-		ExecutionCallerID: "caller-1",
-		K8sConfigured:     false,
-	}
-	envSvc := taskenv.New(store, nil, nil, "admission", []string{"ghcr.io/allowed/"})
-	files, err := execservice.OpenFileStore(t.TempDir())
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer files.Close()
-	execSvc := execservice.New(store, files, envSvc, nil)
-
 	srv := NewServer(ServerDeps{
-		Config: cfg,
+		Config: &config.Config{APIToken: "admin-token"},
 		Repositories: Repositories{
-			Containers: store, Combinations: store, Catalog: store, TaskAssets: store,
+			Containers: store, Combinations: store, Catalog: store,
 			Skills: store, Instructions: store, Connections: store, Audit: store, Health: store,
 		},
-		Logger:       nil, // Verify default discard logger initializes cleanly.
-		Accounts:     accountService,
-		Environments: envSvc,
-		Executions:   execSvc,
+		Accounts: accountService,
 		RuntimeSnapshot: func(containerID string) (workerops.Snapshot, bool) {
 			if containerID != "ctr-full" {
 				return workerops.Snapshot{}, false
@@ -1301,16 +1282,6 @@ func TestNewServerWiresFullDepsAndInternalDefaults(t *testing.T) {
 	// RuntimeSnapshot wired through ServerDeps appears in container detail.
 	if rec := doReq(t, srv.Handler(), http.MethodGet, "/v1/containers/ctr-full", "admin-token"); rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"state":"healthy"`) {
 		t.Fatalf("GET /v1/containers/ctr-full = %d %s", rec.Code, rec.Body.String())
-	}
-
-	// Environments wired through ServerDeps parses request instead of returning 503.
-	if rec := doBodyReq(t, srv.Handler(), http.MethodPut, "/v1/environments/task", "admin-token", `{invalid`); rec.Code != http.StatusBadRequest {
-		t.Fatalf("PUT /v1/environments/task = %d %s, want 400", rec.Code, rec.Body.String())
-	}
-
-	// Executions wired through ServerDeps reaches lookup (404) instead of 503 EXECUTION_UNAVAILABLE.
-	if rec := doReq(t, srv.Handler(), http.MethodGet, "/v1/executions/missing-id", "exec-token"); rec.Code != http.StatusNotFound {
-		t.Fatalf("GET /v1/executions/missing-id = %d %s, want 404", rec.Code, rec.Body.String())
 	}
 
 	// K8sConfigured=false keeps RESTLogReader unconfigured (503).

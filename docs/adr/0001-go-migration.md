@@ -26,7 +26,7 @@ Go control-plane 负责资源编排、SQLite 持久化和 HTTP API；`workers/op
 
 Go 适合资源编排与静态二进制交付，TS 复用原生客户端生态；两栈通过明确运维契约协作，不因此建立平台会话服务。HTTP 唯一源为 `contracts/http/`，运维 IPC 唯一源为 `contracts/ipc/worker-ops.schema.json`。
 
-常驻和临时执行使用不同生命周期，分别见 [ADR 0029](./0029-multi-agent-resident-environment.md)、[ADR 0020](./0020-pi-ephemeral-execution.md)。模型密钥仅以集群 Secret 持久化，不入普通 DB、镜像或日志。
+常驻和 Sandbox 使用不同生命周期，分别见 [ADR 0029](./0029-multi-agent-resident-environment.md)、[ADR 0038](./0038-ephemeral-sandbox-domain.md)。模型密钥仅以集群 Secret 持久化，不入普通 DB、镜像或日志。
 
 ## 代价与重新评估条件
 

@@ -25,7 +25,7 @@ import (
 
 // TestBlackBoxImportBoundary enforces #584 independence: cmd/sandbox-smoke must
 // not directly or indirectly depend on internal CP, daemon, internal wire,
-// Kubernetes client, SQLite, or legacy execution-smoke packages.
+// Kubernetes client, or SQLite packages.
 func TestBlackBoxImportBoundary(t *testing.T) {
 	cmd := exec.Command("go", "list", "-deps", "-test", ".")
 	out, err := cmd.CombinedOutput()
@@ -36,7 +36,6 @@ func TestBlackBoxImportBoundary(t *testing.T) {
 		"github.com/lorelum/agent-platform/internal/controlplane",
 		"github.com/lorelum/agent-platform/internal/sandboxdaemon",
 		"github.com/lorelum/agent-platform/contracts/sandbox/daemon",
-		"github.com/lorelum/agent-platform/cmd/execution-smoke",
 		"k8s.io/",
 		"modernc.org/sqlite",
 		"github.com/mattn/go-sqlite3",

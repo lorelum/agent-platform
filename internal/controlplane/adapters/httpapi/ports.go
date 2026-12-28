@@ -6,7 +6,6 @@ import (
 	"github.com/lorelum/agent-platform/internal/controlplane/assembly/instructions"
 	"github.com/lorelum/agent-platform/internal/controlplane/assembly/skills"
 	"github.com/lorelum/agent-platform/internal/controlplane/environment"
-	taskenv "github.com/lorelum/agent-platform/internal/controlplane/execution/environment"
 	"github.com/lorelum/agent-platform/internal/controlplane/support/audit"
 )
 
@@ -33,17 +32,6 @@ type Catalog interface {
 	LatestOMPActivation(ctx context.Context, containerID string) (agentconfig.CatalogActivationRecord, bool, error)
 	LatestOMPActivationByOperation(ctx context.Context, containerID, operationID string) (agentconfig.CatalogActivationRecord, bool, error)
 	GetAppliedOMPConfig(ctx context.Context, containerID string) (agentconfig.AppliedOMPConfig, bool, error)
-}
-
-type TaskAssets interface {
-	CreateFrameworkImage(ctx context.Context, image *taskenv.FrameworkImage) error
-	DeleteFrameworkImage(ctx context.Context, framework string) error
-	GetFrameworkImage(ctx context.Context, framework string) (taskenv.FrameworkImage, error)
-	ListFrameworkImages(ctx context.Context) ([]taskenv.FrameworkImage, error)
-	UpdateFrameworkImage(ctx context.Context, framework string, image *taskenv.FrameworkImage) error
-	GetEnvironment(ctx context.Context, name string) (taskenv.Environment, error)
-	ListEnvironments(ctx context.Context) ([]taskenv.Environment, error)
-	ListEnvironmentAdmissions(ctx context.Context, image string) ([]taskenv.EnvironmentAdmission, error)
 }
 
 type Skills interface {
@@ -81,7 +69,6 @@ type Repositories struct {
 	Containers   Containers
 	Combinations Combinations
 	Catalog      Catalog
-	TaskAssets   TaskAssets
 	Skills       Skills
 	Instructions Instructions
 	Connections  Connections

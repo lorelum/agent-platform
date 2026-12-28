@@ -10,7 +10,6 @@ import (
 	"github.com/lorelum/agent-platform/internal/controlplane/agentrun"
 	environment "github.com/lorelum/agent-platform/internal/controlplane/environment"
 	apperr "github.com/lorelum/agent-platform/internal/controlplane/support/apperr"
-	"github.com/lorelum/agent-platform/internal/controlplane/support/workerimage"
 	"github.com/lorelum/agent-platform/internal/controlplane/usecase"
 	"github.com/lorelum/agent-platform/internal/workercontract/customruntime"
 	"path/filepath"
@@ -19,6 +18,11 @@ import (
 	"testing"
 	"time"
 )
+
+func openResidentTestStore(t *testing.T) *Store {
+	t.Helper()
+	return openTestStoreAt(t, filepath.Join(t.TempDir(), "resident.db"))
+}
 
 func releaseCandidate(tag string) environment.ResidentCombination {
 	return environment.ResidentCombination{Base: environment.ResidentImage{Repository: "ghcr.io/example/resident-worker", Tag: tag}, Agents: map[string]environment.ResidentImage{"codex": {Repository: "ghcr.io/example/codex-assets", Tag: tag}}}
@@ -35,9 +39,9 @@ func residentTarget(t *testing.T, c environment.Container) environment.K8sRefs {
 
 func TestResidentCreatePinsWholeCandidateAndReplay(t *testing.T) {
 	ctx := context.Background()
-	s := freshImageStore(t)
+	s := openResidentTestStore(t)
 	request := &environment.Container{ID: "resident", Name: "resident", Framework: "codex"}
-	if _, _, err := s.CreateContainerIdempotent(ctx, &usecase.CreateEnvironmentInput{Container: *request, ResidentAgents: []string{"codex"}}, "original", "hash", 0); !errors.Is(err, workerimage.ErrFrameworkImageUnavailable) {
+	if _, _, err := s.CreateContainerIdempotent(ctx, &usecase.CreateEnvironmentInput{Container: *request, ResidentAgents: []string{"codex"}}, "original", "hash", 0); !errors.Is(err, environment.ErrResidentCandidateUnavailable) {
 		t.Fatalf("missing candidate: %v", err)
 	}
 	original := releaseCandidate("baseline-v3.0")
@@ -256,7 +260,7 @@ func TestResidentUpdateTargetSurvivesRestartAndNewCandidate(t *testing.T) {
 
 func TestLegacyFactsCannotAuthorizeOnePieceUpdate(t *testing.T) {
 	ctx := context.Background()
-	s := freshImageStore(t)
+	s := openResidentTestStore(t)
 	if err := s.SetResidentCandidate(ctx, releaseCandidate("baseline-v3.0")); err != nil {
 		t.Fatal(err)
 	}
@@ -279,7 +283,7 @@ func TestLegacyFactsCannotAuthorizeOnePieceUpdate(t *testing.T) {
 
 func TestResidentUpdateReturnsAcceptedRecoveryState(t *testing.T) {
 	ctx := context.Background()
-	s := freshImageStore(t)
+	s := openResidentTestStore(t)
 	if err := s.SetResidentCandidate(ctx, releaseCandidate("baseline-v1.0")); err != nil {
 		t.Fatal(err)
 	}
@@ -408,7 +412,7 @@ func TestResidentUpdateSerializesWithRunAndAuditsForce(t *testing.T) {
 
 func TestResidentCandidateCorruptionIsNotAdmissionError(t *testing.T) {
 	ctx := context.Background()
-	s := freshImageStore(t)
+	s := openResidentTestStore(t)
 	if err := s.SetResidentCandidate(ctx, releaseCandidate("baseline-v1.0")); err != nil {
 		t.Fatal(err)
 	}
@@ -422,7 +426,7 @@ func TestResidentCandidateCorruptionIsNotAdmissionError(t *testing.T) {
 
 func TestStorageLayoutPinnedProtectedAndPreservedAcrossUpdates(t *testing.T) {
 	ctx := context.Background()
-	s := freshImageStore(t)
+	s := openResidentTestStore(t)
 	// Candidate intentionally has NO bridge capability fields: CentralEnabled alone decides v2.
 	candidate := environment.ResidentCombination{
 		Base: environment.ResidentImage{Repository: "ghcr.io/example/resident-worker", Tag: "baseline-v1.0"},

@@ -110,7 +110,7 @@ it.each([
   }
 });
 
-it('shows registered capability versions and refreshes them after candidate registration', async () => {
+it('registers the first candidate from the empty state and refreshes capabilities', async () => {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
   const client = new QueryClient({ defaultOptions: { queries: { staleTime: Infinity, retry: false } } });
   const old = { base: { repository: 'base', tag: 'baseline-v2.9' }, agents: { codex: { repository: 'codex', tag: 'baseline-v2.9' } } };
@@ -126,14 +126,16 @@ it('shows registered capability versions and refreshes them after candidate regi
     ompCustomImageVolumeVersion: '1',
     futureCapabilityVersion: '3',
   };
-  let registered: typeof old | typeof next = old;
+  let registered: typeof old | typeof next | undefined;
   let submitted: unknown;
   vi.stubGlobal('fetch', vi.fn(async (path: string, init?: RequestInit) => {
-    if (path === '/v1/framework-images') return Response.json({ items: [] });
     if (path === '/v1/resident-candidate') {
       if (init?.method === 'PUT') {
         submitted = JSON.parse(String(init.body));
         registered = next;
+      }
+      if (!registered) {
+        return Response.json({ error: { code: 'MODEL_UNAVAILABLE', message: 'resident candidate is unavailable' } }, { status: 422 });
       }
       return Response.json(registered);
     }
@@ -149,8 +151,7 @@ it('shows registered capability versions and refreshes them after candidate regi
 
   try {
     await act(async () => root.render(<QueryClientProvider client={client}><RouterProvider router={router} /></QueryClientProvider>));
-    await vi.waitFor(() => expect(host.textContent).toContain(old.base.tag));
-    expect(versions()).toEqual({});
+    await vi.waitFor(() => expect(host.textContent).toContain('尚未登记运行组合'));
 
     const edit = [...host.querySelectorAll('button')].find((button) => button.textContent?.trim() === '登记候选');
     if (!edit) throw new Error('Candidate registration button not found');

@@ -197,7 +197,7 @@ it('shows admin initialization alert on launchpad when candidate or gateway is m
     'fetch',
     vi.fn(async (path: string) => {
       if (path.startsWith('/v1/containers?')) return Response.json({ items: [], next_page_token: '' });
-      if (path === '/v1/resident-candidate') return new Response(null, { status: 404 });
+      if (path === '/v1/resident-candidate') return Response.json({ error: { code: 'MODEL_UNAVAILABLE', message: 'resident candidate is unavailable' } }, { status: 422 });
       if (path === '/v1/github-configs') return Response.json({ items: [] });
       if (path.startsWith('/v1/model-bindings')) return Response.json({ activeAlias: null, groups: [] });
       if (path.startsWith('/v1/catalog/profiles')) return Response.json({ items: [] });

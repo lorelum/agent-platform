@@ -12,7 +12,6 @@ import (
 	"github.com/lorelum/agent-platform/internal/controlplane/environment"
 	"github.com/lorelum/agent-platform/internal/controlplane/native/omp"
 	"github.com/lorelum/agent-platform/internal/controlplane/support/apperr"
-	"github.com/lorelum/agent-platform/internal/controlplane/support/workerimage"
 	"net/http"
 	"sync/atomic"
 	"time"
@@ -60,8 +59,8 @@ func classifyAPIError(err error) (status int, code, message string) {
 	if errors.Is(err, environment.ErrUnsupportedFramework) {
 		return http.StatusUnprocessableEntity, "MODEL_UNAVAILABLE", "framework is unavailable"
 	}
-	if errors.Is(err, workerimage.ErrFrameworkImageUnavailable) {
-		return http.StatusUnprocessableEntity, "MODEL_UNAVAILABLE", "framework image is unavailable"
+	if errors.Is(err, environment.ErrResidentCandidateUnavailable) {
+		return http.StatusUnprocessableEntity, "MODEL_UNAVAILABLE", "resident candidate is unavailable"
 	}
 	if errors.Is(err, skills.ErrLimit) {
 		var limit *skills.LimitError

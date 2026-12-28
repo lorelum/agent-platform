@@ -24,8 +24,6 @@ import (
 	"github.com/lorelum/agent-platform/internal/controlplane/assembly/skills"
 	"github.com/lorelum/agent-platform/internal/controlplane/config"
 	"github.com/lorelum/agent-platform/internal/controlplane/environment"
-	taskenv "github.com/lorelum/agent-platform/internal/controlplane/execution/environment"
-	"github.com/lorelum/agent-platform/internal/controlplane/execution/service"
 	"github.com/lorelum/agent-platform/internal/controlplane/sandbox"
 	"github.com/lorelum/agent-platform/internal/controlplane/support/apperr"
 	"github.com/lorelum/agent-platform/internal/controlplane/support/audit"
@@ -44,15 +42,12 @@ const maxJSONBodyBytes = 1 << 20
 
 // Server 控制面 HTTP 服务。
 type Server struct {
-	environments    *taskenv.Service
-	executions      *service.Service
 	sandboxes       *sandbox.Service
 	agentRuns       *agentrun.Service
 	cfg             *config.Config
 	containers      Containers
 	combinations    Combinations
 	catalog         Catalog
-	taskAssets      TaskAssets
 	skills          Skills
 	instructions    Instructions
 	connections     Connections
@@ -107,8 +102,6 @@ type ServerDeps struct {
 	MCP             *mcp.Service
 	Plugins         *plugins.Service
 	PublicLibrary   usecase.PublicLibrary
-	Environments    *taskenv.Service
-	Executions      *service.Service
 	Sandboxes       *sandbox.Service
 	RuntimeSnapshot func(containerID string) (workerops.Snapshot, bool)
 }
@@ -132,15 +125,12 @@ func NewServer(deps ServerDeps) *Server {
 		}
 	}
 	s := &Server{
-		environments:    deps.Environments,
-		executions:      deps.Executions,
 		sandboxes:       deps.Sandboxes,
 		agentRuns:       deps.AgentRuns,
 		cfg:             deps.Config,
 		containers:      deps.Repositories.Containers,
 		combinations:    deps.Repositories.Combinations,
 		catalog:         deps.Repositories.Catalog,
-		taskAssets:      deps.Repositories.TaskAssets,
 		skills:          deps.Repositories.Skills,
 		instructions:    deps.Repositories.Instructions,
 		connections:     deps.Repositories.Connections,
@@ -188,16 +178,7 @@ func (s *Server) routes() {
 	}))
 
 	// 资源路径不携带 method，让错误 method 也能返回统一 JSON envelope。
-	s.mux.Handle("/v1/environments", s.requireAuth(methodHandler("GET", s.handleListEnvironments)))
-	s.mux.Handle("/v1/environments/{name}", s.requireAuth(methodHandlers(map[string]http.HandlerFunc{http.MethodGet: s.handleGetEnvironment, http.MethodPut: s.handleRegisterEnvironment})))
-	s.mux.Handle("/v1/environments/{name}/admission", s.requireAuth(methodHandler("POST", s.handleAdmitEnvironment)))
-	s.mux.Handle("/v1/executions", s.requireExecutionAuth(methodHandler("POST", s.handleStartExecution)))
-	s.mux.Handle("/v1/executions/{id}", s.requireExecutionAuth(s.requireExecutions(methodHandler("GET", s.handleGetExecution))))
-	s.mux.Handle("/v1/executions/{id}/cancel", s.requireExecutionAuth(s.requireExecutions(methodHandler("POST", s.handleCancelExecution))))
-	s.mux.Handle("/v1/executions/{id}/artifact", s.requireExecutionAuth(s.requireExecutions(methodHandler("GET", s.handleRetrieveArtifact))))
 	s.sandboxRoutes()
-	s.mux.Handle("/v1/framework-images", s.requireAuth(methodHandlers(map[string]http.HandlerFunc{http.MethodGet: s.handleListFrameworkImages, http.MethodPost: s.handleCreateFrameworkImage})))
-	s.mux.Handle("/v1/framework-images/{framework}", s.requireAuth(methodHandlers(map[string]http.HandlerFunc{http.MethodGet: s.handleGetFrameworkImage, http.MethodPut: s.handleUpdateFrameworkImage, http.MethodDelete: s.handleDeleteFrameworkImage})))
 	s.mux.Handle("/v1/resident-agents", s.requireUser(methodHandler(http.MethodGet, s.handleListResidentAgents)))
 	s.mux.Handle("/v1/resident-candidate", s.requireUser(methodHandlers(map[string]http.HandlerFunc{http.MethodGet: s.handleGetResidentCandidate, http.MethodPut: s.requireAuth(http.HandlerFunc(s.handleSetResidentCandidate)).ServeHTTP})))
 	s.mux.Handle("/v1/omp-configs", s.requireBusiness(methodHandlers(map[string]http.HandlerFunc{http.MethodGet: s.handleListOMPConfigs, http.MethodPost: s.handleCreateOMPConfig})))

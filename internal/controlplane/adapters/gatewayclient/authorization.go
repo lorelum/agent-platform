@@ -1,9 +1,7 @@
 package gatewayclient
 
 import (
-	"bytes"
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -25,15 +23,15 @@ func authorizationPath(id string) string {
 	return "/admin/executions/" + url.PathEscape(id) + "/authorization"
 }
 
-type ExecutionRegistration struct {
+type authorizationResponse struct {
 	ExecutionID string `json:"executionId"`
 	InstanceID  string `json:"instanceId"`
 	Revoked     bool   `json:"revoked,omitempty"`
 }
 
 // ExecutionInstance 只读 GET /admin/config 的实例 ID 响应头：不解析正文，不探测上游。
-func (c *HTTPClient) ExecutionInstance(ctx context.Context) (string, error) {
-	resp, err := c.adminRequest(ctx, http.MethodGet, "/admin/config", nil)
+func (a *SandboxGatewayAdapter) ExecutionInstance(ctx context.Context) (string, error) {
+	resp, err := a.client.adminRequest(ctx, http.MethodGet, "/admin/config", nil)
 	if err != nil {
 		return "", err
 	}
@@ -51,40 +49,17 @@ func (c *HTTPClient) ExecutionInstance(ctx context.Context) (string, error) {
 	return instance, nil
 }
 
-func (c *HTTPClient) registerExecution(ctx context.Context, id string, in authorizationRequest) (string, error) {
-	body, err := json.Marshal(in)
-	if err != nil {
-		return "", fmt.Errorf("encode execution authorization: %w", err)
+func decodeAuthorization(resp *http.Response, id string, revoked bool) (string, error) {
+	op := "register execution"
+	if revoked {
+		op = "revoke execution"
 	}
-	resp, err := c.adminRequest(ctx, http.MethodPut, authorizationPath(id), bytes.NewReader(body))
-	if err != nil {
-		return "", err
-	}
-	return decodeRegistration(resp, id)
-}
-
-func decodeRegistration(resp *http.Response, id string) (string, error) {
-	out, err := decodeJSONResponse[ExecutionRegistration](resp, "register execution")
+	out, err := decodeJSONResponse[authorizationResponse](resp, op)
 	if err != nil {
 		return "", err
 	}
-	if out.ExecutionID != id || out.InstanceID == "" || out.Revoked {
-		return "", fmt.Errorf("invalid execution registration response")
+	if out.ExecutionID != id || out.InstanceID == "" || out.Revoked != revoked {
+		return "", fmt.Errorf("%s: invalid authorization response", op)
 	}
 	return out.InstanceID, nil
-}
-
-func (c *HTTPClient) RevokeExecution(ctx context.Context, id string) error {
-	resp, err := c.adminRequest(ctx, http.MethodDelete, authorizationPath(id), nil)
-	if err != nil {
-		return err
-	}
-	out, err := decodeJSONResponse[ExecutionRegistration](resp, "revoke execution")
-	if err != nil {
-		return err
-	}
-	if out.ExecutionID != id || out.InstanceID == "" || !out.Revoked {
-		return fmt.Errorf("invalid execution revocation response")
-	}
-	return nil
 }

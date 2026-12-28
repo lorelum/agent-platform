@@ -140,7 +140,7 @@ func TestLegacyMigrationWithData(t *testing.T) {
 	ctx := context.Background()
 	agents := []struct{ id, name, framework, status, worker string }{
 		{"c-created", "worker-created", "codex", "created", "deploy-created"},
-		{"c-running", "worker-running", "pi", "running", "deploy-running"},
+		{"c-running", "worker-running", "omp", "running", "deploy-running"},
 		{"c-stopped", "worker-stopped", "codex", "stopped", ""},
 		{"c-recycled", "worker-recycled", "opencode", "recycled", "deploy-recycled"},
 	}
@@ -269,7 +269,7 @@ func TestContainerCRUDAndConflicts(t *testing.T) {
 	if got.Status != "creating" || got.Name != c.Name {
 		t.Fatalf("container=%+v", got)
 	}
-	if err := s.RegisterEnvironment(ctx, &environment.Container{ID: "c2", Name: "worker-1", Framework: "pi"}); !errors.Is(err, apperr.ErrConflict) {
+	if err := s.RegisterEnvironment(ctx, &environment.Container{ID: "c2", Name: "worker-1", Framework: "omp"}); !errors.Is(err, apperr.ErrConflict) {
 		t.Fatalf("duplicate name err=%v", err)
 	}
 	if err := s.SetContainerStatus(ctx, "c1", "running"); err != nil {
@@ -376,7 +376,7 @@ func TestDesiredConfigAndJSONValidation(t *testing.T) {
 	if err := s.CreateCatalogProfile(ctx, &agentconfig.CatalogProfile{ID: "p2", Framework: "codex", Name: "default", DataJSON: `{}`}); !errors.Is(err, apperr.ErrNameConflict) || !errors.Is(err, apperr.ErrConflict) {
 		t.Fatalf("framework/name conflict err=%v", err)
 	}
-	if err := s.CreateCatalogProfile(ctx, &agentconfig.CatalogProfile{ID: "p1", Framework: "pi", Name: "default", DataJSON: `{}`}); !errors.Is(err, apperr.ErrConflict) || errors.Is(err, apperr.ErrNameConflict) {
+	if err := s.CreateCatalogProfile(ctx, &agentconfig.CatalogProfile{ID: "p1", Framework: "omp", Name: "default", DataJSON: `{}`}); !errors.Is(err, apperr.ErrConflict) || errors.Is(err, apperr.ErrNameConflict) {
 		t.Fatalf("id conflict err=%v", err)
 	}
 	if err := s.CreateCatalogProfile(ctx, &agentconfig.CatalogProfile{ID: "rename", Framework: "codex", Name: "other", DataJSON: `{}`}); err != nil {
@@ -388,11 +388,11 @@ func TestDesiredConfigAndJSONValidation(t *testing.T) {
 	if unchanged, err := s.GetCatalogProfile(ctx, "rename"); err != nil || unchanged.Name != "other" {
 		t.Fatalf("rejected rename changed profile=%+v err=%v", unchanged, err)
 	}
-	if err := s.UpdateCatalogProfile(ctx, "p1", &agentconfig.CatalogProfile{ID: "p1", Framework: "pi", Name: "default", DataJSON: `{"model":"m"}`}); err != nil {
+	if err := s.UpdateCatalogProfile(ctx, "p1", &agentconfig.CatalogProfile{ID: "p1", Framework: "omp", Name: "default", DataJSON: `{"model":"m"}`}); err != nil {
 		t.Fatal(err)
 	}
 	updated, err := s.GetCatalogProfile(ctx, "p1")
-	if err != nil || updated.Framework != "pi" || updated.DataJSON != `{"model":"m"}` {
+	if err != nil || updated.Framework != "omp" || updated.DataJSON != `{"model":"m"}` {
 		t.Fatalf("updated profile=%+v err=%v", updated, err)
 	}
 	if err := s.CreateCatalogProfile(ctx, &agentconfig.CatalogProfile{ID: "p2", Framework: "codex", Name: "bad", DataJSON: `{"token":"secret"}`}); err == nil {

@@ -36,7 +36,11 @@ func TestExecutionInstanceReadsHeaderFromAdminConfigOnly(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	id, err := client.ExecutionInstance(context.Background())
+	adapter, err := NewSandboxGatewayAdapter(client)
+	if err != nil {
+		t.Fatal(err)
+	}
+	id, err := adapter.ExecutionInstance(context.Background())
 	if err != nil || id != "gw-7" {
 		t.Fatalf("ExecutionInstance = %q, %v; want gw-7", id, err)
 	}
@@ -47,7 +51,7 @@ func TestExecutionInstanceReadsHeaderFromAdminConfigOnly(t *testing.T) {
 	}
 }
 
-// 远端状态留在 Error.Remote 供启动分类；缺头是带 Code 的类型化错误。
+// 保留远端 HTTP 状态；缺失实例响应头返回类型化错误。
 func TestExecutionInstanceErrorsKeepRemoteStatusOrCode(t *testing.T) {
 	for _, tc := range []struct {
 		name       string
@@ -72,7 +76,11 @@ func TestExecutionInstanceErrorsKeepRemoteStatusOrCode(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			_, err = client.ExecutionInstance(context.Background())
+			adapter, err := NewSandboxGatewayAdapter(client)
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, err = adapter.ExecutionInstance(context.Background())
 			var gwErr *Error
 			if !errors.As(err, &gwErr) {
 				t.Fatalf("err = %v (%T); want *Error", err, err)

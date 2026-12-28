@@ -50,7 +50,7 @@ func (s *Server) sandboxRoutes() {
 }
 
 // requireSandboxAuth enforces uniform 503 when Sandbox is disabled and dedicated
-// Caller Bearer authentication (ignoring Cookies, management APIToken, and ExecutionToken).
+// Caller Bearer authentication (ignoring cookies and management credentials).
 func (s *Server) requireSandboxAuth(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if s.sandboxes == nil || s.cfg == nil || !s.cfg.SandboxEnabled {
