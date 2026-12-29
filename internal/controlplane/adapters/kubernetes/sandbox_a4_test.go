@@ -396,10 +396,63 @@ func TestSandboxRuntimeDirectionalUploadIdleMultiplesAndStall(t *testing.T) {
 	}
 }
 
-// TestSandboxRuntimeExportPreflightExceedsIdleWithinTotalBudget proves that daemon
-// export preflight (before first response header) is bounded by the total export
-// budget, NOT the 30s streaming idle timeout, while post-header streaming stalls
-// still time out at idleTimeout.
+func TestSandboxRuntimeFileLimitAndCancellation(t *testing.T) {
+	adapter, _, layout, _ := setupLiveA4AdapterAndDaemon(t, nil)
+	name := filepath.Join(layout.Outputs, "limit")
+	if err := os.WriteFile(name, nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	const limit = daemonv1.ExportMaxFileBytes
+	if err := os.Truncate(name, limit+1); err != nil {
+		t.Fatal(err)
+	}
+	open := func(ctx context.Context) (*sandbox.FileStream, error) {
+		return adapter.StreamFile(ctx, testSandboxID, testPodUID, "outputs/limit", time.Minute, 10*time.Second)
+	}
+	var api *sandbox.DaemonAPIError
+	if _, err := open(t.Context()); !errors.As(err, &api) || api.StatusCode != 413 || api.Body.Code != daemonv1.ErrCodePayloadTooLarge {
+		t.Fatalf("limit+1: %v", err)
+	}
+	if err := os.Truncate(name, limit); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	first, err := open(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer first.Body.Close()
+	if _, err := open(t.Context()); !errors.As(err, &api) || api.StatusCode != 409 || api.Body.Code != daemonv1.ErrCodeBusy {
+		t.Fatalf("concurrent download: %v", err)
+	}
+	cancel()
+	first.Body.Close()
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		status, err := adapter.GetDaemonStatus(t.Context(), testSandboxID, testPodUID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if status.ActiveOp == nil {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("cancel did not release activity")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	second, err := open(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer second.Body.Close()
+	h := sha256.New()
+	if n, err := io.Copy(h, second.Body); err != nil || n != limit || second.Size != limit || hex.EncodeToString(h.Sum(nil)) != second.SHA256 {
+		t.Fatalf("limit download: %d %v", n, err)
+	}
+}
+
 func TestSandboxRuntimeExportPreflightExceedsIdleWithinTotalBudget(t *testing.T) {
 	ctx := context.Background()
 	now := time.Now().UTC().Truncate(time.Second)
@@ -445,6 +498,11 @@ func TestSandboxRuntimeExportPreflightExceedsIdleWithinTotalBudget(t *testing.T)
 			w.Header().Set(daemonv1.HeaderProtocol, daemonv1.ProtocolVersion)
 			w.Header().Set(daemonv1.HeaderSandboxID, testSandboxID)
 			w.Header().Set(daemonv1.HeaderPodUID, testPodUID)
+			if r.URL.Path == daemonv1.PathFiles {
+				w.WriteHeader(http.StatusNotFound)
+				_ = json.NewEncoder(w).Encode(daemonv1.ErrorResponse{Code: daemonv1.ErrCodeNotFound, Message: "endpoint not found"})
+				return
+			}
 			// Simulate slow preflight > 2x shortIdle (650ms) before writing 200 headers.
 			time.Sleep(650 * time.Millisecond)
 			w.Header().Set("Content-Type", "multipart/mixed; boundary=ap-test-b")
@@ -489,6 +547,10 @@ func TestSandboxRuntimeExportPreflightExceedsIdleWithinTotalBudget(t *testing.T)
 	}
 	if _, err := cs.CoreV1().Pods("ap-sandbox").Create(ctx, pod, metav1.CreateOptions{}); err != nil {
 		t.Fatal(err)
+	}
+
+	if _, err := adapter.StreamFile(ctx, testSandboxID, testPodUID, "outputs/a", 3*time.Second, shortIdle); !errors.Is(err, sandbox.ErrRuntimeDaemonUnreachable) {
+		t.Fatalf("old daemon route should be unavailable: %v", err)
 	}
 
 	// 1. Slow preflight (650ms > 300ms idle, < 3s total budget) MUST succeed!

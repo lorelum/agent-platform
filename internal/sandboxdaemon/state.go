@@ -433,6 +433,10 @@ func (s *StateMachine) Now() time.Time { return s.nowFn() }
 
 // TryAcquireActivity atomically claims the single active operation slot in memory.
 func (s *StateMachine) TryAcquireActivity(parent context.Context, kind, id string) (context.Context, func(), *daemonv1.ErrorResponse, int) {
+	return s.tryAcquireActivity(parent, kind, id, true)
+}
+
+func (s *StateMachine) tryAcquireActivity(parent context.Context, kind, id string, renewIdle bool) (context.Context, func(), *daemonv1.ErrorResponse, int) {
 	if parent == nil {
 		parent = context.Background()
 	}
@@ -444,13 +448,13 @@ func (s *StateMachine) TryAcquireActivity(parent context.Context, kind, id strin
 	)
 	s.withLock(func(now time.Time) context.CancelFunc {
 		cancelPending := s.checkDeadlineLocked(now)
-		opCtx, release, errResp, code = s.acquireActivityLocked(parent, kind, id, now)
+		opCtx, release, errResp, code = s.acquireActivityLocked(parent, kind, id, now, renewIdle)
 		return cancelPending
 	})
 	return opCtx, release, errResp, code
 }
 
-func (s *StateMachine) acquireActivityLocked(parent context.Context, kind, id string, now time.Time) (context.Context, func(), *daemonv1.ErrorResponse, int) {
+func (s *StateMachine) acquireActivityLocked(parent context.Context, kind, id string, now time.Time, renewIdle bool) (context.Context, func(), *daemonv1.ErrorResponse, int) {
 	if s.lifecycle != daemonv1.LifecycleRunning {
 		errResp, code := s.lifecycleRejectionLocked()
 		return nil, nil, errResp, code
@@ -470,6 +474,9 @@ func (s *StateMachine) acquireActivityLocked(parent context.Context, kind, id st
 		once.Do(func() {
 			cancel()
 			s.withLock(func(relNow time.Time) context.CancelFunc {
+				if !renewIdle {
+					relNow = s.idleSince
+				}
 				s.releaseActiveRecordLocked(rec, doneCh, relNow)
 				return nil
 			})
@@ -651,7 +658,7 @@ func (s *StateMachine) BeginUpload(parent context.Context, params UploadBeginPar
 			return cancelPending
 		}
 
-		opCtx, release, actErr, actCode := s.acquireActivityLocked(parent, daemonv1.ActiveOpKindUpload, params.UploadKey, now)
+		opCtx, release, actErr, actCode := s.acquireActivityLocked(parent, daemonv1.ActiveOpKindUpload, params.UploadKey, now, true)
 		if actErr != nil {
 			errResp, code = actErr, actCode
 			return cancelPending
@@ -1044,7 +1051,7 @@ func (s *StateMachine) BeginExec(params ExecBeginParams) (session *ExecSession, 
 			code = http.StatusUnprocessableEntity
 			return cancelPending
 		}
-		_, release, actErr, actCode := s.acquireActivityLocked(context.Background(), daemonv1.ActiveOpKindExec, params.ExecID, now)
+		_, release, actErr, actCode := s.acquireActivityLocked(context.Background(), daemonv1.ActiveOpKindExec, params.ExecID, now, true)
 		if actErr != nil {
 			errResp, code = actErr, actCode
 			return cancelPending

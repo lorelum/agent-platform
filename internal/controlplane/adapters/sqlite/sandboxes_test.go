@@ -161,7 +161,7 @@ func TestSandboxMigrationPreservesLegacyResourcesAndOwnership(t *testing.T) {
 }
 
 func TestSandboxMigrationPreservesLegacyOfflineRows(t *testing.T) {
-	for _, version := range []int64{56, 57} {
+	for _, version := range []int64{56, 57, 58} {
 		t.Run(fmt.Sprintf("v%d", version), func(t *testing.T) { testLegacyOfflineUpgrade(t, version) })
 	}
 }
@@ -203,6 +203,11 @@ func testLegacyOfflineUpgrade(t *testing.T, version int64) {
 	)`); err != nil {
 		t.Fatalf("seed v56 sandbox: %v", err)
 	}
+	if _, err := rawDB.Exec(`INSERT INTO sandbox_execs
+		(exec_id, sandbox_id, caller_id, op_key, request_fingerprint, cwd, timeout_seconds, status, created_at, updated_at)
+		SELECT id, id, caller_id, 'legacy-key', request_fingerprint, '/work/workspace', 30, 'unknown', created_at, updated_at FROM sandboxes`); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := rawDB.Exec(`UPDATE sandboxes SET pod_uid = 'legacy-pod', deadline_at = '2026-12-24T12:30:00Z'`); err != nil {
 		t.Fatal(err)
 	}
@@ -213,7 +218,7 @@ func testLegacyOfflineUpgrade(t *testing.T, version int64) {
 		t.Fatal(err)
 	}
 
-	copyPath := filepath.Join(t.TempDir(), "upgraded-v58.db")
+	copyPath := filepath.Join(t.TempDir(), "upgraded.db")
 	rawBytes, err := os.ReadFile(srcPath)
 	if err != nil {
 		t.Fatal(err)
@@ -231,6 +236,10 @@ func testLegacyOfflineUpgrade(t *testing.T, version int64) {
 	rec, err := store.GetSandbox(ctx, "caller-a", "11111111-1111-4111-8111-111111111111")
 	if err != nil {
 		t.Fatalf("GetSandbox after upgrade: %v", err)
+	}
+	history, next, err := store.ListSandboxExecs(ctx, "caller-a", rec.ID, 20, "")
+	if err != nil || len(history) != 1 || history[0].OpKey != "legacy-key" || history[0].Status != "unknown" || next != "" {
+		t.Fatalf("legacy exec history: %+v %q %v", history, next, err)
 	}
 	if rec.DaemonExecMaxTimeoutSeconds != 3600 || rec.PodUID != "legacy-pod" || rec.CreateKey != "k-legacy-none" || rec.DeadlineAt != "2026-12-24T12:30:00Z" {
 		t.Fatalf("legacy identity, deadline or daemon limit changed: %+v", rec)

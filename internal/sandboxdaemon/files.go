@@ -19,6 +19,7 @@ import (
 	"os"
 	"path"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -1580,6 +1581,48 @@ func streamExport(
 	return mw.Close()
 }
 
+// streamFile returns a structured error only before committing the response.
+// Both passes are bounded by the initial stat, even if the file later grows.
+func streamFile(ctx context.Context, w http.ResponseWriter, dst io.Writer, root *os.Root, path string, limit int64) *daemonOpError {
+	f, info, err := openDownload(root, path)
+	if err != nil {
+		var op *daemonOpError
+		if errors.As(err, &op) {
+			return op
+		}
+		if os.IsNotExist(err) {
+			return opErr(http.StatusNotFound, daemonv1.ErrCodePathNotFound, "file does not exist")
+		}
+		return opErr(http.StatusInternalServerError, daemonv1.ErrCodeLayoutNotReady, "cannot open file")
+	}
+	defer f.Close()
+	size := info.Size()
+	if size > limit {
+		return opErr(http.StatusRequestEntityTooLarge, daemonv1.ErrCodePayloadTooLarge, "file exceeds export limit")
+	}
+	var buf transferBuffer
+	h := sha256.New()
+	n, err := buf.copyWithCancel(ctx, h, f, size)
+	if err == nil && n == size {
+		_, err = f.Seek(0, io.SeekStart)
+	}
+	if ctx.Err() != nil {
+		return opErr(http.StatusConflict, daemonv1.ErrCodeStopping, "file download canceled or deadline exceeded")
+	}
+	if err != nil || n != size {
+		return opErr(http.StatusInternalServerError, daemonv1.ErrCodeLayoutNotReady, "cannot prepare file download")
+	}
+	w.Header().Set("Content-Type", daemonv1.ContentTypeOctetStream)
+	w.Header().Set("Content-Length", strconv.FormatInt(size, 10))
+	w.Header().Set(daemonv1.HeaderContentSHA256, hex.EncodeToString(h.Sum(nil)))
+	w.Header().Set("Cache-Control", "no-store")
+	w.WriteHeader(http.StatusOK)
+	if n, err := buf.copyWithCancel(ctx, dst, f, size); err != nil || n != size {
+		panic(http.ErrAbortHandler)
+	}
+	return nil
+}
+
 func openRegularFileNoSymlink(workRoot *os.Root, relPath string) (*os.File, os.FileInfo, error) {
 	segs := strings.Split(relPath, "/")
 	parentRoot, closeParent, err := openExportParent(workRoot, segs[:len(segs)-1])
@@ -1595,14 +1638,14 @@ func openRegularFileNoSymlink(workRoot *os.Root, relPath string) (*os.File, os.F
 		return nil, nil, statErr
 	}
 	if !linfo.Mode().IsRegular() {
-		return nil, nil, errors.New("entry is no longer a regular file")
+		return nil, nil, opErr(http.StatusUnprocessableEntity, daemonv1.ErrCodeUnsupportedFileType, "expected a regular file")
 	}
 	f, openErr := parentRoot.Open(leaf)
 	if openErr != nil {
 		return nil, nil, openErr
 	}
 	finfo, fstatErr := f.Stat()
-	if fstatErr != nil || !finfo.Mode().IsRegular() {
+	if fstatErr != nil || !finfo.Mode().IsRegular() || !os.SameFile(linfo, finfo) {
 		_ = f.Close()
 		return nil, nil, errors.New("opened file is not a regular file")
 	}

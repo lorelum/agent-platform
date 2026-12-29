@@ -124,6 +124,12 @@
 
 ---
 
+## 按标签找回现场与执行历史
+
+`GET /v1/sandboxes` 的 `label=键:值` 最多重复 8 次，按 AND 精确匹配。解码后仅第一个冒号分隔，沿用创建规则，允许空值、点号键、含冒号的值，拒绝重复键。先按 Caller、可选单一 `state` 和标签过滤，再按 `(createdAt,id)` 升序分页。
+
+`GET /v1/sandboxes/{sandboxId}/execs` 先核对归属，仅接受 `limit`、`cursor`。按 `(createdAt,execId)` 降序返回已保存的 `SandboxExecView`，`waitTimedOut=false`，仅 ready 时 `contentAvailable=true`。不触发现场查询、协调、重放或续租。终态保留期可读。两种列表默认 20 条，范围 1..100，空页 `items: []`，末页 `nextCursor: null`。分页不是快照，翻页保持过滤条件不变。
+
 ## 流式原子上传、上传键查回与稳定导出
 
 > 以下操作的请求和响应见 [OpenAPI](../../http/control-plane.yaml)：
@@ -131,6 +137,7 @@
 > - `POST /v1/sandboxes/{sandboxId}/uploads`（`uploadSandboxFiles`）
 > - `GET /v1/sandboxes/{sandboxId}/upload-keys/{uploadKey}`（`getSandboxUploadByKey`）
 > - `POST /v1/sandboxes/{sandboxId}/exports`（`exportSandboxFiles`）
+> - `GET /v1/sandboxes/{sandboxId}/files?path=outputs/answer.md`（`downloadSandboxFile`）：归属校验优先；同导出的活动互斥、写围栏和单文件上限，不续租。只读普通文件，不跟随符号链接。客户端按 `Content-Length` 和 `X-AP-Content-SHA256` 核验完整原始字节后原子落盘；失败只删本地临时文件。
 
 **跨端点行为与客户端强制核验补充**：
 - **后台收敛与重启接管**：正常传输在 SQLite 落 `starting` 但不置 `sandboxes.write_fenced`（同键返 `409 SANDBOX_UPLOAD_IN_PROGRESS`，异键返 `409 SANDBOX_BUSY`）；CP 启动前原子将遗留 `starting` 升为 `unknown` 并置 `writeFenced=true`（接管失败拒启）。失联、写库失败或重启后由 CP 后台协调器按原 K8s Pod UID 独立查 daemon `GET /v1/uploads/{uploadKey}`，仅精确内部 `404 UPLOAD_NOT_FOUND` 才调 `POST /v1/uploads/{uploadKey}/fence-absent` 互斥核验（确认缺失封锁后合成 `status=failed, errorCode=UPLOAD_NOT_RECEIVED`），至迟 `min(sandbox.deadlineAt, uploadDeadlineAt + 30s)` 未决按 `deadline_exceeded` 或 `write_fence_timeout` 回收。
@@ -143,6 +150,7 @@
 > 以下操作的请求和响应见 [OpenAPI](../../http/control-plane.yaml)：
 >
 > - `POST /v1/sandboxes/{sandboxId}/execs`（`createSandboxExec`）
+> - `GET /v1/sandboxes/{sandboxId}/execs`（`listSandboxExecs`）
 > - `GET /v1/sandboxes/{sandboxId}/execs/{execId}`（`getSandboxExec`）
 > - `GET /v1/sandboxes/{sandboxId}/exec-keys/{opKey}`（`getSandboxExecByKey`）
 > - `POST /v1/sandboxes/{sandboxId}/execs/{execId}/kill`（`killSandboxExec`）

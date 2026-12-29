@@ -15,6 +15,7 @@ import (
 	"mime/multipart"
 	"net"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -25,6 +26,24 @@ import (
 
 	daemonv1 "github.com/lorelum/agent-platform/contracts/sandbox/daemon/v1"
 )
+
+func TestStreamFileCanceledBeforeHashCompletes(t *testing.T) {
+	root, err := os.OpenRoot(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer root.Close()
+	if err := root.WriteFile("answer", []byte("result"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	w := httptest.NewRecorder()
+	op := streamFile(ctx, w, w, root, "answer", 1024)
+	if op == nil || op.status != http.StatusConflict || op.code != daemonv1.ErrCodeStopping || w.Body.Len() != 0 {
+		t.Fatalf("canceled download: error=%+v bytes=%d", op, w.Body.Len())
+	}
+}
 
 type tarItem struct {
 	Name     string
@@ -603,6 +622,20 @@ func TestDaemonExportPruningDedupSortingAndManifestVerification(t *testing.T) {
 	}
 	if runtime.GOOS != "windows" {
 		if err := os.Symlink("result.txt", filepath.Join(layout.Workspace, "out", "latest")); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	if runtime.GOOS != "windows" {
+		link := filepath.Join(layout.Workspace, "link")
+		if err := os.Symlink("out", link); err != nil {
+			t.Fatal(err)
+		}
+		resp, _ := doReq(t, client, http.MethodGet, addr, daemonv1.PathFiles+"?path=workspace/link/result.txt", hdrs, "")
+		if resp.StatusCode != http.StatusUnprocessableEntity {
+			t.Fatalf("followed intermediate symlink: %s", resp.Status)
+		}
+		if err := os.Remove(link); err != nil {
 			t.Fatal(err)
 		}
 	}

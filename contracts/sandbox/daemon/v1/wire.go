@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/url"
 	"strconv"
 	"strings"
 	"time"
@@ -59,6 +60,7 @@ const (
 	PathStop          = "/v1/lifecycle/stop"
 	PathUploadsPrefix = "/v1/uploads/"
 	PathExports       = "/v1/exports"
+	PathFiles         = "/v1/files"
 	PathExecs         = "/v1/execs"
 	PathExecsPrefix   = "/v1/execs/"
 
@@ -1152,6 +1154,16 @@ func NormalizeUploadTarget(mode, rawTarget string) (string, error) {
 	default:
 		return "", errors.New("invalid upload mode")
 	}
+}
+
+// ParseFileQuery rejects partial URL decoding, duplicate paths and extra parameters.
+func ParseFileQuery(raw string) (string, error) {
+	q, err := url.ParseQuery(raw)
+	if err != nil || len(q) != 1 || len(q["path"]) != 1 {
+		return "", errors.New("expected exactly one path")
+	}
+	path := q.Get("path")
+	return path, ValidateExportPath(path)
 }
 
 // ValidateExportPath checks a canonical relative POSIX path under /work for POST /v1/exports.

@@ -2624,6 +2624,8 @@ paths:
       tags: [sandboxes]
       operationId: listSandboxes
       summary: 列出当前 Caller 归属的 Sandbox（先过滤再稳定游标分页）
+      description: >-
+        仅接受 state、label、limit 和 cursor。按 createdAt、id 升序；游标不是快照，翻页保持相同过滤条件。
       security:
         - sandboxBearer: []
       parameters:
@@ -2632,6 +2634,19 @@ paths:
           required: false
           schema:
             $ref: '#/components/schemas/SandboxState'
+        - name: label
+          in: query
+          style: form
+          explode: true
+          description: >-
+            重复参数按 AND 精确匹配，解码后按第一个冒号分隔，键不可重复。
+            值可为空或含冒号，须为不含 NUL 的 UTF-8，最多 64 字节。
+          schema:
+            type: array
+            minItems: 1
+            maxItems: 8
+            items: {type: string, pattern: '^[a-z0-9._-]{1,32}:'}
+          example: ['project:example', 'batch:run-001']
         - name: limit
           in: query
           required: false
@@ -3051,6 +3066,99 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+  /v1/sandboxes/{sandboxId}/files:
+    get:
+      tags: [sandboxes]
+      operationId: downloadSandboxFile
+      summary: 下载现场中的单个普通文件
+      description: >-
+        先核对 Caller 归属。仅 ready 且无写围栏时可读，和上传、导出、Exec 互斥，不续租。
+        最多 128 MiB，允许空文件。客户端须读至 EOF 并同时核对字节数与 SHA-256 后再原子落盘。
+        流中失败直接中断，不追加 JSON；不要重跑 Exec 或自动删除现场。
+      security:
+        - sandboxBearer: []
+      parameters:
+        - name: sandboxId
+          in: path
+          required: true
+          schema: {type: string, minLength: 1}
+        - name: path
+          in: query
+          required: true
+          description: 唯一查询参数。相对 /work 的规范 POSIX 路径，首段 workspace、inputs 或 outputs，最多 1024 字节、64 段，不跟随符号链接。
+          schema: {type: string, minLength: 1, maxLength: 1024}
+          example: outputs/answer.md
+      responses:
+        '200':
+          description: 原始文件字节
+          headers:
+            Content-Length:
+              required: true
+              schema: {type: integer, minimum: 0, maximum: 134217728}
+            X-AP-Content-SHA256:
+              required: true
+              schema: {type: string, pattern: '^[0-9a-f]{64}$'}
+            X-AP-Source:
+              required: true
+              schema: {type: string, enum: [sandbox]}
+            Cache-Control:
+              required: true
+              schema: {type: string, enum: [no-store]}
+            Content-Disposition:
+              required: true
+              schema: {type: string, enum: [attachment]}
+            X-Content-Type-Options:
+              required: true
+              schema: {type: string, enum: [nosniff]}
+          content:
+            application/octet-stream:
+              schema: {type: string, format: binary}
+        '400':
+          $ref: '#/components/responses/InvalidArgument'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          description: SANDBOX_NOT_FOUND 或 SANDBOX_PATH_NOT_FOUND
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ErrorResponse'}
+        '405':
+          $ref: '#/components/responses/MethodNotAllowed'
+        '409':
+          description: SANDBOX_BUSY（附 Retry-After）/ SANDBOX_INVALID_STATE / SANDBOX_WRITE_FENCED
+          headers:
+            Retry-After:
+              schema: {type: string}
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ErrorResponse'}
+        '410':
+          description: SANDBOX_CONTENT_UNAVAILABLE
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ErrorResponse'}
+        '413':
+          description: SANDBOX_PAYLOAD_TOO_LARGE
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ErrorResponse'}
+        '422':
+          description: SANDBOX_ARCHIVE_INVALID（目录、符号链接或特殊文件）
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ErrorResponse'}
+        '500':
+          $ref: '#/components/responses/Internal'
+        '503':
+          description: SANDBOX_UNAVAILABLE（包括旧 daemon 缺少该路由）
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ErrorResponse'}
+        '504':
+          description: SANDBOX_OPERATION_UNKNOWN（下载超时）
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ErrorResponse'}
   /v1/sandboxes/{sandboxId}/execs:
     parameters:
       - name: sandboxId
@@ -3059,6 +3167,47 @@ paths:
         schema:
           type: string
           minLength: 1
+    get:
+      tags: [sandboxes]
+      operationId: listSandboxExecs
+      summary: 查询当前 Caller 的 Sandbox 执行历史
+      description: >-
+        先核对归属，仅接受 limit 和 cursor。按 createdAt、execId 降序，分页不是快照。
+        仅读已保存的 Exec 视图，不查询现场、不续租；waitTimedOut 恒为 false。
+        终态保留期仍可读，contentAvailable 仅在 Sandbox ready 时为 true。等待完成请单独按 execId 长轮询。
+      security:
+        - sandboxBearer: []
+      parameters:
+        - name: limit
+          in: query
+          schema: {type: integer, minimum: 1, maximum: 100, default: 20}
+        - name: cursor
+          in: query
+          schema: {type: string, minLength: 1}
+      responses:
+        '200':
+          description: 当前页执行记录，无记录时 items 为空数组
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/SandboxExecList'}
+        '400':
+          $ref: '#/components/responses/InvalidArgument'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          description: SANDBOX_NOT_FOUND
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ErrorResponse'}
+        '405':
+          $ref: '#/components/responses/MethodNotAllowed'
+        '500':
+          $ref: '#/components/responses/Internal'
+        '503':
+          description: SANDBOX_UNAVAILABLE
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ErrorResponse'}
     post:
       tags: [sandboxes]
       operationId: createSandboxExec
@@ -7132,6 +7281,15 @@ components:
           minimum: 0
           maximum: 10
           default: 2
+    SandboxExecList:
+      type: object
+      required: [items, nextCursor]
+      properties:
+        items:
+          type: array
+          items: {$ref: '#/components/schemas/SandboxExecView'}
+        nextCursor:
+          type: [string, 'null']
     SandboxExecView:
       type: object
       required:

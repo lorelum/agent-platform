@@ -1,6 +1,23 @@
 # AP Sandbox 请求示例与故障恢复
 
-公开字段见 [CP OpenAPI](../../http/control-plane.yaml)，幂等规则见[跨端点语义索引](./slice-a-staging.md)。[CP ↔ daemon 协议](../daemon/v1/protocol.md)仅用于内部协调。地址、凭据与摘要均为占位符。
+公开字段见 [CP OpenAPI](../../http/control-plane.yaml)，幂等规则见[跨端点语义索引](./slice-a-staging.md)。[CP ↔ daemon 协议](../daemon/v1/protocol.md)仅用于内部协调。地址与凭据均为占位符。
+
+## 凭业务标签找回回答
+
+创建时传入 `"labels":{"project.name":"example","batch":"run:001","review":""}`。断线后用同一 Caller 依次请求：
+
+```http
+GET /v1/sandboxes?label=project.name:example&label=batch:run%3A001&label=review:&limit=20 HTTP/1.1
+Authorization: Bearer <caller-token>
+
+GET /v1/sandboxes/11111111-1111-4111-8111-111111111111/execs?limit=20 HTTP/1.1
+Authorization: Bearer <caller-token>
+
+GET /v1/sandboxes/11111111-1111-4111-8111-111111111111/files?path=outputs%2Fanswer.md HTTP/1.1
+Authorization: Bearer <caller-token>
+```
+
+标签不唯一，先按 `createKey` 确认现场，再按 `opKey` 找到目标轮次。历史为已保存状态；需要等待时按 `execId` 长轮询。`unknown` 不代表未执行。空文件的 `Content-Length: 0` 和 `X-AP-Content-SHA256: e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855` 都必须核对。下载失败不重派任务、不删除现场。
 
 ---
 

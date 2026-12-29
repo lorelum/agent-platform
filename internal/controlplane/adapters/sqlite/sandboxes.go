@@ -256,9 +256,13 @@ func (s *Store) ListSandboxes(ctx context.Context, filter sandbox.ListFilter) (s
 		conditions = append(conditions, "state = ?")
 		args = append(args, filter.State)
 	}
+	for key, value := range filter.Labels {
+		conditions = append(conditions, "EXISTS (SELECT 1 FROM json_each(labels_json) WHERE key = ? AND value = ?)")
+		args = append(args, key, value)
+	}
 	if cursor.CreatedAt != "" {
-		conditions = append(conditions, "(created_at > ? OR (created_at = ? AND id > ?))")
-		args = append(args, cursor.CreatedAt, cursor.CreatedAt, cursor.ID)
+		conditions = append(conditions, "(created_at, id) > (?, ?)")
+		args = append(args, cursor.CreatedAt, cursor.ID)
 	}
 	query := `SELECT ` + sandboxColumns + ` FROM sandboxes WHERE ` + strings.Join(conditions, " AND ") +
 		` ORDER BY created_at ASC, id ASC LIMIT ?`

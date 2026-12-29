@@ -40,9 +40,10 @@ type DequeueDecision struct {
 	GatewayPolicyFingerprint string
 }
 
-// ListFilter scopes GET /v1/sandboxes to a single caller and optional state.
+// ListFilter scopes GET /v1/sandboxes to a single caller and optional state and labels.
 type ListFilter struct {
 	CallerID string
+	Labels   map[string]string
 	State    string
 	Limit    int
 	Cursor   string
@@ -61,6 +62,7 @@ type Store interface {
 	GetSandboxByCreateKey(ctx context.Context, callerID, createKey string) (Sandbox, error)
 	GetSandboxInternal(ctx context.Context, id string) (Sandbox, error)
 	ListSandboxes(ctx context.Context, filter ListFilter) (StoredPage, error)
+	ListSandboxExecs(ctx context.Context, callerID, sandboxID string, limit int, cursor string) ([]ExecRecord, string, error)
 	RequestDeleteSandbox(ctx context.Context, callerID, id string, now time.Time) (Sandbox, int, error)
 
 	ClaimNextQueuedSandbox(ctx context.Context, now time.Time, globalMaxActive int, callerPolicy func(callerID, network string) DequeueDecision) (bool, error)
@@ -311,6 +313,7 @@ type Runtime interface {
 	GetUpload(ctx context.Context, sandboxID, expectedPodUID, uploadKey string, useCleanupBudget bool) (daemonv1.UploadState, error)
 	FenceUploadAbsent(ctx context.Context, sandboxID, expectedPodUID, uploadKey string, useCleanupBudget bool) (daemonv1.UploadFenceAbsentResponse, error)
 	StreamExport(ctx context.Context, sandboxID, expectedPodUID string, req []byte, maxDuration, idleTimeout time.Duration) (*ExportStream, error)
+	StreamFile(ctx context.Context, sandboxID, expectedPodUID, path string, maxDuration, idleTimeout time.Duration) (*FileStream, error)
 
 	// A5/B1 daemon exec operations.
 	SubmitExec(ctx context.Context, sandboxID, expectedPodUID string, req daemonv1.ExecRequest, gwCreds *GatewayExecCredentials) (daemonv1.ExecState, int, error)

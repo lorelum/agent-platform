@@ -1698,7 +1698,10 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** 列出当前 Caller 归属的 Sandbox（先过滤再稳定游标分页） */
+        /**
+         * 列出当前 Caller 归属的 Sandbox（先过滤再稳定游标分页）
+         * @description 仅接受 state、label、limit 和 cursor。按 createdAt、id 升序；游标不是快照，翻页保持相同过滤条件。
+         */
         get: operations["listSandboxes"];
         put?: never;
         /**
@@ -1806,6 +1809,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/sandboxes/{sandboxId}/files": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * 下载现场中的单个普通文件
+         * @description 先核对 Caller 归属。仅 ready 且无写围栏时可读，和上传、导出、Exec 互斥，不续租。 最多 128 MiB，允许空文件。客户端须读至 EOF 并同时核对字节数与 SHA-256 后再原子落盘。 流中失败直接中断，不追加 JSON；不要重跑 Exec 或自动删除现场。
+         */
+        get: operations["downloadSandboxFile"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/sandboxes/{sandboxId}/execs": {
         parameters: {
             query?: never;
@@ -1815,7 +1838,11 @@ export interface paths {
             };
             cookie?: never;
         };
-        get?: never;
+        /**
+         * 查询当前 Caller 的 Sandbox 执行历史
+         * @description 先核对归属，仅接受 limit 和 cursor。按 createdAt、execId 降序，分页不是快照。 仅读已保存的 Exec 视图，不查询现场、不续租；waitTimedOut 恒为 false。 终态保留期仍可读，contentAvailable 仅在 Sandbox ready 时为 true。等待完成请单独按 execId 长轮询。
+         */
+        get: operations["listSandboxExecs"];
         put?: never;
         /**
          * 在运行中 Sandbox 同步受理一条命令执行
@@ -4100,6 +4127,10 @@ export interface components {
         SandboxExecKillRequest: {
             /** @default 2 */
             gracePeriodSeconds: number;
+        };
+        SandboxExecList: {
+            items: components["schemas"]["SandboxExecView"][];
+            nextCursor: string | null;
         };
         SandboxExecView: {
             /** Format: uuid */
@@ -7799,6 +7830,14 @@ export interface operations {
         parameters: {
             query?: {
                 state?: components["schemas"]["SandboxState"];
+                /**
+                 * @description 重复参数按 AND 精确匹配，解码后按第一个冒号分隔，键不可重复。 值可为空或含冒号，须为不含 NUL 的 UTF-8，最多 64 字节。
+                 * @example [
+                 *       "project:example",
+                 *       "batch:run-001"
+                 *     ]
+                 */
+                label?: string[];
                 limit?: number;
                 cursor?: string;
             };
@@ -8284,6 +8323,155 @@ export interface operations {
             };
             /** @description SANDBOX_OPERATION_UNKNOWN（导出请求超时） */
             504: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
+    downloadSandboxFile: {
+        parameters: {
+            query: {
+                /**
+                 * @description 唯一查询参数。相对 /work 的规范 POSIX 路径，首段 workspace、inputs 或 outputs，最多 1024 字节、64 段，不跟随符号链接。
+                 * @example outputs/answer.md
+                 */
+                path: string;
+            };
+            header?: never;
+            path: {
+                sandboxId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 原始文件字节 */
+            200: {
+                headers: {
+                    "Content-Length": number;
+                    "X-AP-Content-SHA256": string;
+                    "X-AP-Source": "sandbox";
+                    "Cache-Control": "no-store";
+                    "Content-Disposition": "attachment";
+                    "X-Content-Type-Options": "nosniff";
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/octet-stream": string;
+                };
+            };
+            400: components["responses"]["InvalidArgument"];
+            401: components["responses"]["Unauthorized"];
+            /** @description SANDBOX_NOT_FOUND 或 SANDBOX_PATH_NOT_FOUND */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            405: components["responses"]["MethodNotAllowed"];
+            /** @description SANDBOX_BUSY（附 Retry-After）/ SANDBOX_INVALID_STATE / SANDBOX_WRITE_FENCED */
+            409: {
+                headers: {
+                    "Retry-After"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description SANDBOX_CONTENT_UNAVAILABLE */
+            410: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description SANDBOX_PAYLOAD_TOO_LARGE */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description SANDBOX_ARCHIVE_INVALID（目录、符号链接或特殊文件） */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            500: components["responses"]["Internal"];
+            /** @description SANDBOX_UNAVAILABLE（包括旧 daemon 缺少该路由） */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description SANDBOX_OPERATION_UNKNOWN（下载超时） */
+            504: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
+    listSandboxExecs: {
+        parameters: {
+            query?: {
+                limit?: number;
+                cursor?: string;
+            };
+            header?: never;
+            path: {
+                sandboxId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 当前页执行记录，无记录时 items 为空数组 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SandboxExecList"];
+                };
+            };
+            400: components["responses"]["InvalidArgument"];
+            401: components["responses"]["Unauthorized"];
+            /** @description SANDBOX_NOT_FOUND */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            405: components["responses"]["MethodNotAllowed"];
+            500: components["responses"]["Internal"];
+            /** @description SANDBOX_UNAVAILABLE */
+            503: {
                 headers: {
                     [name: string]: unknown;
                 };

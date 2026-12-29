@@ -490,6 +490,28 @@ func (s *Service) GetExecByKey(ctx context.Context, callerID, sandboxID, opKey s
 	return rec.ToView(sb.State == StateReady, false), nil
 }
 
+type ExecPage struct {
+	Items      []ExecView `json:"items"`
+	NextCursor *string    `json:"nextCursor"`
+}
+
+// ListExecs reads persisted facts only, including unknown outcomes and retained history.
+func (s *Service) ListExecs(ctx context.Context, callerID, sandboxID string, limit int, cursor string) (ExecPage, error) {
+	sb, err := s.store.GetSandbox(ctx, callerID, sandboxID)
+	if err != nil {
+		return ExecPage{}, err
+	}
+	records, next, err := s.store.ListSandboxExecs(ctx, callerID, sandboxID, limit, cursor)
+	if err != nil {
+		return ExecPage{}, err
+	}
+	page := ExecPage{Items: make([]ExecView, len(records)), NextCursor: strPtrOrNil(next)}
+	for i, record := range records {
+		page.Items[i] = record.ToView(sb.State == StateReady, false)
+	}
+	return page, nil
+}
+
 // GetExec queries an exec by ID with optional bounded waitMs (0..30000).
 // Holds NO SQLite transaction or external lock while waiting, never renews idleTimeout,
 // and client disconnect NEVER kills the remote process.

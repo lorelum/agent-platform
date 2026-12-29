@@ -235,6 +235,13 @@ func TestSandboxA5HTTPBudgetsValidationCrossCallerAndLogs(t *testing.T) {
 		t.Fatalf("unexpected Location header %q", loc)
 	}
 
+	historyResp := doSandboxReq(t, srv.Handler(), http.MethodGet, "/v1/sandboxes/"+sbView.ID+"/execs?limit=100", tokenA, "", "")
+	var history sandbox.ExecPage
+	if historyResp.Code != 200 || json.Unmarshal(historyResp.Body.Bytes(), &history) != nil || len(history.Items) != 1 ||
+		history.Items[0].ExecID != exView.ExecID || history.Items[0].Status != sandbox.ExecStatusRunning || strings.Contains(historyResp.Body.String(), "stdinBase64") {
+		t.Fatalf("persisted running exec: %s", historyResp.Body.String())
+	}
+
 	// 2. Payload > 2 MiB returns 413 SANDBOX_PAYLOAD_TOO_LARGE.
 	over2MiB := `{"argv":["echo","` + strings.Repeat("Z", (2<<20)+128) + `"]}`
 	req413, _ := http.NewRequest(http.MethodPost, baseURL+"/v1/sandboxes/"+sbView.ID+"/execs", strings.NewReader(over2MiB))

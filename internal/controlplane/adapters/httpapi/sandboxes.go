@@ -7,6 +7,7 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"net/url"
 	"strconv"
 	"strings"
 	"sync"
@@ -42,7 +43,11 @@ func (s *Server) sandboxRoutes() {
 	s.mux.Handle("/v1/sandboxes/{sandboxId}/uploads", s.requireSandboxAuth(methodHandler(http.MethodPost, s.handleUploadSandbox)))
 	s.mux.Handle("/v1/sandboxes/{sandboxId}/upload-keys/{uploadKey}", s.requireSandboxAuth(methodHandler(http.MethodGet, s.handleGetSandboxUploadByKey)))
 	s.mux.Handle("/v1/sandboxes/{sandboxId}/exports", s.requireSandboxAuth(methodHandler(http.MethodPost, s.handleExportSandbox)))
-	s.mux.Handle("/v1/sandboxes/{sandboxId}/execs", s.requireSandboxAuth(methodHandler(http.MethodPost, s.handleCreateSandboxExec)))
+	s.mux.Handle("/v1/sandboxes/{sandboxId}/files", s.requireSandboxAuth(methodHandler(http.MethodGet, s.handleSandboxFile)))
+	s.mux.Handle("/v1/sandboxes/{sandboxId}/execs", s.requireSandboxAuth(methodHandlers(map[string]http.HandlerFunc{
+		http.MethodPost: s.handleCreateSandboxExec,
+		http.MethodGet:  s.handleListSandboxExecs,
+	})))
 	s.mux.Handle("/v1/sandboxes/{sandboxId}/execs/{execId}", s.requireSandboxAuth(methodHandler(http.MethodGet, s.handleGetSandboxExec)))
 	s.mux.Handle("/v1/sandboxes/{sandboxId}/exec-keys/{opKey}", s.requireSandboxAuth(methodHandler(http.MethodGet, s.handleGetSandboxExecByKey)))
 	s.mux.Handle("/v1/sandboxes/{sandboxId}/execs/{execId}/kill", s.requireSandboxAuth(methodHandler(http.MethodPost, s.handleKillSandboxExec)))
@@ -199,37 +204,80 @@ func (s *Server) handleGetSandbox(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, view)
 }
 
-func (s *Server) handleListSandboxes(w http.ResponseWriter, r *http.Request) {
-	q := r.URL.Query()
-	if q.Has("waitMs") {
-		writeAPIError(w, http.StatusBadRequest, "INVALID_ARGUMENT", "waitMs is not supported on this endpoint")
-		return
+func sandboxPageQuery(raw string, allowFilters bool) (sandbox.ListFilter, error) {
+	q, err := url.ParseQuery(raw)
+	if err != nil {
+		return sandbox.ListFilter{}, sandbox.ErrInvalidArgument
 	}
-	state, ok := singleQueryParam(q, "state")
-	if !ok {
-		writeAPIError(w, http.StatusBadRequest, "INVALID_ARGUMENT", "duplicate state parameter")
-		return
-	}
-	limitRaw, ok := singleQueryParam(q, "limit")
-	if !ok {
-		writeAPIError(w, http.StatusBadRequest, "INVALID_ARGUMENT", "duplicate limit parameter")
-		return
-	}
-	limit := sandbox.DefaultListLimit
-	if limitRaw != "" {
-		parsed, err := strconv.Atoi(limitRaw)
-		if err != nil || parsed < 1 || parsed > sandbox.MaxListLimit {
-			writeAPIError(w, http.StatusBadRequest, "INVALID_ARGUMENT", "limit must be between 1 and 100")
-			return
+	f := sandbox.ListFilter{Limit: sandbox.DefaultListLimit}
+	for name, values := range q {
+		if name == "label" && allowFilters {
+			if len(values) > sandbox.MaxLabelsCount {
+				return f, sandbox.ErrInvalidArgument
+			}
+			f.Labels = make(map[string]string, len(values))
+			for _, pair := range values {
+				key, value, found := strings.Cut(pair, ":")
+				if _, duplicate := f.Labels[key]; !found || duplicate {
+					return f, sandbox.ErrInvalidArgument
+				}
+				f.Labels[key] = value
+			}
+			continue
 		}
-		limit = parsed
+		if len(values) != 1 || (!allowFilters && values[0] == "") {
+			return f, sandbox.ErrInvalidArgument
+		}
+		switch name {
+		case "limit":
+			// The existing Sandbox list treats empty optional parameters as omitted.
+			if values[0] == "" {
+				continue
+			}
+			f.Limit, err = strconv.Atoi(values[0])
+			if err != nil || f.Limit < 1 || f.Limit > sandbox.MaxListLimit {
+				return f, sandbox.ErrInvalidArgument
+			}
+		case "cursor":
+			f.Cursor = values[0]
+		case "state":
+			if !allowFilters {
+				return f, sandbox.ErrInvalidArgument
+			}
+			f.State = values[0]
+		default:
+			return f, sandbox.ErrInvalidArgument
+		}
 	}
-	cursor, ok := singleQueryParam(q, "cursor")
-	if !ok {
-		writeAPIError(w, http.StatusBadRequest, "INVALID_ARGUMENT", "duplicate cursor parameter")
+	return f, nil
+}
+
+func (s *Server) handleListSandboxExecs(w http.ResponseWriter, r *http.Request) {
+	caller, id := sandboxCallerID(r), r.PathValue("sandboxId")
+	f, err := sandboxPageQuery(r.URL.RawQuery, false)
+	if err != nil {
+		if ownershipErr := s.sandboxes.VerifySandboxOwnership(r.Context(), caller, id); ownershipErr != nil {
+			err = ownershipErr
+		}
+		writeSandboxError(w, err)
 		return
 	}
-	page, err := s.sandboxes.List(r.Context(), sandboxCallerID(r), state, limit, cursor)
+	page, err := s.sandboxes.ListExecs(r.Context(), caller, id, f.Limit, f.Cursor)
+	if err != nil {
+		writeSandboxError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, page)
+}
+
+func (s *Server) handleListSandboxes(w http.ResponseWriter, r *http.Request) {
+	f, err := sandboxPageQuery(r.URL.RawQuery, true)
+	if err != nil {
+		writeSandboxError(w, err)
+		return
+	}
+	f.CallerID = sandboxCallerID(r)
+	page, err := s.sandboxes.List(r.Context(), f)
 	if err != nil {
 		writeSandboxError(w, err)
 		return

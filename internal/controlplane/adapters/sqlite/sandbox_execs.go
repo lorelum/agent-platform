@@ -19,6 +19,48 @@ const sandboxExecColumns = `exec_id, sandbox_id, caller_id, op_key, request_fing
  reap_clean, dispatch_confirmed, converge_deadline_at,
  created_at, started_at, finished_at, error_code, updated_at`
 
+func (s *Store) ListSandboxExecs(ctx context.Context, callerID, sandboxID string, limit int, token string) ([]sandbox.ExecRecord, string, error) {
+	if limit < 1 || limit > sandbox.MaxListLimit {
+		return nil, "", sandbox.ErrInvalidArgument
+	}
+	query := `SELECT ` + sandboxExecColumns + ` FROM sandbox_execs WHERE sandbox_id = ? AND caller_id = ?`
+	args := []any{sandboxID, callerID}
+	if token != "" {
+		cursor, err := decodeSandboxCursor(token)
+		if err != nil {
+			return nil, "", err
+		}
+		at, err := time.Parse(time.RFC3339, cursor.CreatedAt)
+		if err != nil || sandbox.FormatTimestamp(at) != cursor.CreatedAt || !daemonv1.IsValidExecID(cursor.ID) {
+			return nil, "", sandbox.ErrInvalidArgument
+		}
+		query += ` AND (created_at, exec_id) < (?, ?)`
+		args = append(args, cursor.CreatedAt, cursor.ID)
+	}
+	rows, err := s.db.QueryContext(ctx, query+` ORDER BY created_at DESC, exec_id DESC LIMIT ?`, append(args, limit+1)...)
+	if err != nil {
+		return nil, "", fmt.Errorf("list sandbox execs: %w", err)
+	}
+	defer rows.Close()
+	var records []sandbox.ExecRecord
+	for rows.Next() {
+		if len(records) == limit {
+			last := records[limit-1]
+			next, err := encodeSandboxCursor(sandboxCursor{CreatedAt: last.CreatedAt, ID: last.ExecID})
+			return records, next, err
+		}
+		record, err := scanSandboxExec(rows)
+		if err != nil {
+			return nil, "", err
+		}
+		records = append(records, record)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, "", fmt.Errorf("iterate sandbox execs: %w", err)
+	}
+	return records, "", nil
+}
+
 func scanSandboxExec(row rowScanner) (sandbox.ExecRecord, error) {
 	var e sandbox.ExecRecord
 	var injectGw, timedOut, stdoutTrunc, stderrTrunc, dispatchConfirmed int
