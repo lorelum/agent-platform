@@ -3098,6 +3098,9 @@ paths:
             X-AP-Content-SHA256:
               required: true
               schema: {type: string, pattern: '^[0-9a-f]{64}$'}
+            X-AP-Source:
+              required: true
+              schema: {type: string, enum: [sandbox]}
             Cache-Control:
               required: true
               schema: {type: string, enum: [no-store]}

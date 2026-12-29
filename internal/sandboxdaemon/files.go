@@ -1603,11 +1603,14 @@ func streamFile(ctx context.Context, w http.ResponseWriter, dst io.Writer, root 
 	var buf transferBuffer
 	h := sha256.New()
 	n, err := buf.copyWithCancel(ctx, h, f, size)
-	if err != nil || n != size {
-		return opErr(http.StatusInternalServerError, daemonv1.ErrCodeLayoutNotReady, "cannot hash file")
+	if err == nil && n == size {
+		_, err = f.Seek(0, io.SeekStart)
 	}
-	if _, err := f.Seek(0, io.SeekStart); err != nil || ctx.Err() != nil {
-		return opErr(http.StatusInternalServerError, daemonv1.ErrCodeLayoutNotReady, "cannot stream file")
+	if ctx.Err() != nil {
+		return opErr(http.StatusConflict, daemonv1.ErrCodeStopping, "file download canceled or deadline exceeded")
+	}
+	if err != nil || n != size {
+		return opErr(http.StatusInternalServerError, daemonv1.ErrCodeLayoutNotReady, "cannot prepare file download")
 	}
 	w.Header().Set("Content-Type", daemonv1.ContentTypeOctetStream)
 	w.Header().Set("Content-Length", strconv.FormatInt(size, 10))

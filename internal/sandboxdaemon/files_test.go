@@ -15,6 +15,7 @@ import (
 	"mime/multipart"
 	"net"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -25,6 +26,24 @@ import (
 
 	daemonv1 "github.com/lorelum/agent-platform/contracts/sandbox/daemon/v1"
 )
+
+func TestStreamFileCanceledBeforeHashCompletes(t *testing.T) {
+	root, err := os.OpenRoot(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer root.Close()
+	if err := root.WriteFile("answer", []byte("result"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	w := httptest.NewRecorder()
+	op := streamFile(ctx, w, w, root, "answer", 1024)
+	if op == nil || op.status != http.StatusConflict || op.code != daemonv1.ErrCodeStopping || w.Body.Len() != 0 {
+		t.Fatalf("canceled download: error=%+v bytes=%d", op, w.Body.Len())
+	}
+}
 
 type tarItem struct {
 	Name     string

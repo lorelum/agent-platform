@@ -3,6 +3,7 @@ package httpapi
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"io"
 	"net/http"
 	"strconv"
@@ -17,16 +18,24 @@ func (s *Server) handleSandboxFile(w http.ResponseWriter, r *http.Request) {
 	idle := s.effectiveSandboxStreamIdle()
 	stream, budget, err := s.sandboxes.DownloadFile(r.Context(), sandboxCallerID(r), r.PathValue("sandboxId"), r.URL.RawQuery, idle)
 	if err != nil {
-		writeSandboxError(w, err)
+		writeFileDownloadError(w, err)
 		return
 	}
 	serveSandboxFile(w, r, stream, start.Add(budget), idle)
 }
 
+func writeFileDownloadError(w http.ResponseWriter, err error) {
+	if errors.Is(err, sandbox.ErrOperationUnknownTimeout) {
+		writeAPIError(w, http.StatusGatewayTimeout, "SANDBOX_OPERATION_UNKNOWN", "file download timed out; discard partial data and retry the download")
+		return
+	}
+	writeSandboxError(w, err)
+}
+
 func serveSandboxFile(w http.ResponseWriter, r *http.Request, stream *sandbox.FileStream, deadline time.Time, idle time.Duration) {
 	defer stream.Body.Close()
 	if !time.Now().Before(deadline) {
-		writeSandboxError(w, sandbox.ErrOperationUnknownTimeout)
+		writeFileDownloadError(w, sandbox.ErrOperationUnknownTimeout)
 		return
 	}
 	out := &cpDeadlineExportWriter{w: w, rc: http.NewResponseController(w), idleTimeout: idle, absDeadline: deadline}
@@ -44,6 +53,7 @@ func serveSandboxFile(w http.ResponseWriter, r *http.Request, stream *sandbox.Fi
 	w.Header().Set("Content-Type", daemonv1.ContentTypeOctetStream)
 	w.Header().Set("Content-Length", strconv.FormatInt(stream.Size, 10))
 	w.Header().Set(daemonv1.HeaderContentSHA256, stream.SHA256)
+	w.Header().Set(daemonv1.HeaderSource, daemonv1.SourceSandbox)
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("Content-Disposition", "attachment")
 	w.Header().Set("X-Content-Type-Options", "nosniff")

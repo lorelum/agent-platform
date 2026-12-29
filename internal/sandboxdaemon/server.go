@@ -1077,6 +1077,9 @@ func (s *Server) serveExport(w http.ResponseWriter, r *http.Request, req daemonv
 	rc := http.NewResponseController(w)
 	_ = rc.SetReadDeadline(time.Time{})
 
+	if filePath != "" {
+		_ = rc.SetWriteDeadline(time.Now().Add(exportDeadline.Sub(now)))
+	}
 	// Bound BOTH preflight and streaming by the same 300s/sandbox-deadline budget and cancellation.
 	streamCtx, cancelStream := context.WithCancel(opCtx)
 	defer cancelStream()
@@ -1096,7 +1099,6 @@ func (s *Server) serveExport(w http.ResponseWriter, r *http.Request, req daemonv
 	var entries []exportEntry
 	var pErr *daemonOpError
 	if filePath != "" {
-		_ = rc.SetWriteDeadline(time.Now().Add(exportDeadline.Sub(now)))
 		pErr = streamFile(streamCtx, w, dw, workRoot, filePath, s.limits.ExportMaxFileBytes)
 		if pErr == nil {
 			return

@@ -137,7 +137,7 @@ func TestSandboxA4EndToEndHTTPAuthIsolationAndExportRetry(t *testing.T) {
 	}
 
 	// 2. Upload directory to sb1 and reuse SAME uploadKey on sb2 (cross-sandbox key isolation!).
-	payload := make([]byte, 1<<20)
+	payload := make([]byte, 4<<20)
 	if _, err := rand.Read(payload); err != nil {
 		t.Fatal(err)
 	}
@@ -203,6 +203,10 @@ func TestSandboxA4EndToEndHTTPAuthIsolationAndExportRetry(t *testing.T) {
 		file(t.Context(), "path=workspace/out/latest/child", 422).Body.Close()
 	}
 	const resultQuery = "path=workspace%2Fout%2Fresult.txt"
+	view, err := svc.Get(t.Context(), "caller-a", sb1)
+	if err != nil || view.PodUID == nil {
+		t.Fatalf("missing ready Pod identity: %v", err)
+	}
 	fileCtx, cancelFile := context.WithCancel(t.Context())
 	interrupted := file(fileCtx, resultQuery, 200)
 	cancelFile()
@@ -211,12 +215,30 @@ func TestSandboxA4EndToEndHTTPAuthIsolationAndExportRetry(t *testing.T) {
 	if readFileErr == nil {
 		t.Fatal("cancelled file reported complete")
 	}
+	// Closing the client connection does not synchronously release the daemon slot.
+	waitCtx, stopWaiting := context.WithTimeout(t.Context(), 3*time.Second)
+	defer stopWaiting()
+	for {
+		status, err := rt.GetDaemonStatus(waitCtx, sb1, *view.PodUID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if status.ActiveOp == nil {
+			break
+		}
+		select {
+		case <-waitCtx.Done():
+			t.Fatal("interrupted download still holds daemon slot")
+		case <-time.After(10 * time.Millisecond):
+		}
+	}
 	for query, want := range map[string][]byte{resultQuery: payload, "path=workspace/empty": nil} {
 		got := file(t.Context(), query, 200)
 		data, err := io.ReadAll(got.Body)
 		got.Body.Close()
 		if err != nil || !bytes.Equal(data, want) || got.ContentLength != int64(len(want)) ||
 			got.Header.Get(daemonv1.HeaderContentSHA256) != fmt.Sprintf("%x", sha256.Sum256(want)) ||
+			got.Header.Get(daemonv1.HeaderSource) != daemonv1.SourceSandbox ||
 			got.Header.Get("Content-Type") != daemonv1.ContentTypeOctetStream || got.Header.Get("Cache-Control") != "no-store" ||
 			got.Header.Get("Content-Disposition") != "attachment" || got.Header.Get("X-Content-Type-Options") != "nosniff" {
 			t.Fatalf("file %s: %d bytes %v %v", query, len(data), got.Header, err)

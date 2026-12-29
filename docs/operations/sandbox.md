@@ -154,6 +154,8 @@ curl -fsS "$BASE/v1/sandboxes/$SANDBOX_ID/execs?limit=20" -H "Authorization: Bea
 
 单文件仅限 `workspace/`、`inputs/`、`outputs/` 下不经符号链接的普通文件（≤128 MiB）。下载与上传、执行、归档互斥，忙时遵从 `Retry-After`，不刷新空闲计时。用同目录临时文件接收，核对 200、长度和摘要再原子替换；失败保留现场，在截止前重读，不重跑 Exec。
 
+`X-AP-Source: sandbox` 表示文件由现场提供，摘要验证传输完整性，不证明内容可信。目录、符号链接和特殊文件返回 `422 SANDBOX_ARCHIVE_INVALID`。收到 `504 SANDBOX_OPERATION_UNKNOWN` 时丢弃临时文件并重新下载；该 GET 没有操作键。
+
 ```bash
 (
   set -eu
@@ -165,8 +167,13 @@ curl -fsS "$BASE/v1/sandboxes/$SANDBOX_ID/execs?limit=20" -H "Authorization: Bea
   test "$status" = 200
   length=$(awk 'tolower($1)=="content-length:" {sub(/\r$/, "", $2); print $2}' "$tmp.headers")
   digest=$(awk 'tolower($1)=="x-ap-content-sha256:" {sub(/\r$/, "", $2); print $2}' "$tmp.headers")
-  test "$(wc -c < "$tmp")" = "$length"
-  test "$(sha256sum "$tmp" | cut -d' ' -f1)" = "$digest"
+  test "$(wc -c < "$tmp")" -eq "$length"
+  if command -v sha256sum >/dev/null; then
+    actual=$(sha256sum "$tmp")
+  else
+    actual=$(shasum -a 256 "$tmp")
+  fi
+  test "${actual%% *}" = "$digest"
   mv -f "$tmp" ./answer.md
 )
 ```

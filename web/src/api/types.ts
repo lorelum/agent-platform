@@ -8354,6 +8354,7 @@ export interface operations {
                 headers: {
                     "Content-Length": number;
                     "X-AP-Content-SHA256": string;
+                    "X-AP-Source": "sandbox";
                     "Cache-Control": "no-store";
                     "Content-Disposition": "attachment";
                     "X-Content-Type-Options": "nosniff";
