@@ -94,6 +94,7 @@ func NewServer(cfg ServerConfig) (*Server, error) {
 	mux.HandleFunc(daemonv1.PathStop, srv.handleStop)
 	mux.HandleFunc(daemonv1.PathUploadsPrefix, srv.handleUploads)
 	mux.HandleFunc(daemonv1.PathExports, srv.handleExports)
+	mux.HandleFunc(daemonv1.PathFiles, srv.handleFile)
 	mux.HandleFunc(daemonv1.PathExecs, srv.handleExecsRoot)
 	mux.HandleFunc(daemonv1.PathExecsPrefix, srv.handleExecsSub)
 	mux.HandleFunc("/", srv.handleNotFound)
@@ -1022,11 +1023,28 @@ func (s *Server) handleExports(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	s.serveExport(w, r, req, "")
+}
+
+func (s *Server) handleFile(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		writeMethodNotAllowed(w)
+		return
+	}
+	path, err := daemonv1.ParseFileQuery(r.URL.RawQuery)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, daemonv1.ErrorResponse{Code: daemonv1.ErrCodeInvalidArgument, Message: err.Error()})
+		return
+	}
+	s.serveExport(w, r, daemonv1.ExportRequest{}, path)
+}
+
+func (s *Server) serveExport(w http.ResponseWriter, r *http.Request, req daemonv1.ExportRequest, filePath string) {
 	exportID, err := randomHex(8)
 	if err != nil {
 		exportID = "export"
 	}
-	opCtx, release, actErr, actCode := s.state.TryAcquireActivity(context.Background(), daemonv1.ActiveOpKindExport, exportID)
+	opCtx, release, actErr, actCode := s.state.tryAcquireActivity(context.Background(), daemonv1.ActiveOpKindExport, exportID, filePath == "")
 	if actErr != nil {
 		writeError(w, actCode, *actErr)
 		return
@@ -1075,7 +1093,17 @@ func (s *Server) handleExports(w http.ResponseWriter, r *http.Request) {
 	})
 	defer stopWatch()
 
-	entries, pErr := planExport(streamCtx, workRoot, req, s.limits)
+	var entries []exportEntry
+	var pErr *daemonOpError
+	if filePath != "" {
+		_ = rc.SetWriteDeadline(time.Now().Add(exportDeadline.Sub(now)))
+		pErr = streamFile(streamCtx, w, dw, workRoot, filePath, s.limits.ExportMaxFileBytes)
+		if pErr == nil {
+			return
+		}
+	} else {
+		entries, pErr = planExport(streamCtx, workRoot, req, s.limits)
+	}
 	if pErr != nil {
 		stopWatch()
 		_ = rc.SetWriteDeadline(time.Now().Add(serverWriteTO))

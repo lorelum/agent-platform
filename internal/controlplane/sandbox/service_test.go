@@ -72,11 +72,11 @@ type fakeRuntime struct {
 	onFenceUploadAbsent      func(ctx context.Context, sandboxID, expectedPodUID, uploadKey string, useCleanupBudget bool) (daemonv1.UploadFenceAbsentResponse, error, bool)
 	onStreamExport           func(ctx context.Context, sandboxID, expectedPodUID string, req []byte, maxDuration, idleTimeout time.Duration) (*sandbox.ExportStream, error, bool)
 	onSubmitExec             func(ctx context.Context, sandboxID, expectedPodUID string, req daemonv1.ExecRequest, gwCreds *sandbox.GatewayExecCredentials) (daemonv1.ExecState, int, error, bool)
-	onListExecs         func(ctx context.Context, sandboxID, expectedPodUID string, useCleanupBudget bool) ([]daemonv1.ExecState, error, bool)
-	onGetExec           func(ctx context.Context, sandboxID, expectedPodUID, execID string, waitMs int, useCleanupBudget bool) (daemonv1.ExecState, error, bool)
-	onFenceExecAbsent   func(ctx context.Context, sandboxID, expectedPodUID, execID string, useCleanupBudget bool) (daemonv1.ExecFenceAbsentResponse, error, bool)
-	onKillExec          func(ctx context.Context, sandboxID, expectedPodUID, execID string, graceSec int) (daemonv1.ExecState, int, error, bool)
-	onReadExecLogs      func(ctx context.Context, sandboxID, expectedPodUID, execID, stream string, offset, maxBytes int64) (sandbox.ExecLogSlice, error, bool)
+	onListExecs              func(ctx context.Context, sandboxID, expectedPodUID string, useCleanupBudget bool) ([]daemonv1.ExecState, error, bool)
+	onGetExec                func(ctx context.Context, sandboxID, expectedPodUID, execID string, waitMs int, useCleanupBudget bool) (daemonv1.ExecState, error, bool)
+	onFenceExecAbsent        func(ctx context.Context, sandboxID, expectedPodUID, execID string, useCleanupBudget bool) (daemonv1.ExecFenceAbsentResponse, error, bool)
+	onKillExec               func(ctx context.Context, sandboxID, expectedPodUID, execID string, graceSec int) (daemonv1.ExecState, int, error, bool)
+	onReadExecLogs           func(ctx context.Context, sandboxID, expectedPodUID, execID, stream string, offset, maxBytes int64) (sandbox.ExecLogSlice, error, bool)
 
 	clock *fakeClock
 }
@@ -387,6 +387,10 @@ func (f *fakeRuntime) FenceUploadAbsent(ctx context.Context, sandboxID, expected
 		}
 	}
 	return daemonv1.UploadFenceAbsentResponse{}, sandbox.ErrRuntimeDaemonUnreachable
+}
+
+func (f *fakeRuntime) StreamFile(context.Context, string, string, string, time.Duration, time.Duration) (*sandbox.FileStream, error) {
+	return nil, sandbox.ErrRuntimeDaemonUnreachable
 }
 
 func (f *fakeRuntime) StreamExport(ctx context.Context, sandboxID, expectedPodUID string, req []byte, maxDuration, idleTimeout time.Duration) (*sandbox.ExportStream, error) {

@@ -544,7 +544,43 @@ func (a *SandboxAdapter) StreamUpload(ctx context.Context, req sandbox.UploadStr
 // from the K8s-verified daemon. Preflight header wait and streaming reads share the
 // total maxDuration budget; streaming reads enforce idleTimeout per chunk.
 func (a *SandboxAdapter) StreamExport(ctx context.Context, sandboxID, expectedPodUID string, encoded []byte, maxDuration, idleTimeout time.Duration) (*sandbox.ExportStream, error) {
-	targetURL, trust, err := a.prepareDaemonDial(ctx, sandboxID, expectedPodUID, false, daemonv1.PathExports)
+	resp, err := a.openDaemonStream(ctx, sandboxID, expectedPodUID, http.MethodPost, daemonv1.PathExports, bytes.NewReader(encoded), maxDuration, idleTimeout)
+	if err != nil {
+		return nil, err
+	}
+	ct, ok := singleRespHeader(resp.Header, "Content-Type")
+	mediaType, params, parseErr := mime.ParseMediaType(ct)
+	exportFmt, fmtOK := singleRespHeader(resp.Header, daemonv1.HeaderExportFormat)
+	exportSrc, srcOK := singleRespHeader(resp.Header, daemonv1.HeaderSource)
+	if !ok || parseErr != nil || mediaType != "multipart/mixed" || params["boundary"] == "" ||
+		!fmtOK || exportFmt != daemonv1.ExportHeaderFormatV1 || !srcOK || exportSrc != daemonv1.SourceSandbox {
+		_ = resp.Body.Close()
+		return nil, fmt.Errorf("%w: invalid export headers", sandbox.ErrRuntimeIdentityInvalid)
+	}
+	return &sandbox.ExportStream{ContentType: ct, ExportFormat: exportFmt, Source: exportSrc, Body: resp.Body}, nil
+}
+
+func (a *SandboxAdapter) StreamFile(ctx context.Context, sandboxID, expectedPodUID, path string, maxDuration, idleTimeout time.Duration) (*sandbox.FileStream, error) {
+	resp, err := a.openDaemonStream(ctx, sandboxID, expectedPodUID, http.MethodGet, daemonv1.PathFiles+"?path="+url.QueryEscape(path), nil, maxDuration, idleTimeout)
+	if err != nil {
+		return nil, err
+	}
+	ct, ctOK := singleRespHeader(resp.Header, "Content-Type")
+	sum, sumOK := singleRespHeader(resp.Header, daemonv1.HeaderContentSHA256)
+	length, lenOK := singleRespHeader(resp.Header, "Content-Length")
+	cache, cacheOK := singleRespHeader(resp.Header, "Cache-Control")
+	if !cacheOK || cache != "no-store" || !ctOK || ct != daemonv1.ContentTypeOctetStream || !sumOK || !daemonv1.IsValidSHA256Hex(sum) ||
+		!lenOK || length != strconv.FormatInt(resp.ContentLength, 10) || resp.ContentLength < 0 || resp.ContentLength > daemonv1.ExportMaxFileBytes ||
+		len(resp.Header.Values("Content-Encoding")) != 0 || len(resp.Header.Values("Content-Range")) != 0 || len(resp.TransferEncoding) != 0 {
+		_ = resp.Body.Close()
+		return nil, fmt.Errorf("%w: invalid file headers", sandbox.ErrRuntimeIdentityInvalid)
+	}
+	return &sandbox.FileStream{Body: resp.Body, Size: resp.ContentLength, SHA256: sum}, nil
+}
+
+func (a *SandboxAdapter) openDaemonStream(ctx context.Context, sandboxID, expectedPodUID, method, path string, body io.Reader, maxDuration, idleTimeout time.Duration) (*http.Response, error) {
+	start := time.Now()
+	targetURL, trust, err := a.prepareDaemonDial(ctx, sandboxID, expectedPodUID, false, path)
 	if err != nil {
 		return nil, sandbox.WrapPreDialError(err)
 	}
@@ -555,10 +591,10 @@ func (a *SandboxAdapter) StreamExport(ctx context.Context, sandboxID, expectedPo
 		maxDuration = time.Duration(daemonv1.ExportTimeoutSeconds) * time.Second
 	}
 
-	callCtx, cancel := context.WithTimeout(ctx, maxDuration)
+	absDeadline := start.Add(maxDuration)
+	callCtx, cancel := context.WithDeadline(ctx, absDeadline)
 	handshakeDone := &atomic.Bool{}
 	idleArmed := &atomic.Bool{}
-	absDeadline := time.Now().Add(maxDuration)
 	var (
 		connMu     sync.Mutex
 		activeConn *idleDeadlineConn
@@ -586,13 +622,17 @@ func (a *SandboxAdapter) StreamExport(ctx context.Context, sandboxID, expectedPo
 	}
 
 	httpClient := newDaemonHTTPClient(transport, 0)
-	httpReq, err := http.NewRequestWithContext(callCtx, http.MethodPost, targetURL, bytes.NewReader(encoded))
+	httpReq, err := http.NewRequestWithContext(callCtx, method, targetURL, body)
 	if err != nil {
 		cleanupOnErr()
-		return nil, fmt.Errorf("build daemon export request: %w", err)
+		return nil, fmt.Errorf("build daemon stream request: %w", err)
 	}
 	setDaemonIdentityHeaders(httpReq, sandboxID, expectedPodUID)
-	httpReq.Header.Set("Content-Type", "application/json")
+	if body != nil {
+		httpReq.Header.Set("Content-Type", "application/json")
+	} else {
+		httpReq.Header.Set("Accept-Encoding", "identity")
+	}
 
 	resp, err := httpClient.Do(httpReq)
 	if err != nil {
@@ -619,35 +659,17 @@ func (a *SandboxAdapter) StreamExport(ctx context.Context, sandboxID, expectedPo
 		if resp.StatusCode >= 200 && resp.StatusCode < 300 {
 			return nil, fmt.Errorf("%w: unexpected export status %d", sandbox.ErrRuntimeIdentityInvalid, resp.StatusCode)
 		}
-		return nil, decodeDaemonErrorResponse(resp.StatusCode, raw)
+		daemonErr := decodeDaemonErrorResponse(resp.StatusCode, raw)
+		if method == http.MethodGet {
+			var api *sandbox.DaemonAPIError
+			if errors.As(daemonErr, &api) && (resp.StatusCode == http.StatusNotFound) != (api.Body.Code == daemonv1.ErrCodePathNotFound) {
+				return nil, fmt.Errorf("%w: daemon file route unavailable", sandbox.ErrRuntimeDaemonUnreachable)
+			}
+		}
+		return nil, daemonErr
 	}
 
-	ct, ok := singleRespHeader(resp.Header, "Content-Type")
-	if !ok {
-		_ = resp.Body.Close()
-		cleanupOnErr()
-		return nil, fmt.Errorf("%w: missing or duplicate export Content-Type", sandbox.ErrRuntimeIdentityInvalid)
-	}
-	mediaType, params, parseErr := mime.ParseMediaType(ct)
-	if parseErr != nil || mediaType != "multipart/mixed" || params["boundary"] == "" {
-		_ = resp.Body.Close()
-		cleanupOnErr()
-		return nil, fmt.Errorf("%w: invalid export Content-Type", sandbox.ErrRuntimeIdentityInvalid)
-	}
-	exportFmt, ok := singleRespHeader(resp.Header, daemonv1.HeaderExportFormat)
-	if !ok || exportFmt != daemonv1.ExportHeaderFormatV1 {
-		_ = resp.Body.Close()
-		cleanupOnErr()
-		return nil, fmt.Errorf("%w: invalid export format header", sandbox.ErrRuntimeIdentityInvalid)
-	}
-	exportSrc, ok := singleRespHeader(resp.Header, daemonv1.HeaderSource)
-	if !ok || exportSrc != daemonv1.SourceSandbox {
-		_ = resp.Body.Close()
-		cleanupOnErr()
-		return nil, fmt.Errorf("%w: invalid export source header", sandbox.ErrRuntimeIdentityInvalid)
-	}
-
-	// Response headers verified: arm per-chunk streaming read idle deadline now.
+	// Response identity verified: arm per-chunk streaming read idle deadline now.
 	idleArmed.Store(true)
 	connMu.Lock()
 	ic := activeConn
@@ -656,16 +678,8 @@ func (a *SandboxAdapter) StreamExport(ctx context.Context, sandboxID, expectedPo
 		_ = ic.Conn.SetReadDeadline(ic.nextIdleDeadline())
 	}
 
-	return &sandbox.ExportStream{
-		ContentType:  ct,
-		ExportFormat: exportFmt,
-		Source:       exportSrc,
-		Body: &exportStreamBody{
-			rc:        resp.Body,
-			transport: transport,
-			cancel:    cancel,
-		},
-	}, nil
+	resp.Body = &exportStreamBody{rc: resp.Body, transport: transport, cancel: cancel}
+	return resp, nil
 }
 
 func (a *SandboxAdapter) prepareDaemonDial(ctx context.Context, sandboxID, expectedPodUID string, useCleanupBudget bool, path string) (string, *sandboxTrust, error) {

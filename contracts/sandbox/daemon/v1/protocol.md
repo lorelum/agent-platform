@@ -90,7 +90,7 @@ Pod 从只读 `ImageVolume` 直接启动 daemon，必须满足：
 内存状态包括：
 - `lifecycle`：`running` / `idle_fenced` / `stopping` / `deadline_expired` / `unhealthy`
 - `activeOp`：`null` 或 `{ kind: "upload" | "export" | "exec", id, startedAt }`
-- `idleSince`：单调时钟 + UTC 时间戳。初始化于 daemon 自检完成进入 `running` 时刻；**仅在**已登记的 `activeOp` 结束释放时重置；所有只读端点（`/v1/ready`、`/v1/status`、`/v1/uploads/{key}` GET、`/v1/execs/{id}` GET、`/v1/execs/{id}/logs`）**绝不重置 `idleSince`**。
+- `idleSince`：单调时钟 + UTC 时间戳。初始化于 daemon 自检完成进入 `running` 时刻；仅在上传、归档导出或 Exec 释放活动槽时重置。所有 GET 均不重置，包括使用同一活动槽的单文件下载。
 - 内存去重与围栏表：`uploads[uploadKey]`、`fencedUploads[uploadKey]`、`execs[execId]`、`fencedExecs[execId]`。
 
 ### 4.2 单活动登记与原子条件空闲封锁
@@ -166,6 +166,7 @@ Pod 从只读 `ImageVolume` 直接启动 daemon，必须满足：
 | 文件 | `GET /v1/uploads/{uploadKey}` | 只读查询内存上传状态与回执 | 否 |
 | 文件 | `POST /v1/uploads/{uploadKey}/fence-absent` | 原子核验 `uploadKey` 是否存在；不存在则落内存拒绝围栏 | 否 |
 | 文件 | `POST /v1/exports` | 占锁稳定导出（`multipart/mixed` 归档 + 末尾完成清单） | 释放 `activeOp` 时重置 |
+| 文件 | `GET /v1/files?path=outputs/answer.md` | 互斥读取普通文件，先给出长度与摘要 | 否 |
 | 命令 | `POST /v1/execs` | 同步受理（原子 claim + 锁外 spawn + 异步泵） | 释放 `activeOp` 时重置 |
 | 命令 | `GET /v1/execs` | 内部只读批量快照（每沙箱至多 256 条元数据，不含输入/日志） | 否 |
 | 命令 | `GET /v1/execs/{execId}` | 只读查询 Exec 状态（支持有界 `waitMs`） | 否 |
@@ -301,6 +302,12 @@ Pod 从只读 `ImageVolume` 直接启动 daemon，必须满足：
     ```
   - **提交响应头前错误码约定**：规范路径/项数/格式非法返 `400 INVALID_ARGUMENT`；活沙箱请求目标不存在精确返 `404 PATH_NOT_FOUND`（与通用路由 `404 NOT_FOUND` 区分）；越界链接或特殊文件返 `422 SYMLINK_ESCAPES_ROOT` / `422 UNSUPPORTED_FILE_TYPE`；展开/单文件/条目或请求体超限返 `413 PAYLOAD_TOO_LARGE`；活动冲突返 `409 BUSY`。
   - 流中途发生 I/O 错、超限、取消或截止时，daemon **绝不发出 `complete: true`**，直接中止连接（不追加错误 JSON 或关闭边界）并释放锁。
+
+#### `GET /v1/files?path=outputs/answer.md`
+
+- 仅一个 `path`，URL 解码后沿用导出路径规则（相对 `/work`，首段 `workspace`、`inputs`、`outputs`）。普通文件最大 128 MiB，含空文件；拒绝目录、特殊文件和任何一段符号链接。沿用导出错误码、`activeOp.kind=export`、300 秒总预算（不超过 `deadlineAt`）和 30 秒流式空闲预算，取消即释放，不重置 `idleSince`。
+- 在同一打开的文件上按初始长度计算 SHA-256，再从头流式返回。`200 application/octet-stream` 必须附精确 `Content-Length`、小写 64 位十六进制 `X-AP-Content-SHA256`、`Cache-Control: no-store`，不得压缩或分段返回范围。CP 先验证身份和响应头，读至 EOF 并核对长度、摘要后才交付最后一块；空文件校验后才提交 200。中断直接截断，禁止追加 JSON。
+- 这是 v1 增量能力。旧 daemon 的 `404 NOT_FOUND` 映射公开 `503 SANDBOX_UNAVAILABLE`，仅 `404 PATH_NOT_FOUND` 表示文件缺失。不自动改用归档或重建现场。
 
 ### 6.3 Exec 原子 Claim、异步泵、围栏、停止与日志
 

@@ -356,10 +356,14 @@ func (r CreateRequest) ValidateSyntax() error {
 	if r.TTLSeconds != nil && (*r.TTLSeconds < MinTTLSeconds || *r.TTLSeconds > MaxTTLSeconds) {
 		return invalidArg("ttlSeconds out of range")
 	}
-	if len(r.Labels) > MaxLabelsCount {
+	return validateLabels(r.Labels)
+}
+
+func validateLabels(labels map[string]string) error {
+	if len(labels) > MaxLabelsCount {
 		return invalidArg("labels exceeds maximum of 8 entries")
 	}
-	for k, v := range r.Labels {
+	for k, v := range labels {
 		if !labelKeyRe.MatchString(k) {
 			return invalidArg("invalid label key")
 		}

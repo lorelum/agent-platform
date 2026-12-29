@@ -437,17 +437,15 @@ func (s *Service) GetByCreateKey(ctx context.Context, callerID, createKey string
 	}, nil
 }
 
-// List returns caller-scoped Sandboxes filtered by optional state with stable cursor pagination.
-func (s *Service) List(ctx context.Context, callerID, state string, limit int, cursor string) (SandboxPage, error) {
-	if state != "" && !IsValidState(state) {
+// List applies all caller-scoped filters before pagination.
+func (s *Service) List(ctx context.Context, filter ListFilter) (SandboxPage, error) {
+	if filter.State != "" && !IsValidState(filter.State) {
 		return SandboxPage{}, invalidArg("invalid state filter")
 	}
-	page, err := s.store.ListSandboxes(ctx, ListFilter{
-		CallerID: callerID,
-		State:    state,
-		Limit:    limit,
-		Cursor:   cursor,
-	})
+	if err := validateLabels(filter.Labels); err != nil {
+		return SandboxPage{}, err
+	}
+	page, err := s.store.ListSandboxes(ctx, filter)
 	if err != nil {
 		return SandboxPage{}, err
 	}

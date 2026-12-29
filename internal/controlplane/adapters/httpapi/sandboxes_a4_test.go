@@ -112,13 +112,16 @@ func TestSandboxA4EndToEndHTTPAuthIsolationAndExportRetry(t *testing.T) {
 	sb1 := createReady(tokenA, "ck-a-1")
 	sb2 := createReady(tokenA, "ck-a-2")
 
-	// 1. Cross-caller 404 SANDBOX_NOT_FOUND takes priority over malformed headers/body/query on ALL 3 endpoints.
+	// Cross-caller 404 SANDBOX_NOT_FOUND takes priority over malformed headers/body/query.
 	for _, tc := range []struct {
 		method, path, body string
 	}{
 		{http.MethodPost, "/v1/sandboxes/" + sb1 + "/uploads?waitMs=10", "bad"},
 		{http.MethodGet, "/v1/sandboxes/" + sb1 + "/upload-keys/any?waitMs=10", ""},
 		{http.MethodPost, "/v1/sandboxes/" + sb1 + "/exports?waitMs=10", "{not-json"},
+		{http.MethodGet, "/v1/sandboxes/" + sb1 + "/files?path=../x", ""},
+		{http.MethodGet, "/v1/sandboxes/" + sb1 + "/execs?limit=0", ""},
+		{http.MethodGet, "/v1/sandboxes/" + sb1 + "/execs?cursor=bad", ""},
 	} {
 		req, _ := http.NewRequest(tc.method, ts.URL+tc.path, strings.NewReader(tc.body))
 		req.Header.Set("Authorization", "Bearer "+tokenB)
@@ -140,6 +143,7 @@ func TestSandboxA4EndToEndHTTPAuthIsolationAndExportRetry(t *testing.T) {
 	}
 	archive, archiveSHA := makeTestTarGz(t, map[string]string{
 		"out/result.txt": string(payload),
+		"empty":          "",
 		"run.sh":         "#!/bin/sh\necho ok\n",
 	}, "out/latest", "result.txt")
 
@@ -167,6 +171,56 @@ func TestSandboxA4EndToEndHTTPAuthIsolationAndExportRetry(t *testing.T) {
 	resp, raw = doUpload(sb2, "shared-key", daemonv1.UploadModeDirectory, "/work/workspace", archiveSHA, daemonv1.ContentTypeGzip, archive)
 	if resp.StatusCode != http.StatusCreated {
 		t.Fatalf("same uploadKey on sb2 should succeed independently, got %d %s", resp.StatusCode, raw)
+	}
+
+	file := func(ctx context.Context, query string, want int) *http.Response {
+		t.Helper()
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, ts.URL+"/v1/sandboxes/"+sb1+"/files?"+query, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Header.Set("Authorization", "Bearer "+tokenA)
+		resp, err := httpClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if resp.StatusCode != want {
+			defer resp.Body.Close()
+			msg, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
+			t.Fatalf("files %s: %s %s", query, resp.Status, msg)
+		}
+		return resp
+	}
+	for query, want := range map[string]int{
+		"": 400, "path=outputs/a&path=outputs/b": 400, "path=outputs/a&x=1": 400,
+		"path=%2Fwork%2Foutputs%2Fa": 400, "path=workspace%2F..%2Foutputs": 400, "path=workspace//out": 400,
+		"path=other/file": 400, "path=workspace/missing": 404, "path=workspace/out": 422,
+	} {
+		file(t.Context(), query, want).Body.Close()
+	}
+	if runtime.GOOS != "windows" {
+		file(t.Context(), "path=workspace/out/latest", 422).Body.Close()
+		file(t.Context(), "path=workspace/out/latest/child", 422).Body.Close()
+	}
+	const resultQuery = "path=workspace%2Fout%2Fresult.txt"
+	fileCtx, cancelFile := context.WithCancel(t.Context())
+	interrupted := file(fileCtx, resultQuery, 200)
+	cancelFile()
+	_, readFileErr := io.Copy(io.Discard, interrupted.Body)
+	interrupted.Body.Close()
+	if readFileErr == nil {
+		t.Fatal("cancelled file reported complete")
+	}
+	for query, want := range map[string][]byte{resultQuery: payload, "path=workspace/empty": nil} {
+		got := file(t.Context(), query, 200)
+		data, err := io.ReadAll(got.Body)
+		got.Body.Close()
+		if err != nil || !bytes.Equal(data, want) || got.ContentLength != int64(len(want)) ||
+			got.Header.Get(daemonv1.HeaderContentSHA256) != fmt.Sprintf("%x", sha256.Sum256(want)) ||
+			got.Header.Get("Content-Type") != daemonv1.ContentTypeOctetStream || got.Header.Get("Cache-Control") != "no-store" ||
+			got.Header.Get("Content-Disposition") != "attachment" || got.Header.Get("X-Content-Type-Options") != "nosniff" {
+			t.Fatalf("file %s: %d bytes %v %v", query, len(data), got.Header, err)
+		}
 	}
 
 	// 3. GET /upload-keys/{key} rejects ?waitMs=100 -> 400 INVALID_ARGUMENT; clean GET returns 200.
@@ -280,6 +334,8 @@ func TestSandboxA4EndToEndHTTPAuthIsolationAndExportRetry(t *testing.T) {
 	if expAfterResp.StatusCode != http.StatusGone || !strings.Contains(string(expAfterBody), `"SANDBOX_CONTENT_UNAVAILABLE"`) {
 		t.Fatalf("expected 410 SANDBOX_CONTENT_UNAVAILABLE after termination, got %d %s", expAfterResp.StatusCode, expAfterBody)
 	}
+
+	file(t.Context(), resultQuery, http.StatusGone).Body.Close()
 
 	// GET upload-key still returns 200 original receipt with contentAvailable=false during 24h retention.
 	getUpReq, _ := http.NewRequest(http.MethodGet, ts.URL+"/v1/sandboxes/"+sb1+"/upload-keys/shared-key", nil)

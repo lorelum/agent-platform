@@ -65,6 +65,8 @@ Sandbox 数据面包含大文件流式上传、长轮询等待与流式导出，
 | **导出响应体积** | 允许 **256 MiB** 压缩包之外的清单 JSON 与 `multipart/mixed` 分隔符开销 | 代理侧响应体硬截断会导致缺失结束边界 `--<boundary>--` |
 | **自动重试** | **禁止**对 `POST` / `DELETE` 等变更请求开启代理层自动重放 | 变更恢复由调用方凭操作键走只读 GET 完成 |
 
+单文件下载需要支持 `GET /v1/files` 的 v1 daemon。更新 CP 和模板固定的 daemon digest；原 Pod 不会自动升级。旧 daemon 缺路由时公开接口返回 `503 SANDBOX_UNAVAILABLE`，不是文件缺失；原现场仍可显式使用 `POST /exports`。代理须保留长度和摘要头，不压缩、不缓冲，首包等待要覆盖计算摘要的时间（导出总预算 300 秒，受现场绝对截止限制）。
+
 ### 5. 运行仓内黑盒验收程序（`cmd/sandbox-smoke`）
 
 `cmd/sandbox-smoke` 是仓库内部自验入口（纯 Go 标准库，零 CP/K8s/SQLite 内部依赖），显式指定目标实例与凭据，不自动探测集群：
@@ -139,6 +141,35 @@ curl -fsS -H "Authorization: Bearer $AP_SANDBOX_TOKEN" \
 
 - 同键同规范指纹重放返回 `200` 原记录，不产生第二次副作用（其中上传端点仅在原上传已 `committed` 时返 `200`；若处于 `starting` 返 `409 SANDBOX_UPLOAD_IN_PROGRESS`、`unknown` 返 `409 SANDBOX_WRITE_FENCED`、`failed` 返 `409 SANDBOX_UPLOAD_KEY_FAILED`）；同键改参数返回 `409 SANDBOX_IDEMPOTENCY_CONFLICT`。
 - `404` 或超过 24 小时保留期清理不证明从未执行，**禁止把未查到或未知状态当成自动换键重跑的许可**。
+
+#### 断线后找回现场、执行记录和单个文件
+
+创建时传入 `labels`。以下示例先找出同时满足两项标签的现场，核对 `createKey` 后设置 `SANDBOX_ID`。两种列表均用 `nextCursor` 作为下一页 `cursor`，直到返回 `null`；保持过滤条件不变，分页不是快照。历史只反映已保存状态，按 `opKey` 确认轮次，需要等待时用原 `execId` 长轮询。
+
+```bash
+curl -fsSG "$BASE/v1/sandboxes" -H "Authorization: Bearer $AP_SANDBOX_TOKEN" \
+  --data-urlencode 'label=project:example' --data-urlencode 'label=batch:run-001'
+curl -fsS "$BASE/v1/sandboxes/$SANDBOX_ID/execs?limit=20" -H "Authorization: Bearer $AP_SANDBOX_TOKEN"
+```
+
+单文件仅限 `workspace/`、`inputs/`、`outputs/` 下不经符号链接的普通文件（≤128 MiB）。下载与上传、执行、归档互斥，忙时遵从 `Retry-After`，不刷新空闲计时。用同目录临时文件接收，核对 200、长度和摘要再原子替换；失败保留现场，在截止前重读，不重跑 Exec。
+
+```bash
+(
+  set -eu
+  tmp=$(mktemp ./answer.md.XXXXXX)
+  trap 'rm -f "$tmp" "$tmp.headers"' EXIT
+  status=$(curl -fsSG "$BASE/v1/sandboxes/$SANDBOX_ID/files" \
+    -H "Authorization: Bearer $AP_SANDBOX_TOKEN" --data-urlencode 'path=outputs/answer.md' \
+    -D "$tmp.headers" -o "$tmp" -w '%{http_code}')
+  test "$status" = 200
+  length=$(awk 'tolower($1)=="content-length:" {sub(/\r$/, "", $2); print $2}' "$tmp.headers")
+  digest=$(awk 'tolower($1)=="x-ap-content-sha256:" {sub(/\r$/, "", $2); print $2}' "$tmp.headers")
+  test "$(wc -c < "$tmp")" = "$length"
+  test "$(sha256sum "$tmp" | cut -d' ' -f1)" = "$digest"
+  mv -f "$tmp" ./answer.md
+)
+```
 
 ### 3. 典型生命周期调用（脱敏示例）
 

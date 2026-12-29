@@ -544,43 +544,9 @@ func (s *Service) Export(ctx context.Context, params ExportParams) (ExportResult
 	if _, err := daemonv1.ParseStrictExportRequest(params.Request); err != nil {
 		return ExportResult{}, &ValidationError{Message: err.Error()}
 	}
-	if IsTerminalState(sb.State) {
-		return ExportResult{}, ErrContentUnavailable
-	}
-	if sb.State != StateReady {
-		return ExportResult{}, ErrInvalidState
-	}
-	if sb.WriteFenced {
-		return ExportResult{}, ErrWriteFenced
-	}
-	if pending, ok, err := s.store.GetPendingSandboxUpload(ctx, sb.ID); err != nil {
-		return ExportResult{}, err
-	} else if ok {
-		if pending.Status == UploadStatusUnknown {
-			return ExportResult{}, ErrWriteFenced
-		}
-		return ExportResult{}, ErrBusy
-	}
-	if pendingExec, ok, err := s.store.GetPendingUnconfirmedExec(ctx, sb.ID); err != nil {
-		return ExportResult{}, err
-	} else if ok {
-		if pendingExec.Status == ExecStatusUnknown {
-			return ExportResult{}, ErrWriteFenced
-		}
-		return ExportResult{}, ErrBusy
-	}
-
-	deadlineAt, err := parseTimestamp(sb.DeadlineAt)
+	maxDur, err := s.exportBudget(ctx, sb)
 	if err != nil {
-		return ExportResult{}, ErrInvalidState
-	}
-	maxDur := DefaultExportTimeout
-	rem := deadlineAt.Sub(s.now())
-	if rem <= 0 {
-		return ExportResult{}, ErrInvalidState
-	}
-	if rem < maxDur {
-		maxDur = rem
+		return ExportResult{}, err
 	}
 	idleTimeout := params.IdleTimeout
 	if idleTimeout <= 0 {
@@ -596,6 +562,67 @@ func (s *Service) Export(ctx context.Context, params ExportParams) (ExportResult
 		MaxDuration: maxDur,
 		IdleTimeout: idleTimeout,
 	}, nil
+}
+
+func (s *Service) exportBudget(ctx context.Context, sb Sandbox) (time.Duration, error) {
+	if IsTerminalState(sb.State) {
+		return 0, ErrContentUnavailable
+	}
+	if sb.State != StateReady {
+		return 0, ErrInvalidState
+	}
+	if sb.WriteFenced {
+		return 0, ErrWriteFenced
+	}
+	if pending, ok, err := s.store.GetPendingSandboxUpload(ctx, sb.ID); err != nil {
+		return 0, err
+	} else if ok {
+		if pending.Status == UploadStatusUnknown {
+			return 0, ErrWriteFenced
+		}
+		return 0, ErrBusy
+	}
+	if pendingExec, ok, err := s.store.GetPendingUnconfirmedExec(ctx, sb.ID); err != nil {
+		return 0, err
+	} else if ok {
+		if pendingExec.Status == ExecStatusUnknown {
+			return 0, ErrWriteFenced
+		}
+		return 0, ErrBusy
+	}
+	deadlineAt, err := parseTimestamp(sb.DeadlineAt)
+	rem := deadlineAt.Sub(s.now())
+	if err != nil || rem <= 0 {
+		return 0, ErrInvalidState
+	}
+	return min(rem, DefaultExportTimeout), nil
+}
+
+type FileStream struct {
+	Size   int64
+	SHA256 string
+	Body   io.ReadCloser
+}
+
+// DownloadFile checks ownership before parsing the query, just as Export does for its JSON.
+func (s *Service) DownloadFile(ctx context.Context, callerID, sandboxID, rawQuery string, idle time.Duration) (*FileStream, time.Duration, error) {
+	sb, err := s.store.GetSandbox(ctx, callerID, sandboxID)
+	if err != nil {
+		return nil, 0, err
+	}
+	path, err := daemonv1.ParseFileQuery(rawQuery)
+	if err != nil {
+		return nil, 0, invalidArg(err.Error())
+	}
+	budget, err := s.exportBudget(ctx, sb)
+	if err != nil {
+		return nil, 0, err
+	}
+	stream, err := s.runtime.StreamFile(ctx, sb.ID, sb.PodUID, path, budget, idle)
+	if err != nil {
+		return nil, 0, mapExportRuntimeError(err)
+	}
+	return stream, budget, nil
 }
 
 func mapExportRuntimeError(err error) error {

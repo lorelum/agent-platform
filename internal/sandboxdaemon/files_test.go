@@ -607,6 +607,20 @@ func TestDaemonExportPruningDedupSortingAndManifestVerification(t *testing.T) {
 		}
 	}
 
+	if runtime.GOOS != "windows" {
+		link := filepath.Join(layout.Workspace, "link")
+		if err := os.Symlink("out", link); err != nil {
+			t.Fatal(err)
+		}
+		resp, _ := doReq(t, client, http.MethodGet, addr, daemonv1.PathFiles+"?path=workspace/link/result.txt", hdrs, "")
+		if resp.StatusCode != http.StatusUnprocessableEntity {
+			t.Fatalf("followed intermediate symlink: %s", resp.Status)
+		}
+		if err := os.Remove(link); err != nil {
+			t.Fatal(err)
+		}
+	}
+
 	// 1. Missing path -> 404 PATH_NOT_FOUND.
 	resp, data := doReq(t, client, http.MethodPost, addr, daemonv1.PathExports, hdrs, `{"paths":["workspace/no-such-file"],"format":"tar+gzip"}`)
 	if resp.StatusCode != http.StatusNotFound || !strings.Contains(string(data), daemonv1.ErrCodePathNotFound) {

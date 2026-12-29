@@ -176,6 +176,13 @@ func TestSandboxKillAfterLostReceipt(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
+			page, err := svc.ListExecs(ctx, "caller-a", sb.ID, 20, "")
+			if err != nil || len(page.Items) != 1 || page.Items[0].Status != sandbox.ExecStatusUnknown || page.Items[0].ExecID != v.ExecID {
+				t.Fatalf("lost receipt history: %+v %v", page, err)
+			}
+			if _, _, err := svc.DownloadFile(ctx, "caller-a", sb.ID, "path=outputs/answer", time.Second); !errors.Is(err, sandbox.ErrWriteFenced) {
+				t.Fatalf("file read bypassed unknown dispatch fence: %v", err)
+			}
 			rt.onKillExec = func(_ context.Context, _, _, id string, _ int) (daemonv1.ExecState, int, error, bool) {
 				if tc.before >= 30*time.Second {
 					t.Fatal("expired dispatch reached daemon")
@@ -545,6 +552,20 @@ func TestSandboxExecGroup4UnpolledBackgroundAndPreDeleteSync(t *testing.T) {
 			t.Fatalf("round-2 submit = %+v created=%v err=%v", r2, c2, err)
 		}
 
+		// Both rounds have the same timestamp. A history read must neither
+		// probe the already-finished daemon records nor change the deadline.
+		first, err := svc.ListExecs(ctx, "caller-a", sb.ID, 1, "")
+		if err != nil || len(first.Items) != 1 || first.NextCursor == nil || first.Items[0].ExecID != max(r1.ExecID, r2.ExecID) || first.Items[0].Status != sandbox.ExecStatusRunning || !first.Items[0].ContentAvailable || first.Items[0].WaitTimedOut {
+			t.Fatalf("running history: %+v %v", first, err)
+		}
+		second, err := svc.ListExecs(ctx, "caller-a", sb.ID, 1, *first.NextCursor)
+		if err != nil || len(second.Items) != 1 || second.NextCursor != nil || second.Items[0].ExecID != min(r1.ExecID, r2.ExecID) {
+			t.Fatalf("second page: %+v %v", second, err)
+		}
+		if after, err := svc.Get(ctx, "caller-a", sb.ID); err != nil || after.DeadlineAt == nil || *after.DeadlineAt != *sb.DeadlineAt {
+			t.Fatalf("history changed deadline: %+v %v", after, err)
+		}
+
 		activeSvc := svc
 		switch mode {
 		case "idle":
@@ -591,6 +612,10 @@ func TestSandboxExecGroup4UnpolledBackgroundAndPreDeleteSync(t *testing.T) {
 		v2, err := activeSvc.GetExecByKey(ctx, "caller-a", sb.ID, "round-2")
 		if err != nil || v2.Status != sandbox.ExecStatusFailed || v2.ExitCode == nil || *v2.ExitCode != 42 || v2.StderrBytes != 77 || v2.ContentAvailable {
 			t.Fatalf("[%s] round-2 factual result lost: %+v err=%v", mode, v2, err)
+		}
+		retained, err := activeSvc.ListExecs(ctx, "caller-a", sb.ID, 20, "")
+		if err != nil || len(retained.Items) != 2 || retained.Items[0].ContentAvailable || retained.Items[1].ContentAvailable || retained.Items[0].ExecID != first.Items[0].ExecID || retained.Items[0].Status == retained.Items[1].Status {
+			t.Fatalf("retained history with stopped daemon: %+v %v", retained, err)
 		}
 		// Logs unavailable (410) after termination.
 		if _, err := activeSvc.ReadExecLogs(ctx, "caller-a", sb.ID, r1.ExecID, daemonv1.LogStreamStdout, 0, 1024); !errors.Is(err, sandbox.ErrContentUnavailable) {
