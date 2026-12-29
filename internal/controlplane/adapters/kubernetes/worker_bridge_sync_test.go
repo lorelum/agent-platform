@@ -487,7 +487,9 @@ func newBridgeSyncClusterWithOMP(t *testing.T, workerCount, ompCount int, publis
 	})
 
 	logger := slog.New(slog.DiscardHandler)
-	tokens := bridgeMust(NewIPCTokenSource(client))
+	// Keep the watch on the same API while lifecycle tests swap client.clientset.
+	tokenClient := &Client{clientset: client.clientset, namespace: client.namespace}
+	tokens := bridgeMust(NewIPCTokenSource(tokenClient))
 	manager := workerops.NewManager(logger, tokens)
 	registrar := workerops.NewManagerRegistrar(manager, tokens, "agents", ipc.Addr().String(), logger)
 	c.registrar = registrar
