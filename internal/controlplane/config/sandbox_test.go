@@ -118,7 +118,11 @@ func TestLoadSandboxValidAndZeroActiveAllowed(t *testing.T) {
 	if err != nil {
 		t.Fatalf("valid sandbox config rejected: %v", err)
 	}
-	if !cfg.SandboxEnabled || len(cfg.SandboxCallers) != 2 || len(cfg.SandboxTemplates) != 1 {
+	seeds, err := SandboxCallerSeeds()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !cfg.SandboxEnabled || len(seeds) != 2 || len(cfg.SandboxTemplates) != 1 {
 		t.Fatalf("unexpected sandbox config: %+v", cfg)
 	}
 	if cfg.SandboxServerCASecret != DefaultSandboxServerCASecret || cfg.SandboxClientSecret != DefaultSandboxClientSecret {
@@ -146,16 +150,6 @@ func TestLoadSandboxRejectsInvalidAndNeverEchoesSecrets(t *testing.T) {
 	t.Run("caller secret reuse, duplicates, ambiguity, and redaction", func(t *testing.T) {
 		sharedSecret := randomTestToken(t)
 
-		// Reuse management token
-		setValidSandboxEnv(t)
-		t.Setenv("CONTROL_PLANE_TOKEN", sharedSecret)
-		raw, _ := json.Marshal([]map[string]any{{"callerId": "caller-a", "tokens": []string{sharedSecret}, "maxActive": 1, "maxQueued": 1}})
-		t.Setenv("CONTROL_PLANE_SANDBOX_CALLERS_JSON", string(raw))
-		err := func() error { _, err := Load(); return err }()
-		if err == nil || strings.Contains(err.Error(), sharedSecret) {
-			t.Fatalf("reuse of APIToken must fail without echoing secret: %v", err)
-		}
-
 		// Duplicate token across callers
 		setValidSandboxEnv(t)
 		dupRaw, _ := json.Marshal([]map[string]any{
@@ -163,7 +157,7 @@ func TestLoadSandboxRejectsInvalidAndNeverEchoesSecrets(t *testing.T) {
 			{"callerId": "caller-b", "tokens": []string{sharedSecret}, "maxActive": 1, "maxQueued": 1},
 		})
 		t.Setenv("CONTROL_PLANE_SANDBOX_CALLERS_JSON", string(dupRaw))
-		err = func() error { _, err := Load(); return err }()
+		_, err := SandboxCallerSeeds()
 		if err == nil || strings.Contains(err.Error(), sharedSecret) {
 			t.Fatalf("duplicate token must fail without echoing secret: %v", err)
 		}
@@ -175,7 +169,7 @@ func TestLoadSandboxRejectsInvalidAndNeverEchoesSecrets(t *testing.T) {
 			{"callerId": "caller-a", "tokens": []string{randomTestToken(t)}, "maxActive": 1, "maxQueued": 1},
 		})
 		t.Setenv("CONTROL_PLANE_SANDBOX_CALLERS_JSON", string(dupIDRaw))
-		if _, err := Load(); err == nil {
+		if _, err := SandboxCallerSeeds(); err == nil {
 			t.Fatal("duplicate callerId must be rejected")
 		}
 
@@ -185,14 +179,14 @@ func TestLoadSandboxRejectsInvalidAndNeverEchoesSecrets(t *testing.T) {
 			{"callerId": "caller-a", "tokens": []string{sharedSecret}, "maxQueued": 1},
 		})
 		t.Setenv("CONTROL_PLANE_SANDBOX_CALLERS_JSON", string(missingCapRaw))
-		if _, err := Load(); err == nil {
+		if _, err := SandboxCallerSeeds(); err == nil {
 			t.Fatal("omitted maxActive must be rejected")
 		}
 
 		// Unknown field in caller JSON (never echo secret)
 		setValidSandboxEnv(t)
 		t.Setenv("CONTROL_PLANE_SANDBOX_CALLERS_JSON", `[{"callerId":"caller-a","token":"`+sharedSecret+`","maxActive":1,"maxQueued":1}]`)
-		err = func() error { _, err := Load(); return err }()
+		_, err = SandboxCallerSeeds()
 		if err == nil || strings.Contains(err.Error(), sharedSecret) {
 			t.Fatalf("unknown field in callers JSON must fail without echoing secret: %v", err)
 		}
@@ -288,12 +282,16 @@ func TestLoadSandboxB1GatewayConfigValidation(t *testing.T) {
 		if cfg.SandboxGatewayClusterIP != "10.96.0.82" {
 			t.Fatalf("SandboxGatewayClusterIP = %q, want 10.96.0.82", cfg.SandboxGatewayClusterIP)
 		}
-		if cfg.SandboxCallers[0].Gateway == nil || len(cfg.SandboxCallers[0].Gateway.Models) != 2 ||
-			cfg.SandboxCallers[0].Gateway.MaxRequests != 100 || cfg.SandboxCallers[0].Gateway.MaxConcurrent != 2 {
-			t.Fatalf("unexpected caller gateway policy: %+v", cfg.SandboxCallers[0].Gateway)
+		seeds, err := SandboxCallerSeeds()
+		if err != nil {
+			t.Fatal(err)
 		}
-		if cfg.SandboxCallers[1].Gateway != nil {
-			t.Fatalf("offline caller must have nil gateway policy: %+v", cfg.SandboxCallers[1].Gateway)
+		if seeds[0].Gateway == nil || len(seeds[0].Gateway.Models) != 2 ||
+			seeds[0].Gateway.MaxRequests != 100 || seeds[0].Gateway.MaxConcurrent != 2 {
+			t.Fatalf("unexpected caller gateway policy: %+v", seeds[0].Gateway)
+		}
+		if seeds[1].Gateway != nil {
+			t.Fatalf("offline caller must have nil gateway policy: %+v", seeds[1].Gateway)
 		}
 		if cfg.SandboxTemplates[0].DefaultNetwork != "gateway-only" {
 			t.Fatalf("template DefaultNetwork = %q, want gateway-only", cfg.SandboxTemplates[0].DefaultNetwork)
@@ -336,7 +334,7 @@ func TestLoadSandboxB1GatewayConfigValidation(t *testing.T) {
 				{"callerId": "caller-a", "tokens": []string{tok}, "maxActive": 1, "maxQueued": 1, "gateway": gw},
 			})
 			t.Setenv("CONTROL_PLANE_SANDBOX_CALLERS_JSON", string(raw))
-			if _, err := Load(); err == nil {
+			if _, err := SandboxCallerSeeds(); err == nil {
 				t.Fatalf("case %d invalid caller gateway %v must be rejected", i, gw)
 			}
 		}
@@ -357,7 +355,11 @@ func TestLoadSandboxB2InternetConfigValidation(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if cfg.SandboxInternetEnabled || cfg.SandboxCallers[0].AllowInternet {
+	seeds, err := SandboxCallerSeeds()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.SandboxInternetEnabled || seeds[0].AllowInternet {
 		t.Fatal("unexpected internet access by default")
 	}
 	t.Setenv(enabled, "true")
@@ -369,7 +371,11 @@ func TestLoadSandboxB2InternetConfigValidation(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !cfg.SandboxInternetEnabled || !cfg.SandboxCallers[0].AllowInternet || cfg.SandboxCallers[0].Gateway != nil {
+	seeds, err = SandboxCallerSeeds()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !cfg.SandboxInternetEnabled || !seeds[0].AllowInternet || seeds[0].Gateway != nil {
 		t.Fatal("internet-only caller requires no gateway")
 	}
 	t.Setenv(enabled, "yes-please")

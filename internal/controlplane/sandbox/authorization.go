@@ -18,34 +18,40 @@ func (s *Service) modelCapabilityEnabled() bool {
 // authorizeNetwork enforces the single shared permission check across Capabilities,
 // new Create requests, dequeue, and provisioning:
 // internet deployment flag -> model deployment capability -> caller permissions.
-func (s *Service) authorizeNetwork(callerID, network string) (CallerPolicy, error) {
-	caller, ok := s.callers[callerID]
-	if !ok {
-		return CallerPolicy{}, ErrCapabilityForbidden
+func (s *Service) authorizeNetwork(caller CallerPolicy, network string) error {
+	if caller.CallerID == "" {
+		return ErrCapabilityForbidden
 	}
 	if !daemonv1.IsValidNetwork(network) {
-		return CallerPolicy{}, invalidArg("invalid network")
+		return invalidArg("invalid network")
 	}
 	if daemonv1.NetworkRequiresInternet(network) && !s.internetEnabled {
-		return CallerPolicy{}, ErrInternetCapabilityDisabled
+		return ErrInternetCapabilityDisabled
 	}
 	if daemonv1.NetworkRequiresGateway(network) && !s.modelCapabilityEnabled() {
-		return CallerPolicy{}, ErrModelCapabilityDisabled
+		return ErrModelCapabilityDisabled
 	}
 	if daemonv1.NetworkRequiresInternet(network) && !caller.AllowInternet {
-		return CallerPolicy{}, ErrCapabilityForbidden
+		return ErrCapabilityForbidden
 	}
 	if daemonv1.NetworkRequiresGateway(network) && caller.Gateway == nil {
-		return CallerPolicy{}, ErrCapabilityForbidden
+		return ErrCapabilityForbidden
 	}
-	return caller, nil
+	return nil
 }
 
 // Both provisioning and new credential deliveries require the original grant
 // and current permission for every capability of the sandbox network.
-func (s *Service) authorizeExistingNetwork(rec *Sandbox) (*CallerGatewayPolicy, error) {
-	caller, err := s.authorizeNetwork(rec.CallerID, rec.Network)
+func (s *Service) authorizeExistingNetwork(ctx context.Context, rec *Sandbox) (*CallerGatewayPolicy, error) {
+	caller, err := s.store.ActiveSandboxCaller(ctx, rec.CallerID)
 	if err != nil {
+		return nil, ErrUnavailable
+	}
+	return s.checkGrant(caller, rec)
+}
+
+func (s *Service) checkGrant(caller CallerPolicy, rec *Sandbox) (*CallerGatewayPolicy, error) {
+	if err := s.authorizeNetwork(caller, rec.Network); err != nil {
 		return nil, err
 	}
 	if !daemonv1.NetworkRequiresGateway(rec.Network) {
@@ -90,6 +96,9 @@ func (s *Service) ensureGatewayAuthForProvisioning(ctx context.Context, rec *San
 			return "", false, s.failProvisioning(ctx, rec.ID, ReasonGatewayUnavailable, false)
 		}
 
+		if _, err := s.authorizeExistingNetwork(ctx, rec); err != nil {
+			return "", false, s.provisionAuthorizationFailure(ctx, rec.ID, err)
+		}
 		tok, tokSHA, err := newGatewayToken()
 		if err != nil {
 			return "", false, s.failProvisioning(ctx, rec.ID, ReasonProvisioningFailed, false)

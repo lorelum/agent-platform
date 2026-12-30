@@ -13,7 +13,7 @@ import (
 	"time"
 
 	daemonv1 "github.com/lorelum/agent-platform/contracts/sandbox/daemon/v1"
-	"github.com/lorelum/agent-platform/internal/controlplane/config"
+
 	"github.com/lorelum/agent-platform/internal/controlplane/sandbox"
 )
 
@@ -110,19 +110,19 @@ func TestSandboxB1HTTPPermissionsAndExecInjectionContract(t *testing.T) {
 	srv.cfg.SandboxGlobalMaxActive = 4
 	srv.cfg.SandboxGlobalMaxQueued = 8
 	srv.cfg.SandboxGatewayClusterIP = "10.96.0.82"
-	srv.cfg.SandboxCallers = []config.SandboxCaller{
+	seedHTTPCallers(t, srv, []sandbox.CallerSeed{
 		{
 			CallerPolicy: sandbox.CallerPolicy{
 				CallerID: "caller-gw", MaxActive: 2, MaxQueued: 4,
 				Gateway: &sandbox.CallerGatewayPolicy{Models: []string{"gpt-5.4"}, MaxRequests: 50, MaxConcurrent: 2},
 			},
-			Tokens: []string{tokGW},
+			Digests: [][32]byte{sha256.Sum256([]byte(tokGW))},
 		},
 		{
 			CallerPolicy: sandbox.CallerPolicy{CallerID: "caller-off", MaxActive: 2, MaxQueued: 4},
-			Tokens:       []string{tokOff},
+			Digests:      [][32]byte{sha256.Sum256([]byte(tokOff))},
 		},
-	}
+	})
 	tmpls := []sandbox.TemplateSpec{
 		{
 			Name: "codex-sandbox", Platform: sandbox.PlatformLinuxAMD64,
@@ -134,9 +134,9 @@ func TestSandboxB1HTTPPermissionsAndExecInjectionContract(t *testing.T) {
 	}
 	rt := newStubB1Runtime()
 	svc, err := sandbox.New(fixtureStore(srv), rt, sandbox.Options{
-		GlobalMaxActive:  4,
-		GlobalMaxQueued:  8,
-		Callers:          []sandbox.CallerPolicy{srv.cfg.SandboxCallers[0].CallerPolicy, srv.cfg.SandboxCallers[1].CallerPolicy},
+		GlobalMaxActive: 4,
+		GlobalMaxQueued: 8,
+
 		Templates:        tmpls,
 		Gateway:          stubB1Gateway{},
 		GatewayClusterIP: "10.96.0.82",
@@ -217,11 +217,12 @@ func TestSandboxB1HTTPPermissionsAndExecInjectionContract(t *testing.T) {
 	if rec := do(tokOff, http.MethodPost, "/v1/sandboxes", "denied-net", `{"template":"codex-sandbox","network":"internet-gateway"}`); rec.Code != 422 || !strings.Contains(rec.Body.String(), "SANDBOX_INTERNET_CAPABILITY_DISABLED") {
 		t.Fatalf("expected internet disabled before caller denial, got %d %s", rec.Code, rec.Body.String())
 	}
-	policies := []sandbox.CallerPolicy{srv.cfg.SandboxCallers[0].CallerPolicy, srv.cfg.SandboxCallers[1].CallerPolicy}
-	for i := range policies {
-		policies[i].AllowInternet = true
+	for _, id := range []string{"caller-gw", "caller-off"} {
+		if rec := doSandboxReq(t, srv.Handler(), "PATCH", "/v1/admin/sandbox/callers/"+id, srv.cfg.APIToken, "", `{"revision":1,"allowInternet":true}`); rec.Code != 200 {
+			t.Fatalf("enable internet: %d", rec.Code)
+		}
 	}
-	svcOn, err := sandbox.New(fixtureStore(srv), rt, sandbox.Options{GlobalMaxActive: 4, GlobalMaxQueued: 8, Callers: policies, Templates: tmpls, InternetEnabled: true, Gateway: stubB1Gateway{}, GatewayClusterIP: "203.0.113.82"})
+	svcOn, err := sandbox.New(fixtureStore(srv), rt, sandbox.Options{GlobalMaxActive: 4, GlobalMaxQueued: 8, Templates: tmpls, InternetEnabled: true, Gateway: stubB1Gateway{}, GatewayClusterIP: "203.0.113.82"})
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -3,6 +3,7 @@ package httpapi
 import (
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"net/http"
@@ -12,7 +13,7 @@ import (
 	"time"
 
 	daemonv1 "github.com/lorelum/agent-platform/contracts/sandbox/daemon/v1"
-	"github.com/lorelum/agent-platform/internal/controlplane/config"
+
 	"github.com/lorelum/agent-platform/internal/controlplane/sandbox"
 )
 
@@ -100,6 +101,13 @@ func (noopSandboxRuntime) ReadExecLogs(context.Context, string, string, string, 
 	return sandbox.ExecLogSlice{}, sandbox.ErrRuntimeDaemonUnreachable
 }
 
+func seedHTTPCallers(t *testing.T, srv *Server, seeds []sandbox.CallerSeed) {
+	t.Helper()
+	if err := fixtureStore(srv).BootstrapSandboxCallers(t.Context(), func() ([]sandbox.CallerSeed, error) { return seeds, nil }); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func newSandboxHTTPServer(t *testing.T) (srv *Server, tokenA, tokenB, tokenZero string) {
 	t.Helper()
 	srv = newTestServer(t, genTestBearer(t))
@@ -109,11 +117,11 @@ func newSandboxHTTPServer(t *testing.T) (srv *Server, tokenA, tokenB, tokenZero 
 	srv.cfg.SandboxEnabled = true
 	srv.cfg.SandboxGlobalMaxActive = 4
 	srv.cfg.SandboxGlobalMaxQueued = 4
-	srv.cfg.SandboxCallers = []config.SandboxCaller{
-		{CallerPolicy: sandbox.CallerPolicy{CallerID: "caller-a", MaxActive: 2, MaxQueued: 2}, Tokens: []string{tokenA}},
-		{CallerPolicy: sandbox.CallerPolicy{CallerID: "caller-b", MaxActive: 2, MaxQueued: 2}, Tokens: []string{tokenB}},
-		{CallerPolicy: sandbox.CallerPolicy{CallerID: "caller-zero", MaxActive: 0, MaxQueued: 2}, Tokens: []string{tokenZero}},
-	}
+	seedHTTPCallers(t, srv, []sandbox.CallerSeed{
+		{CallerPolicy: sandbox.CallerPolicy{CallerID: "caller-a", MaxActive: 2, MaxQueued: 2}, Digests: [][32]byte{sha256.Sum256([]byte(tokenA))}},
+		{CallerPolicy: sandbox.CallerPolicy{CallerID: "caller-b", MaxActive: 2, MaxQueued: 2}, Digests: [][32]byte{sha256.Sum256([]byte(tokenB))}},
+		{CallerPolicy: sandbox.CallerPolicy{CallerID: "caller-zero", MaxActive: 0, MaxQueued: 2}, Digests: [][32]byte{sha256.Sum256([]byte(tokenZero))}},
+	})
 	tmpl := sandbox.TemplateSpec{
 		Name:              "ubuntu-node-offline",
 		Platform:          sandbox.PlatformLinuxAMD64,
@@ -129,11 +137,7 @@ func newSandboxHTTPServer(t *testing.T) (srv *Server, tokenA, tokenB, tokenZero 
 	svc, err := sandbox.New(fixtureStore(srv), noopSandboxRuntime{}, sandbox.Options{
 		GlobalMaxActive: 4,
 		GlobalMaxQueued: 4,
-		Callers: []sandbox.CallerPolicy{
-			{CallerID: "caller-a", MaxActive: 2, MaxQueued: 2},
-			{CallerID: "caller-b", MaxActive: 2, MaxQueued: 2},
-			{CallerID: "caller-zero", MaxActive: 0, MaxQueued: 2},
-		},
+
 		Templates: []sandbox.TemplateSpec{tmpl},
 	})
 	if err != nil {
@@ -244,8 +248,19 @@ func TestSandboxAuthIsolationDuplicateHeadersAndRotation(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	rotatedTokenA := genTestBearer(t)
-	srv.cfg.SandboxCallers[0].Tokens = []string{rotatedTokenA}
+	const adminPath = "/v1/admin/sandbox/callers/caller-a/tokens"
+	rotation := doSandboxReq(t, srv.Handler(), "POST", adminPath, srv.cfg.APIToken, "", `{"revision":1}`)
+	var issued sandbox.IssuedKey
+	if rotation.Code != 201 || json.Unmarshal(rotation.Body.Bytes(), &issued) != nil || len(issued.Caller.KeyIDs) != 2 || rotation.Header().Get("Cache-Control") != "no-store" {
+		t.Fatalf("issue status %d", rotation.Code)
+	}
+	rotatedTokenA := issued.Token
+	if rec := doSandboxReq(t, srv.Handler(), "GET", "/v1/sandboxes/"+created.ID, tokenA, "", ""); rec.Code != 200 {
+		t.Fatal("old key stopped during overlap")
+	}
+	if rec := doSandboxReq(t, srv.Handler(), "DELETE", adminPath+"/"+issued.Caller.KeyIDs[0]+"?revision=2", srv.cfg.APIToken, "", ""); rec.Code != 200 {
+		t.Fatalf("revoke status %d", rec.Code)
+	}
 	// Old token rejected:
 	if rec := doSandboxReq(t, srv.Handler(), http.MethodGet, "/v1/sandboxes/"+created.ID, tokenA, "", ""); rec.Code != http.StatusUnauthorized {
 		t.Fatalf("old token after rotation got %d, want 401", rec.Code)

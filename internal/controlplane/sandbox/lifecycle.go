@@ -27,6 +27,14 @@ func (s *Service) reconcileActive(ctx context.Context, id string) bool {
 	}
 }
 
+// A storage outage is not evidence of revocation. Retry on the next pass.
+func (s *Service) provisionAuthorizationFailure(ctx context.Context, id string, err error) bool {
+	if errors.Is(err, ErrUnavailable) {
+		return false
+	}
+	return s.failProvisioning(ctx, id, ReasonProvisioningFailed, false)
+}
+
 func (s *Service) reconcileProvisioning(ctx context.Context, rec Sandbox) bool {
 	deadlineAt, err := parseTimestamp(rec.DeadlineAt)
 	if err != nil {
@@ -56,9 +64,9 @@ func (s *Service) reconcileProvisioning(ctx context.Context, rec Sandbox) bool {
 	if !now.Before(provDeadlineAt) {
 		return s.failProvisioning(ctx, rec.ID, ReasonProvisioningTimeout, false)
 	}
-	gwPolicy, authErr := s.authorizeExistingNetwork(&rec)
+	gwPolicy, authErr := s.authorizeExistingNetwork(ctx, &rec)
 	if authErr != nil {
-		return s.failProvisioning(ctx, rec.ID, ReasonProvisioningFailed, false)
+		return s.provisionAuthorizationFailure(ctx, rec.ID, authErr)
 	}
 
 	// Step 0 (gateway-enabled modes): CAS in-flight registration intent, single-shot PUT, and
@@ -70,6 +78,9 @@ func (s *Service) reconcileProvisioning(ctx context.Context, rec Sandbox) bool {
 		plaintextGatewayToken, proceed, nudge = s.ensureGatewayAuthForProvisioning(ctx, &rec, deadlineAt, gwPolicy)
 		if !proceed {
 			return nudge
+		}
+		if _, err := s.authorizeExistingNetwork(ctx, &rec); err != nil {
+			return s.provisionAuthorizationFailure(ctx, rec.ID, err)
 		}
 		now = s.now()
 		if !now.Before(deadlineAt) {
@@ -137,6 +148,9 @@ func (s *Service) reconcileProvisioning(ctx context.Context, rec Sandbox) bool {
 		return s.failProvisioning(ctx, rec.ID, ReasonProvisioningTimeout, false)
 	}
 
+	if _, err := s.authorizeExistingNetwork(ctx, &rec); err != nil {
+		return s.provisionAuthorizationFailure(ctx, rec.ID, err)
+	}
 	// Step 2: Create Pod.
 	var gwClusterIP string
 	if daemonv1.NetworkRequiresGateway(rec.Network) {
@@ -330,8 +344,8 @@ func (s *Service) reconcileProvisioningPod(ctx context.Context, rec Sandbox, dea
 			if !now.Before(provDeadlineAt) {
 				return s.failProvisioning(ctx, rec.ID, ReasonProvisioningTimeout, false)
 			}
-			if _, err := s.authorizeExistingNetwork(&rec); err != nil {
-				return s.failProvisioning(ctx, rec.ID, ReasonProvisioningFailed, false)
+			if _, err := s.authorizeExistingNetwork(ctx, &rec); err != nil {
+				return s.provisionAuthorizationFailure(ctx, rec.ID, err)
 			}
 			return false
 		}
@@ -371,8 +385,8 @@ func (s *Service) reconcileProvisioningPod(ctx context.Context, rec Sandbox, dea
 	if !now.Before(provDeadlineAt) {
 		return s.failProvisioning(ctx, rec.ID, ReasonProvisioningTimeout, false)
 	}
-	if _, err := s.authorizeExistingNetwork(&rec); err != nil {
-		return s.failProvisioning(ctx, rec.ID, ReasonProvisioningFailed, false)
+	if _, err := s.authorizeExistingNetwork(ctx, &rec); err != nil {
+		return s.provisionAuthorizationFailure(ctx, rec.ID, err)
 	}
 	if obs.Phase != PodPhaseRunning || obs.IP == "" {
 		return false
@@ -425,6 +439,9 @@ func (s *Service) reconcileProvisioningPod(ctx context.Context, rec Sandbox, dea
 		}
 	}
 
+	if _, err := s.authorizeExistingNetwork(ctx, &rec); err != nil {
+		return s.provisionAuthorizationFailure(ctx, rec.ID, err)
+	}
 	publishNow := s.now()
 	if !publishNow.Before(deadlineAt) {
 		return s.failProvisioning(ctx, rec.ID, ReasonDeadlineExceeded, false)

@@ -27,10 +27,10 @@ const (
 
 // Options configures the Sandbox domain service.
 type Options struct {
-	TimeLimits             TimeLimits
-	GlobalMaxActive        int
-	GlobalMaxQueued        int
-	Callers                []CallerPolicy
+	TimeLimits      TimeLimits
+	GlobalMaxActive int
+	GlobalMaxQueued int
+
 	Templates              []TemplateSpec
 	InternetEnabled        bool
 	Gateway                GatewayAuthorizer
@@ -61,9 +61,9 @@ type Service struct {
 	internetEnabled    bool
 	gatewayClusterIP   string
 	gatewayCallTimeout time.Duration
-	callers            map[string]CallerPolicy
-	templates          map[string]TemplateSpec
-	templateOrder      []string
+
+	templates     map[string]TemplateSpec
+	templateOrder []string
 
 	pollInterval           time.Duration
 	unresolvedPollInterval time.Duration
@@ -146,19 +146,6 @@ func New(store Store, runtime Runtime, opts Options) (*Service, error) {
 		gwTimeout = defaultGatewayCallTimeout
 	}
 
-	callers := make(map[string]CallerPolicy, len(opts.Callers))
-	for _, c := range opts.Callers {
-		if c.Gateway != nil {
-			modelsCopy := append([]string(nil), c.Gateway.Models...)
-			sort.Strings(modelsCopy)
-			c.Gateway = &CallerGatewayPolicy{
-				Models:        modelsCopy,
-				MaxRequests:   c.Gateway.MaxRequests,
-				MaxConcurrent: c.Gateway.MaxConcurrent,
-			}
-		}
-		callers[c.CallerID] = c
-	}
 	templates := make(map[string]TemplateSpec, len(opts.Templates))
 	names := make([]string, 0, len(opts.Templates))
 	for _, t := range opts.Templates {
@@ -172,18 +159,18 @@ func New(store Store, runtime Runtime, opts Options) (*Service, error) {
 	sort.Strings(names)
 
 	return &Service{
-		store:                  store,
-		runtime:                runtime,
-		gateway:                opts.Gateway,
-		logger:                 logger,
-		nowFn:                  nowFn,
-		globalMaxActive:        opts.GlobalMaxActive,
-		globalMaxQueued:        opts.GlobalMaxQueued,
-		timeLimits:             opts.TimeLimits,
-		internetEnabled:        opts.InternetEnabled,
-		gatewayClusterIP:       opts.GatewayClusterIP,
-		gatewayCallTimeout:     gwTimeout,
-		callers:                callers,
+		store:              store,
+		runtime:            runtime,
+		gateway:            opts.Gateway,
+		logger:             logger,
+		nowFn:              nowFn,
+		globalMaxActive:    opts.GlobalMaxActive,
+		globalMaxQueued:    opts.GlobalMaxQueued,
+		timeLimits:         opts.TimeLimits,
+		internetEnabled:    opts.InternetEnabled,
+		gatewayClusterIP:   opts.GatewayClusterIP,
+		gatewayCallTimeout: gwTimeout,
+
 		templates:              templates,
 		templateOrder:          names,
 		pollInterval:           poll,
@@ -210,15 +197,18 @@ func cloneStringMap(src map[string]string) map[string]string {
 func (s *Service) now() time.Time { return s.nowFn().UTC() }
 
 // Capabilities returns the caller-scoped capabilities view (zero external calls).
-func (s *Service) Capabilities(callerID string) (CapabilitiesView, error) {
-	caller, ok := s.callers[callerID]
-	if !ok {
+func (s *Service) Capabilities(ctx context.Context, callerID string) (CapabilitiesView, error) {
+	caller, err := s.store.ActiveSandboxCaller(ctx, callerID)
+	if err != nil {
+		return CapabilitiesView{}, err
+	}
+	if caller.CallerID == "" {
 		return CapabilitiesView{}, ErrCapabilityForbidden
 	}
 	modelEnabled := s.modelCapabilityEnabled() && caller.Gateway != nil
 	allowedNetworks := make([]string, 0, 4)
 	for _, netMode := range []string{NetworkNone, NetworkGatewayOnly, NetworkInternet, NetworkInternetGateway} {
-		if _, err := s.authorizeNetwork(callerID, netMode); err == nil {
+		if err := s.authorizeNetwork(caller, netMode); err == nil {
 			allowedNetworks = append(allowedNetworks, netMode)
 		}
 	}
@@ -296,7 +286,7 @@ func (s *Service) Create(ctx context.Context, callerID, createKey string, req Cr
 		CallerID:  callerID,
 		CreateKey: createKey,
 		Request:   req,
-		PrepareNew: func(globalQueued, callerQueued int) (Sandbox, error) {
+		PrepareNew: func(caller CallerPolicy, globalQueued, callerQueued int) (Sandbox, error) {
 			if req.TTLSeconds != nil && *req.TTLSeconds > s.timeLimits.MaxTTLSeconds {
 				return Sandbox{}, invalidArg("ttlSeconds exceeds deployment limit")
 			}
@@ -312,8 +302,7 @@ func (s *Service) Create(ctx context.Context, callerID, createKey string, req Cr
 			if req.Network != nil {
 				network = *req.Network
 			}
-			caller, err := s.authorizeNetwork(callerID, network)
-			if err != nil {
+			if err := s.authorizeNetwork(caller, network); err != nil {
 				return Sandbox{}, err
 			}
 			profile := tmpl.ResourceProfile

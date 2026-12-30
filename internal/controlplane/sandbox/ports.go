@@ -17,7 +17,7 @@ type AcceptParams struct {
 	// PrepareNew is called inside the write transaction ONLY when (callerId, createKey)
 	// does not yet exist. It validates current policy/template/permanent quota and builds
 	// the new Sandbox record to insert.
-	PrepareNew func(globalQueued, callerQueued int) (Sandbox, error)
+	PrepareNew func(caller CallerPolicy, globalQueued, callerQueued int) (Sandbox, error)
 }
 
 // ActiveSandboxRef is a lightweight scheduling projection of a non-terminal,
@@ -57,6 +57,11 @@ type StoredPage struct {
 
 // Store is the consumer-defined narrow persistence port owned by the sandbox domain.
 type Store interface {
+	AuthenticateSandboxCaller(context.Context, [32]byte) (string, error)
+	ActiveSandboxCaller(context.Context, string) (CallerPolicy, error)
+	ListSandboxCallers(context.Context) ([]Caller, error)
+	GetSandboxCaller(context.Context, string) (Caller, error)
+	ChangeSandboxCaller(context.Context, CallerChange) (Caller, string, error)
 	AcceptSandbox(ctx context.Context, params AcceptParams) (Sandbox, bool, error)
 	GetSandbox(ctx context.Context, callerID, id string) (Sandbox, error)
 	GetSandboxByCreateKey(ctx context.Context, callerID, createKey string) (Sandbox, error)
@@ -65,7 +70,7 @@ type Store interface {
 	ListSandboxExecs(ctx context.Context, callerID, sandboxID string, limit int, cursor string) ([]ExecRecord, string, error)
 	RequestDeleteSandbox(ctx context.Context, callerID, id string, now time.Time) (Sandbox, int, error)
 
-	ClaimNextQueuedSandbox(ctx context.Context, now time.Time, globalMaxActive int, callerPolicy func(callerID, network string) DequeueDecision) (bool, error)
+	ClaimNextQueuedSandbox(ctx context.Context, now time.Time, globalMaxActive int, callerPolicy func(caller CallerPolicy, network string) DequeueDecision) (bool, error)
 	ListActiveSandboxes(ctx context.Context) ([]ActiveSandboxRef, error)
 
 	BeginGatewayAuthRegister(ctx context.Context, id, instanceID, tokenSHA256 string, now time.Time) (bool, error)

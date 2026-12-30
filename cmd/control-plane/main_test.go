@@ -346,6 +346,7 @@ func TestAssembleControlPlaneOptionalModes(t *testing.T) {
 		var rawTok [24]byte
 		_, _ = rand.Read(rawTok[:])
 		callerTok := "sbx_" + hex.EncodeToString(rawTok[:])
+		t.Setenv("CONTROL_PLANE_SANDBOX_CALLERS_JSON", `[{"callerId":"caller-cold","tokens":["`+callerTok+`"],"maxActive":2,"maxQueued":4,"allowInternet":true}]`)
 
 		store, _ := sqlitetest.New(t)
 		cfg := &config.Config{
@@ -361,9 +362,7 @@ func TestAssembleControlPlaneOptionalModes(t *testing.T) {
 			SandboxClientSecret:    config.DefaultSandboxClientSecret,
 			SandboxGlobalMaxActive: 4,
 			SandboxGlobalMaxQueued: 8,
-			SandboxCallers: []config.SandboxCaller{
-				{CallerPolicy: sandbox.CallerPolicy{CallerID: "caller-cold", MaxActive: 2, MaxQueued: 4}, Tokens: []string{callerTok}},
-			},
+
 			SandboxTemplates: []sandbox.TemplateSpec{{
 				Name:              "ubuntu-node-offline",
 				Platform:          sandbox.PlatformLinuxAMD64,
@@ -395,7 +394,7 @@ func TestAssembleControlPlaneOptionalModes(t *testing.T) {
 		seedCreateFP, _ := sandbox.ComputeCreateFingerprint(seedReq, seedDefaults)
 		if _, _, err := store.AcceptSandbox(ctx, sandbox.AcceptParams{
 			CallerID: "caller-a", CreateKey: "ck-crash-recovery", Request: seedReq,
-			PrepareNew: func(_, _ int) (sandbox.Sandbox, error) {
+			PrepareNew: func(_ sandbox.CallerPolicy, _, _ int) (sandbox.Sandbox, error) {
 				return sandbox.Sandbox{
 					ID: seedID, CallerID: "caller-a", CreateKey: "ck-crash-recovery",
 					RequestFingerprint: seedCreateFP, CreationID: "cid-crash",
@@ -412,7 +411,7 @@ func TestAssembleControlPlaneOptionalModes(t *testing.T) {
 		}); err != nil {
 			t.Fatalf("seed sandbox: %v", err)
 		}
-		_, _ = store.ClaimNextQueuedSandbox(ctx, seedNow, 4, func(string, string) sandbox.DequeueDecision {
+		_, _ = store.ClaimNextQueuedSandbox(ctx, seedNow, 4, func(sandbox.CallerPolicy, string) sandbox.DequeueDecision {
 			return sandbox.DequeueDecision{Authorized: true, MaxActive: 2}
 		})
 		_ = store.RecordSecretOutcome(ctx, seedID, sandbox.OpSucceeded, "sec-crash", false, seedNow)
@@ -513,12 +512,12 @@ func TestAssembleControlPlaneOptionalModes(t *testing.T) {
 
 		// Verify SandboxInternetEnabled wires through assembleSandboxService without Gateway.
 		cfg.SandboxInternetEnabled = true
-		cfg.SandboxCallers[0].AllowInternet = true
+		t.Setenv("CONTROL_PLANE_SANDBOX_CALLERS_JSON", "invalid stale input")
 		inetSvc, err := assembleSandboxService(ctx, cfg, store, k8sClient, nil, logger)
 		if err != nil {
 			t.Fatalf("assembleSandboxService with internet enabled: %v", err)
 		}
-		caps, err := inetSvc.Capabilities("caller-cold")
+		caps, err := inetSvc.Capabilities(ctx, "caller-cold")
 		if err != nil || len(caps.AllowedNetworks) != 2 || caps.AllowedNetworks[0] != sandbox.NetworkNone || caps.AllowedNetworks[1] != sandbox.NetworkInternet {
 			t.Fatalf("assembled internet capabilities = %+v err=%v", caps, err)
 		}

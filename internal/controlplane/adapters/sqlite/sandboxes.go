@@ -123,7 +123,11 @@ func (s *Store) AcceptSandbox(ctx context.Context, params sandbox.AcceptParams) 
 			return fmt.Errorf("count queued sandboxes: %w", err)
 		}
 
-		rec, prepErr := params.PrepareNew(globalQueued, callerQueued)
+		caller, err := activeCaller(ctx, q, params.CallerID)
+		if err != nil {
+			return err
+		}
+		rec, prepErr := params.PrepareNew(caller, globalQueued, callerQueued)
 		if prepErr != nil {
 			return prepErr
 		}
@@ -390,7 +394,7 @@ func (s *Store) RequestDeleteSandbox(ctx context.Context, callerID, id string, n
 // ClaimNextQueuedSandbox expires timed-out queued rows and atomically claims the oldest
 // eligible queued sandbox whose caller is currently authorized and under active quota.
 // It streams only lightweight scheduling columns and stops on the first eligible hit.
-func (s *Store) ClaimNextQueuedSandbox(ctx context.Context, now time.Time, globalMaxActive int, callerPolicy func(callerID, network string) sandbox.DequeueDecision) (claimed bool, err error) {
+func (s *Store) ClaimNextQueuedSandbox(ctx context.Context, now time.Time, globalMaxActive int, callerPolicy func(caller sandbox.CallerPolicy, network string) sandbox.DequeueDecision) (claimed bool, err error) {
 	nowUTC := now.UTC().Truncate(time.Second)
 	nowStr := sandbox.FormatTimestamp(nowUTC)
 	retStr := sandbox.FormatTimestamp(nowUTC.Add(sandbox.RetentionWindow))
@@ -470,7 +474,12 @@ func (s *Store) ClaimNextQueuedSandbox(ctx context.Context, now time.Time, globa
 			if !daemonv1.IsValidNetwork(network) {
 				continue
 			}
-			decision := callerPolicy(cid, network)
+			caller, err := activeCaller(ctx, q, cid)
+			if err != nil {
+				queuedRows.Close()
+				return err
+			}
+			decision := callerPolicy(caller, network)
 			if !decision.Authorized || decision.MaxActive <= 0 {
 				continue
 			}

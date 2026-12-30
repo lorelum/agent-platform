@@ -164,7 +164,7 @@ func TestSandboxRuntimeLifecycleWithRealDaemonAndClientGoFake(t *testing.T) {
 	svc, err := sandbox.New(store, adapter, sandbox.Options{
 		GlobalMaxActive: 2,
 		GlobalMaxQueued: 4,
-		Callers:         []sandbox.CallerPolicy{{CallerID: "caller-a", MaxActive: 2, MaxQueued: 4}},
+
 		Templates: []sandbox.TemplateSpec{{
 			Name:              "ubuntu-node-offline",
 			Platform:          sandbox.PlatformLinuxAMD64,
@@ -182,6 +182,9 @@ func TestSandboxRuntimeLifecycleWithRealDaemonAndClientGoFake(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	if _, err := svc.CreateCaller(ctx, sandbox.CallerPolicy{CallerID: "caller-a", MaxActive: 2, MaxQueued: 4}); err != nil {
+		t.Fatal(err)
+	}
 	// Create -> dequeue -> Secret+Pod -> real mTLS VerifyReady -> ready!
 	created, isNew, err := svc.Create(ctx, "caller-a", "k8s-fake-e2e", sandbox.CreateRequest{Template: "ubuntu-node-offline"})
 	if err != nil || !isNew {

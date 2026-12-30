@@ -173,9 +173,9 @@ func IsActiveState(s string) bool {
 // CallerGatewayPolicy defines a caller's bounded gateway-only model permissions.
 // Only the responses protocol is supported in B1; models must be exact model names.
 type CallerGatewayPolicy struct {
-	Models        []string
-	MaxRequests   int
-	MaxConcurrent int
+	Models        []string `json:"models"`
+	MaxRequests   int      `json:"maxRequests"`
+	MaxConcurrent int      `json:"maxConcurrent"`
 }
 
 // canonicalGatewayPolicyPayload uses ascending Unicode code point key order and
@@ -215,11 +215,11 @@ func sandboxGatewayAuthID(sandboxID string) string { return "sbx-" + sandboxID }
 
 // CallerPolicy defines a configured caller's quotas and optional network permissions.
 type CallerPolicy struct {
-	CallerID      string
-	MaxActive     int
-	MaxQueued     int
-	AllowInternet bool
-	Gateway       *CallerGatewayPolicy
+	CallerID      string               `json:"callerId"`
+	MaxActive     int                  `json:"maxActive"`
+	MaxQueued     int                  `json:"maxQueued"`
+	AllowInternet bool                 `json:"allowInternet"`
+	Gateway       *CallerGatewayPolicy `json:"gateway"`
 }
 
 // TemplateSpec defines a configured pinned Slice A template.

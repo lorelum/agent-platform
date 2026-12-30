@@ -3,15 +3,16 @@ package config
 import (
 	"bytes"
 	"crypto/sha256"
-	"crypto/subtle"
+
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"net/netip"
+	"os"
 	"regexp"
 	"strings"
-	"unicode"
+
 	"unicode/utf8"
 
 	"github.com/google/go-containerregistry/pkg/name"
@@ -36,13 +37,6 @@ var (
 	sandboxSecretSubdomainRe = regexp.MustCompile(`^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)*$`)
 	sandboxDigestRe          = regexp.MustCompile(`^sha256:[a-f0-9]{64}$`)
 )
-
-// SandboxCaller pairs a domain CallerPolicy with its secret Bearer tokens.
-// Tokens live only in config/HTTP auth and are never persisted or logged.
-type SandboxCaller struct {
-	sandbox.CallerPolicy
-	Tokens []string
-}
 
 type rawSandboxCallerGateway struct {
 	Models        []string `json:"models"`
@@ -94,18 +88,23 @@ func parseStrictJSONArray[T any](raw string, envName string) ([]T, error) {
 	if err := dec.Decode(&extra); err != io.EOF {
 		return nil, fmt.Errorf("%s must contain a single JSON array", envName)
 	}
-	if len(items) == 0 {
-		return nil, fmt.Errorf("%s must contain at least one entry", envName)
-	}
+
 	return items, nil
 }
 
-func parseSandboxCallersJSON(raw string) ([]SandboxCaller, error) {
+// SandboxCallerSeeds reads the legacy Secret only inside the first enabled bootstrap.
+func SandboxCallerSeeds() ([]sandbox.CallerSeed, error) {
+	raw := os.Getenv("CONTROL_PLANE_SANDBOX_CALLERS_JSON")
+	if raw == "" {
+		return nil, nil
+	}
 	items, err := parseStrictJSONArray[rawSandboxCaller](raw, "CONTROL_PLANE_SANDBOX_CALLERS_JSON")
 	if err != nil {
 		return nil, err
 	}
-	out := make([]SandboxCaller, 0, len(items))
+	out := make([]sandbox.CallerSeed, 0, len(items))
+	seenIDs := make(map[string]bool)
+	seenTokens := make(map[[32]byte]bool)
 	for i, item := range items {
 		if item.MaxActive == nil || item.MaxQueued == nil {
 			return nil, fmt.Errorf("sandbox caller entry %d requires explicit maxActive and maxQueued", i)
@@ -121,16 +120,20 @@ func parseSandboxCallersJSON(raw string) ([]SandboxCaller, error) {
 				MaxConcurrent: *item.Gateway.MaxConcurrent,
 			}
 		}
-		out = append(out, SandboxCaller{
-			CallerPolicy: sandbox.CallerPolicy{
-				CallerID:      item.CallerID,
-				MaxActive:     *item.MaxActive,
-				MaxQueued:     *item.MaxQueued,
-				AllowInternet: item.AllowInternet,
-				Gateway:       gwPolicy,
-			},
-			Tokens: append([]string(nil), item.Tokens...),
-		})
+		seed := sandbox.CallerSeed{CallerPolicy: sandbox.CallerPolicy{CallerID: item.CallerID, MaxActive: *item.MaxActive, MaxQueued: *item.MaxQueued, AllowInternet: item.AllowInternet, Gateway: gwPolicy}}
+		if seed.Validate() != nil || seenIDs[item.CallerID] || len(item.Tokens) == 0 {
+			return nil, fmt.Errorf("invalid or duplicate sandbox caller entry %d", i)
+		}
+		seenIDs[item.CallerID] = true
+		for _, token := range item.Tokens {
+			digest := sha256.Sum256([]byte(token))
+			if len(token) < 32 || strings.TrimSpace(token) != token || strings.ContainsAny(token, " \t\r\n\x00") || seenTokens[digest] {
+				return nil, fmt.Errorf("invalid or duplicate sandbox credential in entry %d", i)
+			}
+			seenTokens[digest] = true
+			seed.Digests = append(seed.Digests, digest)
+		}
+		out = append(out, seed)
 	}
 	return out, nil
 }
@@ -208,37 +211,6 @@ func validateSandboxGatewayClusterIP(raw string) error {
 	return nil
 }
 
-func validateSandboxCallerGateway(callerID string, gw *sandbox.CallerGatewayPolicy) error {
-	if gw == nil {
-		return nil
-	}
-	if len(gw.Models) == 0 {
-		return fmt.Errorf("sandbox caller %q gateway.models must contain at least one exact model name", callerID)
-	}
-	seenModels := make(map[string]struct{}, len(gw.Models))
-	for _, m := range gw.Models {
-		if m == "" || len(m) > 256 || !utf8.ValidString(m) || strings.TrimSpace(m) != m || strings.ContainsAny(m, "*? \t\r\n\x00") {
-			return fmt.Errorf("sandbox caller %q gateway.models contains invalid or wildcard model name", callerID)
-		}
-		for _, r := range m {
-			if unicode.IsControl(r) || unicode.IsSpace(r) {
-				return fmt.Errorf("sandbox caller %q gateway.models contains invalid control or whitespace character", callerID)
-			}
-		}
-		if _, dup := seenModels[m]; dup {
-			return fmt.Errorf("sandbox caller %q gateway.models contains duplicate model %q", callerID, m)
-		}
-		seenModels[m] = struct{}{}
-	}
-	if gw.MaxRequests < sandbox.GatewayMaxRequestsMin || gw.MaxRequests > sandbox.GatewayMaxRequestsMax {
-		return fmt.Errorf("sandbox caller %q gateway.maxRequests must be between %d and %d", callerID, sandbox.GatewayMaxRequestsMin, sandbox.GatewayMaxRequestsMax)
-	}
-	if gw.MaxConcurrent < sandbox.GatewayMaxConcurrentMin || gw.MaxConcurrent > sandbox.GatewayMaxConcurrentMax {
-		return fmt.Errorf("sandbox caller %q gateway.maxConcurrent must be between %d and %d", callerID, sandbox.GatewayMaxConcurrentMin, sandbox.GatewayMaxConcurrentMax)
-	}
-	return nil
-}
-
 func (c *Config) validateSandbox() error {
 	if !c.SandboxEnabled {
 		return nil
@@ -267,50 +239,12 @@ func (c *Config) validateSandbox() error {
 	if c.SandboxGlobalMaxActive < 0 || c.SandboxGlobalMaxQueued < 0 {
 		return errors.New("sandbox global max active and queued must be non-negative")
 	}
-	if len(c.SandboxCallers) == 0 {
-		return errors.New("sandbox requires at least one configured caller")
-	}
-	seenCallers := make(map[string]struct{}, len(c.SandboxCallers))
-	seenTokens := make(map[[32]byte]struct{})
-	for i, caller := range c.SandboxCallers {
-		if !callerIDRe.MatchString(caller.CallerID) {
-			return fmt.Errorf("sandbox caller entry %d has invalid callerId", i)
-		}
-		if _, dup := seenCallers[caller.CallerID]; dup {
-			return fmt.Errorf("duplicate sandbox callerId %q", caller.CallerID)
-		}
-		seenCallers[caller.CallerID] = struct{}{}
-		if caller.MaxActive < 0 || caller.MaxQueued < 0 {
-			return fmt.Errorf("sandbox caller %q limits must be non-negative", caller.CallerID)
-		}
-		if err := validateSandboxCallerGateway(caller.CallerID, caller.Gateway); err != nil {
-			return err
-		}
-		if len(caller.Tokens) == 0 {
-			return fmt.Errorf("sandbox caller %q must configure at least one token", caller.CallerID)
-		}
-		for _, tok := range caller.Tokens {
-			if len(tok) < 32 || strings.TrimSpace(tok) != tok || strings.ContainsAny(tok, " \t\r\n\x00") {
-				return fmt.Errorf("sandbox caller %q has invalid token (must be >= 32 bytes with no whitespace)", caller.CallerID)
-			}
-			if (c.APIToken != "" && subtle.ConstantTimeCompare([]byte(tok), []byte(c.APIToken)) == 1) ||
-				(c.GatewayAdminToken != "" && subtle.ConstantTimeCompare([]byte(tok), []byte(c.GatewayAdminToken)) == 1) {
-				return fmt.Errorf("sandbox caller %q token must not reuse management or gateway credentials", caller.CallerID)
-			}
-			sum := sha256.Sum256([]byte(tok))
-			if _, dup := seenTokens[sum]; dup {
-				return errors.New("duplicate sandbox caller token detected")
-			}
-			seenTokens[sum] = struct{}{}
-		}
-	}
-
 	if len(c.SandboxTemplates) == 0 {
 		return errors.New("sandbox requires at least one pinned template")
 	}
 	seenTemplates := make(map[string]struct{}, len(c.SandboxTemplates))
 	for i, tmpl := range c.SandboxTemplates {
-		if !callerIDRe.MatchString(tmpl.Name) {
+		if !sandbox.ValidCallerID(tmpl.Name) {
 			return fmt.Errorf("sandbox template entry %d has invalid name", i)
 		}
 		if _, dup := seenTemplates[tmpl.Name]; dup {

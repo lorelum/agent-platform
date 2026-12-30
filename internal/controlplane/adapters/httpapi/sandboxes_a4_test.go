@@ -26,7 +26,7 @@ import (
 
 	daemonv1 "github.com/lorelum/agent-platform/contracts/sandbox/daemon/v1"
 	"github.com/lorelum/agent-platform/internal/controlplane/adapters/kubernetes/k8stest"
-	"github.com/lorelum/agent-platform/internal/controlplane/config"
+
 	"github.com/lorelum/agent-platform/internal/controlplane/sandbox"
 )
 
@@ -64,10 +64,10 @@ func TestSandboxA4EndToEndHTTPAuthIsolationAndExportRetry(t *testing.T) {
 	srv.cfg.SandboxEnabled = true
 	srv.cfg.SandboxGlobalMaxActive = 4
 	srv.cfg.SandboxGlobalMaxQueued = 4
-	srv.cfg.SandboxCallers = []config.SandboxCaller{
-		{CallerPolicy: sandbox.CallerPolicy{CallerID: "caller-a", MaxActive: 2, MaxQueued: 2}, Tokens: []string{tokenA}},
-		{CallerPolicy: sandbox.CallerPolicy{CallerID: "caller-b", MaxActive: 2, MaxQueued: 2}, Tokens: []string{tokenB}},
-	}
+	seedHTTPCallers(t, srv, []sandbox.CallerSeed{
+		{CallerPolicy: sandbox.CallerPolicy{CallerID: "caller-a", MaxActive: 2, MaxQueued: 2}, Digests: [][32]byte{sha256.Sum256([]byte(tokenA))}},
+		{CallerPolicy: sandbox.CallerPolicy{CallerID: "caller-b", MaxActive: 2, MaxQueued: 2}, Digests: [][32]byte{sha256.Sum256([]byte(tokenB))}},
+	})
 	rt := k8stest.NewSandboxRuntime(t)
 	tmpl := sandbox.TemplateSpec{
 		Name: "ubuntu-node-offline", Platform: sandbox.PlatformLinuxAMD64,
@@ -77,7 +77,7 @@ func TestSandboxA4EndToEndHTTPAuthIsolationAndExportRetry(t *testing.T) {
 	}
 	svc, err := sandbox.New(fixtureStore(srv), rt, sandbox.Options{
 		GlobalMaxActive: 4, GlobalMaxQueued: 4,
-		Callers:   []sandbox.CallerPolicy{{CallerID: "caller-a", MaxActive: 2, MaxQueued: 2}, {CallerID: "caller-b", MaxActive: 2, MaxQueued: 2}},
+
 		Templates: []sandbox.TemplateSpec{tmpl},
 	})
 	if err != nil {
@@ -466,9 +466,9 @@ func TestUploadEarlyResponsesDoNotHangOnHalfOpenTCPAndReuseOnEOF(t *testing.T) {
 	srv.cfg.SandboxEnabled = true
 	srv.cfg.SandboxGlobalMaxActive = 4
 	srv.cfg.SandboxGlobalMaxQueued = 4
-	srv.cfg.SandboxCallers = []config.SandboxCaller{
-		{CallerPolicy: sandbox.CallerPolicy{CallerID: "caller-a", MaxActive: 2, MaxQueued: 2}, Tokens: []string{tokenA}},
-	}
+	seedHTTPCallers(t, srv, []sandbox.CallerSeed{
+		{CallerPolicy: sandbox.CallerPolicy{CallerID: "caller-a", MaxActive: 2, MaxQueued: 2}, Digests: [][32]byte{sha256.Sum256([]byte(tokenA))}},
+	})
 	rt := k8stest.NewSandboxRuntime(t)
 	tmpl := sandbox.TemplateSpec{
 		Name: "ubuntu-node-offline", Platform: sandbox.PlatformLinuxAMD64,
@@ -478,7 +478,7 @@ func TestUploadEarlyResponsesDoNotHangOnHalfOpenTCPAndReuseOnEOF(t *testing.T) {
 	}
 	svc, err := sandbox.New(fixtureStore(srv), rt, sandbox.Options{
 		GlobalMaxActive: 4, GlobalMaxQueued: 4,
-		Callers:   []sandbox.CallerPolicy{{CallerID: "caller-a", MaxActive: 2, MaxQueued: 2}},
+
 		Templates: []sandbox.TemplateSpec{tmpl},
 	})
 	if err != nil {

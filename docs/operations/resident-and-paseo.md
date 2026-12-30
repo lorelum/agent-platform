@@ -45,6 +45,10 @@ curl -fsS -H "Authorization: Bearer $TOKEN" "$BASE/v1/resident-candidate"
 
 也可在控制台「运行资产 → 登记候选」粘贴同一 JSON。登记不滚动旧实例。
 
+**升级后仍看到“临时执行镜像”或 `resource not found`**：已打开的旧标签页仍可能请求 `GET /v1/framework-images` 并收到 404。使用浏览器刷新整个页面（不是卡片内刷新），无需清除站点数据。CP 对入口 HTML 不依赖构建时间判断版本，带哈希的脚本仍可长期缓存。
+
+若仍显示旧卡片，强制刷新并用全新浏览器会话对照。记录入口 `/#/runtime-assets`、实际加载的 `RuntimeAssets-*.js` 文件名、失败请求路径和状态码，核对入口代理、静态资源与 CP 是否为同一版本，不复制凭据。当前运行资产页只管理常驻组合；`GET /v1/resident-candidate` 仅 `422 MODEL_UNAVAILABLE` 表示尚未登记，权限或服务错误请按实际响应排查。
+
 ### 新建与显式整组更新
 
 更新前停止使用目标实例的工作会话并安排维护窗口。`GET /v1/containers/$ID` 中的 `version` 为 CAS revision；`202` 只表示新目标已持久化，后台 reconciler 才替换 Pod，不保证活动会话续接：

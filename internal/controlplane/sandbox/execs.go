@@ -199,7 +199,7 @@ type BeginExecParams struct {
 	TimeoutSeconds        int
 	InjectGateway         bool
 	MaxExecTimeoutSeconds int
-	ValidateGatewayInject func(Sandbox) error
+	ValidateGatewayInject func(Sandbox, CallerPolicy) error
 	Now                   time.Time
 }
 
@@ -311,8 +311,8 @@ func (s *Service) SubmitExec(ctx context.Context, callerID, sandboxID, opKey str
 		TimeoutSeconds:        timeoutSec,
 		InjectGateway:         injectGateway,
 		MaxExecTimeoutSeconds: s.timeLimits.MaxExecTimeoutSeconds,
-		ValidateGatewayInject: func(sb Sandbox) error {
-			_, err := s.authorizeExistingNetwork(&sb)
+		ValidateGatewayInject: func(sb Sandbox, caller CallerPolicy) error {
+			_, err := s.checkGrant(caller, &sb)
 			return err
 		},
 		Now: s.now(),
@@ -382,6 +382,14 @@ func (s *Service) SubmitExec(ctx context.Context, callerID, sandboxID, opKey str
 					return ExecView{}, false, ErrInvalidState
 				}
 				return ExecView{}, false, ErrUnavailable
+			}
+			needsReconcile = true
+			s.fenceExecDetached(sandboxID, execID)
+			return ExecView{}, false, ErrOperationUnknown
+		}
+		if _, err := s.authorizeExistingNetwork(submitCtx, &begin.Sandbox); err != nil {
+			if rolledBack, rbErr := s.rollbackExecDetached(sandboxID, execID); rbErr == nil && rolledBack {
+				return ExecView{}, false, err
 			}
 			needsReconcile = true
 			s.fenceExecDetached(sandboxID, execID)
