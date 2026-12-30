@@ -28,6 +28,7 @@ const (
 type sandboxCallerIDKey struct{}
 
 func (s *Server) sandboxRoutes() {
+	s.sandboxCallerRoutes()
 	s.mux.Handle("/v1/sandbox/capabilities", s.requireSandboxAuth(methodHandler(http.MethodGet, s.handleSandboxCapabilities)))
 	s.mux.Handle("/v1/sandbox/templates", s.requireSandboxAuth(methodHandler(http.MethodGet, s.handleListSandboxTemplates)))
 	s.mux.Handle("/v1/sandbox/templates/{name}", s.requireSandboxAuth(methodHandler(http.MethodGet, s.handleGetSandboxTemplate)))
@@ -69,13 +70,11 @@ func (s *Server) requireSandboxAuth(next http.Handler) http.Handler {
 			writeAPIError(w, http.StatusUnauthorized, "UNAUTHORIZED", "unauthorized")
 			return
 		}
-		matchedCaller := ""
-		for _, caller := range s.cfg.SandboxCallers {
-			for _, candidate := range caller.Tokens {
-				if constantTimeEq(tok, candidate) {
-					matchedCaller = caller.CallerID
-				}
-			}
+		matchedCaller, err := s.sandboxes.AuthenticateCaller(r.Context(), tok)
+		if err != nil {
+			abortUnreadRequestBody(w, r)
+			writeSandboxError(w, sandbox.ErrUnavailable)
+			return
 		}
 		if matchedCaller == "" {
 			abortUnreadRequestBody(w, r)
@@ -123,7 +122,7 @@ func sandboxCallerID(r *http.Request) string {
 }
 
 func (s *Server) handleSandboxCapabilities(w http.ResponseWriter, r *http.Request) {
-	view, err := s.sandboxes.Capabilities(sandboxCallerID(r))
+	view, err := s.sandboxes.Capabilities(r.Context(), sandboxCallerID(r))
 	if err != nil {
 		writeSandboxError(w, err)
 		return

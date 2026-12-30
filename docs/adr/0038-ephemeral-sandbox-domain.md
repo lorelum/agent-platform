@@ -53,10 +53,12 @@ CP HTTP + controlplane/sandbox（SQLite 追加迁移 + 独立 K8s 创建/清理�
 
 - **信任与存在性隐藏**：
   - 专用 Sandbox Caller Bearer 独立于管理 Token 和用户 Cookie；`callerId` 仅由服务端凭据映射决定，轮换密钥不改变归属与幂等域。
+  - Caller 策略和 Key 摘要由 CP SQLite 持有，管理员写入共用同一修订号。以每次授权直接读库的成本，换取提交即生效、无缓存失效窗口；准入和出队在写事务内读取，外部调用不占事务。读取失败不放行，也不推断为撤权。部署上限仍独立生效。
+  - 首次启用整批导入旧配置，空导入也记录完成；不持续同步 Secret，以免重启复活旧 Key。历史缺配、禁用或无 Key 都不释放归属。签发明文只交付一次，恢复备份须先排除旧授权复活。
   - 任意带 `sandboxId` 或三类键的端点先校验归属：跨 Caller、不存在与已过期清理返回完全相同的 `404` 结构，不泄露他人资源存在性；列表先按 `callerId` 过滤再分页；`403` 仅用于不泄露他人资源存在性的能力/策略拒绝。
   - 上游模型 Key、CP 管理密钥、Caller API Key、CP 客户端私钥、用户外部凭据与 K8s SA Token 均不进沙箱；普通 `env` 禁覆盖 `AP_*`。模型网关与公网出站均默认关闭，新请求按「公网部署开关（`422 SANDBOX_INTERNET_CAPABILITY_DISABLED`）→ 模型部署能力（`422 SANDBOX_MODEL_CAPABILITY_DISABLED`）→ Caller 权限（`403 SANDBOX_CAPABILITY_FORBIDDEN`）」校验，网关运行时不可达（`503`）语义分离，均不静默降级；模板 `defaultNetwork` 不授予权限，但部署关闭时仍允许启动、恢复及接受显式降级。
   - **公网模式信任边界**：`internet` 不依赖网关部署且绝不获发模型令牌或 `HostAliases`，仅 `gateway-only` 与 `internet-gateway` 允许登记网关授权、连接执行入口 `:8082` 并按轮 `injectGateway=true` 注入凭据。AP 仓库基线保持默认双向拒绝，不自带公网或 DNS 放行规则，不新增 Sandbox 用户 Ingress、NodePort 或宿主端口；部署者须在目标集群实测证明 Pod/Service CIDR、其他现场、K8s API、本机节点、局域网、VPN、元数据、未防护地址族及公网回流均被隔离后方可启用公网，不能仅凭 RFC1918 排除表或静态渲染声明安全。允许公网出站意味着代码、配置与在途临时凭据均可外传，单容器同 UID 不是凭据隔离边界，安装阶段不主动注入模型令牌，且联网模式不替代严格离线评测。
-  - **撤权与恢复边界**：排队与 `provisioning` 均复核当前部署开关与 Caller 权限（含建 Pod 前及标 `ready` 前；已尝试建 Pod 时须先保留原 Pod UID、OOM 及早于截止的 kubelet 终态事实，再拒绝失权现场进入 `ready` 并转清理）；已运行 `ready` 现场不承诺在线切网，也不因配置关闭误阻塞日志读取、导出或删除，立即收回网络须显式 `DELETE`。旧版省略 `network`/`gatewayInjectionSupported` 的 daemon 仅兼容 `none`，其余三种模式必须与 `/v1/ready` 精确配对。
+  - **撤权与恢复边界**：排队与 `provisioning` 均复核当前部署开关与 Caller 权限（含建 Pod 前及标 `ready` 前；已尝试建 Pod 时须先保留原 Pod UID、OOM 及早于截止的 kubelet 终态事实，再拒绝失权现场进入 `ready` 并转清理）；已运行 `ready` 现场不承诺在线切网，也不因部署能力关闭误阻塞日志读取、导出或删除，立即收回网络须显式 `DELETE`。旧版省略 `network`/`gatewayInjectionSupported` 的 daemon 仅兼容 `none`，其余三种模式必须与 `/v1/ready` 精确配对。
   - Pod 通过 `fsGroup` 与 `0440` 保障非 root daemon 启动可读 `/run/ap-tls/` 且可写 `/work`、`/run/ap-daemon`；文件 API 严禁访问 `/opt/ap`、`/run/ap-tls`、`/run/ap-daemon`、`/work/.staging`、`$HOME`、`/proc` 与容器根。
 - **一致性、并发与归因**：
   - 同一 Sandbox 单写者串行推进外部创建与补偿；建 Secret/Pod 前落持久意图，返回后复核停止意图，迟到成功直接按 UID 回收，绝不发布 `ready`。

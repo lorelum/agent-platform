@@ -117,9 +117,9 @@ const (
 )
 
 var (
-	keyRe             = regexp.MustCompile(`^[A-Za-z0-9._:-]{1,128}$`)
-	labelKeyRe        = regexp.MustCompile(`^[a-z0-9._-]{1,32}$`)
-	resourceProfileRe = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]{0,63}$`)
+	keyRe      = regexp.MustCompile(`^[A-Za-z0-9._:-]{1,128}$`)
+	labelKeyRe = regexp.MustCompile(`^[a-z0-9._-]{1,32}$`)
+	nameRe     = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]{0,63}$`)
 
 	ErrNotFound                   = errors.New("sandbox not found")
 	ErrInvalidArgument            = errors.New("invalid sandbox request")
@@ -141,6 +141,9 @@ func (e *ValidationError) Error() string { return e.Message }
 func (e *ValidationError) Unwrap() error { return ErrInvalidArgument }
 
 func invalidArg(msg string) error { return &ValidationError{Message: msg} }
+
+// ValidName checks the shared grammar for caller IDs, templates and resource profiles.
+func ValidName(name string) bool { return nameRe.MatchString(name) }
 
 // IsValidKey checks the unified A1 key grammar (disallowing "." and "..").
 func IsValidKey(key string) bool {
@@ -173,9 +176,9 @@ func IsActiveState(s string) bool {
 // CallerGatewayPolicy defines a caller's bounded gateway-only model permissions.
 // Only the responses protocol is supported in B1; models must be exact model names.
 type CallerGatewayPolicy struct {
-	Models        []string
-	MaxRequests   int
-	MaxConcurrent int
+	Models        []string `json:"models"`
+	MaxRequests   int      `json:"maxRequests"`
+	MaxConcurrent int      `json:"maxConcurrent"`
 }
 
 // canonicalGatewayPolicyPayload uses ascending Unicode code point key order and
@@ -215,11 +218,11 @@ func sandboxGatewayAuthID(sandboxID string) string { return "sbx-" + sandboxID }
 
 // CallerPolicy defines a configured caller's quotas and optional network permissions.
 type CallerPolicy struct {
-	CallerID      string
-	MaxActive     int
-	MaxQueued     int
-	AllowInternet bool
-	Gateway       *CallerGatewayPolicy
+	CallerID      string               `json:"callerId"`
+	MaxActive     int                  `json:"maxActive"`
+	MaxQueued     int                  `json:"maxQueued"`
+	AllowInternet bool                 `json:"allowInternet"`
+	Gateway       *CallerGatewayPolicy `json:"gateway"`
 }
 
 // TemplateSpec defines a configured pinned Slice A template.
@@ -336,7 +339,7 @@ func (r CreateRequest) ValidateSyntax() error {
 	if strings.TrimSpace(r.Template) == "" || len(r.Template) > 64 {
 		return invalidArg("template is required")
 	}
-	if r.ResourceProfile != nil && !resourceProfileRe.MatchString(*r.ResourceProfile) {
+	if r.ResourceProfile != nil && !ValidName(*r.ResourceProfile) {
 		return invalidArg("invalid resourceProfile")
 	}
 	if r.Network != nil {

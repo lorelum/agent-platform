@@ -55,6 +55,12 @@ func WithConsole(api http.Handler, files fs.FS) http.Handler {
 			}
 		} else {
 			w.Header().Set("Cache-Control", "no-cache")
+			// A different build can have an older mtime. Revalidate the entry
+			// point by returning its bytes, not by comparing build timestamps.
+			if r.Header.Get("If-Modified-Since") != "" {
+				r = r.Clone(r.Context())
+				r.Header.Del("If-Modified-Since")
+			}
 		}
 		static.ServeHTTP(w, r)
 	})

@@ -63,10 +63,10 @@ func TestUploadBackgroundRecoveryWithoutPollingAndFenceAbsentArbitration(t *test
 	clock := newFakeClock(time.Date(2026, 12, 24, 12, 0, 0, 0, time.UTC))
 	rt := newFakeRuntime(clock)
 
+	setCallers(t, store, []sandbox.CallerPolicy{{CallerID: "caller-a", MaxActive: 2, MaxQueued: 2}})
 	svc, err := sandbox.New(store, rt, sandbox.Options{
 		GlobalMaxActive: 4,
 		GlobalMaxQueued: 4,
-		Callers:         []sandbox.CallerPolicy{{CallerID: "caller-a", MaxActive: 2, MaxQueued: 2}},
 		Templates:       []sandbox.TemplateSpec{defaultTemplate()},
 		Now:             clock.Now,
 	})
@@ -178,10 +178,10 @@ func TestOldDaemonGeneric404NeverFencesAbsentAndReclaimsOnConvergeDeadline(t *te
 	clock := newFakeClock(time.Date(2026, 12, 24, 12, 0, 0, 0, time.UTC))
 	rt := newFakeRuntime(clock)
 
+	setCallers(t, store, []sandbox.CallerPolicy{{CallerID: "caller-a", MaxActive: 2, MaxQueued: 2}})
 	svc, err := sandbox.New(store, rt, sandbox.Options{
 		GlobalMaxActive: 4,
 		GlobalMaxQueued: 4,
-		Callers:         []sandbox.CallerPolicy{{CallerID: "caller-a", MaxActive: 2, MaxQueued: 2}},
 		Templates:       []sandbox.TemplateSpec{defaultTemplate()},
 		Now:             clock.Now,
 	})
@@ -254,10 +254,10 @@ func TestStartingBusyVsRestartWriteFencedAndDeletePodLossCleanup(t *testing.T) {
 	clock := newFakeClock(time.Date(2026, 12, 24, 12, 0, 0, 0, time.UTC))
 	rt := newFakeRuntime(clock)
 
+	setCallers(t, store, []sandbox.CallerPolicy{{CallerID: "caller-a", MaxActive: 2, MaxQueued: 2}})
 	svc, err := sandbox.New(store, rt, sandbox.Options{
 		GlobalMaxActive: 4,
 		GlobalMaxQueued: 4,
-		Callers:         []sandbox.CallerPolicy{{CallerID: "caller-a", MaxActive: 2, MaxQueued: 2}},
 		Templates:       []sandbox.TemplateSpec{defaultTemplate()},
 		Now:             clock.Now,
 	})
@@ -321,10 +321,10 @@ func TestStartingBusyVsRestartWriteFencedAndDeletePodLossCleanup(t *testing.T) {
 
 	// Simulate CP hard kill + restart while starting is in DB (create a fresh Service on same store
 	// and call RecoverOnStartup before releasing the old goroutine).
+	setCallers(t, store, []sandbox.CallerPolicy{{CallerID: "caller-a", MaxActive: 2, MaxQueued: 2}})
 	svc2, err := sandbox.New(store, rt, sandbox.Options{
 		GlobalMaxActive: 4,
 		GlobalMaxQueued: 4,
-		Callers:         []sandbox.CallerPolicy{{CallerID: "caller-a", MaxActive: 2, MaxQueued: 2}},
 		Templates:       []sandbox.TemplateSpec{defaultTemplate()},
 		Now:             clock.Now,
 	})
@@ -380,10 +380,10 @@ func TestPodLossClosesStartingUploadToUnknown(t *testing.T) {
 	clock := newFakeClock(time.Date(2026, 12, 24, 12, 0, 0, 0, time.UTC))
 	rt := newFakeRuntime(clock)
 
+	setCallers(t, store, []sandbox.CallerPolicy{{CallerID: "caller-a", MaxActive: 2, MaxQueued: 2}})
 	svc, err := sandbox.New(store, rt, sandbox.Options{
 		GlobalMaxActive: 4,
 		GlobalMaxQueued: 4,
-		Callers:         []sandbox.CallerPolicy{{CallerID: "caller-a", MaxActive: 2, MaxQueued: 2}},
 		Templates:       []sandbox.TemplateSpec{defaultTemplate()},
 		Now:             clock.Now,
 	})
@@ -426,10 +426,10 @@ func TestPreDialErrorDoesNotFenceAndUnrecognizedFailureCodeStaysUnknown(t *testi
 	clock := newFakeClock(time.Date(2026, 12, 24, 12, 0, 0, 0, time.UTC))
 	rt := newFakeRuntime(clock)
 
+	setCallers(t, store, []sandbox.CallerPolicy{{CallerID: "caller-a", MaxActive: 2, MaxQueued: 2}})
 	svc, err := sandbox.New(store, rt, sandbox.Options{
 		GlobalMaxActive: 4,
 		GlobalMaxQueued: 4,
-		Callers:         []sandbox.CallerPolicy{{CallerID: "caller-a", MaxActive: 2, MaxQueued: 2}},
 		Templates:       []sandbox.TemplateSpec{defaultTemplate()},
 		Now:             clock.Now,
 	})
@@ -517,10 +517,10 @@ func TestExpiredUploadNeverUnfencesOnLateCommittedAndStaleAttemptCannotTerminate
 	clock := newFakeClock(time.Date(2026, 12, 24, 12, 0, 0, 0, time.UTC))
 	rt := newFakeRuntime(clock)
 
+	setCallers(t, store, []sandbox.CallerPolicy{{CallerID: "caller-a", MaxActive: 2, MaxQueued: 2}})
 	svc, err := sandbox.New(store, rt, sandbox.Options{
 		GlobalMaxActive: 4,
 		GlobalMaxQueued: 4,
-		Callers:         []sandbox.CallerPolicy{{CallerID: "caller-a", MaxActive: 2, MaxQueued: 2}},
 		Templates:       []sandbox.TemplateSpec{defaultTemplate()},
 		Now:             clock.Now,
 	})
@@ -595,10 +595,10 @@ func TestUploadDaemonLifecycleErrorsPersistFailedAndHandleProbeInterleaving(t *t
 		store, _ := sqlitetest.New(t)
 		clock := newFakeClock(time.Date(2026, 12, 24, 12, 0, 0, 0, time.UTC))
 		rt := newFakeRuntime(clock)
+		setCallers(t, store, []sandbox.CallerPolicy{{CallerID: "caller-a", MaxActive: 2, MaxQueued: 2}})
 		svc, err := sandbox.New(store, rt, sandbox.Options{
 			GlobalMaxActive: 4,
 			GlobalMaxQueued: 4,
-			Callers:         []sandbox.CallerPolicy{{CallerID: "caller-a", MaxActive: 2, MaxQueued: 2}},
 			Templates:       []sandbox.TemplateSpec{defaultTemplate()},
 			Now:             clock.Now,
 		})

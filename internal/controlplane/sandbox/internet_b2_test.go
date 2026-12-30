@@ -40,10 +40,10 @@ func newB2Service(
 			internetDevTemplate(sandbox.NetworkInternetGateway),
 		}
 	}
+	setCallers(t, store, callers)
 	svc, err := sandbox.New(store, rt, sandbox.Options{
 		GlobalMaxActive:        8,
 		GlobalMaxQueued:        16,
-		Callers:                callers,
 		Templates:              templates,
 		InternetEnabled:        internetEnabled,
 		Gateway:                gw,
@@ -96,7 +96,7 @@ func TestSandboxB2FourModeAuthorizationMatrixAndDefaultTemplateReplay(t *testing
 	if _, _, err := svcNetOnly.Create(ctx, "caller-none", "k-netonly-ngw", sandbox.CreateRequest{Template: "node24-dev"}); !errors.Is(err, sandbox.ErrModelCapabilityDisabled) {
 		t.Fatalf("internet-gateway with model disabled = %v, want ErrModelCapabilityDisabled", err)
 	}
-	capsNetOnly, err := svcNetOnly.Capabilities("caller-net")
+	capsNetOnly, err := svcNetOnly.Capabilities(ctx, "caller-net")
 	if err != nil || capsNetOnly.ModelCapabilityEnabled || !slices.Equal(capsNetOnly.AllowedNetworks, []string{sandbox.NetworkNone, sandbox.NetworkInternet}) {
 		t.Fatalf("caller-net capabilities (gateway off) = %+v err=%v", capsNetOnly, err)
 	}
@@ -113,7 +113,7 @@ func TestSandboxB2FourModeAuthorizationMatrixAndDefaultTemplateReplay(t *testing
 		"caller-both": {true, []string{sandbox.NetworkNone, sandbox.NetworkGatewayOnly, sandbox.NetworkInternet, sandbox.NetworkInternetGateway}},
 	}
 	for cid, want := range wantCaps {
-		got, err := svcBoth.Capabilities(cid)
+		got, err := svcBoth.Capabilities(ctx, cid)
 		if err != nil || got.ModelCapabilityEnabled != want.model || !slices.Equal(got.AllowedNetworks, want.nets) {
 			t.Fatalf("Capabilities(%s) = %+v err=%v, want model=%v nets=%v", cid, got, err, want.model, want.nets)
 		}
@@ -341,7 +341,7 @@ func TestSandboxB2RevocationAcrossQueueProvisioningFastPathAndReady(t *testing.T
 	if err != nil {
 		t.Fatal(err)
 	}
-	if claimed, err := store.ClaimNextQueuedSandbox(ctx, clock.Now(), 16, func(string, string) sandbox.DequeueDecision {
+	if claimed, err := store.ClaimNextQueuedSandbox(ctx, clock.Now(), 16, func(sandbox.CallerPolicy, string) sandbox.DequeueDecision {
 		return sandbox.DequeueDecision{Authorized: true, MaxActive: 16}
 	}); err != nil || !claimed {
 		t.Fatal(err)

@@ -50,9 +50,8 @@ func (s *Service) Step(ctx context.Context) {
 		s.logger.Error("sandbox retention purge failed", "err", err)
 	}
 
-	callerPolicy := func(callerID, network string) DequeueDecision {
-		c, err := s.authorizeNetwork(callerID, network)
-		if err != nil {
+	callerPolicy := func(c CallerPolicy, network string) DequeueDecision {
+		if err := s.authorizeNetwork(c, network); err != nil {
 			return DequeueDecision{Authorized: false, MaxActive: 0}
 		}
 		fp := ""

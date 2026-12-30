@@ -492,22 +492,58 @@ func defaultTemplate() sandbox.TemplateSpec {
 	}
 }
 
-func newTestService(t *testing.T, store *sqlite.Store, rt *fakeRuntime, clock *fakeClock, optsFn func(*sandbox.Options)) *sandbox.Service {
+type testOptions struct {
+	sandbox.Options
+	Callers []sandbox.CallerPolicy
+}
+
+func setCallers(t *testing.T, store sandbox.Store, policies []sandbox.CallerPolicy) {
 	t.Helper()
-	opts := sandbox.Options{
+	ctx := t.Context()
+	current, err := store.ListSandboxCallers(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	revisions := make(map[string]int64)
+	for _, c := range current {
+		revisions[c.CallerID] = c.Revision
+	}
+	for _, p := range policies {
+		change := sandbox.CallerChange{CallerID: p.CallerID, Revision: revisions[p.CallerID], Policy: &p, Enabled: true}
+		if change.Revision == 0 {
+			digest := sha256.Sum256([]byte(p.CallerID))
+			change.AddDigest = &digest
+		}
+		if _, _, err := store.ChangeSandboxCaller(ctx, change); err != nil {
+			t.Fatal(err)
+		}
+		delete(revisions, p.CallerID)
+	}
+	for _, c := range current {
+		if revisions[c.CallerID] > 0 {
+			if _, _, err := store.ChangeSandboxCaller(ctx, sandbox.CallerChange{CallerID: c.CallerID, Revision: c.Revision, Policy: &c.CallerPolicy, Enabled: false}); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+}
+
+func newTestService(t *testing.T, store *sqlite.Store, rt *fakeRuntime, clock *fakeClock, optsFn func(*testOptions)) *sandbox.Service {
+	t.Helper()
+	opts := testOptions{Options: sandbox.Options{
 		GlobalMaxActive:        4,
 		GlobalMaxQueued:        8,
-		Callers:                []sandbox.CallerPolicy{{CallerID: "caller-a", MaxActive: 2, MaxQueued: 4}, {CallerID: "caller-b", MaxActive: 2, MaxQueued: 4}},
 		Templates:              []sandbox.TemplateSpec{defaultTemplate()},
 		PollInterval:           20 * time.Millisecond,
 		UnresolvedPollInterval: 30 * time.Second,
 		UnresolvedWindow:       30 * time.Second,
 		Now:                    clock.Now,
-	}
+	}, Callers: []sandbox.CallerPolicy{{CallerID: "caller-a", MaxActive: 2, MaxQueued: 4}, {CallerID: "caller-b", MaxActive: 2, MaxQueued: 4}}}
 	if optsFn != nil {
 		optsFn(&opts)
 	}
-	svc, err := sandbox.New(store, rt, opts)
+	setCallers(t, store, opts.Callers)
+	svc, err := sandbox.New(store, rt, opts.Options)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -523,6 +559,44 @@ func stepAndWait(ctx context.Context, svc *sandbox.Service, rounds int) {
 
 func intPtr(v int) *int       { return &v }
 func strPtr(v string) *string { return &v }
+
+type unavailablePolicyStore struct{ sandbox.Store }
+
+func (unavailablePolicyStore) ActiveSandboxCaller(context.Context, string) (sandbox.CallerPolicy, error) {
+	return sandbox.CallerPolicy{}, errors.New("policy read interrupted")
+}
+
+func TestSandboxProvisioningRechecksAfterSecretAndPreservesReadFailure(t *testing.T) {
+	ctx := t.Context()
+	store, _ := sqlitetest.New(t)
+	clock := newFakeClock(time.Date(2026, 12, 24, 12, 0, 0, 0, time.UTC))
+	rt := newFakeRuntime(clock)
+	svc := newTestService(t, store, rt, clock, nil)
+	sb, _, err := svc.Create(ctx, "caller-a", "policy", sandbox.CreateRequest{Template: defaultTemplate().Name})
+	if err != nil {
+		t.Fatal(err)
+	}
+	paused, err := sandbox.New(unavailablePolicyStore{store}, rt, sandbox.Options{GlobalMaxActive: 2, Now: clock.Now, Templates: []sandbox.TemplateSpec{defaultTemplate()}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	stepAndWait(ctx, paused, 1)
+	row, err := store.GetSandboxInternal(ctx, sb.ID)
+	if err != nil || row.State != sandbox.StateProvisioning || rt.secretCreates != 0 {
+		t.Fatalf("read failure did not pause provisioning: %s %v", row.State, err)
+	}
+	rt.onCreateSecret = func(ctx context.Context, _, _ string, _ time.Time, _ string) (sandbox.CreateResult, bool) {
+		if _, err := svc.UpdateCaller(ctx, sandbox.CallerPolicy{CallerID: "caller-a"}, false, 1); err != nil {
+			t.Errorf("disable: %v", err)
+		}
+		return sandbox.CreateResult{}, false
+	}
+	stepAndWait(ctx, svc, 4)
+	row, err = store.GetSandboxInternal(ctx, sb.ID)
+	if err != nil || row.State != sandbox.StateTerminated || !row.SecretCleaned || rt.secretCreates != 1 || rt.podCreates != 0 {
+		t.Fatalf("disabled during Secret: %s secrets=%d pods=%d err=%v", row.State, rt.secretCreates, rt.podCreates, err)
+	}
+}
 
 func TestCanonicalFingerprintAndOldDefaultsReplay(t *testing.T) {
 	// 1. Exact vector matching contracts/sandbox/http/slice-a-examples.md 1A-1.
@@ -587,7 +661,7 @@ func TestCanonicalFingerprintAndOldDefaultsReplay(t *testing.T) {
 	}
 
 	// Simulate CP restart with template updated AND caller quota lowered to 0: replay with original args still returns 200!
-	svcAfterUpdate := newTestService(t, store, rt, clock, func(o *sandbox.Options) {
+	svcAfterUpdate := newTestService(t, store, rt, clock, func(o *testOptions) {
 		o.Callers = []sandbox.CallerPolicy{{CallerID: "caller-a", MaxActive: 0, MaxQueued: 0}}
 		updated := defaultTemplate()
 		updated.ImageDigest = "registry.example.internal/sandbox/ubuntu-node@sha256:9999999999999999999999999999999999999999999999999999999999999999"
@@ -609,7 +683,7 @@ func TestQuotasQueueingDequeueFairnessAndRevocation(t *testing.T) {
 	store, _ := sqlitetest.New(t)
 	clock := newFakeClock(time.Date(2026, 12, 24, 12, 0, 0, 0, time.UTC))
 	rt := newFakeRuntime(clock)
-	svc := newTestService(t, store, rt, clock, func(o *sandbox.Options) {
+	svc := newTestService(t, store, rt, clock, func(o *testOptions) {
 		o.GlobalMaxActive = 2
 		o.GlobalMaxQueued = 3
 		o.Callers = []sandbox.CallerPolicy{
@@ -675,7 +749,7 @@ func TestQuotasQueueingDequeueFairnessAndRevocation(t *testing.T) {
 		t.Fatal(err)
 	}
 	_, _, _ = svc.Delete(ctx, "caller-a", a1.ID)
-	svcRevoked := newTestService(t, store, rt, clock, func(o *sandbox.Options) {
+	svcRevoked := newTestService(t, store, rt, clock, func(o *testOptions) {
 		o.Callers = []sandbox.CallerPolicy{{CallerID: "caller-b", MaxActive: 2, MaxQueued: 4}}
 	})
 	// svcRevoked must finish cleaning up a1, yet refuse to dequeue a4 because caller-a is no longer authorized.
@@ -971,7 +1045,7 @@ func TestGroup8ABlockedCreateDeleteCrashUnresolvedAndCleanupOrder(t *testing.T) 
 		store, _ := sqlitetest.New(t)
 		clock := newFakeClock(time.Date(2026, 12, 24, 12, 0, 0, 0, time.UTC))
 		rt := newFakeRuntime(clock)
-		svc := newTestService(t, store, rt, clock, func(o *sandbox.Options) {
+		svc := newTestService(t, store, rt, clock, func(o *testOptions) {
 			o.ProvisionConcurrency = 1 // Fill provision pool with blocked Secret create!
 			o.CleanupConcurrency = 1   // Cleanup pool MUST stay independent!
 		})
@@ -1096,7 +1170,7 @@ func TestGroup8ABlockedCreateDeleteCrashUnresolvedAndCleanupOrder(t *testing.T) 
 		store, _ := sqlitetest.New(t)
 		clock := newFakeClock(time.Date(2026, 12, 24, 12, 0, 0, 0, time.UTC))
 		rt := newFakeRuntime(clock)
-		svc := newTestService(t, store, rt, clock, func(o *sandbox.Options) {
+		svc := newTestService(t, store, rt, clock, func(o *testOptions) {
 			o.GlobalMaxActive = 1
 			o.Callers = []sandbox.CallerPolicy{{CallerID: "caller-a", MaxActive: 1, MaxQueued: 4}}
 		})
@@ -1311,7 +1385,7 @@ func TestTamperedSameUIDPodAndSecretAndDeleteConflictNeverReleaseSlot(t *testing
 		store, _ := sqlitetest.New(t)
 		clock := newFakeClock(time.Date(2026, 12, 24, 12, 0, 0, 0, time.UTC))
 		rt := newFakeRuntime(clock)
-		svc := newTestService(t, store, rt, clock, func(o *sandbox.Options) {
+		svc := newTestService(t, store, rt, clock, func(o *testOptions) {
 			o.GlobalMaxActive = 1
 			o.Callers = []sandbox.CallerPolicy{{CallerID: "caller-a", MaxActive: 1, MaxQueued: 4}}
 		})
@@ -1361,7 +1435,7 @@ func TestTamperedSameUIDPodAndSecretAndDeleteConflictNeverReleaseSlot(t *testing
 		store, _ := sqlitetest.New(t)
 		clock := newFakeClock(time.Date(2026, 12, 24, 12, 0, 0, 0, time.UTC))
 		rt := newFakeRuntime(clock)
-		svc := newTestService(t, store, rt, clock, func(o *sandbox.Options) {
+		svc := newTestService(t, store, rt, clock, func(o *testOptions) {
 			o.GlobalMaxActive = 1
 			o.Callers = []sandbox.CallerPolicy{{CallerID: "caller-a", MaxActive: 1, MaxQueued: 4}}
 		})
@@ -1493,7 +1567,7 @@ func TestProvisioningRecoverySecretVerificationAndKubeletAttribution(t *testing.
 		}
 		// Claim and create Secret only, simulating crash before BeginPodCreate:
 		claimCtx := ctx
-		claimed, err := store.ClaimNextQueuedSandbox(claimCtx, clock.Now(), 4, func(string, string) sandbox.DequeueDecision {
+		claimed, err := store.ClaimNextQueuedSandbox(claimCtx, clock.Now(), 4, func(sandbox.CallerPolicy, string) sandbox.DequeueDecision {
 			return sandbox.DequeueDecision{Authorized: true, MaxActive: 2}
 		})
 		if err != nil || !claimed {
@@ -1594,7 +1668,7 @@ func TestProvisioningRecoverySecretVerificationAndKubeletAttribution(t *testing.
 		store, _ := sqlitetest.New(t)
 		clock := newFakeClock(time.Date(2026, 12, 24, 12, 0, 0, 0, time.UTC))
 		rt := newFakeRuntime(clock)
-		svc := newTestService(t, store, rt, clock, func(o *sandbox.Options) {
+		svc := newTestService(t, store, rt, clock, func(o *testOptions) {
 			o.GlobalMaxActive = 2
 			o.Callers = []sandbox.CallerPolicy{{CallerID: "caller-a", MaxActive: 2, MaxQueued: 4}}
 		})

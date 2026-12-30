@@ -43,11 +43,11 @@ func TestSandboxLongExecAdmissionAndReplay(t *testing.T) {
 	clock := newFakeClock(time.Date(2026, 12, 24, 12, 0, 0, 0, time.UTC))
 	store, _ := sqlitetest.New(t)
 	rt := newFakeRuntime(clock)
-	wide := newTestService(t, store, rt, clock, func(o *sandbox.Options) {
+	wide := newTestService(t, store, rt, clock, func(o *testOptions) {
 		o.TimeLimits = sandbox.TimeLimits{MaxTTLSeconds: 28800, MaxExecTimeoutSeconds: 25200}
 	})
 	const caller = "caller-a"
-	caps, err := wide.Capabilities(caller)
+	caps, err := wide.Capabilities(ctx, caller)
 	if err != nil || caps.Limits.TTLSeconds.Max != 28800 || caps.Limits.ExecTimeoutSeconds.Max != 25200 || caps.Limits.ExecTimeoutSeconds.Default != 300 {
 		t.Fatalf("capabilities: %+v %v", caps, err)
 	}
@@ -102,7 +102,7 @@ func TestSandboxLongExecAdmissionAndReplay(t *testing.T) {
 	}
 	checkNotReady()
 	reject(wide, sb.ID, 25201)
-	if claimed, err := store.ClaimNextQueuedSandbox(ctx, clock.Now(), 4, func(string, string) sandbox.DequeueDecision {
+	if claimed, err := store.ClaimNextQueuedSandbox(ctx, clock.Now(), 4, func(sandbox.CallerPolicy, string) sandbox.DequeueDecision {
 		return sandbox.DequeueDecision{Authorized: true, MaxActive: 2}
 	}); err != nil || !claimed {
 		t.Fatalf("claim queued sandbox: %v, %v", claimed, err)
@@ -797,7 +797,7 @@ func TestSandboxExecGroup5ReplayAcrossFourStatesAndFrozenTemplate(t *testing.T) 
 		svc.Step(ctx)
 		svc.WaitIdle()
 	}
-	svcUpdatedTmpl := newTestService(t, store, rt, clock, func(o *sandbox.Options) {
+	svcUpdatedTmpl := newTestService(t, store, rt, clock, func(o *testOptions) {
 		o.Templates[0].DefaultWorkdir = "/work/workspace/v2-changed"
 		o.Templates[0].DefaultEnv = map[string]string{"NEW_KEY": "v2"}
 	})
@@ -828,9 +828,9 @@ func TestSandboxExecReviewRegressionsBatchSyncTripleIdentityAndPrecision(t *test
 		baseStore, _ := sqlitetest.New(t)
 		store := &failExecStore{Store: baseStore}
 		rt := newFakeRuntime(clock)
+		setCallers(t, store, []sandbox.CallerPolicy{{CallerID: "caller-a", MaxActive: 2, MaxQueued: 4}})
 		svc, err := sandbox.New(store, rt, sandbox.Options{
 			GlobalMaxActive: 4, GlobalMaxQueued: 8,
-			Callers:   []sandbox.CallerPolicy{{CallerID: "caller-a", MaxActive: 2, MaxQueued: 4}},
 			Templates: []sandbox.TemplateSpec{defaultTemplate()},
 			Now:       clock.Now,
 		})
@@ -937,9 +937,9 @@ func TestSandboxExecReviewRegressionsBatchSyncTripleIdentityAndPrecision(t *test
 		baseStore, _ := sqlitetest.New(t)
 		store := &failExecStore{Store: baseStore}
 		rt := newFakeRuntime(clock)
+		setCallers(t, store, []sandbox.CallerPolicy{{CallerID: "caller-a", MaxActive: 2, MaxQueued: 4}})
 		svc, err := sandbox.New(store, rt, sandbox.Options{
 			GlobalMaxActive: 4, GlobalMaxQueued: 8,
-			Callers:   []sandbox.CallerPolicy{{CallerID: "caller-a", MaxActive: 2, MaxQueued: 4}},
 			Templates: []sandbox.TemplateSpec{defaultTemplate()},
 			Now:       clock.Now,
 		})

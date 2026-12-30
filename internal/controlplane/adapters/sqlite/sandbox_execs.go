@@ -242,7 +242,11 @@ func (s *Store) BeginSandboxExec(ctx context.Context, params sandbox.BeginExecPa
 				return sandbox.ErrInjectGatewayDisallowed
 			}
 			if params.ValidateGatewayInject != nil {
-				if err := params.ValidateGatewayInject(sb); err != nil {
+				caller, err := activeCaller(ctx, q, sb.CallerID)
+				if err != nil {
+					return err
+				}
+				if err := params.ValidateGatewayInject(sb, caller); err != nil {
 					return err
 				}
 			}

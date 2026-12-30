@@ -65,7 +65,6 @@ type Config struct {
 	SandboxGlobalMaxActive  int
 	SandboxGlobalMaxQueued  int
 	SandboxTimeLimits       sandbox.TimeLimits
-	SandboxCallers          []SandboxCaller
 	SandboxTemplates        []sandbox.TemplateSpec
 }
 
@@ -112,13 +111,9 @@ func Load() (*Config, error) {
 	if err := limits.Validate(); err != nil {
 		return nil, err
 	}
-	var sandboxCallers []SandboxCaller
+
 	var sandboxTemplates []sandbox.TemplateSpec
 	if sandboxEnabled {
-		sandboxCallers, err = parseSandboxCallersJSON(os.Getenv("CONTROL_PLANE_SANDBOX_CALLERS_JSON"))
-		if err != nil {
-			return nil, err
-		}
 		sandboxTemplates, err = parseSandboxTemplatesJSON(os.Getenv("CONTROL_PLANE_SANDBOX_TEMPLATES_JSON"))
 		if err != nil {
 			return nil, err
@@ -148,7 +143,6 @@ func Load() (*Config, error) {
 		SandboxGlobalMaxActive:  sandboxGlobalMaxActive,
 		SandboxGlobalMaxQueued:  sandboxGlobalMaxQueued,
 		SandboxTimeLimits:       limits,
-		SandboxCallers:          sandboxCallers,
 		SandboxTemplates:        sandboxTemplates,
 	}
 	applyInClusterDefaults(c)
@@ -188,8 +182,6 @@ func applyInClusterDefaults(c *Config) {
 // domainSuffixRe 多标签域名（如 example.internal）：小写字母数字/连字符标签，
 // 至少两级——paseo 暴露面的 hostname 后缀形态。
 var domainSuffixRe = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$`)
-
-var callerIDRe = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]{0,63}$`)
 
 // validate 校验配置合法性（fail-closed：非法值启动即报错，不静默）。
 func (c *Config) validate() error {

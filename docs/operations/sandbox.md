@@ -46,12 +46,31 @@
 2. **固定 digest 模板**：
    通过 `CONTROL_PLANE_SANDBOX_TEMPLATES_JSON` 声明 `linux/amd64` 模板，镜像与 daemon 均须为规范 `repository@sha256:<64-lower-hex>`（不含 tag，例如 Docker Hub 官方镜像使用 `index.docker.io/library/<repo>@sha256:...`），显式指定非 root `uid` / `gid` 与 `defaultWorkdir`（默认 `/work/workspace`）。模板镜像无需预装任何 AP 程序。
 3. **Caller 凭据与无损轮换**：
-   - `CONTROL_PLANE_SANDBOX_CALLERS_JSON` **仅来自集群 Secret**，严禁入 Git、ConfigMap 或日志。每个 Caller 显式指定 `callerId`、至少一个 ≥ 32 字节且不与管理或网关 Token 重复的 `tokens`、`maxActive` 与 `maxQueued`。
-   - **无损轮换**：保持 `callerId` 不变，在 `tokens` 数组先追加新密钥并重启 CP → 调用方切换新密钥 → 移除旧密钥并重启 CP。资源归属与三类操作键作用域不变。
+   - `CONTROL_PLANE_SANDBOX_CALLERS_JSON` 仅供首次启用时从集群 Secret 一次性导入。未设置或 `[]` 可从零 Caller 启动。后续使用下方管理 API。
 4. **启用与关闭**：
    - 启用：`CONTROL_PLANE_SANDBOX_ENABLED=true`（不依赖模型网关，无网关即可冷启动）。按节点可用 CPU/内存 Request 余量合理设置 `CONTROL_PLANE_SANDBOX_GLOBAL_MAX_ACTIVE` 与 `CONTROL_PLANE_SANDBOX_GLOBAL_MAX_QUEUED`（`standard` 档默认单实例请求 `1000m` CPU / `2048Mi` 内存）。
    - 可选网络能力（默认均关闭）：模型网关能力由 `CONTROL_PLANE_SANDBOX_GATEWAY_CLUSTER_IP` 与 Caller `gateway` 控制；受控公网出站由 `CONTROL_PLANE_SANDBOX_INTERNET_ENABLED=true` 与 Caller `allowInternet: true` 独立控制（须先在部署侧完成 CNI、DNS、节点与回流隔离实测，再开启开关，详见 [deploy/self-hosted/sandbox/README.md](../../deploy/self-hosted/sandbox/README.md)）。
-   - 关闭/排空：先将 `CONTROL_PLANE_SANDBOX_GLOBAL_MAX_ACTIVE=0`（或将 Caller `maxActive` 置 `0`）并重启 CP 阻断新受理；待所有实例收敛至 `terminated`/`cancelled` 且 `kubectl -n ap-sandbox get pods,secrets -l app.kubernetes.io/name=ap-sandbox` 清零后再关闭开关或轮换 CA。
+   - 关闭/排空：在线将相关 Caller 的 `maxQueued` 置 `0` 阻断新受理，保留 `maxActive` 让已排队任务继续执行。待所有实例收敛至 `terminated`/`cancelled` 且 `kubectl -n ap-sandbox get pods,secrets -l app.kubernetes.io/name=ap-sandbox` 清零后再关闭开关或轮换 CA。
+
+### 在线管理 Caller
+
+仅 CP 管理员可用。使用管理 Bearer，或管理员 Cookie 加 `X-AP-Context: management`（写请求另需同源 `Origin`）。业务 Key 不能管理 Caller，管理凭据不能调用业务接口。没有 Caller、模板或镜像管理页面。
+
+以 `/v1/admin/sandbox/callers` 为根路径。下表是请求体示例，不是可连续照抄的版本号；每次写入后使用响应中的最新 `revision`。创建和增发返回 `201`，包含 `caller`、`keyId`、`token`，禁止输出到终端、日志或流水线；由受控客户端将明文直接交给调用方凭据库（集群内使用 Secret）。其余成功响应为 `200`，不含明文或摘要。
+
+| 请求 | 输入与结果 |
+|---|---|
+| `POST /v1/admin/sandbox/callers` | `{"callerId":"batch","maxActive":2,"maxQueued":8}`，默认启用，无公网和模型权限，签发首枚 Key。 |
+| `GET /v1/admin/sandbox/callers`、`GET /v1/admin/sandbox/callers/batch` | 列表 `items` 或详情含策略、`enabled`、`revision`、`keyIds`。 |
+| `PATCH /v1/admin/sandbox/callers/batch` | `{"revision":1,"maxActive":4,"allowInternet":false,"gateway":{"models":["example-model"],"maxRequests":100,"maxConcurrent":2}}`。省略项不变，`gateway:null` 撤销模型权限，`enabled:false` 禁用。 |
+| `POST /v1/admin/sandbox/callers/batch/tokens` | `{"revision":2}`。先增发，切换调用方，分别用新旧 Key 查询原创建键确认归属，再撤旧。 |
+| `DELETE /v1/admin/sandbox/callers/batch/tokens/{keyId}?revision=3` | 仅撤指定 Key，允许撤最后一枚。确认旧 Key 返回 401，新 Key 仍能查回同一现场。 |
+
+成功即 SQLite 已提交，无需重启。非法输入返回 400；ID 已占用或写入冲突返回 409，重新读取后决定是否修改。签发回执丢失不会重放明文，比较变更前后 Key ID，确认并撤销未交付的 Key 后再签。禁用或无 Key 不释放 ID；新业务鉴权失败，排队任务不再出队，装配中失权转清理。降额不驱逐；仅阻断新建可设 `maxQueued:0`，暂停出队用 `maxActive:0`。收紧网络或模型策略不追溯撤回已交付的网络或凭据，需立即终止时在禁用前用有效 Caller 删除现场。清理不依赖 Caller 登录。授权存储不可读时不放行，也不据此判定撤权。
+
+**升级与恢复**：首次启用前按[存储升级与恢复](storage-upgrades.md)备份一致库，核对旧 Secret 和现有归属。旧配置每项需合法 ID、显式非负配额及至少一个 ≥32 字节、不重复且不与管理凭据混用的 Token。非法输入整批拒绝；修正后再启动。漏配历史 ID 保留但不可登记或补签；若首次导入遗漏，停写核对备份后用升级前一致库和正确输入重新迁移。成功后移除旧环境变量引用并停用旧 Secret，后续重启忽略旧输入。恢复旧备份可能恢复旧摘要，回退旧 CP 还会重新读取旧 Secret：隔离业务入口，核对备份后所有撤销、禁用和策略变化，重新轮换并验证失效凭据，确认后才恢复流量。数据库不含可找回的 Key。
+
+**上线核验**：记录 CP Pod UID 与重启次数，在同一进程中登记、调权、轮换，分别用两个 Caller 查询 `GET /v1/sandbox/capabilities`、创建并查回原键、交叉访问应为 404。对照部署上限核验受限网络和新模型注入；再次核对 UID 和重启次数未变。
 
 ### 4. 反向代理与 Ingress 传输要求
 

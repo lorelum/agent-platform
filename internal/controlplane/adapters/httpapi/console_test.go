@@ -9,6 +9,20 @@ import (
 	"time"
 )
 
+func TestConsoleReloadAfterBuildTimestampMovesBack(t *testing.T) {
+	build := time.Unix(1700000000, 0).UTC()
+	handler := WithConsole(http.NotFoundHandler(), fstest.MapFS{
+		"index.html": {ModTime: build, Data: []byte(`<script src="/assets/new.js"></script>`)},
+	})
+	req := httptest.NewRequest(http.MethodGet, "/", nil)
+	req.Header.Set("If-Modified-Since", build.Add(time.Hour).Format(http.TimeFormat))
+	rec := httptest.NewRecorder()
+	handler.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "/assets/new.js") {
+		t.Fatalf("reload retained stale entry point: %d %s", rec.Code, rec.Body.String())
+	}
+}
+
 func TestConsolePreservesAPIBoundaries(t *testing.T) {
 	s := newTestServer(t, "test-token")
 	files := fstest.MapFS{

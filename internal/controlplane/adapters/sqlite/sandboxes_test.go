@@ -3,6 +3,7 @@ package sqlite
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -108,7 +109,7 @@ func TestSandboxMigrationPreservesLegacyResourcesAndOwnership(t *testing.T) {
 				CallerID:  "caller-a",
 				CreateKey: "concurrent-key-1",
 				Request:   req,
-				PrepareNew: func(_, _ int) (sandbox.Sandbox, error) {
+				PrepareNew: func(_ sandbox.CallerPolicy, _, _ int) (sandbox.Sandbox, error) {
 					return sandbox.Sandbox{
 						ID:                 id,
 						CallerID:           "caller-a",
@@ -161,7 +162,7 @@ func TestSandboxMigrationPreservesLegacyResourcesAndOwnership(t *testing.T) {
 }
 
 func TestSandboxMigrationPreservesLegacyOfflineRows(t *testing.T) {
-	for _, version := range []int64{56, 57, 58} {
+	for _, version := range []int64{56, 57, 58, 59} {
 		t.Run(fmt.Sprintf("v%d", version), func(t *testing.T) { testLegacyOfflineUpgrade(t, version) })
 	}
 }
@@ -233,6 +234,15 @@ func testLegacyOfflineUpgrade(t *testing.T, version int64) {
 	}
 	defer store.Close()
 
+	if version == 59 {
+		if err := store.BootstrapSandboxCallers(ctx, func() ([]sandbox.CallerSeed, error) { return nil, nil }); err != nil {
+			t.Fatal(err)
+		}
+		policy := sandbox.CallerPolicy{CallerID: "caller-a", MaxActive: 1, MaxQueued: 2}
+		if _, _, err := store.ChangeSandboxCaller(ctx, sandbox.CallerChange{CallerID: policy.CallerID, Policy: &policy}); !errors.Is(err, sandbox.ErrCallerConflict) {
+			t.Fatalf("unconfigured owner was not reserved: %v", err)
+		}
+	}
 	rec, err := store.GetSandbox(ctx, "caller-a", "11111111-1111-4111-8111-111111111111")
 	if err != nil {
 		t.Fatalf("GetSandbox after upgrade: %v", err)
@@ -312,12 +322,23 @@ func TestSandboxB2SQLiteNetworkCASAndDequeueGuards(t *testing.T) {
 	seedRow(model, model, sandbox.NetworkInternetGateway, sandbox.StateQueued, "fp")
 	claim := func(global, caller int, want bool) {
 		t.Helper()
-		ok, err := store.ClaimNextQueuedSandbox(ctx, now, global, func(_, _ string) sandbox.DequeueDecision {
+		ok, err := store.ClaimNextQueuedSandbox(ctx, now, global, func(_ sandbox.CallerPolicy, _ string) sandbox.DequeueDecision {
 			return sandbox.DequeueDecision{Authorized: true, MaxActive: caller, GatewayPolicyFingerprint: "fp"}
 		})
 		if err != nil || ok != want {
 			t.Fatalf("global=%d caller=%d claimed=%v want=%v err=%v", global, caller, ok, want, err)
 		}
+	}
+	p := sandbox.CallerPolicy{CallerID: "caller-a", MaxActive: 20, MaxQueued: 20, AllowInternet: true}
+	caller, _, err := store.ChangeSandboxCaller(ctx, sandbox.CallerChange{CallerID: p.CallerID, Policy: &p, Enabled: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	claim(2, 2, false) // Even a permissive policy cannot start work without an active key.
+	if _, _, err := store.ChangeSandboxCaller(ctx, sandbox.CallerChange{
+		CallerID: p.CallerID, Revision: caller.Revision, AddDigest: &[32]byte{1},
+	}); err != nil {
+		t.Fatal(err)
 	}
 	claim(1, 2, false)
 	claim(2, 1, false)
@@ -407,7 +428,7 @@ func TestSandboxB2SQLiteNetworkCASAndDequeueGuards(t *testing.T) {
 	seedRow(qNetOK, "qk-net", sandbox.NetworkInternet, sandbox.StateQueued, "")
 	seedRow(qNetGWOK, "qk-ngw", sandbox.NetworkInternetGateway, sandbox.StateQueued, "sha256:cur-fp")
 
-	policy := func(_, network string) sandbox.DequeueDecision {
+	policy := func(_ sandbox.CallerPolicy, network string) sandbox.DequeueDecision {
 		fp := ""
 		if network == sandbox.NetworkInternetGateway {
 			fp = "sha256:cur-fp"

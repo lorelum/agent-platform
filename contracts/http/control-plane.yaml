@@ -2395,6 +2395,149 @@ paths:
           $ref: '#/components/responses/Internal'
         '504':
           $ref: '#/components/responses/Internal'
+  /v1/admin/sandbox/callers:
+    parameters:
+      - { in: header, name: X-AP-Context, description: 管理员 Cookie 必须显式选择管理上下文，写操作还需同源 Origin；管理 Bearer 自带管理上下文。, schema: { type: string, enum: [management] } }
+    get:
+      tags: [sandboxes]
+      operationId: listSandboxCallers
+      description: 仅 CP 管理员。SQLite 提交即生效；所有存量写操作共用 Caller revision，冲突后重读。无物理删除。
+      responses:
+        '200':
+          description: Caller 策略与 Key ID，不返回凭据或摘要。
+          headers:
+            Cache-Control: { schema: { type: string, const: no-store } }
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/SandboxCallerList' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '500': { $ref: '#/components/responses/Internal' }
+        '503': { $ref: '#/components/responses/SandboxCallerUnavailable' }
+    post:
+      tags: [sandboxes]
+      operationId: createSandboxCaller
+      description: 仅 CP 管理员。SQLite 提交即生效；所有存量写操作共用 Caller revision，冲突后重读。无物理删除。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/SandboxCallerCreate' }
+      responses:
+        '201':
+          description: 仅本次响应包含新 Key 明文，丢失请撤销后重新签发。
+          headers:
+            Cache-Control: { schema: { type: string, const: no-store } }
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/SandboxCallerIssued' }
+        '400': { $ref: '#/components/responses/InvalidArgument' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '413': { $ref: '#/components/responses/SandboxCallerPayloadTooLarge' }
+        '500': { $ref: '#/components/responses/Internal' }
+        '503': { $ref: '#/components/responses/SandboxCallerUnavailable' }
+  /v1/admin/sandbox/callers/{callerId}:
+    parameters:
+      - { in: header, name: X-AP-Context, description: 管理员 Cookie 必须显式选择管理上下文，写操作还需同源 Origin；管理 Bearer 自带管理上下文。, schema: { type: string, enum: [management] } }
+      - { in: path, name: callerId, required: true, schema: { type: string } }
+    get:
+      tags: [sandboxes]
+      operationId: getSandboxCaller
+      description: 仅 CP 管理员。SQLite 提交即生效；所有存量写操作共用 Caller revision，冲突后重读。无物理删除。
+      responses:
+        '200':
+          description: Caller 策略与 Key ID，不返回凭据或摘要。
+          headers:
+            Cache-Control: { schema: { type: string, const: no-store } }
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/SandboxCaller' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '500': { $ref: '#/components/responses/Internal' }
+        '503': { $ref: '#/components/responses/SandboxCallerUnavailable' }
+    patch:
+      tags: [sandboxes]
+      operationId: updateSandboxCaller
+      description: 仅 CP 管理员。SQLite 提交即生效；所有存量写操作共用 Caller revision，冲突后重读。无物理删除。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/SandboxCallerPatch' }
+      responses:
+        '200':
+          description: Caller 策略与 Key ID，不返回凭据或摘要。
+          headers:
+            Cache-Control: { schema: { type: string, const: no-store } }
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/SandboxCaller' }
+        '400': { $ref: '#/components/responses/InvalidArgument' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '413': { $ref: '#/components/responses/SandboxCallerPayloadTooLarge' }
+        '500': { $ref: '#/components/responses/Internal' }
+        '503': { $ref: '#/components/responses/SandboxCallerUnavailable' }
+  /v1/admin/sandbox/callers/{callerId}/tokens:
+    parameters:
+      - { in: header, name: X-AP-Context, description: 管理员 Cookie 必须显式选择管理上下文，写操作还需同源 Origin；管理 Bearer 自带管理上下文。, schema: { type: string, enum: [management] } }
+      - { in: path, name: callerId, required: true, schema: { type: string } }
+    post:
+      tags: [sandboxes]
+      operationId: issueSandboxCallerKey
+      description: 仅 CP 管理员。SQLite 提交即生效；所有存量写操作共用 Caller revision，冲突后重读。无物理删除。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/SandboxCallerRevision' }
+      responses:
+        '201':
+          description: 仅本次响应包含新 Key 明文，丢失请撤销后重新签发。
+          headers:
+            Cache-Control: { schema: { type: string, const: no-store } }
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/SandboxCallerIssued' }
+        '400': { $ref: '#/components/responses/InvalidArgument' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '413': { $ref: '#/components/responses/SandboxCallerPayloadTooLarge' }
+        '500': { $ref: '#/components/responses/Internal' }
+        '503': { $ref: '#/components/responses/SandboxCallerUnavailable' }
+  /v1/admin/sandbox/callers/{callerId}/tokens/{keyId}:
+    parameters:
+      - { in: header, name: X-AP-Context, description: 管理员 Cookie 必须显式选择管理上下文，写操作还需同源 Origin；管理 Bearer 自带管理上下文。, schema: { type: string, enum: [management] } }
+      - { in: path, name: callerId, required: true, schema: { type: string } }
+      - { in: path, name: keyId, required: true, schema: { type: string, format: uuid } }
+      - { in: query, name: revision, required: true, schema: { type: integer, minimum: 1 } }
+    delete:
+      tags: [sandboxes]
+      operationId: revokeSandboxCallerKey
+      description: 仅 CP 管理员。SQLite 提交即生效；所有存量写操作共用 Caller revision，冲突后重读。无物理删除。
+      responses:
+        '200':
+          description: Caller 策略与 Key ID，不返回凭据或摘要。
+          headers:
+            Cache-Control: { schema: { type: string, const: no-store } }
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/SandboxCaller' }
+        '400': { $ref: '#/components/responses/InvalidArgument' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '500': { $ref: '#/components/responses/Internal' }
+        '503': { $ref: '#/components/responses/SandboxCallerUnavailable' }
   /v1/sandbox/capabilities:
     get:
       tags: [sandboxes]
@@ -4570,6 +4713,16 @@ components:
         type: string
         enum: [responses, chat, messages]
   responses:
+    SandboxCallerPayloadTooLarge:
+      description: 请求体超过 64 KiB
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/ErrorResponse' }
+    SandboxCallerUnavailable:
+      description: Sandbox 未启用或服务不可用
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/ErrorResponse' }
     ResultUnavailable:
       description: The original Worker was deleted, the bound volume was replaced, or the file is missing or damaged.
       content:
@@ -6940,6 +7093,81 @@ components:
         logTotalRetainedMaxBytes: {type: integer, format: int64}
         logStreamRetainedMaxBytes: {type: integer, format: int64}
         logSliceMaxBytes: {type: integer, format: int64}
+    SandboxCallerGateway:
+      type: object
+      additionalProperties: false
+      required: [models, maxRequests, maxConcurrent]
+      properties:
+        models:
+          type: array
+          uniqueItems: true
+          minItems: 1
+          items: { type: string, minLength: 1, description: 精确模型名，至多 256 字节，不含通配符、空白或控制字符。 }
+        maxRequests: { type: integer, minimum: 1, maximum: 10000 }
+        maxConcurrent: { type: integer, minimum: 1, maximum: 32 }
+    SandboxCallerList:
+      type: object
+      required: [items]
+      properties:
+        items: { type: array, items: { $ref: '#/components/schemas/SandboxCaller' } }
+    SandboxCallerIssued:
+      type: object
+      required: [caller, keyId, token]
+      properties:
+        caller: { $ref: '#/components/schemas/SandboxCaller' }
+        keyId: { type: string, format: uuid }
+        token: { type: string, description: 仅本次签发返回，禁止记录。 }
+    SandboxCaller:
+      type: object
+      additionalProperties: false
+      required: [callerId, maxActive, maxQueued, allowInternet, gateway, enabled, revision, keyIds]
+      properties:
+        callerId: { type: string, pattern: '^[a-z0-9][a-z0-9._-]{0,63}$' }
+        maxActive: { type: integer, minimum: 0 }
+        maxQueued: { type: integer, minimum: 0 }
+        allowInternet: { type: boolean }
+        gateway:
+          oneOf:
+            - { $ref: '#/components/schemas/SandboxCallerGateway' }
+            - { type: 'null' }
+        enabled: { type: boolean }
+        revision: { type: integer, minimum: 1 }
+        keyIds: { type: array, items: { type: string, format: uuid } }
+    SandboxCallerCreate:
+      type: object
+      additionalProperties: false
+      required: [callerId, maxActive, maxQueued]
+      properties:
+        callerId: { type: string, pattern: '^[a-z0-9][a-z0-9._-]{0,63}$' }
+        maxActive: { type: integer, minimum: 0 }
+        maxQueued: { type: integer, minimum: 0 }
+        allowInternet: { type: boolean }
+        gateway:
+          oneOf:
+            - { $ref: '#/components/schemas/SandboxCallerGateway' }
+            - { type: 'null' }
+    SandboxCallerPatch:
+      type: object
+      additionalProperties: false
+      required: [revision]
+      minProperties: 2
+      description: 省略字段保持不变，gateway 为 null 表示撤销模型权限。禁用不删除资源或停止清理。
+      properties:
+        maxActive: { type: integer, minimum: 0 }
+        maxQueued: { type: integer, minimum: 0 }
+        allowInternet: { type: boolean }
+        gateway:
+          oneOf:
+            - { $ref: '#/components/schemas/SandboxCallerGateway' }
+            - { type: 'null' }
+        enabled: { type: boolean }
+        revision: { type: integer, minimum: 1 }
+    SandboxCallerRevision:
+      type: object
+      additionalProperties: false
+      required: [revision]
+      properties:
+        revision: { type: integer, minimum: 1 }
     SandboxCapabilities:
       type: object
       required: [contractVersion, callerId, modelCapabilityEnabled, allowedNetworks, resourceProfiles, quotas, limits]

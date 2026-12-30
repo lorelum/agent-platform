@@ -116,10 +116,10 @@ func newB1Service(t *testing.T, store sandbox.Store, rt *fakeRuntime, gw sandbox
 			},
 		}
 	}
+	setCallers(t, store, callers)
 	svc, err := sandbox.New(store, rt, sandbox.Options{
 		GlobalMaxActive:        4,
 		GlobalMaxQueued:        8,
-		Callers:                callers,
 		Templates:              []sandbox.TemplateSpec{defaultTemplate(), gatewayCodexTemplate()},
 		Gateway:                gw,
 		GatewayClusterIP:       gwIP,
@@ -196,7 +196,7 @@ func TestSandboxB1PolicyBindingAcrossQueueProvisioningAndReady(t *testing.T) {
 		t.Fatal(err)
 	}
 	// Claim provSB into provisioning manually (simulating crash right after dequeue, before PUT).
-	if _, err := store.ClaimNextQueuedSandbox(ctx, clock.Now(), 10, func(string, string) sandbox.DequeueDecision {
+	if _, err := store.ClaimNextQueuedSandbox(ctx, clock.Now(), 10, func(sandbox.CallerPolicy, string) sandbox.DequeueDecision {
 		return sandbox.DequeueDecision{
 			Authorized:               true,
 			MaxActive:                10,
@@ -303,8 +303,8 @@ func TestSandboxB1PermissionsExecInjectionAndDisabledCleanup(t *testing.T) {
 	svc := newB1Service(t, store, rt, gw, "10.96.0.82", clock, nil)
 
 	// Per-caller capabilities & template defaultNetwork override.
-	capGW, _ := svc.Capabilities("caller-gw")
-	capOff, _ := svc.Capabilities("caller-offline")
+	capGW, _ := svc.Capabilities(ctx, "caller-gw")
+	capOff, _ := svc.Capabilities(ctx, "caller-offline")
 	if !capGW.ModelCapabilityEnabled || len(capGW.AllowedNetworks) != 2 || capOff.ModelCapabilityEnabled || len(capOff.AllowedNetworks) != 1 {
 		t.Fatalf("capabilities mismatch: gw=%+v off=%+v", capGW, capOff)
 	}
@@ -430,7 +430,7 @@ func TestSandboxB1RecoveryAndUnifiedCleanupBoundaries(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if _, err := store.ClaimNextQueuedSandbox(ctx, clock.Now(), 4, func(string, string) sandbox.DequeueDecision {
+		if _, err := store.ClaimNextQueuedSandbox(ctx, clock.Now(), 4, func(sandbox.CallerPolicy, string) sandbox.DequeueDecision {
 			return sandbox.DequeueDecision{
 				Authorized: true, MaxActive: 2,
 				GatewayPolicyFingerprint: sandbox.ComputeGatewayPolicyFingerprint(&sandbox.CallerGatewayPolicy{Models: []string{"gpt-5.4"}, MaxRequests: 100, MaxConcurrent: 2}),
@@ -546,7 +546,7 @@ func TestSandboxB1RecoveryAndUnifiedCleanupBoundaries(t *testing.T) {
 		clock := newFakeClock(time.Now().UTC().Truncate(time.Second))
 		store, _ := sqlitetest.New(t)
 		rt, gw := newFakeRuntime(clock), newFakeGateway("gw-inst-1")
-		svc := newTestService(t, store, rt, clock, func(o *sandbox.Options) {
+		svc := newTestService(t, store, rt, clock, func(o *testOptions) {
 			o.CleanupConcurrency = 1
 			o.Gateway, o.GatewayClusterIP = gw, "192.0.2.10"
 			o.Callers[0].Gateway = &sandbox.CallerGatewayPolicy{Models: []string{"gpt-5.4"}, MaxRequests: 10, MaxConcurrent: 1}
@@ -655,9 +655,9 @@ func TestSandboxB1RecoveryAndUnifiedCleanupBoundaries(t *testing.T) {
 		}
 		// Restart with both budgets set to one. The obligation remains, but no
 		// original resources remain to charge against the next offline sandbox.
+		setCallers(t, store, []sandbox.CallerPolicy{{CallerID: "caller-gw", MaxActive: 1, MaxQueued: 1}})
 		svc, err := sandbox.New(store, rt, sandbox.Options{
 			GlobalMaxActive: 1, GlobalMaxQueued: 1, CleanupConcurrency: 1,
-			Callers:   []sandbox.CallerPolicy{{CallerID: "caller-gw", MaxActive: 1, MaxQueued: 1}},
 			Templates: []sandbox.TemplateSpec{gatewayCodexTemplate()}, Gateway: gw, Now: clock.Now,
 		})
 		if err != nil {

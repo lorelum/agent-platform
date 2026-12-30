@@ -140,7 +140,7 @@ Sandbox 在 CP 侧默认关闭；默认无网模式可在未部署 LLM 网关时
 - `CONTROL_PLANE_SANDBOX_ENABLED=true`（需先配置 `CONTROL_PLANE_K8S_*`；执行域固定使用 `ap-sandbox`，不通过环境变量切换，且 CP/Worker 命名空间与准入命名空间不得为 `ap-sandbox`）
 - `CONTROL_PLANE_SANDBOX_SERVER_CA_SECRET` / `CONTROL_PLANE_SANDBOX_CLIENT_SECRET`（默认 `sandbox-server-ca` / `sandbox-cp-client`，位于 CP 命名空间）
 - `CONTROL_PLANE_SANDBOX_GLOBAL_MAX_ACTIVE`（默认 `8`）与 `CONTROL_PLANE_SANDBOX_GLOBAL_MAX_QUEUED`（默认 `32`）
-- `CONTROL_PLANE_SANDBOX_CALLERS_JSON`（**仅来自集群 Secret**，JSON 数组，不入 Git/日志；每项须显式给出 `callerId`、至少一个 ≥32 字节且不与管理或网关 Token 重复的 `tokens`、`maxActive` 与 `maxQueued`，`0` 表示关闭对应的容量）：
+- `CONTROL_PLANE_SANDBOX_CALLERS_JSON`（可省略，仅首次启用原子导入，**仅来自集群 Secret**，JSON 数组，不入 Git/日志；每项须显式给出 `callerId`、至少一个 ≥32 字节且不与管理或网关 Token 重复的 `tokens`、`maxActive` 与 `maxQueued`，`0` 表示关闭对应的容量）：
   ```json
   [
     {
@@ -180,8 +180,8 @@ Sandbox 在 CP 侧默认关闭；默认无网模式可在未部署 LLM 网关时
 
 ### 5.2 Caller 密钥轮换与排空
 
-- **无损轮换（保留归属与幂等域）**：保持同一 `callerId` 不变，在集群 Secret 的 `tokens` 数组中先追加新密钥并重启 CP；调用方切至新密钥后，再移除旧密钥并重启 CP。原 Caller 的所有沙箱与 `createKey` 归属不变。
-- **排空（升级不兼容协议、轮换 CA 或关闭 Sandbox 前）**：将 `CONTROL_PLANE_SANDBOX_GLOBAL_MAX_ACTIVE=0`（或将相关 Caller 的 `maxActive` 置 `0`）并重启 CP 阻断新受理；等待既有 `queued`/`provisioning`/`ready`/`terminating` 实例全部收敛为 `terminated`/`cancelled`，并核对 `kubectl -n ap-sandbox get pods,secrets -l app.kubernetes.io/name=ap-sandbox` 清零后再执行轮换或关闭。不对运行库执行 `goose down`。
+- **无损轮换**：按[在线管理 Caller](../../../docs/operations/sandbox.md#在线管理-caller)增发、切换、撤旧。首次导入后移除旧 Secret 引用；重启不再加载旧配置。
+- **排空（升级不兼容协议、轮换 CA 或关闭 Sandbox 前）**：在线将相关 Caller 的 `maxQueued` 置 `0` 阻断新受理，保留 `maxActive` 让队列继续出队；等待既有 `queued`/`provisioning`/`ready`/`terminating` 实例全部收敛为 `terminated`/`cancelled`，并核对 `kubectl -n ap-sandbox get pods,secrets -l app.kubernetes.io/name=ap-sandbox` 清零后再执行轮换或关闭。不对运行库执行 `goose down`。
 
 ### 5.3 未决清理记录（`unresolved_since`）安全人工核对与结案路径
 
@@ -256,11 +256,10 @@ Sandbox 在 CP 侧默认关闭；默认无网模式可在未部署 LLM 网关时
 2. 为 CP 配置：
    - `CONTROL_PLANE_SANDBOX_GATEWAY_CLUSTER_IP=<gateway-exec ClusterIP>`（严格 IP 字面量；不开放 TCP/UDP 53，也不增加 Service 查询 RBAC。若 `gateway-exec` Service 更换 IP，需更新配置并重建受影响现场）
    - `CONTROL_PLANE_GATEWAY_ADMIN_URL`（默认 `http://gateway-admin-v2:8081`）与 `CONTROL_PLANE_GATEWAY_ADMIN_TOKEN`（来自集群 Secret）
-   - 在 `CONTROL_PLANE_SANDBOX_CALLERS_JSON` 中仅为授权 Caller 增加可选 `gateway` 策略（仅 `responses` 协议，精确模型列表，禁空列表/通配符，`maxRequests` `1..10000`，`maxConcurrent` `1..32`）：
+   - 通过管理员创建接口仅为授权 Caller 增加可选 `gateway` 策略（仅 `responses` 协议，精确模型列表，禁空列表/通配符，`maxRequests` `1..10000`，`maxConcurrent` `1..32`）：
      ```json
      {
        "callerId": "caller-codex-b1",
-       "tokens": ["<32+ byte secret token from cluster Secret>"],
        "maxActive": 2,
        "maxQueued": 8,
        "gateway": {
@@ -319,11 +318,10 @@ Sandbox 在 CP 侧默认关闭；默认无网模式可在未部署 LLM 网关时
 | `internet-gateway` | 是 | 是 | 以上两项均启用且 Caller 同时具备 `allowInternet: true` 与 `gateway` |
 
 - **环境变量**：`CONTROL_PLANE_SANDBOX_INTERNET_ENABLED=true`（默认 `false`，非法布尔值 fail-closed 启动报错）。公网能力与 Gateway 独立，无 Gateway 部署可独立授权 `internet`。
-- **Caller 配置**：在 `CONTROL_PLANE_SANDBOX_CALLERS_JSON`（仅来自集群 Secret）中为授权 Caller 增加 `"allowInternet": true`（默认 `false`，独立于 `gateway`）：
+- **Caller 配置**：通过管理员创建接口为授权 Caller 增加 `"allowInternet": true`（默认 `false`，独立于 `gateway`）：
   ```json
   {
     "callerId": "caller-dev-b2",
-    "tokens": ["<32+ byte secret token from cluster Secret>"],
     "maxActive": 2,
     "maxQueued": 8,
     "allowInternet": true,

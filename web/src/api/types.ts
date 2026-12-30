@@ -1606,6 +1606,97 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/admin/sandbox/callers": {
+        parameters: {
+            query?: never;
+            header?: {
+                /** @description 管理员 Cookie 必须显式选择管理上下文，写操作还需同源 Origin；管理 Bearer 自带管理上下文。 */
+                "X-AP-Context"?: "management";
+            };
+            path?: never;
+            cookie?: never;
+        };
+        /** @description 仅 CP 管理员。SQLite 提交即生效；所有存量写操作共用 Caller revision，冲突后重读。无物理删除。 */
+        get: operations["listSandboxCallers"];
+        put?: never;
+        /** @description 仅 CP 管理员。SQLite 提交即生效；所有存量写操作共用 Caller revision，冲突后重读。无物理删除。 */
+        post: operations["createSandboxCaller"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/admin/sandbox/callers/{callerId}": {
+        parameters: {
+            query?: never;
+            header?: {
+                /** @description 管理员 Cookie 必须显式选择管理上下文，写操作还需同源 Origin；管理 Bearer 自带管理上下文。 */
+                "X-AP-Context"?: "management";
+            };
+            path: {
+                callerId: string;
+            };
+            cookie?: never;
+        };
+        /** @description 仅 CP 管理员。SQLite 提交即生效；所有存量写操作共用 Caller revision，冲突后重读。无物理删除。 */
+        get: operations["getSandboxCaller"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        /** @description 仅 CP 管理员。SQLite 提交即生效；所有存量写操作共用 Caller revision，冲突后重读。无物理删除。 */
+        patch: operations["updateSandboxCaller"];
+        trace?: never;
+    };
+    "/v1/admin/sandbox/callers/{callerId}/tokens": {
+        parameters: {
+            query?: never;
+            header?: {
+                /** @description 管理员 Cookie 必须显式选择管理上下文，写操作还需同源 Origin；管理 Bearer 自带管理上下文。 */
+                "X-AP-Context"?: "management";
+            };
+            path: {
+                callerId: string;
+            };
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** @description 仅 CP 管理员。SQLite 提交即生效；所有存量写操作共用 Caller revision，冲突后重读。无物理删除。 */
+        post: operations["issueSandboxCallerKey"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/admin/sandbox/callers/{callerId}/tokens/{keyId}": {
+        parameters: {
+            query: {
+                revision: number;
+            };
+            header?: {
+                /** @description 管理员 Cookie 必须显式选择管理上下文，写操作还需同源 Origin；管理 Bearer 自带管理上下文。 */
+                "X-AP-Context"?: "management";
+            };
+            path: {
+                callerId: string;
+                keyId: string;
+            };
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /** @description 仅 CP 管理员。SQLite 提交即生效；所有存量写操作共用 Caller revision，冲突后重读。无物理删除。 */
+        delete: operations["revokeSandboxCallerKey"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/sandbox/capabilities": {
         parameters: {
             query?: never;
@@ -3920,6 +4011,50 @@ export interface components {
             /** Format: int64 */
             logSliceMaxBytes: number;
         };
+        SandboxCallerGateway: {
+            models: string[];
+            maxRequests: number;
+            maxConcurrent: number;
+        };
+        SandboxCallerList: {
+            items: components["schemas"]["SandboxCaller"][];
+        };
+        SandboxCallerIssued: {
+            caller: components["schemas"]["SandboxCaller"];
+            /** Format: uuid */
+            keyId: string;
+            /** @description 仅本次签发返回，禁止记录。 */
+            token: string;
+        };
+        SandboxCaller: {
+            callerId: string;
+            maxActive: number;
+            maxQueued: number;
+            allowInternet: boolean;
+            gateway: components["schemas"]["SandboxCallerGateway"] | null;
+            enabled: boolean;
+            revision: number;
+            keyIds: string[];
+        };
+        SandboxCallerCreate: {
+            callerId: string;
+            maxActive: number;
+            maxQueued: number;
+            allowInternet?: boolean;
+            gateway?: components["schemas"]["SandboxCallerGateway"] | null;
+        };
+        /** @description 省略字段保持不变，gateway 为 null 表示撤销模型权限。禁用不删除资源或停止清理。 */
+        SandboxCallerPatch: {
+            maxActive?: number;
+            maxQueued?: number;
+            allowInternet?: boolean;
+            gateway?: components["schemas"]["SandboxCallerGateway"] | null;
+            enabled?: boolean;
+            revision: number;
+        };
+        SandboxCallerRevision: {
+            revision: number;
+        };
         SandboxCapabilities: {
             /** @enum {string} */
             contractVersion: "v1";
@@ -4173,6 +4308,24 @@ export interface components {
         };
     };
     responses: {
+        /** @description 请求体超过 64 KiB */
+        SandboxCallerPayloadTooLarge: {
+            headers: {
+                [name: string]: unknown;
+            };
+            content: {
+                "application/json": components["schemas"]["ErrorResponse"];
+            };
+        };
+        /** @description Sandbox 未启用或服务不可用 */
+        SandboxCallerUnavailable: {
+            headers: {
+                [name: string]: unknown;
+            };
+            content: {
+                "application/json": components["schemas"]["ErrorResponse"];
+            };
+        };
         /** @description The original Worker was deleted, the bound volume was replaced, or the file is missing or damaged. */
         ResultUnavailable: {
             headers: {
@@ -7666,6 +7819,212 @@ export interface operations {
             502: components["responses"]["Internal"];
             503: components["responses"]["Internal"];
             504: components["responses"]["Internal"];
+        };
+    };
+    listSandboxCallers: {
+        parameters: {
+            query?: never;
+            header?: {
+                /** @description 管理员 Cookie 必须显式选择管理上下文，写操作还需同源 Origin；管理 Bearer 自带管理上下文。 */
+                "X-AP-Context"?: "management";
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Caller 策略与 Key ID，不返回凭据或摘要。 */
+            200: {
+                headers: {
+                    "Cache-Control"?: "no-store";
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SandboxCallerList"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            500: components["responses"]["Internal"];
+            503: components["responses"]["SandboxCallerUnavailable"];
+        };
+    };
+    createSandboxCaller: {
+        parameters: {
+            query?: never;
+            header?: {
+                /** @description 管理员 Cookie 必须显式选择管理上下文，写操作还需同源 Origin；管理 Bearer 自带管理上下文。 */
+                "X-AP-Context"?: "management";
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SandboxCallerCreate"];
+            };
+        };
+        responses: {
+            /** @description 仅本次响应包含新 Key 明文，丢失请撤销后重新签发。 */
+            201: {
+                headers: {
+                    "Cache-Control"?: "no-store";
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SandboxCallerIssued"];
+                };
+            };
+            400: components["responses"]["InvalidArgument"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            409: components["responses"]["Conflict"];
+            413: components["responses"]["SandboxCallerPayloadTooLarge"];
+            500: components["responses"]["Internal"];
+            503: components["responses"]["SandboxCallerUnavailable"];
+        };
+    };
+    getSandboxCaller: {
+        parameters: {
+            query?: never;
+            header?: {
+                /** @description 管理员 Cookie 必须显式选择管理上下文，写操作还需同源 Origin；管理 Bearer 自带管理上下文。 */
+                "X-AP-Context"?: "management";
+            };
+            path: {
+                callerId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Caller 策略与 Key ID，不返回凭据或摘要。 */
+            200: {
+                headers: {
+                    "Cache-Control"?: "no-store";
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SandboxCaller"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            500: components["responses"]["Internal"];
+            503: components["responses"]["SandboxCallerUnavailable"];
+        };
+    };
+    updateSandboxCaller: {
+        parameters: {
+            query?: never;
+            header?: {
+                /** @description 管理员 Cookie 必须显式选择管理上下文，写操作还需同源 Origin；管理 Bearer 自带管理上下文。 */
+                "X-AP-Context"?: "management";
+            };
+            path: {
+                callerId: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SandboxCallerPatch"];
+            };
+        };
+        responses: {
+            /** @description Caller 策略与 Key ID，不返回凭据或摘要。 */
+            200: {
+                headers: {
+                    "Cache-Control"?: "no-store";
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SandboxCaller"];
+                };
+            };
+            400: components["responses"]["InvalidArgument"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            413: components["responses"]["SandboxCallerPayloadTooLarge"];
+            500: components["responses"]["Internal"];
+            503: components["responses"]["SandboxCallerUnavailable"];
+        };
+    };
+    issueSandboxCallerKey: {
+        parameters: {
+            query?: never;
+            header?: {
+                /** @description 管理员 Cookie 必须显式选择管理上下文，写操作还需同源 Origin；管理 Bearer 自带管理上下文。 */
+                "X-AP-Context"?: "management";
+            };
+            path: {
+                callerId: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SandboxCallerRevision"];
+            };
+        };
+        responses: {
+            /** @description 仅本次响应包含新 Key 明文，丢失请撤销后重新签发。 */
+            201: {
+                headers: {
+                    "Cache-Control"?: "no-store";
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SandboxCallerIssued"];
+                };
+            };
+            400: components["responses"]["InvalidArgument"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            413: components["responses"]["SandboxCallerPayloadTooLarge"];
+            500: components["responses"]["Internal"];
+            503: components["responses"]["SandboxCallerUnavailable"];
+        };
+    };
+    revokeSandboxCallerKey: {
+        parameters: {
+            query: {
+                revision: number;
+            };
+            header?: {
+                /** @description 管理员 Cookie 必须显式选择管理上下文，写操作还需同源 Origin；管理 Bearer 自带管理上下文。 */
+                "X-AP-Context"?: "management";
+            };
+            path: {
+                callerId: string;
+                keyId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Caller 策略与 Key ID，不返回凭据或摘要。 */
+            200: {
+                headers: {
+                    "Cache-Control"?: "no-store";
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SandboxCaller"];
+                };
+            };
+            400: components["responses"]["InvalidArgument"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            500: components["responses"]["Internal"];
+            503: components["responses"]["SandboxCallerUnavailable"];
         };
     };
     getSandboxCapabilities: {

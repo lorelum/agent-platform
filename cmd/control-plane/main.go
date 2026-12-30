@@ -3,6 +3,7 @@ package main
 
 import (
 	"context"
+	"crypto/sha256"
 	"flag"
 	"fmt"
 	"log"
@@ -221,15 +222,13 @@ func assembleSandboxService(ctx context.Context, cfg *config.Config, store *sqli
 		}
 		gwAuthorizer = gwAdapter
 	}
-	callers := make([]sandbox.CallerPolicy, 0, len(cfg.SandboxCallers))
-	for _, c := range cfg.SandboxCallers {
-		callers = append(callers, c.CallerPolicy)
+	if err := store.BootstrapSandboxCallers(ctx, config.SandboxCallerSeeds, sha256.Sum256([]byte(cfg.APIToken)), sha256.Sum256([]byte(cfg.GatewayAdminToken))); err != nil {
+		return nil, fmt.Errorf("initialize sandbox callers: %w", err)
 	}
 	svc, err := sandbox.New(store, sandboxAdapter, sandbox.Options{
 		GlobalMaxActive:  cfg.SandboxGlobalMaxActive,
 		GlobalMaxQueued:  cfg.SandboxGlobalMaxQueued,
 		TimeLimits:       cfg.SandboxTimeLimits,
-		Callers:          callers,
 		Templates:        cfg.SandboxTemplates,
 		InternetEnabled:  cfg.SandboxInternetEnabled,
 		Gateway:          gwAuthorizer,
