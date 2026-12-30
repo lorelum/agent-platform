@@ -453,8 +453,10 @@ func (s *Store) ClaimNextQueuedSandbox(ctx context.Context, now time.Time, globa
 		}
 
 		queuedRows, err := q.QueryContext(ctx,
-			`SELECT id, caller_id, network, COALESCE(gateway_policy_fingerprint, ''), ttl_seconds, provisioning_timeout_seconds
-			 FROM sandboxes WHERE state = ? ORDER BY created_at ASC, rowid ASC`,
+			`SELECT `+callerColumns+`, s.id, s.network, COALESCE(s.gateway_policy_fingerprint, ''), s.ttl_seconds, s.provisioning_timeout_seconds
+			 FROM sandboxes s JOIN sandbox_callers c USING (caller_id)
+			 WHERE s.state = ? AND `+eligibleCaller+`
+			 ORDER BY s.created_at ASC, s.rowid ASC`,
 			sandbox.StateQueued)
 		if err != nil {
 			return fmt.Errorf("list queued sandboxes for dequeue: %w", err)
@@ -465,25 +467,21 @@ func (s *Store) ClaimNextQueuedSandbox(ctx context.Context, now time.Time, globa
 			selectedProv int
 		)
 		for queuedRows.Next() {
-			var id, cid, network, policyFP string
+			var id, network, policyFP string
 			var ttlSec, provSec int
-			if err := queuedRows.Scan(&id, &cid, &network, &policyFP, &ttlSec, &provSec); err != nil {
+			caller, err := scanCaller(queuedRows, &id, &network, &policyFP, &ttlSec, &provSec)
+			if err != nil {
 				queuedRows.Close()
 				return fmt.Errorf("scan queued sandbox candidate: %w", err)
 			}
 			if !daemonv1.IsValidNetwork(network) {
 				continue
 			}
-			caller, err := activeCaller(ctx, q, cid)
-			if err != nil {
-				queuedRows.Close()
-				return err
-			}
 			decision := callerPolicy(caller, network)
 			if !decision.Authorized || decision.MaxActive <= 0 {
 				continue
 			}
-			u := byCaller[cid]
+			u := byCaller[caller.CallerID]
 			if u.active >= decision.MaxActive {
 				continue
 			}

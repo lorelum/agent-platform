@@ -117,9 +117,9 @@ const (
 )
 
 var (
-	keyRe             = regexp.MustCompile(`^[A-Za-z0-9._:-]{1,128}$`)
-	labelKeyRe        = regexp.MustCompile(`^[a-z0-9._-]{1,32}$`)
-	resourceProfileRe = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]{0,63}$`)
+	keyRe      = regexp.MustCompile(`^[A-Za-z0-9._:-]{1,128}$`)
+	labelKeyRe = regexp.MustCompile(`^[a-z0-9._-]{1,32}$`)
+	nameRe     = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]{0,63}$`)
 
 	ErrNotFound                   = errors.New("sandbox not found")
 	ErrInvalidArgument            = errors.New("invalid sandbox request")
@@ -141,6 +141,9 @@ func (e *ValidationError) Error() string { return e.Message }
 func (e *ValidationError) Unwrap() error { return ErrInvalidArgument }
 
 func invalidArg(msg string) error { return &ValidationError{Message: msg} }
+
+// ValidName checks the shared grammar for caller IDs, templates and resource profiles.
+func ValidName(name string) bool { return nameRe.MatchString(name) }
 
 // IsValidKey checks the unified A1 key grammar (disallowing "." and "..").
 func IsValidKey(key string) bool {
@@ -336,7 +339,7 @@ func (r CreateRequest) ValidateSyntax() error {
 	if strings.TrimSpace(r.Template) == "" || len(r.Template) > 64 {
 		return invalidArg("template is required")
 	}
-	if r.ResourceProfile != nil && !resourceProfileRe.MatchString(*r.ResourceProfile) {
+	if r.ResourceProfile != nil && !ValidName(*r.ResourceProfile) {
 		return invalidArg("invalid resourceProfile")
 	}
 	if r.Network != nil {

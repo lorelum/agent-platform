@@ -65,8 +65,7 @@ type Config struct {
 	SandboxGlobalMaxActive  int
 	SandboxGlobalMaxQueued  int
 	SandboxTimeLimits       sandbox.TimeLimits
-
-	SandboxTemplates []sandbox.TemplateSpec
+	SandboxTemplates        []sandbox.TemplateSpec
 }
 
 // Load 从 env + flags 加载配置（env 优先，未设用默认值）。
@@ -115,7 +114,6 @@ func Load() (*Config, error) {
 
 	var sandboxTemplates []sandbox.TemplateSpec
 	if sandboxEnabled {
-
 		sandboxTemplates, err = parseSandboxTemplatesJSON(os.Getenv("CONTROL_PLANE_SANDBOX_TEMPLATES_JSON"))
 		if err != nil {
 			return nil, err
@@ -145,8 +143,7 @@ func Load() (*Config, error) {
 		SandboxGlobalMaxActive:  sandboxGlobalMaxActive,
 		SandboxGlobalMaxQueued:  sandboxGlobalMaxQueued,
 		SandboxTimeLimits:       limits,
-
-		SandboxTemplates: sandboxTemplates,
+		SandboxTemplates:        sandboxTemplates,
 	}
 	applyInClusterDefaults(c)
 	if err := c.validate(); err != nil {

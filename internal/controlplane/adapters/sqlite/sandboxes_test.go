@@ -329,6 +329,17 @@ func TestSandboxB2SQLiteNetworkCASAndDequeueGuards(t *testing.T) {
 			t.Fatalf("global=%d caller=%d claimed=%v want=%v err=%v", global, caller, ok, want, err)
 		}
 	}
+	p := sandbox.CallerPolicy{CallerID: "caller-a", MaxActive: 20, MaxQueued: 20, AllowInternet: true}
+	caller, _, err := store.ChangeSandboxCaller(ctx, sandbox.CallerChange{CallerID: p.CallerID, Policy: &p, Enabled: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	claim(2, 2, false) // Even a permissive policy cannot start work without an active key.
+	if _, _, err := store.ChangeSandboxCaller(ctx, sandbox.CallerChange{
+		CallerID: p.CallerID, Revision: caller.Revision, AddDigest: &[32]byte{1},
+	}); err != nil {
+		t.Fatal(err)
+	}
 	claim(1, 2, false)
 	claim(2, 1, false)
 	seedRow(public, public, sandbox.NetworkInternet, sandbox.StateQueued, "")

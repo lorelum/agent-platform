@@ -162,6 +162,9 @@ func (s *Store) AuthenticateSandboxCaller(ctx context.Context, digest [32]byte) 
 
 const callerColumns = `caller_id, max_active, max_queued, allow_internet, gateway_json`
 
+// Both admission and dequeue require an enabled identity with a live credential.
+const eligibleCaller = `c.enabled = 1 AND EXISTS (SELECT 1 FROM sandbox_caller_keys k WHERE k.caller_id = c.caller_id)`
+
 func scanCaller(row rowScanner, extra ...any) (sandbox.CallerPolicy, error) {
 	var p sandbox.CallerPolicy
 	var gateway sql.NullString
@@ -180,7 +183,7 @@ func scanCaller(row rowScanner, extra ...any) (sandbox.CallerPolicy, error) {
 }
 
 func activeCaller(ctx context.Context, q queryer, id string) (sandbox.CallerPolicy, error) {
-	p, err := scanCaller(q.QueryRowContext(ctx, `SELECT `+callerColumns+` FROM sandbox_callers WHERE caller_id=? AND enabled=1 AND EXISTS(SELECT 1 FROM sandbox_caller_keys WHERE caller_id=?)`, id, id))
+	p, err := scanCaller(q.QueryRowContext(ctx, `SELECT `+callerColumns+` FROM sandbox_callers c WHERE caller_id=? AND `+eligibleCaller, id))
 	if errors.Is(err, sql.ErrNoRows) {
 		return sandbox.CallerPolicy{}, nil
 	}

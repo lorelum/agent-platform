@@ -6,21 +6,15 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"errors"
-	"regexp"
 	"strings"
 	"unicode"
 	"unicode/utf8"
 )
 
-var (
-	ErrCallerConflict = errors.New("sandbox caller identity or revision conflict")
-	callerIDPattern   = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]{0,63}$`)
-)
-
-func ValidCallerID(id string) bool { return callerIDPattern.MatchString(id) }
+var ErrCallerConflict = errors.New("sandbox caller identity or revision conflict")
 
 func (p CallerPolicy) Validate() error {
-	if !ValidCallerID(p.CallerID) || p.MaxActive < 0 || p.MaxQueued < 0 {
+	if !ValidName(p.CallerID) || p.MaxActive < 0 || p.MaxQueued < 0 {
 		return invalidArg("invalid caller ID or quota")
 	}
 	g := p.Gateway

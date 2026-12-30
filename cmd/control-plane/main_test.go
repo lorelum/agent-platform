@@ -384,6 +384,14 @@ func TestAssembleControlPlaneOptionalModes(t *testing.T) {
 		// Seed a leftover starting upload from a simulated prior CP crash and verify
 		// assembleSandboxService atomically promotes it to unknown + write_fenced=true
 		// BEFORE any HTTP routes are constructed or exposed.
+		prior := sandbox.CallerPolicy{CallerID: "caller-a", MaxActive: 2, MaxQueued: 4}
+		var priorDigest [32]byte
+		rand.Read(priorDigest[:])
+		if _, _, err := store.ChangeSandboxCaller(ctx, sandbox.CallerChange{
+			CallerID: prior.CallerID, Policy: &prior, Enabled: true, AddDigest: &priorDigest,
+		}); err != nil {
+			t.Fatal(err)
+		}
 		seedNow := time.Now().UTC().Truncate(time.Second)
 		seedID := "11111111-1111-4111-8111-111111111111"
 		seedReq := sandbox.CreateRequest{Template: "ubuntu-node-offline"}
@@ -411,9 +419,11 @@ func TestAssembleControlPlaneOptionalModes(t *testing.T) {
 		}); err != nil {
 			t.Fatalf("seed sandbox: %v", err)
 		}
-		_, _ = store.ClaimNextQueuedSandbox(ctx, seedNow, 4, func(sandbox.CallerPolicy, string) sandbox.DequeueDecision {
-			return sandbox.DequeueDecision{Authorized: true, MaxActive: 2}
-		})
+		if claimed, err := store.ClaimNextQueuedSandbox(ctx, seedNow, 4, func(c sandbox.CallerPolicy, _ string) sandbox.DequeueDecision {
+			return sandbox.DequeueDecision{Authorized: c.CallerID == prior.CallerID, MaxActive: c.MaxActive}
+		}); err != nil || !claimed {
+			t.Fatalf("seed dequeue: claimed=%v err=%v", claimed, err)
+		}
 		_ = store.RecordSecretOutcome(ctx, seedID, sandbox.OpSucceeded, "sec-crash", false, seedNow)
 		_ = store.RecordPodOutcome(ctx, seedID, sandbox.OpSucceeded, "pod-crash", false, seedNow)
 		_, _ = store.MarkSandboxReady(ctx, seedID, "pod-crash", 3600, seedNow)

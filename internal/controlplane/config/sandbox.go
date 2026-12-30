@@ -244,7 +244,7 @@ func (c *Config) validateSandbox() error {
 	}
 	seenTemplates := make(map[string]struct{}, len(c.SandboxTemplates))
 	for i, tmpl := range c.SandboxTemplates {
-		if !sandbox.ValidCallerID(tmpl.Name) {
+		if !sandbox.ValidName(tmpl.Name) {
 			return fmt.Errorf("sandbox template entry %d has invalid name", i)
 		}
 		if _, dup := seenTemplates[tmpl.Name]; dup {
