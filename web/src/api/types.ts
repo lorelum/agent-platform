@@ -4011,6 +4011,7 @@ export interface components {
             /** Format: int64 */
             logSliceMaxBytes: number;
         };
+        /** @description 每个含网关的 Sandbox 固定授权 responses、chat、messages，三个协议共用精确模型白名单、请求总数和并发上限。各协议需独立配置网关上游。 */
         SandboxCallerGateway: {
             models: string[];
             maxRequests: number;

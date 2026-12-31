@@ -186,6 +186,22 @@ func TestExecRejectionsNeverReachUpstream(t *testing.T) {
 	}
 	base := env.hits.Load()
 
+	for _, path := range []string{"/v1/responses", "/v1/chat/completions", "/v1/messages"} {
+		for _, tc := range []struct {
+			token, body string
+			status      int
+			code        string
+		}{
+			{"tok-revoked", reqBody, 401, "authorization_revoked"},
+			{"tok-short", reqBody, 401, "authorization_expired"},
+			{"tok-ok", `{"model":"other"}`, 403, "model_not_allowed"},
+			{"tok-limit", reqBody, 429, "request_limit_exceeded"},
+		} {
+			if code, ec, _ := env.call(t, path, tc.token, tc.body); code != tc.status || ec != tc.code {
+				t.Errorf("%s: got %d %q, want %d %q", path, code, ec, tc.status, tc.code)
+			}
+		}
+	}
 	for _, tc := range []struct {
 		name, path, token, body string
 		status                  int
@@ -193,11 +209,8 @@ func TestExecRejectionsNeverReachUpstream(t *testing.T) {
 	}{
 		{"无令牌", "/v1/responses", "", reqBody, 401, "invalid_token"},
 		{"未知令牌", "/v1/responses", "nope", reqBody, 401, "invalid_token"},
-		{"已撤销", "/v1/responses", "tok-revoked", reqBody, 401, "authorization_revoked"},
-		{"已到期", "/v1/responses", "tok-short", reqBody, 401, "authorization_expired"},
 		{"协议不允许", "/v1/chat/completions", "tok-resp", `{"model":"m1"}`, 403, "protocol_not_allowed"},
-		{"模型不允许", "/v1/responses", "tok-ok", `{"model":"other"}`, 403, "model_not_allowed"},
-		{"请求数用尽", "/v1/responses", "tok-limit", reqBody, 429, "request_limit_exceeded"},
+		{"协议不允许", "/v1/messages", "tok-resp", reqBody, 403, "protocol_not_allowed"},
 		{"非 JSON", "/v1/responses", "tok-ok", `not json`, 400, "invalid_request"},
 		{"缺 model", "/v1/responses", "tok-ok", `{"input":"x"}`, 400, "invalid_request"},
 		{"路径不在白名单", "/v1/models", "tok-ok", reqBody, 404, "not_found"},
@@ -292,7 +305,16 @@ func TestExecUpstreamFailureStillCountsAgainstQuota(t *testing.T) {
 func TestExecConcurrencyLimitAndRelease(t *testing.T) {
 	env := newExecEnv(t, execEnvOpts{})
 	release := make(chan struct{})
-	h := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { <-release; w.Write([]byte("ok")) })
+	h := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/v1/responses" {
+			select {
+			case <-release:
+			case <-r.Context().Done():
+				return
+			}
+		}
+		w.Write([]byte("ok"))
+	})
 	env.handler.Store(&h)
 	env.register(t, "e", authSpec{token: "tok", maxCn: 1})
 
@@ -300,14 +322,16 @@ func TestExecConcurrencyLimitAndRelease(t *testing.T) {
 	go func() { c, _, _ := env.call(t, "/v1/responses", "tok", reqBody); done <- c }()
 	eventually(t, "首请求到达上游", func() bool { return env.hits.Load() == 1 })
 
-	if code, ec, _ := env.call(t, "/v1/responses", "tok", reqBody); code != 429 || ec != "concurrency_limit_exceeded" || env.hits.Load() != 1 {
-		t.Fatalf("并发超限: %d %q hits=%d", code, ec, env.hits.Load())
+	for _, path := range []string{"/v1/chat/completions", "/v1/messages"} {
+		if code, ec, _ := env.call(t, path, "tok", reqBody); code != 429 || ec != "concurrency_limit_exceeded" || env.hits.Load() != 1 {
+			t.Errorf("%s 并发超限: %d %q hits=%d", path, code, ec, env.hits.Load())
+		}
 	}
 	close(release)
 	if c := <-done; c != 200 {
 		t.Fatalf("首请求: %d", c)
 	}
-	if code, _, _ := env.call(t, "/v1/responses", "tok", reqBody); code != 200 {
+	if code, _, _ := env.call(t, "/v1/messages", "tok", reqBody); code != 200 {
 		t.Fatalf("响应结束后并发槽应释放: %d", code)
 	}
 }

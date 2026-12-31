@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -19,7 +20,7 @@ func TestSandboxGatewayAdapterRegisterRevokeAndErrorClassification(t *testing.T)
 	exp := time.Date(2026, 12, 25, 12, 30, 0, 0, time.UTC)
 	sampleAuth := sandbox.GatewayAuthorization{
 		TokenSHA256:   wantSHA,
-		Protocols:     []string{sandbox.GatewayProtocolResponses},
+		Protocols:     []string{"chat", "messages", "responses"},
 		Models:        []string{"gpt-5.4"},
 		MaxRequests:   50,
 		MaxConcurrent: 2,
@@ -62,8 +63,9 @@ func TestSandboxGatewayAdapterRegisterRevokeAndErrorClassification(t *testing.T)
 		if res.Outcome != sandbox.OpSucceeded || res.InstanceID != "gw-inst-1" || res.Err != nil {
 			t.Fatalf("RegisterSandboxAuthorization = %+v", res)
 		}
-		if putCount.Load() != 1 || gotAuth.TokenSHA256 != wantSHA || gotAuth.MaxRequests != 50 || gotAuth.MaxConcurrent != 2 || !gotAuth.ExpiresAt.Equal(exp) {
-			t.Fatalf("unexpected PUT count=%d payload=%+v", putCount.Load(), gotAuth)
+		if putCount.Load() != 1 || gotAuth.TokenSHA256 != wantSHA || !slices.Equal(gotAuth.Protocols, sampleAuth.Protocols) ||
+			!slices.Equal(gotAuth.Models, sampleAuth.Models) || gotAuth.MaxRequests != 50 || gotAuth.MaxConcurrent != 2 || !gotAuth.ExpiresAt.Equal(exp) {
+			t.Fatalf("unexpected PUT count=%d protocols=%v models=%v", putCount.Load(), gotAuth.Protocols, gotAuth.Models)
 		}
 
 		rev := adapter.RevokeSandboxAuthorization(ctx, "sbx-id-1")

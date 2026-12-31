@@ -256,7 +256,7 @@ Sandbox 在 CP 侧默认关闭；默认无网模式可在未部署 LLM 网关时
 2. 为 CP 配置：
    - `CONTROL_PLANE_SANDBOX_GATEWAY_CLUSTER_IP=<gateway-exec ClusterIP>`（严格 IP 字面量；不开放 TCP/UDP 53，也不增加 Service 查询 RBAC。若 `gateway-exec` Service 更换 IP，需更新配置并重建受影响现场）
    - `CONTROL_PLANE_GATEWAY_ADMIN_URL`（默认 `http://gateway-admin-v2:8081`）与 `CONTROL_PLANE_GATEWAY_ADMIN_TOKEN`（来自集群 Secret）
-   - 通过管理员创建接口仅为授权 Caller 增加可选 `gateway` 策略（仅 `responses` 协议，精确模型列表，禁空列表/通配符，`maxRequests` `1..10000`，`maxConcurrent` `1..32`）：
+   - 通过管理员接口为获准的 Caller 设置 `gateway` 策略。每个现场允许 `responses`、`chat`、`messages`，共用精确模型列表（禁空列表和通配符）、`maxRequests`（1..10000）和 `maxConcurrent`（1..32）。按需配置各协议上游，确认模型名在各槽对应的服务都符合授权预期：
      ```json
      {
        "callerId": "caller-codex-b1",
