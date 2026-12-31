@@ -65,11 +65,10 @@ const (
 	NetworkInternetGateway = daemonv1.NetworkInternetGateway
 	PlatformLinuxAMD64     = "linux/amd64"
 
-	GatewayProtocolResponses = "responses"
-	GatewayMaxRequestsMin    = 1
-	GatewayMaxRequestsMax    = 10000
-	GatewayMaxConcurrentMin  = 1
-	GatewayMaxConcurrentMax  = 32
+	GatewayMaxRequestsMin   = 1
+	GatewayMaxRequestsMax   = 10000
+	GatewayMaxConcurrentMin = 1
+	GatewayMaxConcurrentMax = 32
 
 	ResourceProfileStandard           = "standard"
 	StandardCPURequestMillis    int64 = 1000
@@ -173,12 +172,16 @@ func IsActiveState(s string) bool {
 	return s == StateProvisioning || s == StateReady || s == StateTerminating
 }
 
-// CallerGatewayPolicy defines a caller's bounded gateway-only model permissions.
-// Only the responses protocol is supported in B1; models must be exact model names.
+// CallerGatewayPolicy applies one exact model allowlist and shared limits per sandbox.
 type CallerGatewayPolicy struct {
 	Models        []string `json:"models"`
 	MaxRequests   int      `json:"maxRequests"`
 	MaxConcurrent int      `json:"maxConcurrent"`
+}
+
+// Keep the authorization and its persisted fingerprint in the same canonical order.
+func gatewayProtocols() []string {
+	return []string{"chat", "messages", "responses"}
 }
 
 // canonicalGatewayPolicyPayload uses ascending Unicode code point key order and
@@ -191,7 +194,7 @@ type canonicalGatewayPolicyPayload struct {
 }
 
 // ComputeGatewayPolicyFingerprint returns the canonical "sha256:<hex>" binding
-// for a caller's gateway-only policy (sorted, deduplicated exact models + quotas).
+// for the protocol set, sorted unique model names and shared quotas.
 func ComputeGatewayPolicyFingerprint(p *CallerGatewayPolicy) string {
 	if p == nil {
 		return ""
@@ -203,7 +206,7 @@ func ComputeGatewayPolicyFingerprint(p *CallerGatewayPolicy) string {
 		MaxConcurrent: p.MaxConcurrent,
 		MaxRequests:   p.MaxRequests,
 		Models:        models,
-		Protocols:     []string{GatewayProtocolResponses},
+		Protocols:     gatewayProtocols(),
 	}
 	var buf bytes.Buffer
 	enc := json.NewEncoder(&buf)

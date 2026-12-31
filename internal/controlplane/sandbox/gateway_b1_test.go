@@ -7,6 +7,7 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -146,6 +147,11 @@ func TestSandboxB1PolicyBindingAcrossQueueProvisioningAndReady(t *testing.T) {
 	fpB := sandbox.ComputeGatewayPolicyFingerprint(&sandbox.CallerGatewayPolicy{Models: []string{"m-a", "m-b"}, MaxRequests: 100, MaxConcurrent: 2})
 	if fpA == "" || fpA != fpB {
 		t.Fatalf("canonical policy fingerprint must be order-independent: %q vs %q", fpA, fpB)
+	}
+
+	legacy := sha256.Sum256([]byte(`{"maxConcurrent":2,"maxRequests":100,"models":["m-a","m-b"],"protocols":["responses"]}`))
+	if fpA == "sha256:"+hex.EncodeToString(legacy[:]) {
+		t.Fatal("a responses-only sandbox must not match the expanded policy")
 	}
 
 	origCallers := []sandbox.CallerPolicy{{
@@ -361,7 +367,11 @@ func TestSandboxB1PermissionsExecInjectionAndDisabledCleanup(t *testing.T) {
 		t.Fatalf("injected exec failed: creds=%+v err=%v", gotInjCreds, err)
 	}
 	sum := sha256.Sum256([]byte(gotInjCreds.Token))
-	if hex.EncodeToString(sum[:]) != gw.registered["sbx-"+gwSB.ID].TokenSHA256 {
+	auth := gw.registered["sbx-"+gwSB.ID]
+	if !slices.Equal(auth.Protocols, []string{"chat", "messages", "responses"}) {
+		t.Fatalf("sandbox registered protocols %v", auth.Protocols)
+	}
+	if hex.EncodeToString(sum[:]) != auth.TokenSHA256 {
 		t.Fatal("injected token digest mismatch against gateway registration")
 	}
 	if _, _, err := svc.SubmitExec(ctx, "caller-gw", gwSB.ID, "op-codex", sandbox.ExecRequest{Argv: []string{"codex"}, InjectGateway: boolPtr(false)}); !errors.Is(err, sandbox.ErrIdempotencyConflict) {

@@ -144,6 +144,10 @@ curl -fsS -H "Authorization: Bearer $AP_SANDBOX_TOKEN" \
 
 `internet-gateway` 现场即使已就绪，新请求注入模型凭据仍需同时具备公网和网关权限。关闭公网返回 `422 SANDBOX_INTERNET_CAPABILITY_DISABLED`，撤销 Caller 公网权限返回 `403 SANDBOX_CAPABILITY_FORBIDDEN`。旧键可查回；这不会切断已有连接或使已交付的令牌立即失效，紧急回收须删除现场。
 
+`gateway-only` 和 `internet-gateway` 现场可用同一令牌访问 `:8082` 的三个 POST 入口：`/v1/responses`（`responses`）、`/v1/chat/completions`（`chat`）、`/v1/messages`（`messages`）。按客户端协议选择对应路径，无需在 Caller 中添加协议字段。三个入口共用现场的精确模型白名单、累计请求数、并发上限和有效期。未配置对应上游时返回 `503 protocol_not_configured`，不会改走其他协议。
+
+**升级前**核对三个上游槽中同名模型的实际去向，排空使用模型网关的现场和队列。协议集合参与策略指纹：旧授权不会自动扩权或重签；旧指纹的排队请求不能出队，准备中的请求可能终止，已就绪现场的新凭据注入会被拒绝。需要三协议时创建新现场。按原键查回、普通命令和文件导出不因此扩权或重放。
+
 **长任务先读两次上限。** `GET /v1/sandbox/capabilities` 的 `limits.ttlSeconds.max`、`limits.execTimeoutSeconds.max` 是部署上限。`CONTROL_PLANE_SANDBOX_MAX_TTL_SECONDS` 默认 7200、可放宽到 28800，`CONTROL_PLANE_SANDBOX_MAX_EXEC_TIMEOUT_SECONDS` 默认 3600、最高 25200，后者不得超过前者。请求默认仍是 TTL 1800、Exec 300、idle 300 秒（idle 范围 30..1800）。申请 `ttlSeconds: 28800` 后，现场 `execMaxTimeoutSeconds` 在 `readyAt` 为 `null` 时也为 `null`，包括未就绪便终止的现场。曾就绪后取当前部署与原 Pod 声明的较小值；旧 daemon 或升级前已就绪现场按 3600。只有 `ready` 状态可以提交新轮次。旧 CP 不返回新字段时不要提交长轮次。
 
 新键超限为 `400 INVALID_ARGUMENT`，不占键、不派发。收紧上限不改原键重放、冲突、已受理预算或截止。`deadlineAt` 从出队起算，包含装配时间；`timeoutSeconds: 25200` 只是单轮请求预算。即使剩余时间更短也能受理，实际截止取派发前当前时间加预算与 `deadlineAt` 的较早者。要连续跑 6h，先扣除初始化和交付余量。执行中不计闲置；活动释放后重新计 idle，GET、长轮询、读日志都不续租。看到 `waitTimedOut` 仅表示本次等待结束。区分 `terminatedBy` 的 `exec_timeout`、`caller_kill`、`sandbox_deadline` 与现场 `terminationReason` 的 `idle_timeout`、`deadline_exceeded`；现场先消失时可能只能得到 `lost`，不可推断已成功。

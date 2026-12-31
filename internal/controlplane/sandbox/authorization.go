@@ -113,7 +113,7 @@ func (s *Service) ensureGatewayAuthForProvisioning(ctx context.Context, rec *San
 		putCtx, putCancel := context.WithTimeout(ctx, s.gatewayCallTimeout)
 		res := s.gateway.RegisterSandboxAuthorization(putCtx, sandboxGatewayAuthID(rec.ID), GatewayAuthorization{
 			TokenSHA256:   tokSHA,
-			Protocols:     []string{GatewayProtocolResponses},
+			Protocols:     gatewayProtocols(),
 			Models:        append([]string(nil), gwPolicy.Models...),
 			MaxRequests:   gwPolicy.MaxRequests,
 			MaxConcurrent: gwPolicy.MaxConcurrent,

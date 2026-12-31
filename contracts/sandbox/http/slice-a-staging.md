@@ -3,6 +3,7 @@
 > [Control Plane OpenAPI](../../http/control-plane.yaml) 定义公开路径、字段、响应头与错误码。本文说明多次请求之间的约束和客户端恢复方式。
 
 - **网络与模型**：`GET /v1/sandbox/capabilities` 返回当前 Caller 可用的网络模式。模型网关与公网出站分别授权；`injectGateway: true` 仅适用于含模型网关的现场。
+- **模型协议**：`gateway-only` 和 `internet-gateway` 新现场的同一授权允许 `POST /v1/responses`（`responses`）、`POST /v1/chat/completions`（`chat`）和 `POST /v1/messages`（`messages`）。三者共用 `models`、`maxRequests`、`maxConcurrent` 和到期时间；撤销对三个入口同时生效。未配置的协议槽返回 `503 protocol_not_configured`，不回落到其他协议。
 - **关联合同**：[CP ↔ daemon 协议 v1](../daemon/v1/protocol.md)、[请求与恢复示例](./slice-a-examples.md)、[ADR 0038](../../../docs/adr/0038-ephemeral-sandbox-domain.md)。
 
 ---

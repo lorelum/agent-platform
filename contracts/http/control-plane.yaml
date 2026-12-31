@@ -7095,6 +7095,7 @@ components:
         logSliceMaxBytes: {type: integer, format: int64}
     SandboxCallerGateway:
       type: object
+      description: 每个含网关的 Sandbox 固定授权 responses、chat、messages，三个协议共用精确模型白名单、请求总数和并发上限。各协议需独立配置网关上游。
       additionalProperties: false
       required: [models, maxRequests, maxConcurrent]
       properties:
