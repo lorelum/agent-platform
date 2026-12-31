@@ -140,29 +140,24 @@ func setupLiveA4AdapterAndDaemon(t *testing.T, limits *sandboxdaemon.StreamLimit
 type trickleReader struct {
 	data     []byte
 	offset   int
-	chunkSz  int
+	chunks   int
 	interval time.Duration
-	first    bool
 }
 
 func (r *trickleReader) Read(p []byte) (int, error) {
 	if r.offset >= len(r.data) {
 		return 0, io.EOF
 	}
-	if r.first {
-		r.first = false
-	} else {
+	if r.offset > 0 {
 		time.Sleep(r.interval)
 	}
-	n := r.chunkSz
-	if n > len(p) {
-		n = len(p)
-	}
-	if rem := len(r.data) - r.offset; n > rem {
-		n = rem
-	}
-	copy(p[:n], r.data[r.offset:r.offset+n])
+	// Repartition the remaining bytes so gzip size changes cannot shorten the stream.
+	remaining := r.data[r.offset:]
+	n := copy(p, remaining[:max(1, len(remaining)/r.chunks)])
 	r.offset += n
+	if r.chunks > 1 {
+		r.chunks--
+	}
 	return n, nil
 }
 
@@ -170,7 +165,7 @@ func TestSandboxRuntimeStreamingExceedsOld5s10sTimeoutsWithoutBlockingControlRPC
 	rt, cs, layout, deadlineAt := setupLiveA4AdapterAndDaemon(t, nil)
 	ctx := context.Background()
 
-	// Build a valid tar.gz directory archive (~22 chunks * 500ms = ~11s > old 5s K8s AND > old 10s daemon timeouts).
+	// The first chunk is immediate; 21 gaps of 500ms must span both old timeouts.
 	var buf bytes.Buffer
 	gw := gzip.NewWriter(&buf)
 	tw := tar.NewWriter(gw)
@@ -197,9 +192,7 @@ func TestSandboxRuntimeStreamingExceedsOld5s10sTimeoutsWithoutBlockingControlRPC
 	sum := sha256.Sum256(archive)
 	archiveSHA := hex.EncodeToString(sum[:])
 
-	chunks := 22
-	chunkSz := (len(archive) + chunks - 1) / chunks
-	tr := &trickleReader{data: archive, chunkSz: chunkSz, interval: 500 * time.Millisecond, first: true}
+	tr := &trickleReader{data: archive, chunks: 22, interval: 500 * time.Millisecond}
 
 	type uploadRes struct {
 		state  daemonv1.UploadState
@@ -321,8 +314,6 @@ func TestSandboxRuntimeDirectionalUploadIdleMultiplesAndStall(t *testing.T) {
 	sum := sha256.Sum256(archive)
 	archiveSHA := hex.EncodeToString(sum[:])
 
-	chunks := 11
-	chunkSz := (len(archive) + chunks - 1) / chunks
 	start := time.Now()
 	st, code, err := rt.StreamUpload(ctx, sandbox.UploadStreamRequest{
 		SandboxID:        testSandboxID,
@@ -335,7 +326,7 @@ func TestSandboxRuntimeDirectionalUploadIdleMultiplesAndStall(t *testing.T) {
 		UploadDeadlineAt: deadlineAt,
 		MaxDuration:      15 * time.Second,
 		IdleTimeout:      shortIdle,
-		Body:             &trickleReader{data: archive, chunkSz: chunkSz, interval: 200 * time.Millisecond, first: true},
+		Body:             &trickleReader{data: archive, chunks: 11, interval: 200 * time.Millisecond},
 	})
 	elapsed := time.Since(start)
 	if err != nil || code != http.StatusCreated || st.Status != daemonv1.UploadStatusCommitted {

@@ -80,7 +80,7 @@ RUN CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o /worker-bridge ./cmd/wo
 
 FROM ops-dependencies AS omp-extension-builder
 WORKDIR /src/agent-runtime
-ADD https://raw.githubusercontent.com/OutsrYingq/paseo/f2dac8ad69836204076431a8b458d92d45328a08/packages/server/src/server/agent/providers/omp/integration-extension.ts ./integration-extension.ts
+ADD https://raw.githubusercontent.com/OutsrYingq/paseo/1f7b549a4ed58fe410cf1d4c0ad69f7790aa1098/packages/server/src/server/agent/providers/omp/integration-extension.ts ./integration-extension.ts
 RUN mkdir /extension \
     && node --input-type=module -e ' \
       import { copyFile } from "node:fs/promises"; \

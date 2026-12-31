@@ -84,7 +84,7 @@ Implementation uses `github.com/coder/websocket v1.8.15`, pinned in root `go.mod
 
 ## Reproduce the standard OMP launch
 
-The `resident-worker` build generates the matching extension from [Paseo v0.22.2 at `f2dac8ad69836204076431a8b458d92d45328a08`](https://github.com/OutsrYingq/paseo/tree/f2dac8ad69836204076431a8b458d92d45328a08) (`packages/server/src/server/agent/providers/omp/integration-extension.ts`), verifies its SHA-256, and installs it read-only at `/opt/paseo-worker-assets/paseo-background-work.mjs`.
+The `resident-worker` build generates the matching extension from [Paseo v0.22.2 at `1f7b549a4ed58fe410cf1d4c0ad69f7790aa1098`](https://github.com/OutsrYingq/paseo/tree/1f7b549a4ed58fe410cf1d4c0ad69f7790aa1098) (`packages/server/src/server/agent/providers/omp/integration-extension.ts`), verifies its SHA-256, and installs it read-only at `/opt/paseo-worker-assets/paseo-background-work.mjs`.
 
 ```sh
 bash workers/resident/test/bridge-image-smoke.sh IMAGE CODEX_ASSETS_IMAGE OMP_ASSETS_IMAGE
