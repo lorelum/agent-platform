@@ -130,12 +130,12 @@ func TestSandboxAssetsMigrationFromV60ConcurrencyAndReadFailure(t *testing.T) {
 		t.Fatalf("old createKey replay broken after v61 upgrade: created=%v id=%s err=%v", created, replayed.ID, err)
 	}
 
-	// Empty assets state immediately after upgrade.
+	// Empty assets state immediately after upgrade: unregistered daemon returns ErrDaemonNotReady on both list and detail.
 	if d, err := store.GetSandboxDaemon(ctx); err != nil || d.ImageDigest != nil || d.Revision != 0 {
 		t.Fatalf("unexpected initial daemon state: %+v err=%v", d, err)
 	}
-	if list, err := store.ListActiveSandboxTemplates(ctx); err != nil || len(list) != 0 {
-		t.Fatalf("expected empty active templates before daemon registration, got %+v err=%v", list, err)
+	if _, err := store.ListActiveSandboxTemplates(ctx); !errors.Is(err, sandbox.ErrDaemonNotReady) {
+		t.Fatalf("expected ErrDaemonNotReady on list before daemon registration, got %v", err)
 	}
 	if _, err := store.GetActiveSandboxTemplate(ctx, "legacy-tmpl"); !errors.Is(err, sandbox.ErrDaemonNotReady) {
 		t.Fatalf("expected ErrDaemonNotReady before daemon registration, got %v", err)
@@ -157,6 +157,10 @@ func TestSandboxAssetsMigrationFromV60ConcurrencyAndReadFailure(t *testing.T) {
 	}
 	if a, b := race(func() error { _, err := store.PutSandboxDaemon(ctx, d1, 0); return err }); a != nil || !errors.Is(b, sandbox.ErrAssetConflict) {
 		t.Fatalf("concurrent initial daemon PUT: %v, %v", a, b)
+	}
+	// Once daemon IS registered with zero enabled templates, list returns empty slice (not error).
+	if list, err := store.ListActiveSandboxTemplates(ctx); err != nil || len(list) != 0 {
+		t.Fatalf("expected empty active templates when daemon registered and 0 templates, got %+v err=%v", list, err)
 	}
 	if a, b := race(func() error { _, err := store.PutSandboxDaemon(ctx, d2, 1); return err }); a != nil || !errors.Is(b, sandbox.ErrAssetConflict) {
 		t.Fatalf("concurrent CAS daemon PUT: %v, %v", a, b)

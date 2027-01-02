@@ -44,7 +44,7 @@
 1. **独立双 CA 引导**（独立于常驻 Worker Bridge 的 `paseo-*` 证书）：
    按 [deploy/self-hosted/sandbox/README.md#3-独立-sandbox-证书引导恢复与轮换](../../deploy/self-hosted/sandbox/README.md#3-独立-sandbox-证书引导恢复与轮换) 在私有临时目录运行 `deploy/self-hosted/sandbox/bootstrap-sandbox-certs.sh --cp-namespace <cp-ns> "$WORKDIR/certs"` 生成 `sandbox-server-ca` 与 `sandbox-cp-client` 两个独立 Secret，并通过 `kubectl create -f` 写入 CP 命名空间（严禁用 `kubectl apply -f` 覆盖已有 CA，完成后立即清理临时目录）。CP 所在命名空间的 `ServiceAccount` 须对这两个 Secret 具备 `get` 权限（CP 自身启动另需在其所属命名空间具备常规 `secrets` `list` 权限）。
 2. **固定 digest 模板与统一 daemon**：
-   不再通过环境变量注入模板；CP 支持空库冷启动。管理员启动后通过下方在线管理接口登记唯一 `ap-sandbox-daemon` 镜像与 `linux/amd64` 模板（均须为规范 `repository@sha256:<64-lower-hex>`，不含 tag，例如 Docker Hub 官方镜像使用 `index.docker.io/library/<repo>@sha256:...`），显式指定非 root `uid` / `gid`。`defaultWorkdir` 省略时默认为 `/work`（支持无项目直接执行 Exec，且不阻碍随后向 `/work/workspace` 首次原子目录上传）；项目型模板可显式指定 `/work/workspace` 或其规范子路径。模板镜像无需预装任何 AP 程序。未登记统一 daemon 前，普通模板列表返回空数组、模板详情与新创建返回 `503 SANDBOX_UNAVAILABLE`。
+   不再通过环境变量注入模板；CP 支持空库冷启动。管理员启动后通过下方在线管理接口登记唯一 `ap-sandbox-daemon` 镜像与 `linux/amd64` 模板（均须为规范 `repository@sha256:<64-lower-hex>`，不含 tag，例如 Docker Hub 官方镜像使用 `index.docker.io/library/<repo>@sha256:...`），显式指定非 root `uid` / `gid`。`defaultWorkdir` 省略时默认为 `/work`（支持无项目直接执行 Exec，且不阻碍随后向 `/work/workspace` 首次原子目录上传）；项目型模板可显式指定 `/work/workspace` 或其规范子路径。模板镜像无需预装任何 AP 程序。未登记统一 daemon 前，普通模板列表、详情与新创建均返回 `503 SANDBOX_UNAVAILABLE`；仅当已登记统一 daemon 且无启用模板时列表返回 `200 {"items":[]}`。
 3. **Caller 凭据与无损轮换**：
    - `CONTROL_PLANE_SANDBOX_CALLERS_JSON` 仅供首次启用时从集群 Secret 一次性导入。未设置或 `[]` 可从零 Caller 启动。后续使用下方管理 API。
 4. **启用与关闭**：
@@ -84,7 +84,7 @@
 | `GET /v1/admin/sandbox/templates`、`GET /v1/admin/sandbox/templates/{name}` | 返回全部模板（含停用项），按名称升序。 |
 | `PATCH /v1/admin/sandbox/templates/{name}` | 必带当前 `revision` 与至少一项待改字段；名称不可改，未提供字段不变，`defaultEnv` 整体替换（`{}` 清空），`enabled: false` 停用。过期 `revision` 返回 409。 |
 
-未登记统一 daemon 时，普通 `GET /v1/sandbox/templates` 返回空列表，`GET /v1/sandbox/templates/{name}` 与新 `POST /v1/sandboxes` 返回 `503 SANDBOX_UNAVAILABLE`；数据库读失败返回 `503`，不会伪装成空列表。更新或停用模板、升级统一 daemon 只影响新受理，不修改或取消排队中、准备中、运行中及历史实例的原快照；旧 `createKey` 仍按原始默认值与快照重放。
+未登记统一 daemon 时，普通 `GET /v1/sandbox/templates`、`GET /v1/sandbox/templates/{name}` 与新 `POST /v1/sandboxes` 均返回 `503 SANDBOX_UNAVAILABLE`；仅当已登记统一 daemon 且无启用模板时列表返回 `200 {"items":[]}`；数据库读失败或存量资产非法返回 `503`，不伪装为空列表且不向普通 Caller 暴露排障信息。若存量模板或 daemon 记录不符合当前校验规则，管理端 `GET` 返回 `500 INTERNAL` 并在错误消息中仅提供安全的模板名与 `revision` 定位（不回显敏感 `defaultEnv` 或原始坏值，不伪造 `200 {}`），管理员可凭该 `revision` 通过 `PATCH /v1/admin/sandbox/templates/{name}`（须显式修复非法字段，可同时 `enabled: false`）或 `PUT /v1/admin/sandbox/daemon` 完成在线修复。更新或停用模板、升级统一 daemon 只影响新受理，不修改或取消排队中、准备中、运行中及历史实例的原快照；旧 `createKey` 仍按原始默认值与快照重放。
 
 **升级与回退**：旧版使用 `CONTROL_PLANE_SANDBOX_TEMPLATES_JSON` 的站点升级前，须按[存储升级与恢复](storage-upgrades.md)停写备份一致库并保留原模板配置（无自动导入）。升级后由管理员手动登记统一 daemon 与模板，并从部署清单移除旧环境变量；历史实例快照不被改写。如需回退至旧版 CP，须恢复升级前数据库备份及原部署中的模板环境变量配置。
 

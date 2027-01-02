@@ -3,6 +3,7 @@ package httpapi
 import (
 	"context"
 	"crypto/sha256"
+	"database/sql"
 	"encoding/json"
 	"io"
 	"log/slog"
@@ -96,13 +97,13 @@ func TestSandboxAssetsAdminLifecycleValidationAndRestart(t *testing.T) {
 		}
 	}
 
-	// 2. Empty DB starts cleanly: unregistered daemon returns revision=0/null; caller sees empty list, 503 detail & create.
+	// 2. Empty DB starts cleanly: unregistered daemon returns revision=0/null; caller list, detail & create all return 503 SANDBOX_UNAVAILABLE.
 	recDaemon := doSandboxReq(t, s.Handler(), http.MethodGet, adminDaemon, adminToken, "", "")
 	if recDaemon.Code != http.StatusOK || recDaemon.Header().Get("Cache-Control") != "no-store" || strings.TrimSpace(recDaemon.Body.String()) != `{"imageDigest":null,"revision":0}` {
 		t.Fatalf("initial daemon GET: %d %s", recDaemon.Code, recDaemon.Body.String())
 	}
-	if rec := doSandboxReq(t, s.Handler(), http.MethodGet, "/v1/sandbox/templates", callerToken, "", ""); rec.Code != http.StatusOK || strings.TrimSpace(rec.Body.String()) != `{"items":[]}` {
-		t.Fatalf("empty caller template list: %d %s", rec.Code, rec.Body.String())
+	if rec := doSandboxReq(t, s.Handler(), http.MethodGet, "/v1/sandbox/templates", callerToken, "", ""); rec.Code != http.StatusServiceUnavailable || decodeError(t, rec).Error.Code != "SANDBOX_UNAVAILABLE" {
+		t.Fatalf("unregistered daemon template list: %d %s", rec.Code, rec.Body.String())
 	}
 	if rec := doSandboxReq(t, s.Handler(), http.MethodGet, "/v1/sandbox/templates/alpha", callerToken, "", ""); rec.Code != http.StatusServiceUnavailable || decodeError(t, rec).Error.Code != "SANDBOX_UNAVAILABLE" {
 		t.Fatalf("unregistered daemon template detail: %d %s", rec.Code, rec.Body.String())
@@ -111,7 +112,7 @@ func TestSandboxAssetsAdminLifecycleValidationAndRestart(t *testing.T) {
 		t.Fatalf("unregistered daemon create: %d %s", rec.Code, rec.Body.String())
 	}
 
-	// 3. Create template with minimal required fields before daemon registration; must still not leak incomplete template.
+	// 3. Create template with minimal required fields before daemon registration; caller list/detail/create still return 503.
 	createRec := doSandboxReq(t, s.Handler(), http.MethodPost, adminTemplates, adminToken, "",
 		`{"name":"alpha","imageDigest":"`+imgV1+`","uid":1000,"gid":1000}`)
 	if createRec.Code != http.StatusCreated || createRec.Header().Get("Cache-Control") != "no-store" {
@@ -124,8 +125,8 @@ func TestSandboxAssetsAdminLifecycleValidationAndRestart(t *testing.T) {
 	if alpha.Revision != 1 || !alpha.Enabled || alpha.Platform != sandbox.PlatformLinuxAMD64 || alpha.DefaultWorkdir != "/work" || alpha.DefaultNetwork != sandbox.NetworkNone || alpha.ResourceProfile != sandbox.ResourceProfileStandard || len(alpha.DefaultEnv) != 0 {
 		t.Fatalf("unexpected defaults on create: %+v", alpha)
 	}
-	if rec := doSandboxReq(t, s.Handler(), http.MethodGet, "/v1/sandbox/templates", callerToken, "", ""); rec.Code != http.StatusOK || strings.TrimSpace(rec.Body.String()) != `{"items":[]}` {
-		t.Fatalf("caller must not see incomplete template without daemon: %d %s", rec.Code, rec.Body.String())
+	if rec := doSandboxReq(t, s.Handler(), http.MethodGet, "/v1/sandbox/templates", callerToken, "", ""); rec.Code != http.StatusServiceUnavailable || decodeError(t, rec).Error.Code != "SANDBOX_UNAVAILABLE" {
+		t.Fatalf("caller list without daemon got %d, want 503: %s", rec.Code, rec.Body.String())
 	}
 	if rec := doSandboxReq(t, s.Handler(), http.MethodGet, "/v1/sandbox/templates/alpha", callerToken, "", ""); rec.Code != http.StatusServiceUnavailable {
 		t.Fatalf("caller detail without daemon got %d, want 503", rec.Code)
@@ -238,7 +239,7 @@ func TestSandboxAssetsAdminLifecycleValidationAndRestart(t *testing.T) {
 		t.Fatalf("unexpected caller template list: %+v err=%v", listBody.Items, err)
 	}
 
-	// 8. Disable alpha: hidden from caller list/detail/create, still visible to admin.
+	// 8. Disable alpha & beta: once daemon IS registered with 0 enabled templates, caller list returns 200 {"items":[]}.
 	if rec := doSandboxReq(t, s.Handler(), http.MethodPatch, adminTemplates+"/alpha", adminToken, "", `{"revision":3,"enabled":false}`); rec.Code != http.StatusOK {
 		t.Fatalf("disable alpha: %d %s", rec.Code, rec.Body.String())
 	}
@@ -247,6 +248,15 @@ func TestSandboxAssetsAdminLifecycleValidationAndRestart(t *testing.T) {
 	}
 	if rec := doSandboxReq(t, s.Handler(), http.MethodPost, "/v1/sandboxes", callerToken, "ck-disabled", `{"template":"alpha"}`); rec.Code != http.StatusNotFound {
 		t.Fatalf("disabled template create: %d %s", rec.Code, rec.Body.String())
+	}
+	if rec := doSandboxReq(t, s.Handler(), http.MethodPatch, adminTemplates+"/beta", adminToken, "", `{"revision":1,"enabled":false}`); rec.Code != http.StatusOK {
+		t.Fatalf("disable beta: %d %s", rec.Code, rec.Body.String())
+	}
+	if rec := doSandboxReq(t, s.Handler(), http.MethodGet, "/v1/sandbox/templates", callerToken, "", ""); rec.Code != http.StatusOK || strings.TrimSpace(rec.Body.String()) != `{"items":[]}` {
+		t.Fatalf("registered daemon with 0 enabled templates must return 200 empty list: %d %s", rec.Code, rec.Body.String())
+	}
+	if rec := doSandboxReq(t, s.Handler(), http.MethodPatch, adminTemplates+"/beta", adminToken, "", `{"revision":2,"enabled":true}`); rec.Code != http.StatusOK {
+		t.Fatalf("re-enable beta: %d %s", rec.Code, rec.Body.String())
 	}
 
 	// 9. Restart CP on the same SQLite DB and verify both daemon and templates persist.
@@ -259,6 +269,141 @@ func TestSandboxAssetsAdminLifecycleValidationAndRestart(t *testing.T) {
 	}
 	if rec := doSandboxReq(t, restarted.Handler(), http.MethodGet, "/v1/sandbox/templates", callerToken, "", ""); rec.Code != http.StatusOK || strings.Contains(rec.Body.String(), `"alpha"`) || !strings.Contains(rec.Body.String(), `"beta"`) {
 		t.Fatalf("caller template visibility after restart: %d %s", rec.Code, rec.Body.String())
+	}
+}
+
+func TestSandboxInvalidStoredAssetsRepairAndRedaction(t *testing.T) {
+	dbPath := filepath.Join(t.TempDir(), "sandbox-repair.db")
+	store, err := sqlite.Open(t.Context(), dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = store.Close() })
+
+	adminToken := genTestBearer(t)
+	callerToken := genTestBearer(t)
+	srv := newTestServerWithStore(t, adminToken, store, dbPath)
+	srv.cfg.SandboxEnabled = true
+	srv.cfg.SandboxGlobalMaxActive = 4
+	srv.cfg.SandboxGlobalMaxQueued = 8
+	seedHTTPCallers(t, srv, []sandbox.CallerSeed{{
+		CallerPolicy: sandbox.CallerPolicy{CallerID: "caller-a", MaxActive: 2, MaxQueued: 4},
+		Digests:      [][32]byte{sha256.Sum256([]byte(callerToken))},
+	}})
+	svc, err := sandbox.New(store, noopSandboxRuntime{}, sandbox.Options{GlobalMaxActive: 4, GlobalMaxQueued: 8})
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv.sandboxes = svc
+
+	const (
+		validImg    = "registry.example.internal/sandbox/app@sha256:1111111111111111111111111111111111111111111111111111111111111111"
+		validDaemon = "registry.example.internal/ap/ap-sandbox-daemon@sha256:2222222222222222222222222222222222222222222222222222222222222222"
+		badSecret   = "sk-legacy-secret-must-never-echo"
+		badDaemon   = "registry.example.internal/ap/ap-sandbox-daemon:legacy-tag"
+	)
+
+	// Seed a valid daemon + a stored template row that violates current rules (sensitive defaultEnv, revision=5).
+	rawDB, err := sql.Open("sqlite", dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rawDB.Close()
+	if _, err := rawDB.Exec(`INSERT INTO sandbox_daemon (singleton, revision, image_digest) VALUES (1, 1, ?)`, validDaemon); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := rawDB.Exec(
+		`INSERT INTO sandbox_templates (name, revision, enabled, platform, image_digest, uid, gid, default_workdir, default_network, resource_profile, default_env_json)
+		 VALUES ('legacy-bad', 5, 1, 'linux/amd64', ?, 1000, 1000, '/work', 'none', 'standard', ?)`,
+		validImg, `{"API_KEY":"`+badSecret+`"}`,
+	); err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. Admin GET list & detail must NOT return 400 or fake 200 {}, must return 500 INTERNAL with safe name+revision locator and ZERO secret echo.
+	for _, url := range []string{"/v1/admin/sandbox/templates", "/v1/admin/sandbox/templates/legacy-bad"} {
+		rec := doSandboxReq(t, srv.Handler(), http.MethodGet, url, adminToken, "", "")
+		body := decodeError(t, rec)
+		raw := rec.Body.String()
+		if rec.Code != http.StatusInternalServerError || body.Error.Code != "INTERNAL" {
+			t.Fatalf("admin GET %s on bad stored template: got %d %+v, want 500 INTERNAL", url, rec.Code, body.Error)
+		}
+		if !strings.Contains(body.Error.Message, "legacy-bad") || !strings.Contains(body.Error.Message, "revision=5") {
+			t.Fatalf("admin GET %s missing safe repair locator: %s", url, body.Error.Message)
+		}
+		if strings.Contains(raw, badSecret) || strings.Contains(raw, "API_KEY") || strings.Contains(raw, `"defaultEnv":{}`) {
+			t.Fatalf("admin GET %s leaked secret or fabricated empty env: %s", url, raw)
+		}
+	}
+
+	// 2. Ordinary Caller endpoints reject bad stored asset with opaque 503 SANDBOX_UNAVAILABLE (no repair locator or secret).
+	for _, tc := range []struct{ method, url, key, body string }{
+		{http.MethodGet, "/v1/sandbox/templates", "", ""},
+		{http.MethodGet, "/v1/sandbox/templates/legacy-bad", "", ""},
+		{http.MethodPost, "/v1/sandboxes", "ck-bad-tmpl", `{"template":"legacy-bad"}`},
+	} {
+		rec := doSandboxReq(t, srv.Handler(), tc.method, tc.url, callerToken, tc.key, tc.body)
+		errBody := decodeError(t, rec)
+		raw := rec.Body.String()
+		if rec.Code != http.StatusServiceUnavailable || errBody.Error.Code != "SANDBOX_UNAVAILABLE" {
+			t.Fatalf("caller %s %s on bad template: got %d %+v, want 503 SANDBOX_UNAVAILABLE", tc.method, tc.url, rec.Code, errBody.Error)
+		}
+		if strings.Contains(raw, "legacy-bad") || strings.Contains(raw, "revision") || strings.Contains(raw, badSecret) || strings.Contains(raw, "API_KEY") {
+			t.Fatalf("caller %s %s leaked troubleshooting or secret info: %s", tc.method, tc.url, raw)
+		}
+	}
+
+	// 3. Stale revision PATCH still returns 409 CONFLICT; disable-only PATCH leaving bad defaultEnv fails 400 without echoing secret.
+	if rec := doSandboxReq(t, srv.Handler(), http.MethodPatch, "/v1/admin/sandbox/templates/legacy-bad", adminToken, "",
+		`{"revision":4,"defaultEnv":{}}`); rec.Code != http.StatusConflict || decodeError(t, rec).Error.Code != "CONFLICT" {
+		t.Fatalf("stale repair PATCH got %d %s", rec.Code, rec.Body.String())
+	}
+	if rec := doSandboxReq(t, srv.Handler(), http.MethodPatch, "/v1/admin/sandbox/templates/legacy-bad", adminToken, "",
+		`{"revision":5,"enabled":false}`); rec.Code != http.StatusBadRequest || strings.Contains(rec.Body.String(), badSecret) || strings.Contains(rec.Body.String(), "API_KEY") {
+		t.Fatalf("disable-only PATCH with bad env must fail 400 without echoing secret: %d %s", rec.Code, rec.Body.String())
+	}
+
+	// 4. Repairing defaultEnv while simultaneously disabling succeeds (revision 5 -> 6), then re-enabling makes it usable again.
+	repaired := doSandboxReq(t, srv.Handler(), http.MethodPatch, "/v1/admin/sandbox/templates/legacy-bad", adminToken, "",
+		`{"revision":5,"defaultEnv":{"LANG":"C.UTF-8"},"enabled":false}`)
+	if repaired.Code != http.StatusOK || !strings.Contains(repaired.Body.String(), `"revision":6`) || !strings.Contains(repaired.Body.String(), `"enabled":false`) {
+		t.Fatalf("repair+disable PATCH failed: %d %s", repaired.Code, repaired.Body.String())
+	}
+	if rec := doSandboxReq(t, srv.Handler(), http.MethodGet, "/v1/admin/sandbox/templates/legacy-bad", adminToken, "", ""); rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"LANG":"C.UTF-8"`) {
+		t.Fatalf("repaired template GET failed: %d %s", rec.Code, rec.Body.String())
+	}
+	if rec := doSandboxReq(t, srv.Handler(), http.MethodPatch, "/v1/admin/sandbox/templates/legacy-bad", adminToken, "",
+		`{"revision":6,"enabled":true}`); rec.Code != http.StatusOK {
+		t.Fatalf("re-enable repaired template failed: %d %s", rec.Code, rec.Body.String())
+	}
+	if rec := doSandboxReq(t, srv.Handler(), http.MethodGet, "/v1/sandbox/templates/legacy-bad", callerToken, "", ""); rec.Code != http.StatusOK {
+		t.Fatalf("caller GET after template repair failed: %d %s", rec.Code, rec.Body.String())
+	}
+
+	// 5. Daemon repair path: corrupt stored daemon digest (revision=3) -> admin GET returns 500 with safe revision=3 locator,
+	//    caller endpoints return opaque 503, stale PUT returns 409, valid PUT repairs and restores caller access.
+	if _, err := rawDB.Exec(`UPDATE sandbox_daemon SET revision = 3, image_digest = ? WHERE singleton = 1`, badDaemon); err != nil {
+		t.Fatal(err)
+	}
+	recBadDaemon := doSandboxReq(t, srv.Handler(), http.MethodGet, "/v1/admin/sandbox/daemon", adminToken, "", "")
+	errBadDaemon := decodeError(t, recBadDaemon)
+	if recBadDaemon.Code != http.StatusInternalServerError || errBadDaemon.Error.Code != "INTERNAL" ||
+		!strings.Contains(errBadDaemon.Error.Message, "revision=3") || strings.Contains(recBadDaemon.Body.String(), badDaemon) {
+		t.Fatalf("admin GET bad daemon: got %d %s", recBadDaemon.Code, recBadDaemon.Body.String())
+	}
+	if rec := doSandboxReq(t, srv.Handler(), http.MethodGet, "/v1/sandbox/templates", callerToken, "", ""); rec.Code != http.StatusServiceUnavailable || strings.Contains(rec.Body.String(), "revision") || strings.Contains(rec.Body.String(), badDaemon) {
+		t.Fatalf("caller GET templates with bad daemon: %d %s", rec.Code, rec.Body.String())
+	}
+	if rec := doSandboxReq(t, srv.Handler(), http.MethodPut, "/v1/admin/sandbox/daemon", adminToken, "",
+		`{"imageDigest":"`+validDaemon+`","revision":2}`); rec.Code != http.StatusConflict {
+		t.Fatalf("stale daemon repair PUT got %d, want 409", rec.Code)
+	}
+	if rec := doSandboxReq(t, srv.Handler(), http.MethodPut, "/v1/admin/sandbox/daemon", adminToken, "",
+		`{"imageDigest":"`+validDaemon+`","revision":3}`); rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"revision":4`) {
+		t.Fatalf("daemon repair PUT failed: %d %s", rec.Code, rec.Body.String())
+	}
+	if rec := doSandboxReq(t, srv.Handler(), http.MethodGet, "/v1/sandbox/templates", callerToken, "", ""); rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"legacy-bad"`) {
+		t.Fatalf("caller GET templates after daemon repair failed: %d %s", rec.Code, rec.Body.String())
 	}
 }
 

@@ -69,8 +69,8 @@ Pod 从只读 `ImageVolume` 直接启动 daemon，必须满足：
 | `/opt/ap` | 只读（唯一冻结布局） | `ap-sandbox-daemon` 二进制 | **严禁** |
 | `/run/ap-tls` | 只读 Secret 投影（`0440` + `fsGroup`） | `tls.crt`、`tls.key`、`client-ca.crt` | **严禁** |
 | `/run/ap-daemon` | 独立可写 `emptyDir`（`sizeLimit: 256 MiB`） | Exec 有界分流日志（总预算 `192 MiB`，预留 `64 MiB` 运行余量） | **严禁** |
-| `/work` | 单一可写 `emptyDir`（含 `sizeLimit`） | 工作卷根 | 仅限允许子根 |
-| `/work/workspace` | 位于 `/work` 内，**默认不预建** | 首次目录上传原子 `rename(2)` 目标与默认工作目录 | 上传 / 导出允许 |
+| `/work` | 单一可写 `emptyDir`（含 `sizeLimit`） | 工作卷根与新模板默认工作目录（`defaultWorkdir` 省略时取 `/work`） | 仅限允许子根 |
+| `/work/workspace` | 位于 `/work` 内，**默认不预建** | 首次目录上传原子 `rename(2)` 目标，及可显式指定的项目工作目录 | 上传 / 导出允许 |
 | `/work/inputs` | 启动预建空目录 | 配置与只读输入 | 上传 / 导出允许 |
 | `/work/outputs` | 启动预建空目录 | 工作负载输出 | 仅导出允许 |
 | `/work/bin`、`/work/tools`、`/work/cache` | 启动预建空目录 | 用户态工具与缓存；默认 `PATH` 在系统目录末尾追加 `/work/bin:/work/tools/bin` | 上传 / 导出禁止 |

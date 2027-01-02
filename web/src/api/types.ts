@@ -1707,7 +1707,7 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** @description 仅 CP 管理员。列出 SQLite 中全部 Sandbox 模板（含停用项），按名称升序排列，零外部 Registry 访问。 */
+        /** @description 仅 CP 管理员。列出 SQLite 中全部 Sandbox 模板（含停用项），按名称升序排列，零外部 Registry 访问。若存量模板违反当前校验规则，返回 500 INTERNAL 并在错误消息中仅提供安全的模板名与 revision 定位（不回显原始坏值或 defaultEnv，不返回假空 200），供管理员通过 PATCH 修复。 */
         get: operations["listManagedSandboxTemplates"];
         put?: never;
         /** @description 仅 CP 管理员。在线登记新模板（SQLite 提交即生效，revision 从 1 开始，名称不可变，无物理删除）。模板不携带逐模板 daemon 覆盖。 */
@@ -1730,14 +1730,14 @@ export interface paths {
             };
             cookie?: never;
         };
-        /** @description 仅 CP 管理员。查询单个 Sandbox 模板详情（含停用项）。 */
+        /** @description 仅 CP 管理员。查询单个 Sandbox 模板详情（含停用项）。若该存量模板违反当前校验规则，返回 500 INTERNAL 并在错误消息中仅提供安全的模板名与 revision 定位（不回显原始坏值或 defaultEnv），供管理员通过 PATCH 修复。 */
         get: operations["getManagedSandboxTemplate"];
         put?: never;
         post?: never;
         delete?: never;
         options?: never;
         head?: never;
-        /** @description 仅 CP 管理员。按当前 revision 原子更新或启停模板；未提供字段保持不变，defaultEnv 整体替换（空对象清空），只影响新受理。无物理删除。 */
+        /** @description 仅 CP 管理员。在原事务内读取并核对当前 revision 后合并更新或启停模板，再对完整结果严格校验；未提供字段保持不变，defaultEnv 整体替换（空对象清空），允许在单次 PATCH 中显式替换历史违规字段完成修复（仅传 enabled=false 留下非法字段将被 400 拒绝）。只影响新受理，无物理删除。 */
         patch: operations["updateManagedSandboxTemplate"];
         trace?: never;
     };
@@ -1751,7 +1751,7 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** @description 仅 CP 管理员。查询平台唯一 Sandbox daemon 镜像 digest 与 revision；未登记时返回 imageDigest=null、revision=0。 */
+        /** @description 仅 CP 管理员。查询平台唯一 Sandbox daemon 镜像 digest 与 revision；未登记时返回 imageDigest=null、revision=0。若存量记录违反当前校验规则，返回 500 INTERNAL 并仅提供安全 revision 定位（不回显原始坏值），供管理员通过 PUT 修复。 */
         get: operations["getManagedSandboxDaemon"];
         /** @description 仅 CP 管理员。登记或按 revision CAS 更新平台唯一 daemon 镜像 digest（首次 PUT 传 revision=0，后续传当前 revision；过期返 409）。无物理删除，只影响新受理。 */
         put: operations["updateManagedSandboxDaemon"];
@@ -1791,7 +1791,7 @@ export interface paths {
         };
         /**
          * 列出当前已启用且可组装统一 daemon 的 Sandbox 模板
-         * @description 从 CP SQLite 读取已启用模板并组装当前统一 daemonImageDigest，按名称升序返回，零外部 Registry 访问。未登记统一 daemon 时返回空列表；停用模板不可见；数据库读失败返回 503 SANDBOX_UNAVAILABLE，不伪装为空列表。
+         * @description 从 CP SQLite 同一快照读取已启用模板并组装当前统一 daemonImageDigest，按名称升序返回，零外部 Registry 访问。未登记统一 daemon、存量资产不合法或数据库读失败返回 503 SANDBOX_UNAVAILABLE；已登记统一 daemon 但无启用模板时返回 200 空列表 items=[]；停用模板不可见。
          */
         get: operations["listSandboxTemplates"];
         put?: never;

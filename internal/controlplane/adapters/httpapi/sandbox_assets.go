@@ -46,7 +46,10 @@ func (s *Server) sandboxAssetRoutes() {
 }
 
 func writeSandboxAssetError(w http.ResponseWriter, err error) {
+	var storedErr *sandbox.StoredAssetError
 	switch {
+	case errors.As(err, &storedErr):
+		writeAPIError(w, http.StatusInternalServerError, "INTERNAL", storedErr.Error())
 	case errors.Is(err, sandbox.ErrAssetConflict):
 		writeAPIError(w, http.StatusConflict, "CONFLICT", "sandbox asset name or revision conflict")
 	case errors.Is(err, sandbox.ErrNotFound):

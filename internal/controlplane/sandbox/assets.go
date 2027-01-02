@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"regexp"
 	"strings"
 
@@ -20,6 +21,48 @@ var (
 
 	pinnedDigestRe = regexp.MustCompile(`^sha256:[a-f0-9]{64}$`)
 )
+
+// StoredAssetRef identifies a persisted template or daemon row using only safe
+// repair locators (name and revision), never raw stored field values.
+type StoredAssetRef struct {
+	Name     string
+	Revision int64
+}
+
+// StoredAssetError signals that one or more persisted sandbox assets violate
+// current validation rules. It intentionally does NOT unwrap to ErrInvalidArgument
+// so storage anomalies are never misclassified as client 400 errors, and never
+// echoes raw stored values or defaultEnv contents.
+type StoredAssetError struct {
+	Kind  string // "template" or "daemon"
+	Items []StoredAssetRef
+}
+
+func (e *StoredAssetError) Error() string {
+	if e.Kind == "daemon" {
+		var rev int64
+		if len(e.Items) > 0 {
+			rev = e.Items[0].Revision
+		}
+		return fmt.Sprintf("stored sandbox daemon violates current rules (revision=%d); repair via PUT /v1/admin/sandbox/daemon", rev)
+	}
+	if len(e.Items) == 1 {
+		name := safeStoredAssetName(e.Items[0].Name)
+		return fmt.Sprintf("stored sandbox template %q violates current rules (revision=%d); repair via PATCH /v1/admin/sandbox/templates/%s", name, e.Items[0].Revision, name)
+	}
+	parts := make([]string, 0, len(e.Items))
+	for _, item := range e.Items {
+		parts = append(parts, fmt.Sprintf("%s:revision=%d", safeStoredAssetName(item.Name), item.Revision))
+	}
+	return fmt.Sprintf("stored sandbox templates violate current rules (%s); repair via PATCH /v1/admin/sandbox/templates/{name}", strings.Join(parts, ", "))
+}
+
+func safeStoredAssetName(name string) string {
+	if ValidName(name) {
+		return name
+	}
+	return "<invalid-name>"
+}
 
 // ManagedDaemon is the admin representation of the platform-wide pinned daemon image.
 type ManagedDaemon struct {
@@ -84,7 +127,7 @@ func ValidateWorkdir(w string) error {
 // ValidateDefaultEnv enforces A5 env rules (reserved keys, limits, UTF-8) and blocks credentials.
 func ValidateDefaultEnv(env map[string]string) error {
 	if err := daemonv1.ValidateExecEnv(env); err != nil {
-		return invalidArg("defaultEnv invalid: " + err.Error())
+		return invalidArg("defaultEnv contains invalid or reserved entries")
 	}
 	if len(env) == 0 {
 		return nil

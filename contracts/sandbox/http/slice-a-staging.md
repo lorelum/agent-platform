@@ -121,7 +121,7 @@
 > - `GET /v1/sandbox/create-keys/{createKey}`（`getSandboxByCreateKey`）
 > - `GET /v1/sandboxes/{sandboxId}`（`getSandbox`）与 `DELETE /v1/sandboxes/{sandboxId}`（`deleteSandbox`）
 >
-> 固定模板与统一 daemon `@sha256` digest 由管理员在 CP SQLite 在线登记，**受理与查询零 Registry 访问**（未登记统一 daemon 时列表为空、详情与新建返 `503 SANDBOX_UNAVAILABLE`，数据库读失败不伪装为空列表）；`GET /v1/sandboxes/{sandboxId}` 与 `GET /v1/sandbox/create-keys/{createKey}` **即时返回，不接受 `waitMs`，不续期 `idleTimeout`**。
+> 固定模板与统一 daemon `@sha256` digest 由管理员在 CP SQLite 在线登记，**受理与查询零 Registry 访问**（未登记统一 daemon 时列表、详情与新建均返 `503 SANDBOX_UNAVAILABLE`，已登记统一 daemon 但无启用模板时列表返 `200 {"items":[]}`，存量资产非法或数据库读失败返 `503` 不伪装为空列表）；`GET /v1/sandboxes/{sandboxId}` 与 `GET /v1/sandbox/create-keys/{createKey}` **即时返回，不接受 `waitMs`，不续期 `idleTimeout`**。
 
 ---
 
