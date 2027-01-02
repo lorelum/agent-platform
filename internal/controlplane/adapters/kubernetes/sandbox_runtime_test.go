@@ -164,21 +164,25 @@ func TestSandboxRuntimeLifecycleWithRealDaemonAndClientGoFake(t *testing.T) {
 	svc, err := sandbox.New(store, adapter, sandbox.Options{
 		GlobalMaxActive: 2,
 		GlobalMaxQueued: 4,
-
-		Templates: []sandbox.TemplateSpec{{
-			Name:              "ubuntu-node-offline",
-			Platform:          sandbox.PlatformLinuxAMD64,
-			ImageDigest:       testTemplateImg,
-			DaemonImageDigest: testDaemonImg,
-			UID:               1000,
-			GID:               1000,
-			DefaultWorkdir:    "/work/workspace",
-			DefaultNetwork:    sandbox.NetworkNone,
-			ResourceProfile:   sandbox.ResourceProfileStandard,
-			DefaultEnv:        map[string]string{"LANG": "C.UTF-8"},
-		}},
 	})
 	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.PutDaemon(ctx, testDaemonImg, 0); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.CreateManagedTemplate(ctx, sandbox.ManagedTemplate{
+		Name:            "ubuntu-node-offline",
+		Platform:        sandbox.PlatformLinuxAMD64,
+		ImageDigest:     testTemplateImg,
+		UID:             1000,
+		GID:             1000,
+		DefaultWorkdir:  "/work/workspace",
+		DefaultNetwork:  sandbox.NetworkNone,
+		ResourceProfile: sandbox.ResourceProfileStandard,
+		DefaultEnv:      map[string]string{"LANG": "C.UTF-8"},
+		Enabled:         true,
+	}); err != nil {
 		t.Fatal(err)
 	}
 

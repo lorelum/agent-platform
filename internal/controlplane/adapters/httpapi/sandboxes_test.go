@@ -108,6 +108,60 @@ func seedHTTPCallers(t *testing.T, srv *Server, seeds []sandbox.CallerSeed) {
 	}
 }
 
+func seedHTTPAssets(t *testing.T, srv *Server, templates []sandbox.TemplateSpec) {
+	t.Helper()
+	store := fixtureStore(srv)
+	ctx := t.Context()
+	if len(templates) == 0 {
+		return
+	}
+	if d, err := store.GetSandboxDaemon(ctx); err != nil {
+		t.Fatal(err)
+	} else if d.ImageDigest == nil || *d.ImageDigest != templates[0].DaemonImageDigest {
+		if _, err := store.PutSandboxDaemon(ctx, templates[0].DaemonImageDigest, d.Revision); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, tmpl := range templates {
+		managed := sandbox.ManagedTemplate{
+			Name:            tmpl.Name,
+			Platform:        tmpl.Platform,
+			ImageDigest:     tmpl.ImageDigest,
+			UID:             tmpl.UID,
+			GID:             tmpl.GID,
+			DefaultWorkdir:  tmpl.DefaultWorkdir,
+			DefaultNetwork:  tmpl.DefaultNetwork,
+			ResourceProfile: tmpl.ResourceProfile,
+			DefaultEnv:      tmpl.DefaultEnv,
+			Enabled:         true,
+		}
+		if existing, err := store.GetManagedSandboxTemplate(ctx, tmpl.Name); err == nil {
+			env := managed.DefaultEnv
+			if env == nil {
+				env = map[string]string{}
+			}
+			if _, err := store.UpdateSandboxTemplate(ctx, tmpl.Name, sandbox.TemplatePatch{
+				Revision:        existing.Revision,
+				Platform:        &managed.Platform,
+				ImageDigest:     &managed.ImageDigest,
+				UID:             &managed.UID,
+				GID:             &managed.GID,
+				DefaultWorkdir:  &managed.DefaultWorkdir,
+				DefaultNetwork:  &managed.DefaultNetwork,
+				ResourceProfile: &managed.ResourceProfile,
+				DefaultEnv:      &env,
+				Enabled:         &managed.Enabled,
+			}); err != nil {
+				t.Fatal(err)
+			}
+			continue
+		}
+		if _, err := store.CreateSandboxTemplate(ctx, managed); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
 func newSandboxHTTPServer(t *testing.T) (srv *Server, tokenA, tokenB, tokenZero string) {
 	t.Helper()
 	srv = newTestServer(t, genTestBearer(t))
@@ -134,11 +188,10 @@ func newSandboxHTTPServer(t *testing.T) (srv *Server, tokenA, tokenB, tokenZero 
 		ResourceProfile:   sandbox.ResourceProfileStandard,
 		DefaultEnv:        map[string]string{"LANG": "C.UTF-8"},
 	}
+	seedHTTPAssets(t, srv, []sandbox.TemplateSpec{tmpl})
 	svc, err := sandbox.New(fixtureStore(srv), noopSandboxRuntime{}, sandbox.Options{
 		GlobalMaxActive: 4,
 		GlobalMaxQueued: 4,
-
-		Templates: []sandbox.TemplateSpec{tmpl},
 	})
 	if err != nil {
 		t.Fatal(err)

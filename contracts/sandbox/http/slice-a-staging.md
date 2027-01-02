@@ -2,7 +2,7 @@
 
 > [Control Plane OpenAPI](../../http/control-plane.yaml) 定义公开路径、字段、响应头与错误码。本文说明多次请求之间的约束和客户端恢复方式。
 
-- **网络与模型**：`GET /v1/sandbox/capabilities` 返回当前 Caller 可用的网络模式。模型网关与公网出站分别授权；`injectGateway: true` 仅适用于含模型网关的现场。
+- **网络与模型**：`GET /v1/sandbox/capabilities` 返回当前 Caller 可用的网络模式，并在 `modelCapabilityEnabled: true` 时通过 `gateway` 返回该 Caller 在新现场实际生效的 `models`、`protocols`、`maxRequests`、`maxConcurrent`（否则显式 `null`，不含地址或凭据）。模型网关与公网出站分别授权；`injectGateway: true` 仅适用于含模型网关的现场。
 - **模型协议**：`gateway-only` 和 `internet-gateway` 新现场的同一授权允许 `POST /v1/responses`（`responses`）、`POST /v1/chat/completions`（`chat`）和 `POST /v1/messages`（`messages`）。三者共用 `models`、`maxRequests`、`maxConcurrent` 和到期时间；撤销对三个入口同时生效。未配置的协议槽返回 `503 protocol_not_configured`，不回落到其他协议。
 - **关联合同**：[CP ↔ daemon 协议 v1](../daemon/v1/protocol.md)、[请求与恢复示例](./slice-a-examples.md)、[ADR 0038](../../../docs/adr/0038-ephemeral-sandbox-domain.md)。
 
@@ -121,7 +121,7 @@
 > - `GET /v1/sandbox/create-keys/{createKey}`（`getSandboxByCreateKey`）
 > - `GET /v1/sandboxes/{sandboxId}`（`getSandbox`）与 `DELETE /v1/sandboxes/{sandboxId}`（`deleteSandbox`）
 >
-> 固定模板 `@sha256` digest 由 CP 启动配置钉死，**受理与查询零 Registry 访问**；`GET /v1/sandboxes/{sandboxId}` 与 `GET /v1/sandbox/create-keys/{createKey}` **即时返回，不接受 `waitMs`，不续期 `idleTimeout`**。
+> 固定模板与统一 daemon `@sha256` digest 由管理员在 CP SQLite 在线登记，**受理与查询零 Registry 访问**（未登记统一 daemon 时列表为空、详情与新建返 `503 SANDBOX_UNAVAILABLE`，数据库读失败不伪装为空列表）；`GET /v1/sandboxes/{sandboxId}` 与 `GET /v1/sandbox/create-keys/{createKey}` **即时返回，不接受 `waitMs`，不续期 `idleTimeout`**。
 
 ---
 

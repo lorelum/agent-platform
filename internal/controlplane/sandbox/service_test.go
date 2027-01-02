@@ -494,7 +494,81 @@ func defaultTemplate() sandbox.TemplateSpec {
 
 type testOptions struct {
 	sandbox.Options
-	Callers []sandbox.CallerPolicy
+	Callers   []sandbox.CallerPolicy
+	Templates []sandbox.TemplateSpec
+}
+
+func setAssets(t *testing.T, store sandbox.Store, templates []sandbox.TemplateSpec) {
+	t.Helper()
+	ctx := t.Context()
+	if len(templates) == 0 {
+		return
+	}
+	d, err := store.GetSandboxDaemon(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if d.ImageDigest == nil || *d.ImageDigest != templates[0].DaemonImageDigest {
+		if _, err := store.PutSandboxDaemon(ctx, templates[0].DaemonImageDigest, d.Revision); err != nil {
+			t.Fatal(err)
+		}
+	}
+	current, err := store.ListManagedSandboxTemplates(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	byName := make(map[string]sandbox.ManagedTemplate, len(current))
+	for _, c := range current {
+		byName[c.Name] = c
+	}
+	for _, tmpl := range templates {
+		managed := sandbox.ManagedTemplate{
+			Name:            tmpl.Name,
+			Platform:        tmpl.Platform,
+			ImageDigest:     tmpl.ImageDigest,
+			UID:             tmpl.UID,
+			GID:             tmpl.GID,
+			DefaultWorkdir:  tmpl.DefaultWorkdir,
+			DefaultNetwork:  tmpl.DefaultNetwork,
+			ResourceProfile: tmpl.ResourceProfile,
+			DefaultEnv:      tmpl.DefaultEnv,
+			Enabled:         true,
+		}
+		if cur, ok := byName[tmpl.Name]; ok {
+			env := managed.DefaultEnv
+			if env == nil {
+				env = map[string]string{}
+			}
+			if _, err := store.UpdateSandboxTemplate(ctx, tmpl.Name, sandbox.TemplatePatch{
+				Revision:        cur.Revision,
+				Platform:        &managed.Platform,
+				ImageDigest:     &managed.ImageDigest,
+				UID:             &managed.UID,
+				GID:             &managed.GID,
+				DefaultWorkdir:  &managed.DefaultWorkdir,
+				DefaultNetwork:  &managed.DefaultNetwork,
+				ResourceProfile: &managed.ResourceProfile,
+				DefaultEnv:      &env,
+				Enabled:         &managed.Enabled,
+			}); err != nil {
+				t.Fatal(err)
+			}
+			delete(byName, tmpl.Name)
+		} else if _, err := store.CreateSandboxTemplate(ctx, managed); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, cur := range byName {
+		if cur.Enabled {
+			disabled := false
+			if _, err := store.UpdateSandboxTemplate(ctx, cur.Name, sandbox.TemplatePatch{
+				Revision: cur.Revision,
+				Enabled:  &disabled,
+			}); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
 }
 
 func setCallers(t *testing.T, store sandbox.Store, policies []sandbox.CallerPolicy) {
@@ -533,16 +607,16 @@ func newTestService(t *testing.T, store *sqlite.Store, rt *fakeRuntime, clock *f
 	opts := testOptions{Options: sandbox.Options{
 		GlobalMaxActive:        4,
 		GlobalMaxQueued:        8,
-		Templates:              []sandbox.TemplateSpec{defaultTemplate()},
 		PollInterval:           20 * time.Millisecond,
 		UnresolvedPollInterval: 30 * time.Second,
 		UnresolvedWindow:       30 * time.Second,
 		Now:                    clock.Now,
-	}, Callers: []sandbox.CallerPolicy{{CallerID: "caller-a", MaxActive: 2, MaxQueued: 4}, {CallerID: "caller-b", MaxActive: 2, MaxQueued: 4}}}
+	}, Callers: []sandbox.CallerPolicy{{CallerID: "caller-a", MaxActive: 2, MaxQueued: 4}, {CallerID: "caller-b", MaxActive: 2, MaxQueued: 4}}, Templates: []sandbox.TemplateSpec{defaultTemplate()}}
 	if optsFn != nil {
 		optsFn(&opts)
 	}
 	setCallers(t, store, opts.Callers)
+	setAssets(t, store, opts.Templates)
 	svc, err := sandbox.New(store, rt, opts.Options)
 	if err != nil {
 		t.Fatal(err)
@@ -576,7 +650,7 @@ func TestSandboxProvisioningRechecksAfterSecretAndPreservesReadFailure(t *testin
 	if err != nil {
 		t.Fatal(err)
 	}
-	paused, err := sandbox.New(unavailablePolicyStore{store}, rt, sandbox.Options{GlobalMaxActive: 2, Now: clock.Now, Templates: []sandbox.TemplateSpec{defaultTemplate()}})
+	paused, err := sandbox.New(unavailablePolicyStore{store}, rt, sandbox.Options{GlobalMaxActive: 2, Now: clock.Now})
 	if err != nil {
 		t.Fatal(err)
 	}

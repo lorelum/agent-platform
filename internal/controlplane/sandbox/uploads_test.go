@@ -64,10 +64,10 @@ func TestUploadBackgroundRecoveryWithoutPollingAndFenceAbsentArbitration(t *test
 	rt := newFakeRuntime(clock)
 
 	setCallers(t, store, []sandbox.CallerPolicy{{CallerID: "caller-a", MaxActive: 2, MaxQueued: 2}})
+	setAssets(t, store, []sandbox.TemplateSpec{defaultTemplate()})
 	svc, err := sandbox.New(store, rt, sandbox.Options{
 		GlobalMaxActive: 4,
 		GlobalMaxQueued: 4,
-		Templates:       []sandbox.TemplateSpec{defaultTemplate()},
 		Now:             clock.Now,
 	})
 	if err != nil {
@@ -179,10 +179,10 @@ func TestOldDaemonGeneric404NeverFencesAbsentAndReclaimsOnConvergeDeadline(t *te
 	rt := newFakeRuntime(clock)
 
 	setCallers(t, store, []sandbox.CallerPolicy{{CallerID: "caller-a", MaxActive: 2, MaxQueued: 2}})
+	setAssets(t, store, []sandbox.TemplateSpec{defaultTemplate()})
 	svc, err := sandbox.New(store, rt, sandbox.Options{
 		GlobalMaxActive: 4,
 		GlobalMaxQueued: 4,
-		Templates:       []sandbox.TemplateSpec{defaultTemplate()},
 		Now:             clock.Now,
 	})
 	if err != nil {
@@ -255,10 +255,10 @@ func TestStartingBusyVsRestartWriteFencedAndDeletePodLossCleanup(t *testing.T) {
 	rt := newFakeRuntime(clock)
 
 	setCallers(t, store, []sandbox.CallerPolicy{{CallerID: "caller-a", MaxActive: 2, MaxQueued: 2}})
+	setAssets(t, store, []sandbox.TemplateSpec{defaultTemplate()})
 	svc, err := sandbox.New(store, rt, sandbox.Options{
 		GlobalMaxActive: 4,
 		GlobalMaxQueued: 4,
-		Templates:       []sandbox.TemplateSpec{defaultTemplate()},
 		Now:             clock.Now,
 	})
 	if err != nil {
@@ -325,7 +325,6 @@ func TestStartingBusyVsRestartWriteFencedAndDeletePodLossCleanup(t *testing.T) {
 	svc2, err := sandbox.New(store, rt, sandbox.Options{
 		GlobalMaxActive: 4,
 		GlobalMaxQueued: 4,
-		Templates:       []sandbox.TemplateSpec{defaultTemplate()},
 		Now:             clock.Now,
 	})
 	if err != nil {
@@ -381,10 +380,10 @@ func TestPodLossClosesStartingUploadToUnknown(t *testing.T) {
 	rt := newFakeRuntime(clock)
 
 	setCallers(t, store, []sandbox.CallerPolicy{{CallerID: "caller-a", MaxActive: 2, MaxQueued: 2}})
+	setAssets(t, store, []sandbox.TemplateSpec{defaultTemplate()})
 	svc, err := sandbox.New(store, rt, sandbox.Options{
 		GlobalMaxActive: 4,
 		GlobalMaxQueued: 4,
-		Templates:       []sandbox.TemplateSpec{defaultTemplate()},
 		Now:             clock.Now,
 	})
 	if err != nil {
@@ -427,10 +426,10 @@ func TestPreDialErrorDoesNotFenceAndUnrecognizedFailureCodeStaysUnknown(t *testi
 	rt := newFakeRuntime(clock)
 
 	setCallers(t, store, []sandbox.CallerPolicy{{CallerID: "caller-a", MaxActive: 2, MaxQueued: 2}})
+	setAssets(t, store, []sandbox.TemplateSpec{defaultTemplate()})
 	svc, err := sandbox.New(store, rt, sandbox.Options{
 		GlobalMaxActive: 4,
 		GlobalMaxQueued: 4,
-		Templates:       []sandbox.TemplateSpec{defaultTemplate()},
 		Now:             clock.Now,
 	})
 	if err != nil {
@@ -518,10 +517,10 @@ func TestExpiredUploadNeverUnfencesOnLateCommittedAndStaleAttemptCannotTerminate
 	rt := newFakeRuntime(clock)
 
 	setCallers(t, store, []sandbox.CallerPolicy{{CallerID: "caller-a", MaxActive: 2, MaxQueued: 2}})
+	setAssets(t, store, []sandbox.TemplateSpec{defaultTemplate()})
 	svc, err := sandbox.New(store, rt, sandbox.Options{
 		GlobalMaxActive: 4,
 		GlobalMaxQueued: 4,
-		Templates:       []sandbox.TemplateSpec{defaultTemplate()},
 		Now:             clock.Now,
 	})
 	if err != nil {
@@ -596,10 +595,10 @@ func TestUploadDaemonLifecycleErrorsPersistFailedAndHandleProbeInterleaving(t *t
 		clock := newFakeClock(time.Date(2026, 12, 24, 12, 0, 0, 0, time.UTC))
 		rt := newFakeRuntime(clock)
 		setCallers(t, store, []sandbox.CallerPolicy{{CallerID: "caller-a", MaxActive: 2, MaxQueued: 2}})
+		setAssets(t, store, []sandbox.TemplateSpec{defaultTemplate()})
 		svc, err := sandbox.New(store, rt, sandbox.Options{
 			GlobalMaxActive: 4,
 			GlobalMaxQueued: 4,
-			Templates:       []sandbox.TemplateSpec{defaultTemplate()},
 			Now:             clock.Now,
 		})
 		if err != nil {

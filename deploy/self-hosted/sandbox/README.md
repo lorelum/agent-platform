@@ -151,20 +151,25 @@ Sandbox 在 CP 侧默认关闭；默认无网模式可在未部署 LLM 网关时
     }
   ]
   ```
-- `CONTROL_PLANE_SANDBOX_TEMPLATES_JSON`（严格 `@sha256:<64-hex>` 钉死 `linux/amd64` 模板镜像与 daemon 镜像，要求非 root 正整数 `uid`/`gid`，单档 `standard` 资源，`defaultNetwork` 支持 `none`（缺省）/ `gateway-only` / `internet` / `internet-gateway`）：
+- 模板与统一 daemon 不通过环境变量配置，CP 支持空库冷启动。启动后由管理员通过 `/v1/admin/sandbox/daemon` 与 `/v1/admin/sandbox/templates` 在线登记唯一 `ap-sandbox-daemon` digest 和 `linux/amd64` 模板（严格 `repository@sha256:<64-hex>`、非 root 正整数 `uid`/`gid`、`standard` 资源、`defaultNetwork` 支持 `none`（缺省）/ `gateway-only` / `internet` / `internet-gateway`），详见[在线管理模板与统一 Daemon](../../../docs/operations/sandbox.md#在线管理模板与统一-daemon)：
   ```json
-  [
-    {
-      "name": "ubuntu-node-offline",
-      "platform": "linux/amd64",
-      "imageDigest": "registry.example.internal/sandbox/ubuntu-node@sha256:1111111111111111111111111111111111111111111111111111111111111111",
-      "daemonImageDigest": "registry.example.internal/ap/ap-sandbox-daemon@sha256:2222222222222222222222222222222222222222222222222222222222222222",
-      "uid": 1000,
-      "gid": 1000,
-      "defaultWorkdir": "/work/workspace",
-      "defaultEnv": { "LANG": "C.UTF-8" }
-    }
-  ]
+  // PUT /v1/admin/sandbox/daemon
+  {
+    "imageDigest": "registry.example.internal/ap/ap-sandbox-daemon@sha256:2222222222222222222222222222222222222222222222222222222222222222",
+    "revision": 0
+  }
+  ```
+  ```json
+  // POST /v1/admin/sandbox/templates
+  {
+    "name": "ubuntu-node-offline",
+    "platform": "linux/amd64",
+    "imageDigest": "registry.example.internal/sandbox/ubuntu-node@sha256:1111111111111111111111111111111111111111111111111111111111111111",
+    "uid": 1000,
+    "gid": 1000,
+    "defaultWorkdir": "/work/workspace",
+    "defaultEnv": { "LANG": "C.UTF-8" }
+  }
   ```
 
 可选长任务配置（秒，需同时满足区间和 Exec ≤ TTL，非法值启动失败）：
@@ -269,7 +274,7 @@ Sandbox 在 CP 侧默认关闭；默认无网模式可在未部署 LLM 网关时
        }
      }
      ```
-   - 模板可声明 `defaultNetwork` 为 `"none"`（缺省）、`"gateway-only"`、`"internet"` 或 `"internet-gateway"`；调用方可显式覆盖，最终模式按部署与当前 Caller 有效权限校验。非 `none` 模式均须钉死支持对应 `/v1/ready` 能力声明的 `ap-sandbox-daemon` digest（旧 daemon 仅兼容 `none`）。
+   - 模板可声明 `defaultNetwork` 为 `"none"`（缺省）、`"gateway-only"`、`"internet"` 或 `"internet-gateway"`；调用方可显式覆盖，最终模式按部署与当前 Caller 有效权限校验。非 `none` 模式均须通过 `/v1/admin/sandbox/daemon` 钉死支持对应 `/v1/ready` 能力声明的统一 `ap-sandbox-daemon` digest（旧 daemon 仅兼容 `none`）。
 3. **关闭模型能力与存量清理**：移除 `CONTROL_PLANE_SANDBOX_GATEWAY_CLUSTER_IP` 即可阻断所有新建含网关模式（`gateway-only` / `internet-gateway`）沙箱、排队出队及新的 `injectGateway=true` 执行；只要保留 `CONTROL_PLANE_GATEWAY_ADMIN_TOKEN`，CP 仍可继续撤销并清理存量含网关模式的现场。
 4. **未决网关撤权**：若网关注册结果 `unknown` 或撤权暂时不可达，CP 不阻塞 Pod 与原 Secret 的物理清理，保留清理责任并在 `unresolved_since` 留痕，直至注册确认后撤权或到达 `deadlineAt`确认不再能准入后自动收口。
 
@@ -344,13 +349,12 @@ Sandbox 在 CP 侧默认关闭；默认无网模式可在未部署 LLM 网关时
 1. **先核实通用基座依赖**：首次登记基座镜像前，先确认其中具备的 Node/npm、系统 CA 证书、Git、下载与解压工具（如 `curl`/`tar`/`gzip`）、Python、动态链接库、非 root 写入与可执行路径；不假定 `-slim` 镜像齐全，若缺基础系统依赖优先选择已有合适的通用开发基座。
 2. **工具目录与 `PATH` 约定（不改 daemon 自身 PATH 或旧模板）**：
    - 新版 daemon 启动时预建 `/work/bin`、`/work/tools` 和 `/work/cache`。网络模式不决定 PATH；若模板未配置下述路径，使用绝对路径或在每次 Exec 显式设置 `env.PATH`。工具安装到 `/work/tools`，命令入口放到 `/work/bin`（`npm install -g --prefix /work/tools` 的可执行入口在 `/work/tools/bin`，项目本地安装则在 `/work/tools/node_modules/.bin`）。
-   - 在通用开发模板的 `defaultEnv` 中**写出完整系统路径后追加** `:/work/bin:/work/tools/bin`（**不展开 `$PATH`**，保持系统命令优先、不隐式搜索项目目录，且允许单次 Exec 用 `env.PATH` 显式覆盖），并将大缓存与工具数据导向 `/work`（减少 HOME 压力；`TMPDIR` 固定为 `/tmp`，解压仍可能触及 256 MiB）：
+   - 在通用开发模板的 `defaultEnv` 中**写出完整系统路径后追加** `:/work/bin:/work/tools/bin`（**不展开 `$PATH`**，保持系统命令优先、不隐式搜索项目目录，且允许单次 Exec 用 `env.PATH` 显式覆盖），并将大缓存与工具数据导向 `/work`（减少 HOME 压力；`TMPDIR` 固定为 `/tmp`，解压仍可能触及 256 MiB；统一 daemon digest 由 `/v1/admin/sandbox/daemon` 单独登记）：
      ```json
      {
        "name": "node24-dev-b2",
        "platform": "linux/amd64",
        "imageDigest": "registry.example.internal/sandbox/node24-dev@sha256:1111111111111111111111111111111111111111111111111111111111111111",
-       "daemonImageDigest": "registry.example.internal/ap/ap-sandbox-daemon@sha256:2222222222222222222222222222222222222222222222222222222222222222",
        "uid": 1000,
        "gid": 1000,
        "defaultWorkdir": "/work/workspace",

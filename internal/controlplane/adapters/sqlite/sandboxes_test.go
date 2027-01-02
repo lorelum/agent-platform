@@ -109,7 +109,7 @@ func TestSandboxMigrationPreservesLegacyResourcesAndOwnership(t *testing.T) {
 				CallerID:  "caller-a",
 				CreateKey: "concurrent-key-1",
 				Request:   req,
-				PrepareNew: func(_ sandbox.CallerPolicy, _, _ int) (sandbox.Sandbox, error) {
+				PrepareNew: func(_ sandbox.CallerPolicy, _ *sandbox.TemplateSpec, _ bool, _, _ int) (sandbox.Sandbox, error) {
 					return sandbox.Sandbox{
 						ID:                 id,
 						CallerID:           "caller-a",

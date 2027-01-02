@@ -43,8 +43,8 @@
 
 1. **独立双 CA 引导**（独立于常驻 Worker Bridge 的 `paseo-*` 证书）：
    按 [deploy/self-hosted/sandbox/README.md#3-独立-sandbox-证书引导恢复与轮换](../../deploy/self-hosted/sandbox/README.md#3-独立-sandbox-证书引导恢复与轮换) 在私有临时目录运行 `deploy/self-hosted/sandbox/bootstrap-sandbox-certs.sh --cp-namespace <cp-ns> "$WORKDIR/certs"` 生成 `sandbox-server-ca` 与 `sandbox-cp-client` 两个独立 Secret，并通过 `kubectl create -f` 写入 CP 命名空间（严禁用 `kubectl apply -f` 覆盖已有 CA，完成后立即清理临时目录）。CP 所在命名空间的 `ServiceAccount` 须对这两个 Secret 具备 `get` 权限（CP 自身启动另需在其所属命名空间具备常规 `secrets` `list` 权限）。
-2. **固定 digest 模板**：
-   通过 `CONTROL_PLANE_SANDBOX_TEMPLATES_JSON` 声明 `linux/amd64` 模板，镜像与 daemon 均须为规范 `repository@sha256:<64-lower-hex>`（不含 tag，例如 Docker Hub 官方镜像使用 `index.docker.io/library/<repo>@sha256:...`），显式指定非 root `uid` / `gid` 与 `defaultWorkdir`（默认 `/work/workspace`）。模板镜像无需预装任何 AP 程序。
+2. **固定 digest 模板与统一 daemon**：
+   不再通过环境变量注入模板；CP 支持空库冷启动。管理员启动后通过下方在线管理接口登记唯一 `ap-sandbox-daemon` 镜像与 `linux/amd64` 模板（均须为规范 `repository@sha256:<64-lower-hex>`，不含 tag，例如 Docker Hub 官方镜像使用 `index.docker.io/library/<repo>@sha256:...`），显式指定非 root `uid` / `gid` 与 `defaultWorkdir`（默认 `/work/workspace`）。模板镜像无需预装任何 AP 程序。未登记统一 daemon 前，普通模板列表返回空数组、模板详情与新创建返回 `503 SANDBOX_UNAVAILABLE`。
 3. **Caller 凭据与无损轮换**：
    - `CONTROL_PLANE_SANDBOX_CALLERS_JSON` 仅供首次启用时从集群 Secret 一次性导入。未设置或 `[]` 可从零 Caller 启动。后续使用下方管理 API。
 4. **启用与关闭**：
@@ -71,6 +71,22 @@
 **升级与恢复**：首次启用前按[存储升级与恢复](storage-upgrades.md)备份一致库，核对旧 Secret 和现有归属。旧配置每项需合法 ID、显式非负配额及至少一个 ≥32 字节、不重复且不与管理凭据混用的 Token。非法输入整批拒绝；修正后再启动。漏配历史 ID 保留但不可登记或补签；若首次导入遗漏，停写核对备份后用升级前一致库和正确输入重新迁移。成功后移除旧环境变量引用并停用旧 Secret，后续重启忽略旧输入。恢复旧备份可能恢复旧摘要，回退旧 CP 还会重新读取旧 Secret：隔离业务入口，核对备份后所有撤销、禁用和策略变化，重新轮换并验证失效凭据，确认后才恢复流量。数据库不含可找回的 Key。
 
 **上线核验**：记录 CP Pod UID 与重启次数，在同一进程中登记、调权、轮换，分别用两个 Caller 查询 `GET /v1/sandbox/capabilities`、创建并查回原键、交叉访问应为 404。对照部署上限核验受限网络和新模型注入；再次核对 UID 和重启次数未变。
+
+### 在线管理模板与统一 Daemon
+
+与 Caller 共用同一管理员鉴权、management 上下文、同源写保护与 `Cache-Control: no-store`，业务 Caller 不能管理。无物理删除，无 Web 管理页面，提交至 SQLite 即对后续新请求生效。
+
+| 请求 | 输入与结果 |
+|---|---|
+| `GET /v1/admin/sandbox/daemon` | 返回 `{"imageDigest": null, "revision": 0}`（未登记）或当前统一 daemon digest 与 `revision`。 |
+| `PUT /v1/admin/sandbox/daemon` | `{"imageDigest":"registry.example.internal/ap/ap-sandbox-daemon@sha256:<64-hex>","revision":0}`。首次登记传 `revision: 0`，后续 CAS 更新传当前 `revision`，过期返回 409。 |
+| `POST /v1/admin/sandbox/templates` | 最少提供 `name`、`imageDigest`、`uid`、`gid`；缺省 `platform="linux/amd64"`、`defaultWorkdir="/work/workspace"`、`defaultNetwork="none"`、`resourceProfile="standard"`、`defaultEnv={}`、`enabled=true`、`revision=1`。重名返回 409；禁止传入敏感或保留环境变量。 |
+| `GET /v1/admin/sandbox/templates`、`GET /v1/admin/sandbox/templates/{name}` | 返回全部模板（含停用项），按名称升序。 |
+| `PATCH /v1/admin/sandbox/templates/{name}` | 必带当前 `revision` 与至少一项待改字段；名称不可改，未提供字段不变，`defaultEnv` 整体替换（`{}` 清空），`enabled: false` 停用。过期 `revision` 返回 409。 |
+
+未登记统一 daemon 时，普通 `GET /v1/sandbox/templates` 返回空列表，`GET /v1/sandbox/templates/{name}` 与新 `POST /v1/sandboxes` 返回 `503 SANDBOX_UNAVAILABLE`；数据库读失败返回 `503`，不会伪装成空列表。更新或停用模板、升级统一 daemon 只影响新受理，不修改或取消排队中、准备中、运行中及历史实例的原快照；旧 `createKey` 仍按原始默认值与快照重放。
+
+**升级与回退**：旧版使用 `CONTROL_PLANE_SANDBOX_TEMPLATES_JSON` 的站点升级前，须按[存储升级与恢复](storage-upgrades.md)停写备份一致库并保留原模板配置（无自动导入）。升级后由管理员手动登记统一 daemon 与模板，并从部署清单移除旧环境变量；历史实例快照不被改写。如需回退至旧版 CP，须恢复升级前数据库备份及原部署中的模板环境变量配置。
 
 ### 4. 反向代理与 Ingress 传输要求
 
@@ -138,7 +154,7 @@ curl -fsS -H "Authorization: Bearer $AP_SANDBOX_TOKEN" \
 
 模板列表展示的是配置，不是授权。创建前以当前 Caller 的 `allowedNetworks` 判断可选模式；若模板的 `defaultNetwork` 不在其中，请显式选择符合任务要求的可用模式。`modelCapabilityEnabled` 不能单独判断是否允许联网。
 
-查看 `modelCapabilityEnabled` 与 `allowedNetworks`（仅列出当前部署与该 Caller 实际可用的模式组合，取自 `none` / `gateway-only` / `internet` / `internet-gateway`）；默认未启用公网与模型能力时为 `modelCapabilityEnabled: false`、`allowedNetworks: ["none"]`，请求未开放或未授权的模式不会静默降级。
+查看 `modelCapabilityEnabled`、`gateway` 与 `allowedNetworks`（仅列出当前部署与该 Caller 实际可用的模式组合，取自 `none` / `gateway-only` / `internet` / `internet-gateway`）；默认未启用公网与模型能力时为 `modelCapabilityEnabled: false`、`gateway: null`、`allowedNetworks: ["none"]`，请求未开放或未授权的模式不会静默降级。当 `modelCapabilityEnabled` 为 `true` 时，`gateway` 仅返回当前 Caller 在每个新现场可登记的 `models`、`protocols`、`maxRequests`、`maxConcurrent`（不代表实时余量、网关健康或任意模型与协议组合保证，不含网关地址、凭据或摘要）；平台关闭或 Caller 无网关策略时 `gateway` 显式为 `null`。
 
 `ready` 表示 CP 已确认运行环境就绪，不证明公网或 DNS 可达。联网超时先核对 Pod 的 `ap.sandbox/network` 标签和部署侧实际生效的 DNS、出站策略；同时用 `none` 做反向验证，排除其他策略意外放行。
 

@@ -118,10 +118,10 @@ func newB1Service(t *testing.T, store sandbox.Store, rt *fakeRuntime, gw sandbox
 		}
 	}
 	setCallers(t, store, callers)
+	setAssets(t, store, []sandbox.TemplateSpec{defaultTemplate(), gatewayCodexTemplate()})
 	svc, err := sandbox.New(store, rt, sandbox.Options{
 		GlobalMaxActive:        4,
 		GlobalMaxQueued:        8,
-		Templates:              []sandbox.TemplateSpec{defaultTemplate(), gatewayCodexTemplate()},
 		Gateway:                gw,
 		GatewayClusterIP:       gwIP,
 		PollInterval:           10 * time.Millisecond,
@@ -666,9 +666,10 @@ func TestSandboxB1RecoveryAndUnifiedCleanupBoundaries(t *testing.T) {
 		// Restart with both budgets set to one. The obligation remains, but no
 		// original resources remain to charge against the next offline sandbox.
 		setCallers(t, store, []sandbox.CallerPolicy{{CallerID: "caller-gw", MaxActive: 1, MaxQueued: 1}})
+		setAssets(t, store, []sandbox.TemplateSpec{gatewayCodexTemplate()})
 		svc, err := sandbox.New(store, rt, sandbox.Options{
 			GlobalMaxActive: 1, GlobalMaxQueued: 1, CleanupConcurrency: 1,
-			Templates: []sandbox.TemplateSpec{gatewayCodexTemplate()}, Gateway: gw, Now: clock.Now,
+			Gateway: gw, Now: clock.Now,
 		})
 		if err != nil {
 			t.Fatal(err)

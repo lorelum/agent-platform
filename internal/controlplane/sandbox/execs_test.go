@@ -829,10 +829,10 @@ func TestSandboxExecReviewRegressionsBatchSyncTripleIdentityAndPrecision(t *test
 		store := &failExecStore{Store: baseStore}
 		rt := newFakeRuntime(clock)
 		setCallers(t, store, []sandbox.CallerPolicy{{CallerID: "caller-a", MaxActive: 2, MaxQueued: 4}})
+		setAssets(t, store, []sandbox.TemplateSpec{defaultTemplate()})
 		svc, err := sandbox.New(store, rt, sandbox.Options{
 			GlobalMaxActive: 4, GlobalMaxQueued: 8,
-			Templates: []sandbox.TemplateSpec{defaultTemplate()},
-			Now:       clock.Now,
+			Now: clock.Now,
 		})
 		if err != nil {
 			t.Fatal(err)
@@ -938,10 +938,10 @@ func TestSandboxExecReviewRegressionsBatchSyncTripleIdentityAndPrecision(t *test
 		store := &failExecStore{Store: baseStore}
 		rt := newFakeRuntime(clock)
 		setCallers(t, store, []sandbox.CallerPolicy{{CallerID: "caller-a", MaxActive: 2, MaxQueued: 4}})
+		setAssets(t, store, []sandbox.TemplateSpec{defaultTemplate()})
 		svc, err := sandbox.New(store, rt, sandbox.Options{
 			GlobalMaxActive: 4, GlobalMaxQueued: 8,
-			Templates: []sandbox.TemplateSpec{defaultTemplate()},
-			Now:       clock.Now,
+			Now: clock.Now,
 		})
 		if err != nil {
 			t.Fatal(err)

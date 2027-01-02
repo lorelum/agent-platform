@@ -132,12 +132,11 @@ func TestSandboxB1HTTPPermissionsAndExecInjectionContract(t *testing.T) {
 			DefaultNetwork: sandbox.NetworkGatewayOnly, ResourceProfile: sandbox.ResourceProfileStandard,
 		},
 	}
+	seedHTTPAssets(t, srv, tmpls)
 	rt := newStubB1Runtime()
 	svc, err := sandbox.New(fixtureStore(srv), rt, sandbox.Options{
-		GlobalMaxActive: 4,
-		GlobalMaxQueued: 8,
-
-		Templates:        tmpls,
+		GlobalMaxActive:  4,
+		GlobalMaxQueued:  8,
 		Gateway:          stubB1Gateway{},
 		GatewayClusterIP: "10.96.0.82",
 	})
@@ -222,7 +221,7 @@ func TestSandboxB1HTTPPermissionsAndExecInjectionContract(t *testing.T) {
 			t.Fatalf("enable internet: %d", rec.Code)
 		}
 	}
-	svcOn, err := sandbox.New(fixtureStore(srv), rt, sandbox.Options{GlobalMaxActive: 4, GlobalMaxQueued: 8, Templates: tmpls, InternetEnabled: true, Gateway: stubB1Gateway{}, GatewayClusterIP: "203.0.113.82"})
+	svcOn, err := sandbox.New(fixtureStore(srv), rt, sandbox.Options{GlobalMaxActive: 4, GlobalMaxQueued: 8, InternetEnabled: true, Gateway: stubB1Gateway{}, GatewayClusterIP: "203.0.113.82"})
 	if err != nil {
 		t.Fatal(err)
 	}

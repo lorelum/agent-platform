@@ -14,25 +14,10 @@ import (
 
 func (s *Server) sandboxCallerRoutes() {
 	const base = "/v1/admin/sandbox/callers"
-	register := func(path string, methods map[string]http.HandlerFunc) {
-		h := methodHandlers(methods)
-		s.mux.Handle(base+path, s.requireAuth(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			w.Header().Set("Cache-Control", "no-store")
-			if r.Header.Get("Authorization") == "" && r.Header.Get("X-AP-Context") != "management" {
-				writeAPIError(w, 403, "FORBIDDEN", "management context required")
-				return
-			}
-			if s.sandboxes == nil || !s.cfg.SandboxEnabled {
-				writeSandboxError(w, sandbox.ErrUnavailable)
-				return
-			}
-			h.ServeHTTP(w, r)
-		})))
-	}
-	register("", map[string]http.HandlerFunc{"GET": s.readCallers, "POST": s.writeCaller})
-	register("/{callerId}", map[string]http.HandlerFunc{"GET": s.readCallers, "PATCH": s.writeCaller})
-	register("/{callerId}/tokens", map[string]http.HandlerFunc{"POST": s.writeCaller})
-	register("/{callerId}/tokens/{keyId}", map[string]http.HandlerFunc{"DELETE": s.writeCaller})
+	s.registerSandboxAdminRoute(base, map[string]http.HandlerFunc{"GET": s.readCallers, "POST": s.writeCaller})
+	s.registerSandboxAdminRoute(base+"/{callerId}", map[string]http.HandlerFunc{"GET": s.readCallers, "PATCH": s.writeCaller})
+	s.registerSandboxAdminRoute(base+"/{callerId}/tokens", map[string]http.HandlerFunc{"POST": s.writeCaller})
+	s.registerSandboxAdminRoute(base+"/{callerId}/tokens/{keyId}", map[string]http.HandlerFunc{"DELETE": s.writeCaller})
 }
 
 func callerError(w http.ResponseWriter, err error) {

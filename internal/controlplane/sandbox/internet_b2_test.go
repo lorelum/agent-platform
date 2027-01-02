@@ -41,10 +41,10 @@ func newB2Service(
 		}
 	}
 	setCallers(t, store, callers)
+	setAssets(t, store, templates)
 	svc, err := sandbox.New(store, rt, sandbox.Options{
 		GlobalMaxActive:        8,
 		GlobalMaxQueued:        16,
-		Templates:              templates,
 		InternetEnabled:        internetEnabled,
 		Gateway:                gw,
 		GatewayClusterIP:       gwIP,

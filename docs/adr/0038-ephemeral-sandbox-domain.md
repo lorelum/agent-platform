@@ -53,7 +53,7 @@ CP HTTP + controlplane/sandbox（SQLite 追加迁移 + 独立 K8s 创建/清理�
 
 - **信任与存在性隐藏**：
   - 专用 Sandbox Caller Bearer 独立于管理 Token 和用户 Cookie；`callerId` 仅由服务端凭据映射决定，轮换密钥不改变归属与幂等域。
-  - Caller 策略和 Key 摘要由 CP SQLite 持有，管理员写入共用同一修订号。以每次授权直接读库的成本，换取提交即生效、无缓存失效窗口；准入和出队在写事务内读取，外部调用不占事务。读取失败不放行，也不推断为撤权。部署上限仍独立生效。
+  - Caller 策略、Key 摘要以及固定模板和唯一 daemon digest 均由 CP SQLite 持有，管理员写入按 revision 做乐观并发控制。以每次授权或新受理直接读库的成本，换取提交即生效、无缓存失效窗口；准入和出队在短写事务内读取，外部调用不占事务。读取失败不放行也不伪装为空列表，也不推断为撤权。更新或停用模板、更换统一 daemon 只影响新受理，不修改排队、运行中及历史实例快照。部署上限仍独立生效。
   - 首次启用整批导入旧配置，空导入也记录完成；不持续同步 Secret，以免重启复活旧 Key。历史缺配、禁用或无 Key 都不释放归属。签发明文只交付一次，恢复备份须先排除旧授权复活。
   - 任意带 `sandboxId` 或三类键的端点先校验归属：跨 Caller、不存在与已过期清理返回完全相同的 `404` 结构，不泄露他人资源存在性；列表先按 `callerId` 过滤再分页；`403` 仅用于不泄露他人资源存在性的能力/策略拒绝。
   - 上游模型 Key、CP 管理密钥、Caller API Key、CP 客户端私钥、用户外部凭据与 K8s SA Token 均不进沙箱；普通 `env` 禁覆盖 `AP_*`。模型网关与公网出站均默认关闭，新请求按「公网部署开关（`422 SANDBOX_INTERNET_CAPABILITY_DISABLED`）→ 模型部署能力（`422 SANDBOX_MODEL_CAPABILITY_DISABLED`）→ Caller 权限（`403 SANDBOX_CAPABILITY_FORBIDDEN`）」校验，网关运行时不可达（`503`）语义分离，均不静默降级；模板 `defaultNetwork` 不授予权限，但部署关闭时仍允许启动、恢复及接受显式降级。

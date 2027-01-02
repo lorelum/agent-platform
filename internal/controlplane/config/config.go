@@ -65,7 +65,6 @@ type Config struct {
 	SandboxGlobalMaxActive  int
 	SandboxGlobalMaxQueued  int
 	SandboxTimeLimits       sandbox.TimeLimits
-	SandboxTemplates        []sandbox.TemplateSpec
 }
 
 // Load 从 env + flags 加载配置（env 优先，未设用默认值）。
@@ -112,13 +111,6 @@ func Load() (*Config, error) {
 		return nil, err
 	}
 
-	var sandboxTemplates []sandbox.TemplateSpec
-	if sandboxEnabled {
-		sandboxTemplates, err = parseSandboxTemplatesJSON(os.Getenv("CONTROL_PLANE_SANDBOX_TEMPLATES_JSON"))
-		if err != nil {
-			return nil, err
-		}
-	}
 	c := &Config{
 		ListenAddr:              envOr("CONTROL_PLANE_LISTEN", ":8080"),
 		DBPath:                  envOr("CONTROL_PLANE_DB", home+"/.agent-platform/control-plane.db"),
@@ -143,7 +135,6 @@ func Load() (*Config, error) {
 		SandboxGlobalMaxActive:  sandboxGlobalMaxActive,
 		SandboxGlobalMaxQueued:  sandboxGlobalMaxQueued,
 		SandboxTimeLimits:       limits,
-		SandboxTemplates:        sandboxTemplates,
 	}
 	applyInClusterDefaults(c)
 	if err := c.validate(); err != nil {

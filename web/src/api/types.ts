@@ -1697,6 +1697,71 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/admin/sandbox/templates": {
+        parameters: {
+            query?: never;
+            header?: {
+                /** @description 管理员 Cookie 必须显式选择管理上下文，写操作还需同源 Origin；管理 Bearer 自带管理上下文。 */
+                "X-AP-Context"?: "management";
+            };
+            path?: never;
+            cookie?: never;
+        };
+        /** @description 仅 CP 管理员。列出 SQLite 中全部 Sandbox 模板（含停用项），按名称升序排列，零外部 Registry 访问。 */
+        get: operations["listManagedSandboxTemplates"];
+        put?: never;
+        /** @description 仅 CP 管理员。在线登记新模板（SQLite 提交即生效，revision 从 1 开始，名称不可变，无物理删除）。模板不携带逐模板 daemon 覆盖。 */
+        post: operations["createManagedSandboxTemplate"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/admin/sandbox/templates/{name}": {
+        parameters: {
+            query?: never;
+            header?: {
+                /** @description 管理员 Cookie 必须显式选择管理上下文，写操作还需同源 Origin；管理 Bearer 自带管理上下文。 */
+                "X-AP-Context"?: "management";
+            };
+            path: {
+                name: string;
+            };
+            cookie?: never;
+        };
+        /** @description 仅 CP 管理员。查询单个 Sandbox 模板详情（含停用项）。 */
+        get: operations["getManagedSandboxTemplate"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        /** @description 仅 CP 管理员。按当前 revision 原子更新或启停模板；未提供字段保持不变，defaultEnv 整体替换（空对象清空），只影响新受理。无物理删除。 */
+        patch: operations["updateManagedSandboxTemplate"];
+        trace?: never;
+    };
+    "/v1/admin/sandbox/daemon": {
+        parameters: {
+            query?: never;
+            header?: {
+                /** @description 管理员 Cookie 必须显式选择管理上下文，写操作还需同源 Origin；管理 Bearer 自带管理上下文。 */
+                "X-AP-Context"?: "management";
+            };
+            path?: never;
+            cookie?: never;
+        };
+        /** @description 仅 CP 管理员。查询平台唯一 Sandbox daemon 镜像 digest 与 revision；未登记时返回 imageDigest=null、revision=0。 */
+        get: operations["getManagedSandboxDaemon"];
+        /** @description 仅 CP 管理员。登记或按 revision CAS 更新平台唯一 daemon 镜像 digest（首次 PUT 传 revision=0，后续传当前 revision；过期返 409）。无物理删除，只影响新受理。 */
+        put: operations["updateManagedSandboxDaemon"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/sandbox/capabilities": {
         parameters: {
             query?: never;
@@ -1706,7 +1771,7 @@ export interface paths {
         };
         /**
          * 查询当前 Sandbox Caller 的能力、固定资源档、配额与限额
-         * @description 仅接受专用 sandboxBearer；未启用 Sandbox 子系统时返 503 SANDBOX_UNAVAILABLE。按部署配置与当前 Caller 有效权限返回 modelCapabilityEnabled 与 allowedNetworks（none、gateway-only、internet、internet-gateway 中当前 Caller 实际可用的组合），零外部 Registry 或网关访问。
+         * @description 仅接受专用 sandboxBearer；未启用 Sandbox 子系统时返 503 SANDBOX_UNAVAILABLE。按部署配置与当前 Caller 有效权限返回 modelCapabilityEnabled、gateway（modelCapabilityEnabled 为真时返回 models、protocols、maxRequests、maxConcurrent，否则显式 null；仅代表每个新现场可登记的权限，不含地址/凭据/摘要）与 allowedNetworks（none、gateway-only、internet、internet-gateway 中当前 Caller 实际可用的组合），零外部 Registry 或网关访问。
          */
         get: operations["getSandboxCapabilities"];
         put?: never;
@@ -1725,8 +1790,8 @@ export interface paths {
             cookie?: never;
         };
         /**
-         * 列出当前已钉死的 Sandbox 模板
-         * @description 来自 CP 启动配置，零外部 Registry 访问。
+         * 列出当前已启用且可组装统一 daemon 的 Sandbox 模板
+         * @description 从 CP SQLite 读取已启用模板并组装当前统一 daemonImageDigest，按名称升序返回，零外部 Registry 访问。未登记统一 daemon 时返回空列表；停用模板不可见；数据库读失败返回 503 SANDBOX_UNAVAILABLE，不伪装为空列表。
          */
         get: operations["listSandboxTemplates"];
         put?: never;
@@ -1747,8 +1812,8 @@ export interface paths {
             cookie?: never;
         };
         /**
-         * 查询单个已钉死的 Sandbox 模板
-         * @description 零外部 Registry 访问；不存在或未授权统一返回 404 SANDBOX_NOT_FOUND。
+         * 查询单个已启用且可组装统一 daemon 的 Sandbox 模板
+         * @description 从 CP SQLite 读取并组装当前统一 daemonImageDigest，零外部 Registry 访问。未登记统一 daemon 或数据库读失败返回 503 SANDBOX_UNAVAILABLE；不存在或已停用返回 404 SANDBOX_NOT_FOUND。
          */
         get: operations["getSandboxTemplate"];
         put?: never;
@@ -1797,7 +1862,7 @@ export interface paths {
         put?: never;
         /**
          * 幂等排队创建隔离沙箱现场
-         * @description 必须携带单个 Idempotency-Key 头（^[A-Za-z0-9._:-]{1,128}$，禁 "." / ".."）。 先在当前 callerId 作用域查找已有 createKey（按旧记录原始默认值补齐后比较规范 SHA-256 指纹）： 同键同参返 200 原记录，异参返 409 SANDBOX_IDEMPOTENCY_CONFLICT；新请求核验当前模板、策略与配额后入队 queued 返 202 与 Location。
+         * @description 必须携带单个 Idempotency-Key 头（^[A-Za-z0-9._:-]{1,128}$，禁 "." / ".."）。 先在当前 callerId 作用域查找已有 createKey（按旧记录原始默认值补齐后比较规范 SHA-256 指纹）： 同键同参返 200 原记录，异参返 409 SANDBOX_IDEMPOTENCY_CONFLICT；新请求同事务读取当前已启用模板与统一 daemon、核验策略与配额后入队 queued 返 202 与 Location（未登记 daemon 返 503 SANDBOX_UNAVAILABLE，模板不存在或已停用返 404 SANDBOX_NOT_FOUND）。
          */
         post: operations["createSandbox"];
         delete?: never;
@@ -4056,11 +4121,114 @@ export interface components {
         SandboxCallerRevision: {
             revision: number;
         };
+        SandboxManagedTemplate: {
+            name: string;
+            /** @enum {string} */
+            platform: "linux/amd64";
+            /** @description 规范 repository@sha256:<64位小写十六进制> 引用，不接受 tag。 */
+            imageDigest: string;
+            /** Format: int64 */
+            uid: number;
+            /** Format: int64 */
+            gid: number;
+            /** @description /work/workspace 或其下规范子路径。 */
+            defaultWorkdir: string;
+            /** @enum {string} */
+            defaultNetwork: "none" | "gateway-only" | "internet" | "internet-gateway";
+            /** @enum {string} */
+            resourceProfile: "standard";
+            defaultEnv: {
+                [key: string]: string;
+            };
+            enabled: boolean;
+            /** Format: int64 */
+            revision: number;
+        };
+        SandboxManagedTemplateList: {
+            items: components["schemas"]["SandboxManagedTemplate"][];
+        };
+        SandboxManagedTemplateCreate: {
+            name: string;
+            /**
+             * @description 省略时默认 linux/amd64。
+             * @enum {string}
+             */
+            platform?: "linux/amd64";
+            /** @description 规范 repository@sha256:<64位小写十六进制> 引用，不接受 tag。 */
+            imageDigest: string;
+            /** Format: int64 */
+            uid: number;
+            /** Format: int64 */
+            gid: number;
+            /** @description 省略时默认 /work/workspace。 */
+            defaultWorkdir?: string;
+            /**
+             * @description 省略时默认 none。
+             * @enum {string}
+             */
+            defaultNetwork?: "none" | "gateway-only" | "internet" | "internet-gateway";
+            /**
+             * @description 省略时默认 standard。
+             * @enum {string}
+             */
+            resourceProfile?: "standard";
+            /** @description 省略时默认空对象；禁止保留键（AP_*、HOME、TMPDIR）及敏感凭据。 */
+            defaultEnv?: {
+                [key: string]: string;
+            };
+            /** @description 省略时默认 true。 */
+            enabled?: boolean;
+        };
+        /** @description 省略字段保持不变，defaultEnv 整体替换（空对象清空），名称不可修改。 */
+        SandboxManagedTemplatePatch: {
+            /** Format: int64 */
+            revision: number;
+            /** @enum {string} */
+            platform?: "linux/amd64";
+            /** @description 规范 repository@sha256:<64位小写十六进制> 引用，不接受 tag。 */
+            imageDigest?: string;
+            /** Format: int64 */
+            uid?: number;
+            /** Format: int64 */
+            gid?: number;
+            defaultWorkdir?: string;
+            /** @enum {string} */
+            defaultNetwork?: "none" | "gateway-only" | "internet" | "internet-gateway";
+            /** @enum {string} */
+            resourceProfile?: "standard";
+            defaultEnv?: {
+                [key: string]: string;
+            };
+            enabled?: boolean;
+        };
+        SandboxManagedDaemon: {
+            imageDigest: string | null;
+            /** Format: int64 */
+            revision: number;
+        };
+        SandboxManagedDaemonPut: {
+            /** @description 规范 repository@sha256:<64位小写十六进制> 引用，不接受 tag。 */
+            imageDigest: string;
+            /**
+             * Format: int64
+             * @description 首次登记传 0，后续更新传当前 revision。
+             */
+            revision: number;
+        };
+        /** @description 当前 Caller 在每个新现场可登记的模型网关授权，不代表实时余量、网关健康或任意模型协议组合保证。 */
+        SandboxCapabilitiesGateway: {
+            models: string[];
+            protocols: ("chat" | "messages" | "responses")[];
+            maxRequests: number;
+            maxConcurrent: number;
+        };
         SandboxCapabilities: {
             /** @enum {string} */
             contractVersion: "v1";
             callerId: string;
             modelCapabilityEnabled: boolean;
+            /** @description modelCapabilityEnabled 为真时返回当前 Caller 实际生效的网关授权，否则显式 null（含平台未启用网关但数据库保留策略，或 Caller 无网关策略）；不返回地址、凭据或摘要。 */
+            gateway?: components["schemas"]["SandboxCapabilitiesGateway"] | null;
             allowedNetworks: ("none" | "gateway-only" | "internet" | "internet-gateway")[];
             resourceProfiles: components["schemas"]["SandboxResourceProfile"][];
             quotas: components["schemas"]["SandboxQuotas"];
@@ -8024,6 +8192,201 @@ export interface operations {
             403: components["responses"]["Forbidden"];
             404: components["responses"]["NotFound"];
             409: components["responses"]["Conflict"];
+            500: components["responses"]["Internal"];
+            503: components["responses"]["SandboxCallerUnavailable"];
+        };
+    };
+    listManagedSandboxTemplates: {
+        parameters: {
+            query?: never;
+            header?: {
+                /** @description 管理员 Cookie 必须显式选择管理上下文，写操作还需同源 Origin；管理 Bearer 自带管理上下文。 */
+                "X-AP-Context"?: "management";
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 平台已登记的全部 Sandbox 模板。 */
+            200: {
+                headers: {
+                    "Cache-Control"?: "no-store";
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SandboxManagedTemplateList"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            500: components["responses"]["Internal"];
+            503: components["responses"]["SandboxCallerUnavailable"];
+        };
+    };
+    createManagedSandboxTemplate: {
+        parameters: {
+            query?: never;
+            header?: {
+                /** @description 管理员 Cookie 必须显式选择管理上下文，写操作还需同源 Origin；管理 Bearer 自带管理上下文。 */
+                "X-AP-Context"?: "management";
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SandboxManagedTemplateCreate"];
+            };
+        };
+        responses: {
+            /** @description 已创建的 Sandbox 模板。 */
+            201: {
+                headers: {
+                    "Cache-Control"?: "no-store";
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SandboxManagedTemplate"];
+                };
+            };
+            400: components["responses"]["InvalidArgument"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            409: components["responses"]["Conflict"];
+            413: components["responses"]["SandboxCallerPayloadTooLarge"];
+            500: components["responses"]["Internal"];
+            503: components["responses"]["SandboxCallerUnavailable"];
+        };
+    };
+    getManagedSandboxTemplate: {
+        parameters: {
+            query?: never;
+            header?: {
+                /** @description 管理员 Cookie 必须显式选择管理上下文，写操作还需同源 Origin；管理 Bearer 自带管理上下文。 */
+                "X-AP-Context"?: "management";
+            };
+            path: {
+                name: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Sandbox 模板详情。 */
+            200: {
+                headers: {
+                    "Cache-Control"?: "no-store";
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SandboxManagedTemplate"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            500: components["responses"]["Internal"];
+            503: components["responses"]["SandboxCallerUnavailable"];
+        };
+    };
+    updateManagedSandboxTemplate: {
+        parameters: {
+            query?: never;
+            header?: {
+                /** @description 管理员 Cookie 必须显式选择管理上下文，写操作还需同源 Origin；管理 Bearer 自带管理上下文。 */
+                "X-AP-Context"?: "management";
+            };
+            path: {
+                name: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SandboxManagedTemplatePatch"];
+            };
+        };
+        responses: {
+            /** @description 更新后的 Sandbox 模板。 */
+            200: {
+                headers: {
+                    "Cache-Control"?: "no-store";
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SandboxManagedTemplate"];
+                };
+            };
+            400: components["responses"]["InvalidArgument"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            413: components["responses"]["SandboxCallerPayloadTooLarge"];
+            500: components["responses"]["Internal"];
+            503: components["responses"]["SandboxCallerUnavailable"];
+        };
+    };
+    getManagedSandboxDaemon: {
+        parameters: {
+            query?: never;
+            header?: {
+                /** @description 管理员 Cookie 必须显式选择管理上下文，写操作还需同源 Origin；管理 Bearer 自带管理上下文。 */
+                "X-AP-Context"?: "management";
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 当前统一 daemon 镜像配置。 */
+            200: {
+                headers: {
+                    "Cache-Control"?: "no-store";
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SandboxManagedDaemon"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            500: components["responses"]["Internal"];
+            503: components["responses"]["SandboxCallerUnavailable"];
+        };
+    };
+    updateManagedSandboxDaemon: {
+        parameters: {
+            query?: never;
+            header?: {
+                /** @description 管理员 Cookie 必须显式选择管理上下文，写操作还需同源 Origin；管理 Bearer 自带管理上下文。 */
+                "X-AP-Context"?: "management";
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SandboxManagedDaemonPut"];
+            };
+        };
+        responses: {
+            /** @description 更新后的统一 daemon 镜像配置。 */
+            200: {
+                headers: {
+                    "Cache-Control"?: "no-store";
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SandboxManagedDaemon"];
+                };
+            };
+            400: components["responses"]["InvalidArgument"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            409: components["responses"]["Conflict"];
+            413: components["responses"]["SandboxCallerPayloadTooLarge"];
             500: components["responses"]["Internal"];
             503: components["responses"]["SandboxCallerUnavailable"];
         };

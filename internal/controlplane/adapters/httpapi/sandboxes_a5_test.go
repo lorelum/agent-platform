@@ -111,10 +111,9 @@ func TestSandboxA5HTTPBudgetsValidationCrossCallerAndLogs(t *testing.T) {
 		UID:               1000, GID: 1000, DefaultWorkdir: "/work/workspace", DefaultNetwork: sandbox.NetworkNone,
 		ResourceProfile: sandbox.ResourceProfileStandard, DefaultEnv: map[string]string{"LANG": "C.UTF-8"},
 	}
+	seedHTTPAssets(t, srv, []sandbox.TemplateSpec{tmpl})
 	svc, err := sandbox.New(fixtureStore(srv), rt, sandbox.Options{
 		GlobalMaxActive: 4, GlobalMaxQueued: 4,
-
-		Templates: []sandbox.TemplateSpec{tmpl},
 	})
 	if err != nil {
 		t.Fatal(err)

@@ -2538,12 +2538,144 @@ paths:
         '409': { $ref: '#/components/responses/Conflict' }
         '500': { $ref: '#/components/responses/Internal' }
         '503': { $ref: '#/components/responses/SandboxCallerUnavailable' }
+  /v1/admin/sandbox/templates:
+    parameters:
+      - { in: header, name: X-AP-Context, description: 管理员 Cookie 必须显式选择管理上下文，写操作还需同源 Origin；管理 Bearer 自带管理上下文。, schema: { type: string, enum: [management] } }
+    get:
+      tags: [sandboxes]
+      operationId: listManagedSandboxTemplates
+      description: 仅 CP 管理员。列出 SQLite 中全部 Sandbox 模板（含停用项），按名称升序排列，零外部 Registry 访问。
+      responses:
+        '200':
+          description: 平台已登记的全部 Sandbox 模板。
+          headers:
+            Cache-Control: { schema: { type: string, const: no-store } }
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/SandboxManagedTemplateList' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '500': { $ref: '#/components/responses/Internal' }
+        '503': { $ref: '#/components/responses/SandboxCallerUnavailable' }
+    post:
+      tags: [sandboxes]
+      operationId: createManagedSandboxTemplate
+      description: 仅 CP 管理员。在线登记新模板（SQLite 提交即生效，revision 从 1 开始，名称不可变，无物理删除）。模板不携带逐模板 daemon 覆盖。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/SandboxManagedTemplateCreate' }
+      responses:
+        '201':
+          description: 已创建的 Sandbox 模板。
+          headers:
+            Cache-Control: { schema: { type: string, const: no-store } }
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/SandboxManagedTemplate' }
+        '400': { $ref: '#/components/responses/InvalidArgument' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '413': { $ref: '#/components/responses/SandboxCallerPayloadTooLarge' }
+        '500': { $ref: '#/components/responses/Internal' }
+        '503': { $ref: '#/components/responses/SandboxCallerUnavailable' }
+  /v1/admin/sandbox/templates/{name}:
+    parameters:
+      - { in: header, name: X-AP-Context, description: 管理员 Cookie 必须显式选择管理上下文，写操作还需同源 Origin；管理 Bearer 自带管理上下文。, schema: { type: string, enum: [management] } }
+      - { in: path, name: name, required: true, schema: { type: string, minLength: 1, maxLength: 64 } }
+    get:
+      tags: [sandboxes]
+      operationId: getManagedSandboxTemplate
+      description: 仅 CP 管理员。查询单个 Sandbox 模板详情（含停用项）。
+      responses:
+        '200':
+          description: Sandbox 模板详情。
+          headers:
+            Cache-Control: { schema: { type: string, const: no-store } }
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/SandboxManagedTemplate' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '500': { $ref: '#/components/responses/Internal' }
+        '503': { $ref: '#/components/responses/SandboxCallerUnavailable' }
+    patch:
+      tags: [sandboxes]
+      operationId: updateManagedSandboxTemplate
+      description: 仅 CP 管理员。按当前 revision 原子更新或启停模板；未提供字段保持不变，defaultEnv 整体替换（空对象清空），只影响新受理。无物理删除。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/SandboxManagedTemplatePatch' }
+      responses:
+        '200':
+          description: 更新后的 Sandbox 模板。
+          headers:
+            Cache-Control: { schema: { type: string, const: no-store } }
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/SandboxManagedTemplate' }
+        '400': { $ref: '#/components/responses/InvalidArgument' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '413': { $ref: '#/components/responses/SandboxCallerPayloadTooLarge' }
+        '500': { $ref: '#/components/responses/Internal' }
+        '503': { $ref: '#/components/responses/SandboxCallerUnavailable' }
+  /v1/admin/sandbox/daemon:
+    parameters:
+      - { in: header, name: X-AP-Context, description: 管理员 Cookie 必须显式选择管理上下文，写操作还需同源 Origin；管理 Bearer 自带管理上下文。, schema: { type: string, enum: [management] } }
+    get:
+      tags: [sandboxes]
+      operationId: getManagedSandboxDaemon
+      description: 仅 CP 管理员。查询平台唯一 Sandbox daemon 镜像 digest 与 revision；未登记时返回 imageDigest=null、revision=0。
+      responses:
+        '200':
+          description: 当前统一 daemon 镜像配置。
+          headers:
+            Cache-Control: { schema: { type: string, const: no-store } }
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/SandboxManagedDaemon' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '500': { $ref: '#/components/responses/Internal' }
+        '503': { $ref: '#/components/responses/SandboxCallerUnavailable' }
+    put:
+      tags: [sandboxes]
+      operationId: updateManagedSandboxDaemon
+      description: 仅 CP 管理员。登记或按 revision CAS 更新平台唯一 daemon 镜像 digest（首次 PUT 传 revision=0，后续传当前 revision；过期返 409）。无物理删除，只影响新受理。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/SandboxManagedDaemonPut' }
+      responses:
+        '200':
+          description: 更新后的统一 daemon 镜像配置。
+          headers:
+            Cache-Control: { schema: { type: string, const: no-store } }
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/SandboxManagedDaemon' }
+        '400': { $ref: '#/components/responses/InvalidArgument' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '413': { $ref: '#/components/responses/SandboxCallerPayloadTooLarge' }
+        '500': { $ref: '#/components/responses/Internal' }
+        '503': { $ref: '#/components/responses/SandboxCallerUnavailable' }
   /v1/sandbox/capabilities:
     get:
       tags: [sandboxes]
       operationId: getSandboxCapabilities
       summary: 查询当前 Sandbox Caller 的能力、固定资源档、配额与限额
-      description: 仅接受专用 sandboxBearer；未启用 Sandbox 子系统时返 503 SANDBOX_UNAVAILABLE。按部署配置与当前 Caller 有效权限返回 modelCapabilityEnabled 与 allowedNetworks（none、gateway-only、internet、internet-gateway 中当前 Caller 实际可用的组合），零外部 Registry 或网关访问。
+      description: 仅接受专用 sandboxBearer；未启用 Sandbox 子系统时返 503 SANDBOX_UNAVAILABLE。按部署配置与当前 Caller 有效权限返回 modelCapabilityEnabled、gateway（modelCapabilityEnabled 为真时返回 models、protocols、maxRequests、maxConcurrent，否则显式 null；仅代表每个新现场可登记的权限，不含地址/凭据/摘要）与 allowedNetworks（none、gateway-only、internet、internet-gateway 中当前 Caller 实际可用的组合），零外部 Registry 或网关访问。
       security:
         - sandboxBearer: []
       responses:
@@ -2573,8 +2705,8 @@ paths:
     get:
       tags: [sandboxes]
       operationId: listSandboxTemplates
-      summary: 列出当前已钉死的 Sandbox 模板
-      description: 来自 CP 启动配置，零外部 Registry 访问。
+      summary: 列出当前已启用且可组装统一 daemon 的 Sandbox 模板
+      description: 从 CP SQLite 读取已启用模板并组装当前统一 daemonImageDigest，按名称升序返回，零外部 Registry 访问。未登记统一 daemon 时返回空列表；停用模板不可见；数据库读失败返回 503 SANDBOX_UNAVAILABLE，不伪装为空列表。
       security:
         - sandboxBearer: []
       responses:
@@ -2606,8 +2738,8 @@ paths:
     get:
       tags: [sandboxes]
       operationId: getSandboxTemplate
-      summary: 查询单个已钉死的 Sandbox 模板
-      description: 零外部 Registry 访问；不存在或未授权统一返回 404 SANDBOX_NOT_FOUND。
+      summary: 查询单个已启用且可组装统一 daemon 的 Sandbox 模板
+      description: 从 CP SQLite 读取并组装当前统一 daemonImageDigest，零外部 Registry 访问。未登记统一 daemon 或数据库读失败返回 503 SANDBOX_UNAVAILABLE；不存在或已停用返回 404 SANDBOX_NOT_FOUND。
       security:
         - sandboxBearer: []
       responses:
@@ -2685,7 +2817,7 @@ paths:
       description: >-
         必须携带单个 Idempotency-Key 头（^[A-Za-z0-9._:-]{1,128}$，禁 "." / ".."）。
         先在当前 callerId 作用域查找已有 createKey（按旧记录原始默认值补齐后比较规范 SHA-256 指纹）：
-        同键同参返 200 原记录，异参返 409 SANDBOX_IDEMPOTENCY_CONFLICT；新请求核验当前模板、策略与配额后入队 queued 返 202 与 Location。
+        同键同参返 200 原记录，异参返 409 SANDBOX_IDEMPOTENCY_CONFLICT；新请求同事务读取当前已启用模板与统一 daemon、核验策略与配额后入队 queued 返 202 与 Location（未登记 daemon 返 503 SANDBOX_UNAVAILABLE，模板不存在或已停用返 404 SANDBOX_NOT_FOUND）。
       security:
         - sandboxBearer: []
       parameters:
@@ -7169,6 +7301,103 @@ components:
       required: [revision]
       properties:
         revision: { type: integer, minimum: 1 }
+    SandboxManagedTemplate:
+      type: object
+      additionalProperties: false
+      required: [name, platform, imageDigest, uid, gid, defaultWorkdir, defaultNetwork, resourceProfile, defaultEnv, enabled, revision]
+      properties:
+        name: { type: string, pattern: '^[a-z0-9][a-z0-9._-]{0,63}$' }
+        platform: { type: string, enum: [linux/amd64] }
+        imageDigest: { type: string, description: 规范 repository@sha256:<64位小写十六进制> 引用，不接受 tag。 }
+        uid: { type: integer, format: int64, minimum: 1 }
+        gid: { type: integer, format: int64, minimum: 1 }
+        defaultWorkdir: { type: string, description: '/work/workspace 或其下规范子路径。' }
+        defaultNetwork: { type: string, enum: [none, gateway-only, internet, internet-gateway] }
+        resourceProfile: { type: string, enum: [standard] }
+        defaultEnv:
+          type: object
+          additionalProperties: { type: string }
+        enabled: { type: boolean }
+        revision: { type: integer, format: int64, minimum: 1 }
+    SandboxManagedTemplateList:
+      type: object
+      required: [items]
+      properties:
+        items:
+          type: array
+          items: { $ref: '#/components/schemas/SandboxManagedTemplate' }
+    SandboxManagedTemplateCreate:
+      type: object
+      additionalProperties: false
+      required: [name, imageDigest, uid, gid]
+      properties:
+        name: { type: string, pattern: '^[a-z0-9][a-z0-9._-]{0,63}$' }
+        platform: { type: string, enum: [linux/amd64], description: 省略时默认 linux/amd64。 }
+        imageDigest: { type: string, description: 规范 repository@sha256:<64位小写十六进制> 引用，不接受 tag。 }
+        uid: { type: integer, format: int64, minimum: 1 }
+        gid: { type: integer, format: int64, minimum: 1 }
+        defaultWorkdir: { type: string, description: 省略时默认 /work/workspace。 }
+        defaultNetwork: { type: string, enum: [none, gateway-only, internet, internet-gateway], description: 省略时默认 none。 }
+        resourceProfile: { type: string, enum: [standard], description: 省略时默认 standard。 }
+        defaultEnv:
+          type: object
+          description: 省略时默认空对象；禁止保留键（AP_*、HOME、TMPDIR）及敏感凭据。
+          additionalProperties: { type: string }
+        enabled: { type: boolean, description: 省略时默认 true。 }
+    SandboxManagedTemplatePatch:
+      type: object
+      additionalProperties: false
+      required: [revision]
+      minProperties: 2
+      description: 省略字段保持不变，defaultEnv 整体替换（空对象清空），名称不可修改。
+      properties:
+        revision: { type: integer, format: int64, minimum: 1 }
+        platform: { type: string, enum: [linux/amd64] }
+        imageDigest: { type: string, description: 规范 repository@sha256:<64位小写十六进制> 引用，不接受 tag。 }
+        uid: { type: integer, format: int64, minimum: 1 }
+        gid: { type: integer, format: int64, minimum: 1 }
+        defaultWorkdir: { type: string }
+        defaultNetwork: { type: string, enum: [none, gateway-only, internet, internet-gateway] }
+        resourceProfile: { type: string, enum: [standard] }
+        defaultEnv:
+          type: object
+          additionalProperties: { type: string }
+        enabled: { type: boolean }
+    SandboxManagedDaemon:
+      type: object
+      additionalProperties: false
+      required: [imageDigest, revision]
+      properties:
+        imageDigest:
+          oneOf:
+            - { type: string, description: 规范 repository@sha256:<64位小写十六进制> 引用。 }
+            - { type: 'null' }
+        revision: { type: integer, format: int64, minimum: 0 }
+    SandboxManagedDaemonPut:
+      type: object
+      additionalProperties: false
+      required: [imageDigest, revision]
+      properties:
+        imageDigest: { type: string, description: 规范 repository@sha256:<64位小写十六进制> 引用，不接受 tag。 }
+        revision: { type: integer, format: int64, minimum: 0, description: 首次登记传 0，后续更新传当前 revision。 }
+    SandboxCapabilitiesGateway:
+      type: object
+      additionalProperties: false
+      description: 当前 Caller 在每个新现场可登记的模型网关授权，不代表实时余量、网关健康或任意模型协议组合保证。
+      required: [models, protocols, maxRequests, maxConcurrent]
+      properties:
+        models:
+          type: array
+          uniqueItems: true
+          minItems: 1
+          items: { type: string, minLength: 1 }
+        protocols:
+          type: array
+          uniqueItems: true
+          minItems: 1
+          items: { type: string, enum: [chat, messages, responses] }
+        maxRequests: { type: integer, minimum: 1, maximum: 10000 }
+        maxConcurrent: { type: integer, minimum: 1, maximum: 32 }
     SandboxCapabilities:
       type: object
       required: [contractVersion, callerId, modelCapabilityEnabled, allowedNetworks, resourceProfiles, quotas, limits]
@@ -7176,6 +7405,11 @@ components:
         contractVersion: {type: string, enum: [v1]}
         callerId: {type: string}
         modelCapabilityEnabled: {type: boolean}
+        gateway:
+          description: modelCapabilityEnabled 为真时返回当前 Caller 实际生效的网关授权，否则显式 null（含平台未启用网关但数据库保留策略，或 Caller 无网关策略）；不返回地址、凭据或摘要。
+          oneOf:
+            - {$ref: '#/components/schemas/SandboxCapabilitiesGateway'}
+            - {type: 'null'}
         allowedNetworks:
           type: array
           items: {type: string, enum: [none, gateway-only, internet, internet-gateway]}

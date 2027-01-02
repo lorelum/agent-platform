@@ -127,7 +127,11 @@ func (s *Store) AcceptSandbox(ctx context.Context, params sandbox.AcceptParams) 
 		if err != nil {
 			return err
 		}
-		rec, prepErr := params.PrepareNew(caller, globalQueued, callerQueued)
+		tmpl, daemonReady, err := lookupEnabledTemplate(ctx, q, params.Request.Template)
+		if err != nil {
+			return err
+		}
+		rec, prepErr := params.PrepareNew(caller, tmpl, daemonReady, globalQueued, callerQueued)
 		if prepErr != nil {
 			return prepErr
 		}

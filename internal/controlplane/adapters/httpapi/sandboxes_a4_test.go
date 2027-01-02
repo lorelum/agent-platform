@@ -75,10 +75,9 @@ func TestSandboxA4EndToEndHTTPAuthIsolationAndExportRetry(t *testing.T) {
 		DaemonImageDigest: "registry.example.internal/ap/ap-sandbox-daemon@sha256:2222222222222222222222222222222222222222222222222222222222222222",
 		UID:               1000, GID: 1000, DefaultWorkdir: "/work/workspace", DefaultNetwork: sandbox.NetworkNone, ResourceProfile: sandbox.ResourceProfileStandard,
 	}
+	seedHTTPAssets(t, srv, []sandbox.TemplateSpec{tmpl})
 	svc, err := sandbox.New(fixtureStore(srv), rt, sandbox.Options{
 		GlobalMaxActive: 4, GlobalMaxQueued: 4,
-
-		Templates: []sandbox.TemplateSpec{tmpl},
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -476,10 +475,9 @@ func TestUploadEarlyResponsesDoNotHangOnHalfOpenTCPAndReuseOnEOF(t *testing.T) {
 		DaemonImageDigest: "registry.example.internal/ap/ap-sandbox-daemon@sha256:2222222222222222222222222222222222222222222222222222222222222222",
 		UID:               1000, GID: 1000, DefaultWorkdir: "/work/workspace", DefaultNetwork: sandbox.NetworkNone, ResourceProfile: sandbox.ResourceProfileStandard,
 	}
+	seedHTTPAssets(t, srv, []sandbox.TemplateSpec{tmpl})
 	svc, err := sandbox.New(fixtureStore(srv), rt, sandbox.Options{
 		GlobalMaxActive: 4, GlobalMaxQueued: 4,
-
-		Templates: []sandbox.TemplateSpec{tmpl},
 	})
 	if err != nil {
 		t.Fatal(err)

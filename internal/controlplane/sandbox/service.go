@@ -6,7 +6,7 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
-	"sort"
+	"slices"
 	"sync"
 	"time"
 
@@ -31,7 +31,6 @@ type Options struct {
 	GlobalMaxActive int
 	GlobalMaxQueued int
 
-	Templates              []TemplateSpec
 	InternetEnabled        bool
 	Gateway                GatewayAuthorizer
 	GatewayClusterIP       string
@@ -61,9 +60,6 @@ type Service struct {
 	internetEnabled    bool
 	gatewayClusterIP   string
 	gatewayCallTimeout time.Duration
-
-	templates     map[string]TemplateSpec
-	templateOrder []string
 
 	pollInterval           time.Duration
 	unresolvedPollInterval time.Duration
@@ -146,33 +142,18 @@ func New(store Store, runtime Runtime, opts Options) (*Service, error) {
 		gwTimeout = defaultGatewayCallTimeout
 	}
 
-	templates := make(map[string]TemplateSpec, len(opts.Templates))
-	names := make([]string, 0, len(opts.Templates))
-	for _, t := range opts.Templates {
-		t.DefaultEnv = cloneStringMap(t.DefaultEnv)
-		if t.DefaultNetwork == "" {
-			t.DefaultNetwork = NetworkNone
-		}
-		templates[t.Name] = t
-		names = append(names, t.Name)
-	}
-	sort.Strings(names)
-
 	return &Service{
-		store:              store,
-		runtime:            runtime,
-		gateway:            opts.Gateway,
-		logger:             logger,
-		nowFn:              nowFn,
-		globalMaxActive:    opts.GlobalMaxActive,
-		globalMaxQueued:    opts.GlobalMaxQueued,
-		timeLimits:         opts.TimeLimits,
-		internetEnabled:    opts.InternetEnabled,
-		gatewayClusterIP:   opts.GatewayClusterIP,
-		gatewayCallTimeout: gwTimeout,
-
-		templates:              templates,
-		templateOrder:          names,
+		store:                  store,
+		runtime:                runtime,
+		gateway:                opts.Gateway,
+		logger:                 logger,
+		nowFn:                  nowFn,
+		globalMaxActive:        opts.GlobalMaxActive,
+		globalMaxQueued:        opts.GlobalMaxQueued,
+		timeLimits:             opts.TimeLimits,
+		internetEnabled:        opts.InternetEnabled,
+		gatewayClusterIP:       opts.GatewayClusterIP,
+		gatewayCallTimeout:     gwTimeout,
 		pollInterval:           poll,
 		unresolvedPollInterval: unresolvedPoll,
 		unresolvedWindow:       unresolvedWin,
@@ -206,6 +187,17 @@ func (s *Service) Capabilities(ctx context.Context, callerID string) (Capabiliti
 		return CapabilitiesView{}, ErrCapabilityForbidden
 	}
 	modelEnabled := s.modelCapabilityEnabled() && caller.Gateway != nil
+	var gatewayView *CapabilitiesGatewayView
+	if modelEnabled {
+		models := slices.Clone(caller.Gateway.Models)
+		slices.Sort(models)
+		gatewayView = &CapabilitiesGatewayView{
+			Models:        models,
+			Protocols:     gatewayProtocols(),
+			MaxRequests:   caller.Gateway.MaxRequests,
+			MaxConcurrent: caller.Gateway.MaxConcurrent,
+		}
+	}
 	allowedNetworks := make([]string, 0, 4)
 	for _, netMode := range []string{NetworkNone, NetworkGatewayOnly, NetworkInternet, NetworkInternetGateway} {
 		if err := s.authorizeNetwork(caller, netMode); err == nil {
@@ -216,6 +208,7 @@ func (s *Service) Capabilities(ctx context.Context, callerID string) (Capabiliti
 		ContractVersion:        ContractVersion,
 		CallerID:               caller.CallerID,
 		ModelCapabilityEnabled: modelEnabled,
+		Gateway:                gatewayView,
 		AllowedNetworks:        allowedNetworks,
 		ResourceProfiles: []ResourceProfile{{
 			Name:                ResourceProfileStandard,
@@ -251,25 +244,14 @@ func (s *Service) Capabilities(ctx context.Context, callerID string) (Capabiliti
 	}, nil
 }
 
-// ListTemplates returns configured pinned templates in stable sorted order (zero Registry calls).
-func (s *Service) ListTemplates() []TemplateSpec {
-	out := make([]TemplateSpec, 0, len(s.templateOrder))
-	for _, name := range s.templateOrder {
-		t := s.templates[name]
-		t.DefaultEnv = cloneStringMap(t.DefaultEnv)
-		out = append(out, t)
-	}
-	return out
+// ListTemplates returns enabled pinned templates assembled with the active daemon digest (zero Registry calls).
+func (s *Service) ListTemplates(ctx context.Context) ([]TemplateSpec, error) {
+	return s.store.ListActiveSandboxTemplates(ctx)
 }
 
-// GetTemplate looks up a single configured pinned template (zero Registry calls).
-func (s *Service) GetTemplate(name string) (TemplateSpec, error) {
-	t, ok := s.templates[name]
-	if !ok {
-		return TemplateSpec{}, ErrNotFound
-	}
-	t.DefaultEnv = cloneStringMap(t.DefaultEnv)
-	return t, nil
+// GetTemplate looks up a single enabled pinned template assembled with the active daemon digest (zero Registry calls).
+func (s *Service) GetTemplate(ctx context.Context, name string) (TemplateSpec, error) {
+	return s.store.GetActiveSandboxTemplate(ctx, name)
 }
 
 // Create validates and idempotently queues a Sandbox under (callerID, createKey).
@@ -286,12 +268,17 @@ func (s *Service) Create(ctx context.Context, callerID, createKey string, req Cr
 		CallerID:  callerID,
 		CreateKey: createKey,
 		Request:   req,
-		PrepareNew: func(caller CallerPolicy, globalQueued, callerQueued int) (Sandbox, error) {
+		PrepareNew: func(caller CallerPolicy, tmpl *TemplateSpec, daemonReady bool, globalQueued, callerQueued int) (Sandbox, error) {
 			if req.TTLSeconds != nil && *req.TTLSeconds > s.timeLimits.MaxTTLSeconds {
 				return Sandbox{}, invalidArg("ttlSeconds exceeds deployment limit")
 			}
-			tmpl, ok := s.templates[req.Template]
-			if !ok {
+			if caller.CallerID == "" {
+				return Sandbox{}, ErrCapabilityForbidden
+			}
+			if !daemonReady {
+				return Sandbox{}, ErrDaemonNotReady
+			}
+			if tmpl == nil {
 				return Sandbox{}, ErrNotFound
 			}
 			defaultNet := tmpl.DefaultNetwork
