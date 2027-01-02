@@ -6,6 +6,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
+	"strings"
 
 	"github.com/lorelum/agent-platform/internal/controlplane/sandbox"
 )
@@ -25,12 +27,34 @@ func marshalTemplateEnv(env map[string]string) (string, error) {
 }
 
 func decodeTemplateEnv(envJSON string) (map[string]string, error) {
-	var env map[string]string
-	if err := json.Unmarshal([]byte(envJSON), &env); err != nil {
-		return nil, err
+	dec := json.NewDecoder(strings.NewReader(envJSON))
+	tok, err := dec.Token()
+	if err != nil || tok != json.Delim('{') {
+		return nil, errors.New("defaultEnv must be a JSON object")
 	}
-	if env == nil {
-		env = map[string]string{}
+	env := map[string]string{}
+	for dec.More() {
+		k, err := dec.Token()
+		key, ok := k.(string)
+		if err != nil || !ok {
+			return nil, errors.New("defaultEnv key must be a string")
+		}
+		if _, dup := env[key]; dup {
+			return nil, errors.New("duplicate defaultEnv key")
+		}
+		v, err := dec.Token()
+		val, ok := v.(string)
+		if err != nil || !ok {
+			return nil, errors.New("defaultEnv value must be a string")
+		}
+		env[key] = val
+	}
+	end, err := dec.Token()
+	if err != nil || end != json.Delim('}') {
+		return nil, errors.New("defaultEnv object truncated")
+	}
+	if _, err := dec.Token(); err != io.EOF {
+		return nil, errors.New("unexpected trailing tokens in defaultEnv")
 	}
 	return env, nil
 }

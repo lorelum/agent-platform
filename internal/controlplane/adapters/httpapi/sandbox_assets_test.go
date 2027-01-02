@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"database/sql"
 	"encoding/json"
+	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
@@ -378,6 +379,55 @@ func TestSandboxInvalidStoredAssetsRepairAndRedaction(t *testing.T) {
 	}
 	if rec := doSandboxReq(t, srv.Handler(), http.MethodGet, "/v1/sandbox/templates/legacy-bad", callerToken, "", ""); rec.Code != http.StatusOK {
 		t.Fatalf("caller GET after template repair failed: %d %s", rec.Code, rec.Body.String())
+	}
+
+	// 4b. Stored JSON literal null and null-valued defaultEnv entries must NOT be silently coerced to {} or "".
+	for _, tc := range []struct {
+		name         string
+		rawEnv       string
+		rev          int
+		repairPatch  string
+		wantEnvToken string
+	}{
+		{
+			name:         "json-null",
+			rawEnv:       `null`,
+			rev:          7,
+			repairPatch:  `{"revision":7,"defaultEnv":{"EMPTY":""},"enabled":false}`,
+			wantEnvToken: `"EMPTY":""`,
+		},
+		{
+			name:         "null-entry-value",
+			rawEnv:       `{"LANG":null}`,
+			rev:          8,
+			repairPatch:  `{"revision":8,"defaultEnv":{},"enabled":true}`,
+			wantEnvToken: `"defaultEnv":{}`,
+		},
+	} {
+		if _, err := rawDB.Exec(`UPDATE sandbox_templates SET revision = ?, enabled = 1, default_env_json = ? WHERE name = 'legacy-bad'`, tc.rev, tc.rawEnv); err != nil {
+			t.Fatalf("%s seed: %v", tc.name, err)
+		}
+		wantRev := fmt.Sprintf("revision=%d", tc.rev)
+		for _, url := range []string{"/v1/admin/sandbox/templates", "/v1/admin/sandbox/templates/legacy-bad"} {
+			rec := doSandboxReq(t, srv.Handler(), http.MethodGet, url, adminToken, "", "")
+			errBody := decodeError(t, rec)
+			if rec.Code != http.StatusInternalServerError || errBody.Error.Code != "INTERNAL" ||
+				!strings.Contains(errBody.Error.Message, "legacy-bad") || !strings.Contains(errBody.Error.Message, wantRev) {
+				t.Fatalf("%s admin GET %s: got %d %s", tc.name, url, rec.Code, rec.Body.String())
+			}
+		}
+		for _, url := range []string{"/v1/sandbox/templates", "/v1/sandbox/templates/legacy-bad"} {
+			if rec := doSandboxReq(t, srv.Handler(), http.MethodGet, url, callerToken, "", ""); rec.Code != http.StatusServiceUnavailable {
+				t.Fatalf("%s caller GET %s: got %d %s, want 503", tc.name, url, rec.Code, rec.Body.String())
+			}
+		}
+		if rec := doSandboxReq(t, srv.Handler(), http.MethodPatch, "/v1/admin/sandbox/templates/legacy-bad", adminToken, "",
+			fmt.Sprintf(`{"revision":%d,"enabled":false}`, tc.rev)); rec.Code != http.StatusBadRequest {
+			t.Fatalf("%s disable-only PATCH must fail 400: got %d %s", tc.name, rec.Code, rec.Body.String())
+		}
+		if rec := doSandboxReq(t, srv.Handler(), http.MethodPatch, "/v1/admin/sandbox/templates/legacy-bad", adminToken, "", tc.repairPatch); rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), tc.wantEnvToken) {
+			t.Fatalf("%s repair PATCH failed: got %d %s", tc.name, rec.Code, rec.Body.String())
+		}
 	}
 
 	// 5. Daemon repair path: corrupt stored daemon digest (revision=3) -> admin GET returns 500 with safe revision=3 locator,
