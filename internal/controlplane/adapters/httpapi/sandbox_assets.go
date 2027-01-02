@@ -206,75 +206,24 @@ func decodeStrictJSONObject(raw []byte, visit func(key string, dec *json.Decoder
 	return seen, nil
 }
 
-func decodeManagedTemplateCreate(raw []byte) (sandbox.ManagedTemplate, error) {
-	tmpl := sandbox.ManagedTemplate{
-		Platform:        sandbox.PlatformLinuxAMD64,
-		DefaultWorkdir:  sandbox.DefaultWorkdir,
-		DefaultNetwork:  sandbox.NetworkNone,
-		ResourceProfile: sandbox.ResourceProfileStandard,
-		DefaultEnv:      map[string]string{},
-		Enabled:         true,
-	}
+func decodeManagedTemplateFields(raw []byte, allowName, allowRevision bool) (string, sandbox.TemplatePatch, map[string]bool, error) {
+	var (
+		name  string
+		patch sandbox.TemplatePatch
+	)
 	seen, err := decodeStrictJSONObject(raw, func(key string, dec *json.Decoder) error {
 		switch key {
 		case "name":
-			v, err := decodeStrictJSONString(dec)
-			tmpl.Name = v
-			return err
-		case "platform":
-			v, err := decodeStrictJSONString(dec)
-			tmpl.Platform = v
-			return err
-		case "imageDigest":
-			v, err := decodeStrictJSONString(dec)
-			tmpl.ImageDigest = v
-			return err
-		case "uid":
-			v, err := decodeStrictJSONInt64(dec)
-			tmpl.UID = v
-			return err
-		case "gid":
-			v, err := decodeStrictJSONInt64(dec)
-			tmpl.GID = v
-			return err
-		case "defaultWorkdir":
-			v, err := decodeStrictJSONString(dec)
-			tmpl.DefaultWorkdir = v
-			return err
-		case "defaultNetwork":
-			v, err := decodeStrictJSONString(dec)
-			tmpl.DefaultNetwork = v
-			return err
-		case "resourceProfile":
-			v, err := decodeStrictJSONString(dec)
-			tmpl.ResourceProfile = v
-			return err
-		case "defaultEnv":
-			v, err := decodeStrictJSONStringMapBounded(dec, daemonv1.ExecMaxEnvCount)
-			tmpl.DefaultEnv = v
-			return err
-		case "enabled":
-			v, err := decodeStrictJSONBoolPtr(dec)
-			if err != nil {
-				return err
+			if !allowName {
+				return errors.New("immutable field")
 			}
-			tmpl.Enabled = *v
-			return nil
-		default:
-			return errors.New("unknown field")
-		}
-	})
-	if err != nil || !seen["name"] || !seen["imageDigest"] || !seen["uid"] || !seen["gid"] {
-		return sandbox.ManagedTemplate{}, sandbox.ErrInvalidArgument
-	}
-	return tmpl, nil
-}
-
-func decodeManagedTemplatePatch(raw []byte) (sandbox.TemplatePatch, error) {
-	var patch sandbox.TemplatePatch
-	seen, err := decodeStrictJSONObject(raw, func(key string, dec *json.Decoder) error {
-		switch key {
+			v, err := decodeStrictJSONString(dec)
+			name = v
+			return err
 		case "revision":
+			if !allowRevision {
+				return errors.New("unexpected revision")
+			}
 			v, err := decodeStrictJSONInt64(dec)
 			patch.Revision = v
 			return err
@@ -327,6 +276,28 @@ func decodeManagedTemplatePatch(raw []byte) (sandbox.TemplatePatch, error) {
 			return errors.New("unknown field")
 		}
 	})
+	return name, patch, seen, err
+}
+
+func decodeManagedTemplateCreate(raw []byte) (sandbox.ManagedTemplate, error) {
+	name, patch, seen, err := decodeManagedTemplateFields(raw, true, false)
+	if err != nil || !seen["name"] || !seen["imageDigest"] || !seen["uid"] || !seen["gid"] {
+		return sandbox.ManagedTemplate{}, sandbox.ErrInvalidArgument
+	}
+	base := sandbox.ManagedTemplate{
+		Name:            name,
+		Platform:        sandbox.PlatformLinuxAMD64,
+		DefaultWorkdir:  sandbox.DefaultWorkdir,
+		DefaultNetwork:  sandbox.NetworkNone,
+		ResourceProfile: sandbox.ResourceProfileStandard,
+		DefaultEnv:      map[string]string{},
+		Enabled:         true,
+	}
+	return base.Apply(patch), nil
+}
+
+func decodeManagedTemplatePatch(raw []byte) (sandbox.TemplatePatch, error) {
+	_, patch, seen, err := decodeManagedTemplateFields(raw, false, true)
 	if err != nil || !seen["revision"] || patch.Revision < 1 || !patch.HasChanges() {
 		return sandbox.TemplatePatch{}, sandbox.ErrInvalidArgument
 	}

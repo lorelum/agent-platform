@@ -4131,7 +4131,7 @@ export interface components {
             uid: number;
             /** Format: int64 */
             gid: number;
-            /** @description /work/workspace 或其下规范子路径。 */
+            /** @description /work、/work/workspace 或 /work/workspace 下规范子路径。 */
             defaultWorkdir: string;
             /** @enum {string} */
             defaultNetwork: "none" | "gateway-only" | "internet" | "internet-gateway";
@@ -4160,7 +4160,7 @@ export interface components {
             uid: number;
             /** Format: int64 */
             gid: number;
-            /** @description 省略时默认 /work/workspace。 */
+            /** @description 省略时默认 /work；项目型模板可显式指定 /work/workspace 或其规范子路径。 */
             defaultWorkdir?: string;
             /**
              * @description 省略时默认 none。
@@ -4316,7 +4316,7 @@ export interface components {
             /** Format: date-time */
             deadlineAt: string | null;
             idleTimeoutSeconds: number;
-            /** @description readyAt 为 null 时为 null；曾就绪后为当前部署与原 Pod daemon 上限的较小值，旧 daemon 未声明时按 3600。不是剩余 TTL，也不表示当前可执行。 */
+            /** @description readyAt 为 null 时为 null；曾就绪后为当前部署（可配范围 300..25200，默认 3600）与原 Pod daemon 上限的较小值，旧 daemon 未声明时按 3600。不是剩余 TTL，也不表示当前可执行。 */
             execMaxTimeoutSeconds: number | null;
             /** Format: date-time */
             cancelRequestedAt: string | null;

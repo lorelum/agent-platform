@@ -110,11 +110,11 @@ func seedHTTPCallers(t *testing.T, srv *Server, seeds []sandbox.CallerSeed) {
 
 func seedHTTPAssets(t *testing.T, srv *Server, templates []sandbox.TemplateSpec) {
 	t.Helper()
-	store := fixtureStore(srv)
-	ctx := t.Context()
 	if len(templates) == 0 {
 		return
 	}
+	store := fixtureStore(srv)
+	ctx := t.Context()
 	if d, err := store.GetSandboxDaemon(ctx); err != nil {
 		t.Fatal(err)
 	} else if d.ImageDigest == nil || *d.ImageDigest != templates[0].DaemonImageDigest {
@@ -123,7 +123,7 @@ func seedHTTPAssets(t *testing.T, srv *Server, templates []sandbox.TemplateSpec)
 		}
 	}
 	for _, tmpl := range templates {
-		managed := sandbox.ManagedTemplate{
+		if _, err := store.CreateSandboxTemplate(ctx, sandbox.ManagedTemplate{
 			Name:            tmpl.Name,
 			Platform:        tmpl.Platform,
 			ImageDigest:     tmpl.ImageDigest,
@@ -134,29 +134,7 @@ func seedHTTPAssets(t *testing.T, srv *Server, templates []sandbox.TemplateSpec)
 			ResourceProfile: tmpl.ResourceProfile,
 			DefaultEnv:      tmpl.DefaultEnv,
 			Enabled:         true,
-		}
-		if existing, err := store.GetManagedSandboxTemplate(ctx, tmpl.Name); err == nil {
-			env := managed.DefaultEnv
-			if env == nil {
-				env = map[string]string{}
-			}
-			if _, err := store.UpdateSandboxTemplate(ctx, tmpl.Name, sandbox.TemplatePatch{
-				Revision:        existing.Revision,
-				Platform:        &managed.Platform,
-				ImageDigest:     &managed.ImageDigest,
-				UID:             &managed.UID,
-				GID:             &managed.GID,
-				DefaultWorkdir:  &managed.DefaultWorkdir,
-				DefaultNetwork:  &managed.DefaultNetwork,
-				ResourceProfile: &managed.ResourceProfile,
-				DefaultEnv:      &env,
-				Enabled:         &managed.Enabled,
-			}); err != nil {
-				t.Fatal(err)
-			}
-			continue
-		}
-		if _, err := store.CreateSandboxTemplate(ctx, managed); err != nil {
+		}); err != nil {
 			t.Fatal(err)
 		}
 	}

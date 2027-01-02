@@ -44,7 +44,7 @@
 1. **独立双 CA 引导**（独立于常驻 Worker Bridge 的 `paseo-*` 证书）：
    按 [deploy/self-hosted/sandbox/README.md#3-独立-sandbox-证书引导恢复与轮换](../../deploy/self-hosted/sandbox/README.md#3-独立-sandbox-证书引导恢复与轮换) 在私有临时目录运行 `deploy/self-hosted/sandbox/bootstrap-sandbox-certs.sh --cp-namespace <cp-ns> "$WORKDIR/certs"` 生成 `sandbox-server-ca` 与 `sandbox-cp-client` 两个独立 Secret，并通过 `kubectl create -f` 写入 CP 命名空间（严禁用 `kubectl apply -f` 覆盖已有 CA，完成后立即清理临时目录）。CP 所在命名空间的 `ServiceAccount` 须对这两个 Secret 具备 `get` 权限（CP 自身启动另需在其所属命名空间具备常规 `secrets` `list` 权限）。
 2. **固定 digest 模板与统一 daemon**：
-   不再通过环境变量注入模板；CP 支持空库冷启动。管理员启动后通过下方在线管理接口登记唯一 `ap-sandbox-daemon` 镜像与 `linux/amd64` 模板（均须为规范 `repository@sha256:<64-lower-hex>`，不含 tag，例如 Docker Hub 官方镜像使用 `index.docker.io/library/<repo>@sha256:...`），显式指定非 root `uid` / `gid` 与 `defaultWorkdir`（默认 `/work/workspace`）。模板镜像无需预装任何 AP 程序。未登记统一 daemon 前，普通模板列表返回空数组、模板详情与新创建返回 `503 SANDBOX_UNAVAILABLE`。
+   不再通过环境变量注入模板；CP 支持空库冷启动。管理员启动后通过下方在线管理接口登记唯一 `ap-sandbox-daemon` 镜像与 `linux/amd64` 模板（均须为规范 `repository@sha256:<64-lower-hex>`，不含 tag，例如 Docker Hub 官方镜像使用 `index.docker.io/library/<repo>@sha256:...`），显式指定非 root `uid` / `gid`。`defaultWorkdir` 省略时默认为 `/work`（支持无项目直接执行 Exec，且不阻碍随后向 `/work/workspace` 首次原子目录上传）；项目型模板可显式指定 `/work/workspace` 或其规范子路径。模板镜像无需预装任何 AP 程序。未登记统一 daemon 前，普通模板列表返回空数组、模板详情与新创建返回 `503 SANDBOX_UNAVAILABLE`。
 3. **Caller 凭据与无损轮换**：
    - `CONTROL_PLANE_SANDBOX_CALLERS_JSON` 仅供首次启用时从集群 Secret 一次性导入。未设置或 `[]` 可从零 Caller 启动。后续使用下方管理 API。
 4. **启用与关闭**：
@@ -80,7 +80,7 @@
 |---|---|
 | `GET /v1/admin/sandbox/daemon` | 返回 `{"imageDigest": null, "revision": 0}`（未登记）或当前统一 daemon digest 与 `revision`。 |
 | `PUT /v1/admin/sandbox/daemon` | `{"imageDigest":"registry.example.internal/ap/ap-sandbox-daemon@sha256:<64-hex>","revision":0}`。首次登记传 `revision: 0`，后续 CAS 更新传当前 `revision`，过期返回 409。 |
-| `POST /v1/admin/sandbox/templates` | 最少提供 `name`、`imageDigest`、`uid`、`gid`；缺省 `platform="linux/amd64"`、`defaultWorkdir="/work/workspace"`、`defaultNetwork="none"`、`resourceProfile="standard"`、`defaultEnv={}`、`enabled=true`、`revision=1`。重名返回 409；禁止传入敏感或保留环境变量。 |
+| `POST /v1/admin/sandbox/templates` | 最少提供 `name`、`imageDigest`、`uid`、`gid`；缺省 `platform="linux/amd64"`、`defaultWorkdir="/work"`、`defaultNetwork="none"`、`resourceProfile="standard"`、`defaultEnv={}`、`enabled=true`、`revision=1`。重名返回 409；禁止传入敏感或保留环境变量。 |
 | `GET /v1/admin/sandbox/templates`、`GET /v1/admin/sandbox/templates/{name}` | 返回全部模板（含停用项），按名称升序。 |
 | `PATCH /v1/admin/sandbox/templates/{name}` | 必带当前 `revision` 与至少一项待改字段；名称不可改，未提供字段不变，`defaultEnv` 整体替换（`{}` 清空），`enabled: false` 停用。过期 `revision` 返回 409。 |
 
@@ -99,6 +99,10 @@ Sandbox 数据面包含大文件流式上传、长轮询等待与流式导出，
 | **单请求读/写与上游等待超时** | 响应头等待 > **30s**（覆盖 `waitMs=30000` 及网络余量）；单请求读写总时长覆盖合法的 **120s**（单文件上传）与 **300s**（目录上传/导出）及返回开销 | **Traefik v3 默认 `respondingTimeouts.readTimeout` 为 `60s`**，持续推进但总时长超过 60s 的合法慢上传会在 60s 被提前断连，需在对应入口显式调大 `readTimeout`（例如 `>= 360s`） |
 | **导出响应体积** | 允许 **256 MiB** 压缩包之外的清单 JSON 与 `multipart/mixed` 分隔符开销 | 代理侧响应体硬截断会导致缺失结束边界 `--<boundary>--` |
 | **自动重试** | **禁止**对 `POST` / `DELETE` 等变更请求开启代理层自动重放 | 变更恢复由调用方凭操作键走只读 GET 完成 |
+
+**慢上传排查与入口归属（关联 #599）**：AP 侧 `cmd/control-plane` 未设置全局 `ReadTimeout`/`WriteTimeout`，`POST /v1/sandboxes/{id}/uploads` → K8s mTLS `StreamUpload` → daemon `handlePostUpload` 均放开了写截止并按 30s 逐块刷新读/写空闲超时，总预算为 120s（单文件）/ 300s（目录），不存在 60s 截断。当入口代理（归属部署方外部 GitOps / Ingress 控制器配置，不在 AP 仓内）在约 60s 提前中断上游请求流时，daemon 收到未达 EOF 的中断流会按 fail-closed 记录 `failed / SANDBOX_DIGEST_MISMATCH` 且不发布残缺文件。排查与修复步骤：
+1. 在部署方外部入口清单中仅针对 CP/Sandbox 入口调大读取超时（不关闭全局超时，也不无差别放宽无关应用）：例如 Traefik 在对应 HTTPS entrypoint 设置 `transport.respondingTimeouts.readTimeout >= 360s`，NGINX 设置 `client_body_timeout >= 360s` 与 `proxy_read_timeout >= 360s`；
+2. 同一现场分别直连 CP 与经真实 HTTPS 入口发送固定 64 KiB 文件（1 KiB/块、间隔约 1.08s，总计约 68s），核对两侧均返回 `201 committed`、按原键 `GET /upload-keys/{uploadKey}` 为 `committed` 且下载字节与 SHA-256 一致；同时再验真实断流或错误摘要仍拒不落盘。
 
 单文件下载需要支持 `GET /v1/files` 的 v1 daemon。更新 CP 和模板固定的 daemon digest；原 Pod 不会自动升级。旧 daemon 缺路由时公开接口返回 `503 SANDBOX_UNAVAILABLE`，不是文件缺失；原现场仍可显式使用 `POST /exports`。代理须保留长度和摘要头，不压缩、不缓冲，首包等待要覆盖计算摘要的时间（导出总预算 300 秒，受现场绝对截止限制）。
 
@@ -164,7 +168,7 @@ curl -fsS -H "Authorization: Bearer $AP_SANDBOX_TOKEN" \
 
 **升级前**核对三个上游槽中同名模型的实际去向，排空使用模型网关的现场和队列。协议集合参与策略指纹：旧授权不会自动扩权或重签；旧指纹的排队请求不能出队，准备中的请求可能终止，已就绪现场的新凭据注入会被拒绝。需要三协议时创建新现场。按原键查回、普通命令和文件导出不因此扩权或重放。
 
-**长任务先读两次上限。** `GET /v1/sandbox/capabilities` 的 `limits.ttlSeconds.max`、`limits.execTimeoutSeconds.max` 是部署上限。`CONTROL_PLANE_SANDBOX_MAX_TTL_SECONDS` 默认 7200、可放宽到 28800，`CONTROL_PLANE_SANDBOX_MAX_EXEC_TIMEOUT_SECONDS` 默认 3600、最高 25200，后者不得超过前者。请求默认仍是 TTL 1800、Exec 300、idle 300 秒（idle 范围 30..1800）。申请 `ttlSeconds: 28800` 后，现场 `execMaxTimeoutSeconds` 在 `readyAt` 为 `null` 时也为 `null`，包括未就绪便终止的现场。曾就绪后取当前部署与原 Pod 声明的较小值；旧 daemon 或升级前已就绪现场按 3600。只有 `ready` 状态可以提交新轮次。旧 CP 不返回新字段时不要提交长轮次。
+**长任务先读两次上限。** `GET /v1/sandbox/capabilities` 的 `limits.ttlSeconds.max`、`limits.execTimeoutSeconds.max` 是部署上限。`CONTROL_PLANE_SANDBOX_MAX_TTL_SECONDS` 默认 7200、可配范围 1800..28800，`CONTROL_PLANE_SANDBOX_MAX_EXEC_TIMEOUT_SECONDS` 默认 3600、可配范围 300..25200，后者不得超过前者。请求默认仍是 TTL 1800、Exec 300、idle 300 秒（idle 范围 30..1800）。申请 `ttlSeconds: 28800` 后，现场 `execMaxTimeoutSeconds` 在 `readyAt` 为 `null` 时也为 `null`，包括未就绪便终止的现场。曾就绪后取当前部署与原 Pod 声明的较小值；旧 daemon 或升级前已就绪现场按 3600。只有 `ready` 状态可以提交新轮次。旧 CP 不返回新字段时不要提交长轮次。
 
 新键超限为 `400 INVALID_ARGUMENT`，不占键、不派发。收紧上限不改原键重放、冲突、已受理预算或截止。`deadlineAt` 从出队起算，包含装配时间；`timeoutSeconds: 25200` 只是单轮请求预算。即使剩余时间更短也能受理，实际截止取派发前当前时间加预算与 `deadlineAt` 的较早者。要连续跑 6h，先扣除初始化和交付余量。执行中不计闲置；活动释放后重新计 idle，GET、长轮询、读日志都不续租。看到 `waitTimedOut` 仅表示本次等待结束。区分 `terminatedBy` 的 `exec_timeout`、`caller_kill`、`sandbox_deadline` 与现场 `terminationReason` 的 `idle_timeout`、`deadline_exceeded`；现场先消失时可能只能得到 `lost`，不可推断已成功。
 
@@ -241,12 +245,12 @@ curl -fsS -X POST "$BASE/v1/sandboxes/${SANDBOX_ID}/uploads" \
   -H "Content-Type: application/gzip" \
   --data-binary @project.tar.gz
 
-# 3) 提交 Exec（同步等待 daemon 受理，返回 202 + execId）
+# 3) 提交 Exec（同步等待 daemon 受理，返回 202 + execId；若模板 defaultWorkdir 为默认 /work，上传项目后请显式传 cwd: "/work/workspace" 或选用项目型模板）
 curl -fsS -X POST "$BASE/v1/sandboxes/${SANDBOX_ID}/execs" \
   -H "Authorization: Bearer $AP_SANDBOX_TOKEN" \
   -H "Content-Type: application/json" \
   -H "Idempotency-Key: job-001-exec-1" \
-  -d '{"argv":["/bin/sh","-c","ls -la /work/workspace"],"timeoutSeconds":120}'
+  -d '{"argv":["/bin/sh","-c","ls -la /work/workspace"],"cwd":"/work/workspace","timeoutSeconds":120}'
 
 # 4) 有界等待完成（waitMs 0..30000；断开连接不会杀远端命令）
 curl -fsS -H "Authorization: Bearer $AP_SANDBOX_TOKEN" \

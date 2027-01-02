@@ -121,7 +121,7 @@ func TestSandboxAssetsAdminLifecycleValidationAndRestart(t *testing.T) {
 	if err := json.Unmarshal(createRec.Body.Bytes(), &alpha); err != nil {
 		t.Fatal(err)
 	}
-	if alpha.Revision != 1 || !alpha.Enabled || alpha.Platform != sandbox.PlatformLinuxAMD64 || alpha.DefaultWorkdir != sandbox.DefaultWorkdir || alpha.DefaultNetwork != sandbox.NetworkNone || alpha.ResourceProfile != sandbox.ResourceProfileStandard || len(alpha.DefaultEnv) != 0 {
+	if alpha.Revision != 1 || !alpha.Enabled || alpha.Platform != sandbox.PlatformLinuxAMD64 || alpha.DefaultWorkdir != "/work" || alpha.DefaultNetwork != sandbox.NetworkNone || alpha.ResourceProfile != sandbox.ResourceProfileStandard || len(alpha.DefaultEnv) != 0 {
 		t.Fatalf("unexpected defaults on create: %+v", alpha)
 	}
 	if rec := doSandboxReq(t, s.Handler(), http.MethodGet, "/v1/sandbox/templates", callerToken, "", ""); rec.Code != http.StatusOK || strings.TrimSpace(rec.Body.String()) != `{"items":[]}` {
@@ -173,6 +173,9 @@ func TestSandboxAssetsAdminLifecycleValidationAndRestart(t *testing.T) {
 		`{"name":"t-root","imageDigest":"` + imgV1 + `","uid":0,"gid":1000}`,
 		`{"name":"t-arch","platform":"linux/arm64","imageDigest":"` + imgV1 + `","uid":1000,"gid":1000}`,
 		`{"name":"t-wd","imageDigest":"` + imgV1 + `","uid":1000,"gid":1000,"defaultWorkdir":"/work/outputs"}`,
+		`{"name":"t-wd-inputs","imageDigest":"` + imgV1 + `","uid":1000,"gid":1000,"defaultWorkdir":"/work/inputs"}`,
+		`{"name":"t-wd-staging","imageDigest":"` + imgV1 + `","uid":1000,"gid":1000,"defaultWorkdir":"/work/.staging"}`,
+		`{"name":"t-wd-work-slash","imageDigest":"` + imgV1 + `","uid":1000,"gid":1000,"defaultWorkdir":"/work/"}`,
 		`{"name":"t-wd-slash","imageDigest":"` + imgV1 + `","uid":1000,"gid":1000,"defaultWorkdir":"/work/workspace/"}`,
 		`{"name":"t-net","imageDigest":"` + imgV1 + `","uid":1000,"gid":1000,"defaultNetwork":"public"}`,
 		`{"name":"t-prof","imageDigest":"` + imgV1 + `","uid":1000,"gid":1000,"resourceProfile":"large"}`,

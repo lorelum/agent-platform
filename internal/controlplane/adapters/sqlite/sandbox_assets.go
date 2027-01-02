@@ -24,6 +24,19 @@ func marshalTemplateEnv(env map[string]string) (string, error) {
 	return string(raw), nil
 }
 
+func decodeAndValidateTemplate(t *sandbox.ManagedTemplate, envJSON string) error {
+	if err := json.Unmarshal([]byte(envJSON), &t.DefaultEnv); err != nil {
+		return fmt.Errorf("decode sandbox template defaultEnv: %w", err)
+	}
+	if t.DefaultEnv == nil {
+		t.DefaultEnv = map[string]string{}
+	}
+	if err := t.Validate(); err != nil {
+		return fmt.Errorf("invalid stored sandbox template %q: %w", t.Name, err)
+	}
+	return nil
+}
+
 func scanManagedTemplate(row rowScanner) (sandbox.ManagedTemplate, error) {
 	var t sandbox.ManagedTemplate
 	var envJSON string
@@ -34,14 +47,8 @@ func scanManagedTemplate(row rowScanner) (sandbox.ManagedTemplate, error) {
 	); err != nil {
 		return sandbox.ManagedTemplate{}, err
 	}
-	if err := json.Unmarshal([]byte(envJSON), &t.DefaultEnv); err != nil {
-		return sandbox.ManagedTemplate{}, fmt.Errorf("decode sandbox template defaultEnv: %w", err)
-	}
-	if t.DefaultEnv == nil {
-		t.DefaultEnv = map[string]string{}
-	}
-	if err := t.Validate(); err != nil {
-		return sandbox.ManagedTemplate{}, fmt.Errorf("invalid stored sandbox template %q: %w", t.Name, err)
+	if err := decodeAndValidateTemplate(&t, envJSON); err != nil {
+		return sandbox.ManagedTemplate{}, err
 	}
 	return t, nil
 }
@@ -220,11 +227,21 @@ func (s *Store) UpdateSandboxTemplate(ctx context.Context, name string, patch sa
 	return out, err
 }
 
+func assembleActiveSpec(daemonDigest string, tmpl sandbox.ManagedTemplate, envJSON string) (sandbox.TemplateSpec, error) {
+	if err := sandbox.ValidatePinnedDigest(daemonDigest, "daemonImageDigest"); err != nil {
+		return sandbox.TemplateSpec{}, fmt.Errorf("%w: invalid stored sandbox daemon digest", sandbox.ErrUnavailable)
+	}
+	if err := decodeAndValidateTemplate(&tmpl, envJSON); err != nil {
+		return sandbox.TemplateSpec{}, fmt.Errorf("%w: %v", sandbox.ErrUnavailable, err)
+	}
+	return tmpl.ToSpec(daemonDigest), nil
+}
+
 func lookupEnabledTemplate(ctx context.Context, q queryer, name string) (*sandbox.TemplateSpec, bool, error) {
 	var (
-		daemonDigest                                                      string
-		tName, platform, imageDigest, workdir, network, profile, envJSON  sql.NullString
-		uid, gid                                                          sql.NullInt64
+		daemonDigest                                                     string
+		tName, platform, imageDigest, workdir, network, profile, envJSON sql.NullString
+		uid, gid                                                         sql.NullInt64
 	)
 	err := q.QueryRowContext(ctx,
 		`SELECT d.image_digest, t.name, t.platform, t.image_digest, t.uid, t.gid,
@@ -239,13 +256,13 @@ func lookupEnabledTemplate(ctx context.Context, q queryer, name string) (*sandbo
 	if err != nil {
 		return nil, false, fmt.Errorf("%w: lookup sandbox assets: %v", sandbox.ErrUnavailable, err)
 	}
-	if err := sandbox.ValidatePinnedDigest(daemonDigest, "daemonImageDigest"); err != nil {
-		return nil, false, fmt.Errorf("%w: invalid stored sandbox daemon digest", sandbox.ErrUnavailable)
-	}
 	if !tName.Valid {
+		if err := sandbox.ValidatePinnedDigest(daemonDigest, "daemonImageDigest"); err != nil {
+			return nil, false, fmt.Errorf("%w: invalid stored sandbox daemon digest", sandbox.ErrUnavailable)
+		}
 		return nil, true, nil
 	}
-	tmpl := sandbox.ManagedTemplate{
+	spec, err := assembleActiveSpec(daemonDigest, sandbox.ManagedTemplate{
 		Name:            tName.String,
 		Platform:        platform.String,
 		ImageDigest:     imageDigest.String,
@@ -255,17 +272,10 @@ func lookupEnabledTemplate(ctx context.Context, q queryer, name string) (*sandbo
 		DefaultNetwork:  network.String,
 		ResourceProfile: profile.String,
 		Enabled:         true,
+	}, envJSON.String)
+	if err != nil {
+		return nil, false, err
 	}
-	if err := json.Unmarshal([]byte(envJSON.String), &tmpl.DefaultEnv); err != nil {
-		return nil, false, fmt.Errorf("%w: decode sandbox template defaultEnv", sandbox.ErrUnavailable)
-	}
-	if tmpl.DefaultEnv == nil {
-		tmpl.DefaultEnv = map[string]string{}
-	}
-	if err := tmpl.Validate(); err != nil {
-		return nil, false, fmt.Errorf("%w: invalid stored sandbox template", sandbox.ErrUnavailable)
-	}
-	spec := tmpl.ToSpec(daemonDigest)
 	return &spec, true, nil
 }
 
@@ -294,19 +304,11 @@ func (s *Store) ListActiveSandboxTemplates(ctx context.Context) ([]sandbox.Templ
 		); err != nil {
 			return nil, fmt.Errorf("%w: scan active sandbox template: %v", sandbox.ErrUnavailable, err)
 		}
-		if err := sandbox.ValidatePinnedDigest(daemonDigest, "daemonImageDigest"); err != nil {
-			return nil, fmt.Errorf("%w: invalid stored sandbox daemon digest", sandbox.ErrUnavailable)
+		spec, err := assembleActiveSpec(daemonDigest, tmpl, envJSON)
+		if err != nil {
+			return nil, err
 		}
-		if err := json.Unmarshal([]byte(envJSON), &tmpl.DefaultEnv); err != nil {
-			return nil, fmt.Errorf("%w: decode sandbox template defaultEnv", sandbox.ErrUnavailable)
-		}
-		if tmpl.DefaultEnv == nil {
-			tmpl.DefaultEnv = map[string]string{}
-		}
-		if err := tmpl.Validate(); err != nil {
-			return nil, fmt.Errorf("%w: invalid stored sandbox template", sandbox.ErrUnavailable)
-		}
-		out = append(out, tmpl.ToSpec(daemonDigest))
+		out = append(out, spec)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, fmt.Errorf("%w: iterate active sandbox templates: %v", sandbox.ErrUnavailable, err)

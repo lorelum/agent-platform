@@ -97,7 +97,8 @@ const (
 	LogStreamStdout = "stdout"
 	LogStreamStderr = "stderr"
 
-	DefaultBasePath   = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+	DefaultSystemPath = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+	DefaultBasePath   = DefaultSystemPath + ":/work/bin:/work/tools/bin"
 	DefaultBaseHome   = "/home/sandbox"
 	DefaultBaseTmpDir = "/tmp"
 	DefaultBaseLang   = "C.UTF-8"

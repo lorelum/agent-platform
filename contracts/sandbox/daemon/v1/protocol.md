@@ -73,7 +73,7 @@ Pod 从只读 `ImageVolume` 直接启动 daemon，必须满足：
 | `/work/workspace` | 位于 `/work` 内，**默认不预建** | 首次目录上传原子 `rename(2)` 目标与默认工作目录 | 上传 / 导出允许 |
 | `/work/inputs` | 启动预建空目录 | 配置与只读输入 | 上传 / 导出允许 |
 | `/work/outputs` | 启动预建空目录 | 工作负载输出 | 仅导出允许 |
-| `/work/bin`、`/work/tools`、`/work/cache` | 启动预建空目录 | 用户态工具与缓存；不自动加入 PATH | 上传 / 导出禁止 |
+| `/work/bin`、`/work/tools`、`/work/cache` | 启动预建空目录 | 用户态工具与缓存；默认 `PATH` 在系统目录末尾追加 `/work/bin:/work/tools/bin` | 上传 / 导出禁止 |
 | `/work/.staging` | 启动预建空目录（同文件系统） | 上传暂存目录，保障原子 `rename(2)` | **严禁** |
 | `/tmp`、`$HOME`（`/home/sandbox`） | 独立可写挂载 | 临时文件与家目录 | **严禁** |
 
@@ -342,7 +342,7 @@ CP 同步受理超时 `10s`。公开请求体上限 `2 MiB`；daemon 内部接�
    - **原子写入 `execs[execId]`（`status: "starting"`，启动前即可由 `GET` 观察，绝不提前标 `running`）** 与 `activeOp = { kind: "exec", id: execId }`，**释放锁**。
 2. **锁外准备与受控 Spawn**：
    - 校验 `cwd` 为 `/work` 内受控安全路径（禁 `/work/.staging`、禁越界符号链接）下的已存在目录（缺失则锁内标 `not_started`、释放 `activeOp`、返 `422 EXEC_CWD_MISSING`）。
-   - 构造白名单环境（**不遍历继承 daemon 进程环境，也不依赖镜像自带 `ENV`**）：按 `基础固定项（PATH、HOME=/home/sandbox、TMPDIR=/tmp、LANG=C.UTF-8） → 创建时冻结并经受控变量 AP_DAEMON_TEMPLATE_ENV_B64（Base64 JSON，daemon 启动解析后立即 unset，规避 K8s $(...) 展开）传入的合法模板默认项 → 合法请求 env` 顺序合并，同名非保留项后者优先。平台固定 `HOME`、`TMPDIR`，禁止模板或请求覆盖 `HOME`、`TMPDIR` 与 `AP_*`，且绝不向子进程透传任何控制/TLS/Downward 变量。仅当本轮 `injectGateway == true` 且核验通过时，向该子进程注入 `AP_GATEWAY_URL` 与 `AP_GATEWAY_TOKEN`（普通命令不注入、daemon 不持久化令牌）。模板项与网关凭据均不混入调用方 `env` 指纹。
+   - 构造白名单环境（**不遍历继承 daemon 进程环境，也不依赖镜像自带 `ENV`**）：按 `基础固定项（PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:/work/bin:/work/tools/bin、HOME=/home/sandbox、TMPDIR=/tmp、LANG=C.UTF-8） → 创建时冻结并经受控变量 AP_DAEMON_TEMPLATE_ENV_B64（Base64 JSON，daemon 启动解析后立即 unset，规避 K8s $(...) 展开）传入的合法模板默认项 → 合法请求 env` 顺序合并，同名非保留项后者优先。平台固定 `HOME`、`TMPDIR`，禁止模板或请求覆盖 `HOME`、`TMPDIR` 与 `AP_*`，且绝不向子进程透传任何控制/TLS/Downward 变量。仅当本轮 `injectGateway == true` 且核验通过时，向该子进程注入 `AP_GATEWAY_URL` 与 `AP_GATEWAY_TOKEN`（普通命令不注入、daemon 不持久化令牌）。模板项与网关凭据均不混入调用方 `env` 指纹。
    - **可执行程序解析**：若 `argv[0]` 不含 `/`，按上述最终合并后的 `PATH` 与 `cwd` 做标准 POSIX `LookPath` 解析（不隐式使用 daemon 进程 `PATH`，与 `["sh", "-c", ...]`、`["python3", "run.py"]` 示例一致）；若含 `/`，按 `cwd`（相对路径）或直接（绝对路径）执行该路径；**绝不隐式套 shell**。
    - 预创建 `/run/ap-daemon/execs/<execId>/{stdout,stderr}.log`（受总量预算约束）。
    - **启动决定线性化点与取消交接（消除锁外 spawn 的 kill 竞态）**：

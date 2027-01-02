@@ -12,7 +12,7 @@ import (
 	"github.com/lorelum/agent-platform/internal/controlplane/support/secretpolicy"
 )
 
-const DefaultWorkdir = "/work/workspace"
+const DefaultWorkdir = daemonv1.MountWorkRoot
 
 var (
 	ErrAssetConflict  = errors.New("sandbox asset name or revision conflict")
@@ -72,11 +72,11 @@ func ValidatePinnedDigest(raw, label string) error {
 	return nil
 }
 
-// ValidateWorkdir ensures defaultWorkdir is /work/workspace or a clean subpath beneath it.
+// ValidateWorkdir ensures defaultWorkdir is /work, /work/workspace, or a clean subpath beneath /work/workspace.
 func ValidateWorkdir(w string) error {
 	cwd, err := daemonv1.NormalizeExecCwd(w)
-	if err != nil || cwd != w || (w != DefaultWorkdir && !strings.HasPrefix(w, DefaultWorkdir+"/")) {
-		return invalidArg("defaultWorkdir must be /work/workspace or a clean subpath beneath it")
+	if err != nil || cwd != w || (w != DefaultWorkdir && w != daemonv1.MountWorkspacePath && !strings.HasPrefix(w, daemonv1.MountWorkspacePath+"/")) {
+		return invalidArg("defaultWorkdir must be /work, /work/workspace, or a clean subpath beneath /work/workspace")
 	}
 	return nil
 }
@@ -128,7 +128,6 @@ func (t ManagedTemplate) Validate() error {
 // Apply returns a copy of t with non-nil patch fields applied (whole replacement for DefaultEnv).
 func (t ManagedTemplate) Apply(p TemplatePatch) ManagedTemplate {
 	next := t
-	next.DefaultEnv = cloneStringMap(t.DefaultEnv)
 	if p.Platform != nil {
 		next.Platform = *p.Platform
 	}
@@ -152,6 +151,8 @@ func (t ManagedTemplate) Apply(p TemplatePatch) ManagedTemplate {
 	}
 	if p.DefaultEnv != nil {
 		next.DefaultEnv = cloneStringMap(*p.DefaultEnv)
+	} else {
+		next.DefaultEnv = cloneStringMap(t.DefaultEnv)
 	}
 	if p.Enabled != nil {
 		next.Enabled = *p.Enabled
@@ -180,12 +181,6 @@ func (s *Service) GetDaemon(ctx context.Context) (ManagedDaemon, error) {
 }
 
 func (s *Service) PutDaemon(ctx context.Context, imageDigest string, revision int64) (ManagedDaemon, error) {
-	if revision < 0 {
-		return ManagedDaemon{}, invalidArg("non-negative revision required")
-	}
-	if err := ValidatePinnedDigest(imageDigest, "imageDigest"); err != nil {
-		return ManagedDaemon{}, err
-	}
 	return s.store.PutSandboxDaemon(ctx, imageDigest, revision)
 }
 
@@ -198,16 +193,9 @@ func (s *Service) GetManagedTemplate(ctx context.Context, name string) (ManagedT
 }
 
 func (s *Service) CreateManagedTemplate(ctx context.Context, tmpl ManagedTemplate) (ManagedTemplate, error) {
-	tmpl.DefaultEnv = cloneStringMap(tmpl.DefaultEnv)
-	if err := tmpl.Validate(); err != nil {
-		return ManagedTemplate{}, err
-	}
 	return s.store.CreateSandboxTemplate(ctx, tmpl)
 }
 
 func (s *Service) UpdateManagedTemplate(ctx context.Context, name string, patch TemplatePatch) (ManagedTemplate, error) {
-	if patch.Revision < 1 || !patch.HasChanges() {
-		return ManagedTemplate{}, invalidArg("positive revision and at least one field are required")
-	}
 	return s.store.UpdateSandboxTemplate(ctx, name, patch)
 }

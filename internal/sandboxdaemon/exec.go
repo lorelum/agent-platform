@@ -123,9 +123,16 @@ type ExecGatewayCredentials struct {
 	Token string
 }
 
+func (r *execRunner) defaultPath() string {
+	if r.layout.WorkRoot == "" || r.layout.WorkRoot == daemonv1.MountWorkRoot {
+		return daemonv1.DefaultBasePath
+	}
+	return daemonv1.DefaultSystemPath + ":" + filepath.Join(r.layout.WorkRoot, "bin") + ":" + filepath.Join(r.layout.WorkRoot, "tools", "bin")
+}
+
 func (r *execRunner) buildWhitelistedEnv(reqEnv map[string]string, gwCreds *ExecGatewayCredentials) ([]string, string) {
 	merged := map[string]string{
-		"PATH":   daemonv1.DefaultBasePath,
+		"PATH":   r.defaultPath(),
 		"HOME":   r.cfg.BaseHome,
 		"TMPDIR": r.cfg.BaseTmpDir,
 		"LANG":   daemonv1.DefaultBaseLang,

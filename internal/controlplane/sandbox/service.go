@@ -83,11 +83,11 @@ type TimeLimits struct {
 }
 
 func (l TimeLimits) Validate() error {
-	if l.MaxTTLSeconds < DefaultMaxTTLSeconds || l.MaxTTLSeconds > MaxTTLSeconds {
-		return errors.New("sandbox MAX_TTL_SECONDS must be in 7200..28800")
+	if l.MaxTTLSeconds < DefaultTTLSeconds || l.MaxTTLSeconds > MaxTTLSeconds {
+		return errors.New("sandbox MAX_TTL_SECONDS must be in 1800..28800")
 	}
-	if l.MaxExecTimeoutSeconds < daemonv1.LegacyExecMaxTimeoutSeconds || l.MaxExecTimeoutSeconds > daemonv1.ExecMaxTimeoutSeconds || l.MaxExecTimeoutSeconds > l.MaxTTLSeconds {
-		return errors.New("sandbox MAX_EXEC_TIMEOUT_SECONDS must be in 3600..25200 and not exceed MAX_TTL_SECONDS")
+	if l.MaxExecTimeoutSeconds < daemonv1.ExecDefaultTimeoutSeconds || l.MaxExecTimeoutSeconds > daemonv1.ExecMaxTimeoutSeconds || l.MaxExecTimeoutSeconds > l.MaxTTLSeconds {
+		return errors.New("sandbox MAX_EXEC_TIMEOUT_SECONDS must be in 300..25200 and not exceed MAX_TTL_SECONDS")
 	}
 	return nil
 }
@@ -292,11 +292,7 @@ func (s *Service) Create(ctx context.Context, callerID, createKey string, req Cr
 			if err := s.authorizeNetwork(caller, network); err != nil {
 				return Sandbox{}, err
 			}
-			profile := tmpl.ResourceProfile
-			if req.ResourceProfile != nil {
-				profile = *req.ResourceProfile
-			}
-			if profile != ResourceProfileStandard {
+			if req.ResourceProfile != nil && *req.ResourceProfile != ResourceProfileStandard {
 				return Sandbox{}, ErrCapabilityForbidden
 			}
 			if caller.MaxActive <= 0 || s.globalMaxActive <= 0 || caller.MaxQueued <= 0 || s.globalMaxQueued <= 0 {
@@ -306,7 +302,7 @@ func (s *Service) Create(ctx context.Context, callerID, createKey string, req Cr
 				return Sandbox{}, ErrQueueFull
 			}
 			defaults := RequestDefaults{
-				ResourceProfile:            tmpl.ResourceProfile,
+				ResourceProfile:            ResourceProfileStandard,
 				Network:                    defaultNet,
 				QueueTimeoutSeconds:        DefaultQueueTimeoutSeconds,
 				ProvisioningTimeoutSeconds: DefaultProvisioningTimeoutSeconds,
@@ -341,7 +337,7 @@ func (s *Service) Create(ctx context.Context, callerID, createKey string, req Cr
 				RequestDefaults:    defaults,
 				TemplateName:       tmpl.Name,
 				Network:            network,
-				ResourceProfile:    profile,
+				ResourceProfile:    ResourceProfileStandard,
 				TemplateSnapshot: TemplateSnapshot{
 					Name:                tmpl.Name,
 					Platform:            tmpl.Platform,

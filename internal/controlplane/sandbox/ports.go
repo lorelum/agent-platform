@@ -71,6 +71,8 @@ type Store interface {
 	ListActiveSandboxTemplates(context.Context) ([]TemplateSpec, error)
 	GetActiveSandboxTemplate(ctx context.Context, name string) (TemplateSpec, error)
 	AcceptSandbox(ctx context.Context, params AcceptParams) (Sandbox, bool, error)
+	SandboxExistsForCaller(ctx context.Context, callerID, id string) error
+	SandboxExecExistsForCaller(ctx context.Context, callerID, sandboxID, execID string) error
 	GetSandbox(ctx context.Context, callerID, id string) (Sandbox, error)
 	GetSandboxByCreateKey(ctx context.Context, callerID, createKey string) (Sandbox, error)
 	GetSandboxInternal(ctx context.Context, id string) (Sandbox, error)

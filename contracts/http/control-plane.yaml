@@ -7311,7 +7311,7 @@ components:
         imageDigest: { type: string, description: 规范 repository@sha256:<64位小写十六进制> 引用，不接受 tag。 }
         uid: { type: integer, format: int64, minimum: 1 }
         gid: { type: integer, format: int64, minimum: 1 }
-        defaultWorkdir: { type: string, description: '/work/workspace 或其下规范子路径。' }
+        defaultWorkdir: { type: string, description: '/work、/work/workspace 或 /work/workspace 下规范子路径。' }
         defaultNetwork: { type: string, enum: [none, gateway-only, internet, internet-gateway] }
         resourceProfile: { type: string, enum: [standard] }
         defaultEnv:
@@ -7336,7 +7336,7 @@ components:
         imageDigest: { type: string, description: 规范 repository@sha256:<64位小写十六进制> 引用，不接受 tag。 }
         uid: { type: integer, format: int64, minimum: 1 }
         gid: { type: integer, format: int64, minimum: 1 }
-        defaultWorkdir: { type: string, description: 省略时默认 /work/workspace。 }
+        defaultWorkdir: { type: string, description: 省略时默认 /work；项目型模板可显式指定 /work/workspace 或其规范子路径。 }
         defaultNetwork: { type: string, enum: [none, gateway-only, internet, internet-gateway], description: 省略时默认 none。 }
         resourceProfile: { type: string, enum: [standard], description: 省略时默认 standard。 }
         defaultEnv:
@@ -7541,9 +7541,9 @@ components:
         idleTimeoutSeconds: {type: integer}
         execMaxTimeoutSeconds:
           type: [integer, 'null']
-          minimum: 3600
+          minimum: 300
           maximum: 25200
-          description: readyAt 为 null 时为 null；曾就绪后为当前部署与原 Pod daemon 上限的较小值，旧 daemon 未声明时按 3600。不是剩余 TTL，也不表示当前可执行。
+          description: readyAt 为 null 时为 null；曾就绪后为当前部署（可配范围 300..25200，默认 3600）与原 Pod daemon 上限的较小值，旧 daemon 未声明时按 3600。不是剩余 TTL，也不表示当前可执行。
         cancelRequestedAt:
           type: [string, 'null']
           format: date-time
