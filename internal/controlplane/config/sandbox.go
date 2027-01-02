@@ -15,8 +15,6 @@ import (
 
 	"unicode/utf8"
 
-	"github.com/google/go-containerregistry/pkg/name"
-	daemonv1 "github.com/lorelum/agent-platform/contracts/sandbox/daemon/v1"
 	"github.com/lorelum/agent-platform/internal/controlplane/sandbox"
 )
 
@@ -30,13 +28,9 @@ const (
 	DefaultSandboxClientSecret    = "sandbox-cp-client"
 	DefaultSandboxGlobalMaxActive = 8
 	DefaultSandboxGlobalMaxQueued = 32
-	SandboxDefaultWorkdir         = "/work/workspace"
 )
 
-var (
-	sandboxSecretSubdomainRe = regexp.MustCompile(`^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)*$`)
-	sandboxDigestRe          = regexp.MustCompile(`^sha256:[a-f0-9]{64}$`)
-)
+var sandboxSecretSubdomainRe = regexp.MustCompile(`^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)*$`)
 
 type rawSandboxCallerGateway struct {
 	Models        []string `json:"models"`
@@ -51,19 +45,6 @@ type rawSandboxCaller struct {
 	MaxQueued     *int                     `json:"maxQueued"`
 	AllowInternet bool                     `json:"allowInternet,omitempty"`
 	Gateway       *rawSandboxCallerGateway `json:"gateway,omitempty"`
-}
-
-type rawSandboxTemplate struct {
-	Name              string            `json:"name"`
-	Platform          string            `json:"platform,omitempty"`
-	ImageDigest       string            `json:"imageDigest"`
-	DaemonImageDigest string            `json:"daemonImageDigest"`
-	UID               int64             `json:"uid"`
-	GID               int64             `json:"gid"`
-	DefaultWorkdir    string            `json:"defaultWorkdir,omitempty"`
-	DefaultNetwork    string            `json:"defaultNetwork,omitempty"`
-	ResourceProfile   string            `json:"resourceProfile,omitempty"`
-	DefaultEnv        map[string]string `json:"defaultEnv,omitempty"`
 }
 
 func parseStrictJSONArray[T any](raw string, envName string) ([]T, error) {
@@ -138,68 +119,6 @@ func SandboxCallerSeeds() ([]sandbox.CallerSeed, error) {
 	return out, nil
 }
 
-func parseSandboxTemplatesJSON(raw string) ([]sandbox.TemplateSpec, error) {
-	items, err := parseStrictJSONArray[rawSandboxTemplate](raw, "CONTROL_PLANE_SANDBOX_TEMPLATES_JSON")
-	if err != nil {
-		return nil, err
-	}
-	out := make([]sandbox.TemplateSpec, 0, len(items))
-	for _, item := range items {
-		platform := item.Platform
-		if platform == "" {
-			platform = sandbox.PlatformLinuxAMD64
-		}
-		workdir := item.DefaultWorkdir
-		if workdir == "" {
-			workdir = SandboxDefaultWorkdir
-		}
-		network := item.DefaultNetwork
-		if network == "" {
-			network = sandbox.NetworkNone
-		}
-		profile := item.ResourceProfile
-		if profile == "" {
-			profile = sandbox.ResourceProfileStandard
-		}
-		var envCopy map[string]string
-		if len(item.DefaultEnv) > 0 {
-			envCopy = make(map[string]string, len(item.DefaultEnv))
-			for k, v := range item.DefaultEnv {
-				envCopy[k] = v
-			}
-		}
-		out = append(out, sandbox.TemplateSpec{
-			Name:              item.Name,
-			Platform:          platform,
-			ImageDigest:       item.ImageDigest,
-			DaemonImageDigest: item.DaemonImageDigest,
-			UID:               item.UID,
-			GID:               item.GID,
-			DefaultWorkdir:    workdir,
-			DefaultNetwork:    network,
-			ResourceProfile:   profile,
-			DefaultEnv:        envCopy,
-		})
-	}
-	return out, nil
-}
-
-func validateStrictPinnedDigest(raw, label string) error {
-	ref, err := name.NewDigest(raw, name.StrictValidation)
-	if err != nil || ref.Name() != raw || !sandboxDigestRe.MatchString(ref.DigestStr()) {
-		return fmt.Errorf("%s must be a canonical repository@sha256:<64-lower-hex> digest reference", label)
-	}
-	return nil
-}
-
-func validateSandboxWorkdir(w string) error {
-	cwd, err := daemonv1.NormalizeExecCwd(w)
-	if err != nil || cwd != w || (w != SandboxDefaultWorkdir && !strings.HasPrefix(w, SandboxDefaultWorkdir+"/")) {
-		return errors.New("sandbox template defaultWorkdir must be /work/workspace or a clean subpath beneath it")
-	}
-	return nil
-}
-
 func validateSandboxGatewayClusterIP(raw string) error {
 	if strings.TrimSpace(raw) != raw {
 		return errors.New("CONTROL_PLANE_SANDBOX_GATEWAY_CLUSTER_IP must not contain whitespace")
@@ -238,44 +157,6 @@ func (c *Config) validateSandbox() error {
 	}
 	if c.SandboxGlobalMaxActive < 0 || c.SandboxGlobalMaxQueued < 0 {
 		return errors.New("sandbox global max active and queued must be non-negative")
-	}
-	if len(c.SandboxTemplates) == 0 {
-		return errors.New("sandbox requires at least one pinned template")
-	}
-	seenTemplates := make(map[string]struct{}, len(c.SandboxTemplates))
-	for i, tmpl := range c.SandboxTemplates {
-		if !sandbox.ValidName(tmpl.Name) {
-			return fmt.Errorf("sandbox template entry %d has invalid name", i)
-		}
-		if _, dup := seenTemplates[tmpl.Name]; dup {
-			return fmt.Errorf("duplicate sandbox template %q", tmpl.Name)
-		}
-		seenTemplates[tmpl.Name] = struct{}{}
-		if tmpl.Platform != sandbox.PlatformLinuxAMD64 {
-			return fmt.Errorf("sandbox template %q platform must be %s", tmpl.Name, sandbox.PlatformLinuxAMD64)
-		}
-		if err := validateStrictPinnedDigest(tmpl.ImageDigest, fmt.Sprintf("sandbox template %q imageDigest", tmpl.Name)); err != nil {
-			return err
-		}
-		if err := validateStrictPinnedDigest(tmpl.DaemonImageDigest, fmt.Sprintf("sandbox template %q daemonImageDigest", tmpl.Name)); err != nil {
-			return err
-		}
-		if tmpl.UID <= 0 || tmpl.GID <= 0 {
-			return fmt.Errorf("sandbox template %q requires positive non-root uid and gid", tmpl.Name)
-		}
-		if err := validateSandboxWorkdir(tmpl.DefaultWorkdir); err != nil {
-			return fmt.Errorf("sandbox template %q: %w", tmpl.Name, err)
-		}
-		if !daemonv1.IsValidNetwork(tmpl.DefaultNetwork) {
-			return fmt.Errorf("sandbox template %q defaultNetwork must be one of %q, %q, %q, %q",
-				tmpl.Name, sandbox.NetworkNone, sandbox.NetworkGatewayOnly, sandbox.NetworkInternet, sandbox.NetworkInternetGateway)
-		}
-		if tmpl.ResourceProfile != sandbox.ResourceProfileStandard {
-			return fmt.Errorf("sandbox template %q resourceProfile must be %q in Slice A", tmpl.Name, sandbox.ResourceProfileStandard)
-		}
-		if err := daemonv1.ValidateExecEnv(tmpl.DefaultEnv); err != nil {
-			return fmt.Errorf("sandbox template %q defaultEnv invalid: %w", tmpl.Name, err)
-		}
 	}
 	return nil
 }

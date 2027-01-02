@@ -127,7 +127,11 @@ func (s *Store) AcceptSandbox(ctx context.Context, params sandbox.AcceptParams) 
 		if err != nil {
 			return err
 		}
-		rec, prepErr := params.PrepareNew(caller, globalQueued, callerQueued)
+		tmpl, daemonReady, err := lookupEnabledTemplate(ctx, q, params.Request.Template)
+		if err != nil {
+			return err
+		}
+		rec, prepErr := params.PrepareNew(caller, tmpl, daemonReady, globalQueued, callerQueued)
 		if prepErr != nil {
 			return prepErr
 		}
@@ -197,6 +201,27 @@ func (s *Store) AcceptSandbox(ctx context.Context, params sandbox.AcceptParams) 
 		return sandbox.Sandbox{}, false, err
 	}
 	return stored, created, nil
+}
+
+func (s *Store) SandboxExistsForCaller(ctx context.Context, callerID, id string) error {
+	var one int
+	err := s.db.QueryRowContext(ctx, `SELECT 1 FROM sandboxes WHERE id = ? AND caller_id = ?`, id, callerID).Scan(&one)
+	if errors.Is(err, sql.ErrNoRows) {
+		return sandbox.ErrNotFound
+	}
+	return err
+}
+
+func (s *Store) SandboxExecExistsForCaller(ctx context.Context, callerID, sandboxID, execID string) error {
+	var one int
+	err := s.db.QueryRowContext(ctx,
+		`SELECT 1 FROM sandbox_execs e JOIN sandboxes s ON s.id = e.sandbox_id
+		 WHERE e.exec_id = ? AND e.sandbox_id = ? AND e.caller_id = ? AND s.caller_id = ?`,
+		execID, sandboxID, callerID, callerID).Scan(&one)
+	if errors.Is(err, sql.ErrNoRows) {
+		return sandbox.ErrNotFound
+	}
+	return err
 }
 
 func (s *Store) GetSandbox(ctx context.Context, callerID, id string) (sandbox.Sandbox, error) {

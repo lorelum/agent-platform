@@ -194,8 +194,7 @@ func ComputeUploadFingerprint(contentSHA256, mode, target string) (string, error
 // (pure SQLite read, zero side effects) so callers receive identical 404 SANDBOX_NOT_FOUND
 // before any parameter or content validation.
 func (s *Service) VerifySandboxOwnership(ctx context.Context, callerID, sandboxID string) error {
-	_, err := s.store.GetSandbox(ctx, callerID, sandboxID)
-	return err
+	return s.store.SandboxExistsForCaller(ctx, callerID, sandboxID)
 }
 
 // RecoverOnStartup atomically promotes any leftover starting uploads and unconfirmed

@@ -33,25 +33,9 @@ func setValidSandboxEnv(t *testing.T) (callerToken string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	templatesRaw, err := json.Marshal([]map[string]any{
-		{
-			"name":              "ubuntu-node-offline",
-			"platform":          "linux/amd64",
-			"imageDigest":       "registry.example.internal/sandbox/ubuntu-node@sha256:1111111111111111111111111111111111111111111111111111111111111111",
-			"daemonImageDigest": "registry.example.internal/ap/ap-sandbox-daemon@sha256:2222222222222222222222222222222222222222222222222222222222222222",
-			"uid":               1000,
-			"gid":               1000,
-			"defaultWorkdir":    "/work/workspace",
-			"defaultEnv":        map[string]string{"LANG": "C.UTF-8"},
-		},
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
 	t.Setenv("CONTROL_PLANE_SANDBOX_ENABLED", "true")
 	t.Setenv("CONTROL_PLANE_SANDBOX_INTERNET_ENABLED", "")
 	t.Setenv("CONTROL_PLANE_SANDBOX_CALLERS_JSON", string(callersRaw))
-	t.Setenv("CONTROL_PLANE_SANDBOX_TEMPLATES_JSON", string(templatesRaw))
 	return callerToken
 }
 
@@ -61,10 +45,19 @@ func TestLoadSandboxTimeLimits(t *testing.T) {
 		ttl, exec         string
 		wantTTL, wantExec int
 	}{
-		{"", "", 7200, 3600}, {"28800", "25200", 28800, 25200},
-		{"7200", "7200", 7200, 7200}, {"7200", "7201", 0, 0},
-		{"7199", "", 0, 0}, {"", "3599", 0, 0},
-		{"28801", "", 0, 0}, {"28800", "25201", 0, 0}, {"0", "0", 0, 0},
+		{"", "", 7200, 3600},
+		{"1800", "600", 1800, 600},
+		{"1800", "300", 1800, 300},
+		{"1800", "1800", 1800, 1800},
+		{"28800", "25200", 28800, 25200},
+		{"7200", "7200", 7200, 7200},
+		{"1799", "300", 0, 0},
+		{"1800", "299", 0, 0},
+		{"1800", "1801", 0, 0},
+		{"7200", "7201", 0, 0},
+		{"28801", "", 0, 0},
+		{"28800", "25201", 0, 0},
+		{"0", "0", 0, 0},
 	} {
 		t.Setenv("CONTROL_PLANE_SANDBOX_MAX_TTL_SECONDS", tc.ttl)
 		t.Setenv("CONTROL_PLANE_SANDBOX_MAX_EXEC_TIMEOUT_SECONDS", tc.exec)
@@ -76,17 +69,6 @@ func TestLoadSandboxTimeLimits(t *testing.T) {
 		} else if err != nil || cfg.SandboxTimeLimits.MaxTTLSeconds != tc.wantTTL || cfg.SandboxTimeLimits.MaxExecTimeoutSeconds != tc.wantExec {
 			t.Errorf("unexpected limits for %+v: %v", tc, err)
 		}
-	}
-}
-
-func TestSandboxTemplateWorkdir(t *testing.T) {
-	for _, dir := range []string{"/work/outputs", "/work/workspace/", "/work/workspace/sub/", `/work/workspace/a\b`, "/work/workspace/" + strings.Repeat("a", 1024), "/work/workspace/" + strings.Repeat("a/", 100) + "b"} {
-		if validateSandboxWorkdir(dir) == nil {
-			t.Errorf("accepted invalid defaultWorkdir %q", dir)
-		}
-	}
-	if err := validateSandboxWorkdir("/work/workspace/project"); err != nil {
-		t.Fatal(err)
 	}
 }
 
@@ -122,8 +104,16 @@ func TestLoadSandboxValidAndZeroActiveAllowed(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !cfg.SandboxEnabled || len(seeds) != 2 || len(cfg.SandboxTemplates) != 1 {
+	if !cfg.SandboxEnabled || len(seeds) != 2 {
 		t.Fatalf("unexpected sandbox config: %+v", cfg)
+	}
+	// Empty startup without caller or template env must also succeed.
+	t.Setenv("CONTROL_PLANE_SANDBOX_CALLERS_JSON", "")
+	if cfg, err := Load(); err != nil || !cfg.SandboxEnabled {
+		t.Fatalf("empty sandbox startup rejected: %v", err)
+	}
+	if emptySeeds, err := SandboxCallerSeeds(); err != nil || len(emptySeeds) != 0 {
+		t.Fatalf("unexpected empty caller seeds: %v %v", emptySeeds, err)
 	}
 	if cfg.SandboxServerCASecret != DefaultSandboxServerCASecret || cfg.SandboxClientSecret != DefaultSandboxClientSecret {
 		t.Fatalf("unexpected TLS secret defaults: %q %q", cfg.SandboxServerCASecret, cfg.SandboxClientSecret)
@@ -191,49 +181,6 @@ func TestLoadSandboxRejectsInvalidAndNeverEchoesSecrets(t *testing.T) {
 			t.Fatalf("unknown field in callers JSON must fail without echoing secret: %v", err)
 		}
 	})
-
-	t.Run("template pinned digest, non-root, platform, env restrictions", func(t *testing.T) {
-		badTemplates := []map[string]any{
-			{
-				"name": "tag-only", "imageDigest": "registry.example.internal/sandbox/ubuntu:latest",
-				"daemonImageDigest": "registry.example.internal/ap/daemon@sha256:2222222222222222222222222222222222222222222222222222222222222222",
-				"uid":               1000, "gid": 1000,
-			},
-			{
-				"name": "root-uid", "imageDigest": "registry.example.internal/sandbox/ubuntu@sha256:1111111111111111111111111111111111111111111111111111111111111111",
-				"daemonImageDigest": "registry.example.internal/ap/daemon@sha256:2222222222222222222222222222222222222222222222222222222222222222",
-				"uid":               0, "gid": 1000,
-			},
-			{
-				"name": "wrong-arch", "platform": "linux/arm64",
-				"imageDigest":       "registry.example.internal/sandbox/ubuntu@sha256:1111111111111111111111111111111111111111111111111111111111111111",
-				"daemonImageDigest": "registry.example.internal/ap/daemon@sha256:2222222222222222222222222222222222222222222222222222222222222222",
-				"uid":               1000, "gid": 1000,
-			},
-			{
-				"name":              "reserved-env",
-				"imageDigest":       "registry.example.internal/sandbox/ubuntu@sha256:1111111111111111111111111111111111111111111111111111111111111111",
-				"daemonImageDigest": "registry.example.internal/ap/daemon@sha256:2222222222222222222222222222222222222222222222222222222222222222",
-				"uid":               1000, "gid": 1000,
-				"defaultEnv": map[string]string{"AP_DAEMON_SANDBOX_ID": "forged"},
-			},
-			{
-				"name":              "oversized-env-over-32kib",
-				"imageDigest":       "registry.example.internal/sandbox/ubuntu@sha256:1111111111111111111111111111111111111111111111111111111111111111",
-				"daemonImageDigest": "registry.example.internal/ap/daemon@sha256:2222222222222222222222222222222222222222222222222222222222222222",
-				"uid":               1000, "gid": 1000,
-				"defaultEnv": map[string]string{"BIG": strings.Repeat("A", (32<<10)+1)},
-			},
-		}
-		for _, tmpl := range badTemplates {
-			setValidSandboxEnv(t)
-			raw, _ := json.Marshal([]map[string]any{tmpl})
-			t.Setenv("CONTROL_PLANE_SANDBOX_TEMPLATES_JSON", string(raw))
-			if _, err := Load(); err == nil {
-				t.Fatalf("template %v should be rejected", tmpl["name"])
-			}
-		}
-	})
 }
 
 func TestLoadSandboxB1GatewayConfigValidation(t *testing.T) {
@@ -259,19 +206,7 @@ func TestLoadSandboxB1GatewayConfigValidation(t *testing.T) {
 				"maxQueued": 4,
 			},
 		})
-		tmplsRaw, _ := json.Marshal([]map[string]any{
-			{
-				"name":              "codex-sandbox",
-				"platform":          "linux/amd64",
-				"imageDigest":       "registry.example.internal/sandbox/codex@sha256:1111111111111111111111111111111111111111111111111111111111111111",
-				"daemonImageDigest": "registry.example.internal/ap/ap-sandbox-daemon@sha256:2222222222222222222222222222222222222222222222222222222222222222",
-				"uid":               1000,
-				"gid":               1000,
-				"defaultNetwork":    "gateway-only",
-			},
-		})
 		t.Setenv("CONTROL_PLANE_SANDBOX_CALLERS_JSON", string(callersRaw))
-		t.Setenv("CONTROL_PLANE_SANDBOX_TEMPLATES_JSON", string(tmplsRaw))
 		t.Setenv("CONTROL_PLANE_SANDBOX_GATEWAY_CLUSTER_IP", "10.96.0.82")
 		t.Setenv("CONTROL_PLANE_GATEWAY_ADMIN_TOKEN", randomTestToken(t))
 
@@ -292,9 +227,6 @@ func TestLoadSandboxB1GatewayConfigValidation(t *testing.T) {
 		}
 		if seeds[1].Gateway != nil {
 			t.Fatalf("offline caller must have nil gateway policy: %+v", seeds[1].Gateway)
-		}
-		if cfg.SandboxTemplates[0].DefaultNetwork != "gateway-only" {
-			t.Fatalf("template DefaultNetwork = %q, want gateway-only", cfg.SandboxTemplates[0].DefaultNetwork)
 		}
 	})
 
@@ -343,14 +275,8 @@ func TestLoadSandboxB1GatewayConfigValidation(t *testing.T) {
 
 func TestLoadSandboxB2InternetConfigValidation(t *testing.T) {
 	setValidSandboxEnv(t)
-	const templates = "CONTROL_PLANE_SANDBOX_TEMPLATES_JSON"
 	const callers = "CONTROL_PLANE_SANDBOX_CALLERS_JSON"
 	const enabled = "CONTROL_PLANE_SANDBOX_INTERNET_ENABLED"
-	tmpl := os.Getenv(templates)
-	withNetwork := func(mode string) {
-		t.Setenv(templates, strings.Replace(tmpl, `[{`, `[{"defaultNetwork":"`+mode+`",`, 1))
-	}
-	withNetwork("internet-gateway")
 	cfg, err := Load()
 	if err != nil {
 		t.Fatal(err)
@@ -366,7 +292,6 @@ func TestLoadSandboxB2InternetConfigValidation(t *testing.T) {
 	t.Setenv("CONTROL_PLANE_SANDBOX_GATEWAY_CLUSTER_IP", "")
 	t.Setenv("CONTROL_PLANE_GATEWAY_ADMIN_TOKEN", "")
 	t.Setenv(callers, strings.Replace(os.Getenv(callers), `[{`, `[{"allowInternet":true,`, 1))
-	withNetwork("internet")
 	cfg, err = Load()
 	if err != nil {
 		t.Fatal(err)
@@ -381,10 +306,5 @@ func TestLoadSandboxB2InternetConfigValidation(t *testing.T) {
 	t.Setenv(enabled, "yes-please")
 	if _, err := Load(); err == nil {
 		t.Fatal("accepted invalid internet switch")
-	}
-	t.Setenv(enabled, "false")
-	withNetwork("unsupported")
-	if _, err := Load(); err == nil {
-		t.Fatal("accepted unknown template network")
 	}
 }

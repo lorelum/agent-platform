@@ -17,7 +17,7 @@ type AcceptParams struct {
 	// PrepareNew is called inside the write transaction ONLY when (callerId, createKey)
 	// does not yet exist. It validates current policy/template/permanent quota and builds
 	// the new Sandbox record to insert.
-	PrepareNew func(caller CallerPolicy, globalQueued, callerQueued int) (Sandbox, error)
+	PrepareNew func(caller CallerPolicy, tmpl *TemplateSpec, daemonReady bool, globalQueued, callerQueued int) (Sandbox, error)
 }
 
 // ActiveSandboxRef is a lightweight scheduling projection of a non-terminal,
@@ -62,7 +62,17 @@ type Store interface {
 	ListSandboxCallers(context.Context) ([]Caller, error)
 	GetSandboxCaller(context.Context, string) (Caller, error)
 	ChangeSandboxCaller(context.Context, CallerChange) (Caller, string, error)
+	GetSandboxDaemon(context.Context) (ManagedDaemon, error)
+	PutSandboxDaemon(ctx context.Context, imageDigest string, revision int64) (ManagedDaemon, error)
+	ListManagedSandboxTemplates(context.Context) ([]ManagedTemplate, error)
+	GetManagedSandboxTemplate(ctx context.Context, name string) (ManagedTemplate, error)
+	CreateSandboxTemplate(ctx context.Context, tmpl ManagedTemplate) (ManagedTemplate, error)
+	UpdateSandboxTemplate(ctx context.Context, name string, patch TemplatePatch) (ManagedTemplate, error)
+	ListActiveSandboxTemplates(context.Context) ([]TemplateSpec, error)
+	GetActiveSandboxTemplate(ctx context.Context, name string) (TemplateSpec, error)
 	AcceptSandbox(ctx context.Context, params AcceptParams) (Sandbox, bool, error)
+	SandboxExistsForCaller(ctx context.Context, callerID, id string) error
+	SandboxExecExistsForCaller(ctx context.Context, callerID, sandboxID, execID string) error
 	GetSandbox(ctx context.Context, callerID, id string) (Sandbox, error)
 	GetSandboxByCreateKey(ctx context.Context, callerID, createKey string) (Sandbox, error)
 	GetSandboxInternal(ctx context.Context, id string) (Sandbox, error)

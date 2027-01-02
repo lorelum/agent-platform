@@ -229,7 +229,6 @@ func assembleSandboxService(ctx context.Context, cfg *config.Config, store *sqli
 		GlobalMaxActive:  cfg.SandboxGlobalMaxActive,
 		GlobalMaxQueued:  cfg.SandboxGlobalMaxQueued,
 		TimeLimits:       cfg.SandboxTimeLimits,
-		Templates:        cfg.SandboxTemplates,
 		InternetEnabled:  cfg.SandboxInternetEnabled,
 		Gateway:          gwAuthorizer,
 		GatewayClusterIP: cfg.SandboxGatewayClusterIP,

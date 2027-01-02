@@ -712,6 +712,163 @@ func TestDaemonExecLinuxGroup5EnvironmentWhitelistAndPathLookup(t *testing.T) {
 	if strings.TrimSpace(string(outPath)) != "custom-tool-ran" {
 		t.Fatalf("unexpected custom tool output: %q", string(outPath))
 	}
+
+	// Default PATH appends /work/bin:/work/tools/bin after system directories (system commands win).
+	const wantDefaultPath = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:/work/bin:/work/tools/bin"
+	if daemonv1.DefaultBasePath != wantDefaultPath || (&execRunner{layout: Layout{WorkRoot: daemonv1.MountWorkRoot}}).defaultPath() != wantDefaultPath {
+		t.Fatalf("unexpected DefaultBasePath=%q", daemonv1.DefaultBasePath)
+	}
+	if err := os.WriteFile(filepath.Join(h.layout.WorkRoot, "bin", "tool-in-bin"), []byte("#!/bin/sh\necho from-work-bin\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(h.layout.WorkRoot, "tools", "bin"), 0o750); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(h.layout.WorkRoot, "tools", "bin", "tool-in-tools-bin"), []byte("#!/bin/sh\necho from-work-tools-bin\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(h.layout.WorkRoot, "bin", "true"), []byte("#!/bin/sh\necho shadowed\nexit 9\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for i, tc := range []struct {
+		cmd, wantOut string
+	}{
+		{"tool-in-bin", "from-work-bin"},
+		{"tool-in-tools-bin", "from-work-tools-bin"},
+		{"true", ""},
+	} {
+		execID := fmt.Sprintf("33333333-3333-4333-8333-33333333351%d", i)
+		c, _, er := h.postExec(daemonv1.ExecRequest{ExecID: execID, OpKey: "default-path-" + tc.cmd, Argv: []string{tc.cmd}})
+		if c != http.StatusAccepted {
+			t.Fatalf("%s submit = %d %+v", tc.cmd, c, er)
+		}
+		res := h.waitExec(execID, 5000)
+		if res.Status != daemonv1.ExecStatusSucceeded {
+			t.Fatalf("%s failed (system precedence or tool dir broken): %+v", tc.cmd, res)
+		}
+		got, _, _, _ := h.readAllLogs(execID, daemonv1.LogStreamStdout, 1024)
+		if strings.TrimSpace(string(got)) != tc.wantOut {
+			t.Fatalf("%s stdout = %q, want %q", tc.cmd, string(got), tc.wantOut)
+		}
+	}
+
+	// Template explicit PATH overrides default PATH, and per-exec PATH overrides template PATH.
+	tplToolDir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(tplToolDir, "tpl-go"), []byte("#!/bin/sh\necho from-tpl-path\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	hTpl := newExecTestHarness(t, &ExecConfig{
+		TemplateEnv: map[string]string{"PATH": daemonv1.DefaultSystemPath + ":" + tplToolDir},
+	}, 5*time.Minute)
+	const idTplPath = "33333333-3333-4333-8333-333333333520"
+	if c, _, er := hTpl.postExec(daemonv1.ExecRequest{ExecID: idTplPath, OpKey: "tpl-path", Argv: []string{"tpl-go"}}); c != http.StatusAccepted {
+		t.Fatalf("tpl-path submit = %d %+v", c, er)
+	}
+	if res := hTpl.waitExec(idTplPath, 5000); res.Status != daemonv1.ExecStatusSucceeded {
+		t.Fatalf("tpl-path failed: %+v", res)
+	}
+	if got, _, _, _ := hTpl.readAllLogs(idTplPath, daemonv1.LogStreamStdout, 1024); strings.TrimSpace(string(got)) != "from-tpl-path" {
+		t.Fatalf("tpl-path stdout = %q", string(got))
+	}
+	const idReqOverride = "33333333-3333-4333-8333-333333333521"
+	if c, _, er := hTpl.postExec(daemonv1.ExecRequest{ExecID: idReqOverride, OpKey: "req-path-override", Argv: []string{"my-custom-tool"}, Env: map[string]string{"PATH": toolDir + ":/usr/bin:/bin"}}); c != http.StatusAccepted {
+		t.Fatalf("req-path-override submit = %d %+v", c, er)
+	}
+	if res := hTpl.waitExec(idReqOverride, 5000); res.Status != daemonv1.ExecStatusSucceeded {
+		t.Fatalf("req-path-override failed: %+v", res)
+	}
+}
+
+func TestDaemonExecDefaultWorkdirAndFirstAtomicDirectoryUpload(t *testing.T) {
+	makeTarGz := func(name, content string) ([]byte, string) {
+		var buf bytes.Buffer
+		gz := gzip.NewWriter(&buf)
+		tw := tar.NewWriter(gz)
+		if err := tw.WriteHeader(&tar.Header{Name: name, Mode: 0o644, Size: int64(len(content)), Typeflag: tar.TypeReg}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := tw.Write([]byte(content)); err != nil {
+			t.Fatal(err)
+		}
+		if err := tw.Close(); err != nil {
+			t.Fatal(err)
+		}
+		if err := gz.Close(); err != nil {
+			t.Fatal(err)
+		}
+		sum := sha256.Sum256(buf.Bytes())
+		return buf.Bytes(), hex.EncodeToString(sum[:])
+	}
+	uploadDir := func(h *execTestHarness, key string, data []byte, sha string) *http.Response {
+		req, err := http.NewRequest(http.MethodPost, h.baseURL+daemonv1.UploadPath(key), bytes.NewReader(data))
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Header.Set(daemonv1.HeaderProtocol, daemonv1.ProtocolVersion)
+		req.Header.Set(daemonv1.HeaderSandboxID, h.sandboxID)
+		req.Header.Set(daemonv1.HeaderPodUID, h.podUID)
+		req.Header.Set(daemonv1.HeaderUploadMode, daemonv1.UploadModeDirectory)
+		req.Header.Set(daemonv1.HeaderUploadTarget, "/work/workspace")
+		req.Header.Set(daemonv1.HeaderContentSHA256, sha)
+		req.Header.Set(daemonv1.HeaderUploadDeadline, daemonv1.FormatTimestamp(h.deadlineAt))
+		req.Header.Set("Content-Type", daemonv1.ContentTypeGzip)
+		resp, err := h.client.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return resp
+	}
+
+	// Start with an empty sandbox where /work/workspace has NOT been created yet.
+	h := newExecTestHarness(t, nil, 5*time.Minute)
+	if err := os.RemoveAll(h.layout.Workspace); err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. Explicit /work/workspace fails cleanly before upload.
+	const idMissing = "33333333-3333-4333-8333-333333333530"
+	code, _, errResp := h.postExec(daemonv1.ExecRequest{
+		ExecID: idMissing, OpKey: "cwd-missing-before-upload", Cwd: "/work/workspace", Argv: []string{"pwd"},
+	})
+	if code != http.StatusUnprocessableEntity || errResp.Code != daemonv1.ErrCodeExecCwdMissing {
+		t.Fatalf("expected 422 EXEC_CWD_MISSING before upload, got %d %+v", code, errResp)
+	}
+
+	// 2. New template default /work works immediately on empty sandbox without creating workspace.
+	const idWork = "33333333-3333-4333-8333-333333333531"
+	code, _, errResp = h.postExec(daemonv1.ExecRequest{
+		ExecID: idWork, OpKey: "default-work-empty", Cwd: "/work", Argv: []string{"sh", "-c", "test ! -e ./workspace && echo ok-in-work"},
+	})
+	if code != http.StatusAccepted {
+		t.Fatalf("exec in /work submit = %d %+v", code, errResp)
+	}
+	if st := h.waitExec(idWork, 5000); st.Status != daemonv1.ExecStatusSucceeded {
+		t.Fatalf("exec in /work failed: %+v", st)
+	}
+
+	// 3. First directory upload to /work/workspace still succeeds atomically after /work exec.
+	archive, archiveSHA := makeTarGz("hello.txt", "uploaded-ok")
+	resp := uploadDir(h, "first-dir-upload", archive, archiveSHA)
+	body, _ := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusCreated {
+		t.Fatalf("first directory upload after /work exec failed: %d %s", resp.StatusCode, body)
+	}
+
+	// 4. Subsequent exec in /work/workspace now succeeds and reads uploaded content.
+	const idAfter = "33333333-3333-4333-8333-333333333532"
+	code, _, errResp = h.postExec(daemonv1.ExecRequest{
+		ExecID: idAfter, OpKey: "cwd-after-upload", Cwd: "/work/workspace", Argv: []string{"cat", "hello.txt"},
+	})
+	if code != http.StatusAccepted {
+		t.Fatalf("exec in /work/workspace after upload submit = %d %+v", code, errResp)
+	}
+	if st := h.waitExec(idAfter, 5000); st.Status != daemonv1.ExecStatusSucceeded {
+		t.Fatalf("exec in /work/workspace after upload failed: %+v", st)
+	}
+	if got, _, _, _ := h.readAllLogs(idAfter, daemonv1.LogStreamStdout, 1024); string(got) != "uploaded-ok" {
+		t.Fatalf("unexpected uploaded content: %q", string(got))
+	}
 }
 
 // Group 3 (Real Linux PID 1 namespace): spawns this test binary inside unshare -Urpf

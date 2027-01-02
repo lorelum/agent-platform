@@ -362,18 +362,6 @@ func TestAssembleControlPlaneOptionalModes(t *testing.T) {
 			SandboxClientSecret:    config.DefaultSandboxClientSecret,
 			SandboxGlobalMaxActive: 4,
 			SandboxGlobalMaxQueued: 8,
-
-			SandboxTemplates: []sandbox.TemplateSpec{{
-				Name:              "ubuntu-node-offline",
-				Platform:          sandbox.PlatformLinuxAMD64,
-				ImageDigest:       "registry.example.internal/sandbox/ubuntu@sha256:1111111111111111111111111111111111111111111111111111111111111111",
-				DaemonImageDigest: "registry.example.internal/ap/daemon@sha256:2222222222222222222222222222222222222222222222222222222222222222",
-				UID:               1000,
-				GID:               1000,
-				DefaultWorkdir:    "/work/workspace",
-				DefaultNetwork:    sandbox.NetworkNone,
-				ResourceProfile:   sandbox.ResourceProfileStandard,
-			}},
 		}
 
 		k8sClient, err := k8s.NewClient(cfg.K8sAPIURL, k8s.ClientAuth{BearerToken: cfg.K8sToken}, cfg.K8sCAFile, cfg.K8sNamespace)
@@ -402,7 +390,7 @@ func TestAssembleControlPlaneOptionalModes(t *testing.T) {
 		seedCreateFP, _ := sandbox.ComputeCreateFingerprint(seedReq, seedDefaults)
 		if _, _, err := store.AcceptSandbox(ctx, sandbox.AcceptParams{
 			CallerID: "caller-a", CreateKey: "ck-crash-recovery", Request: seedReq,
-			PrepareNew: func(_ sandbox.CallerPolicy, _, _ int) (sandbox.Sandbox, error) {
+			PrepareNew: func(_ sandbox.CallerPolicy, _ *sandbox.TemplateSpec, _ bool, _, _ int) (sandbox.Sandbox, error) {
 				return sandbox.Sandbox{
 					ID: seedID, CallerID: "caller-a", CreateKey: "ck-crash-recovery",
 					RequestFingerprint: seedCreateFP, CreationID: "cid-crash",
@@ -470,6 +458,24 @@ func TestAssembleControlPlaneOptionalModes(t *testing.T) {
 			rec := httptest.NewRecorder()
 			srv.Handler().ServeHTTP(rec, r)
 			return rec
+		}
+
+		// Register unified daemon and offline template online on the running CP.
+		if _, err := sandboxSvc.PutDaemon(ctx, "registry.example.internal/ap/daemon@sha256:2222222222222222222222222222222222222222222222222222222222222222", 0); err != nil {
+			t.Fatalf("register daemon: %v", err)
+		}
+		if _, err := sandboxSvc.CreateManagedTemplate(ctx, sandbox.ManagedTemplate{
+			Name:            "ubuntu-node-offline",
+			Platform:        sandbox.PlatformLinuxAMD64,
+			ImageDigest:     "registry.example.internal/sandbox/ubuntu@sha256:1111111111111111111111111111111111111111111111111111111111111111",
+			UID:             1000,
+			GID:             1000,
+			DefaultWorkdir:  sandbox.DefaultWorkdir,
+			DefaultNetwork:  sandbox.NetworkNone,
+			ResourceProfile: sandbox.ResourceProfileStandard,
+			Enabled:         true,
+		}); err != nil {
+			t.Fatalf("register template: %v", err)
 		}
 
 		// Capabilities and templates work offline.

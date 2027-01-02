@@ -301,15 +301,24 @@ type LimitsView struct {
 	LogSliceMaxBytes              int64      `json:"logSliceMaxBytes"`
 }
 
+// CapabilitiesGatewayView projects the caller's effective per-sandbox gateway grant.
+type CapabilitiesGatewayView struct {
+	Models        []string `json:"models"`
+	Protocols     []string `json:"protocols"`
+	MaxRequests   int      `json:"maxRequests"`
+	MaxConcurrent int      `json:"maxConcurrent"`
+}
+
 // CapabilitiesView is the response body of GET /v1/sandbox/capabilities.
 type CapabilitiesView struct {
-	ContractVersion        string            `json:"contractVersion"`
-	CallerID               string            `json:"callerId"`
-	ModelCapabilityEnabled bool              `json:"modelCapabilityEnabled"`
-	AllowedNetworks        []string          `json:"allowedNetworks"`
-	ResourceProfiles       []ResourceProfile `json:"resourceProfiles"`
-	Quotas                 QuotasView        `json:"quotas"`
-	Limits                 LimitsView        `json:"limits"`
+	ContractVersion        string                   `json:"contractVersion"`
+	CallerID               string                   `json:"callerId"`
+	ModelCapabilityEnabled bool                     `json:"modelCapabilityEnabled"`
+	Gateway                *CapabilitiesGatewayView `json:"gateway"`
+	AllowedNetworks        []string                 `json:"allowedNetworks"`
+	ResourceProfiles       []ResourceProfile        `json:"resourceProfiles"`
+	Quotas                 QuotasView               `json:"quotas"`
+	Limits                 LimitsView               `json:"limits"`
 }
 
 // RequestDefaults captures the original default values active at creation time

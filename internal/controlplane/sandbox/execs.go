@@ -248,8 +248,7 @@ func ComputeExecFingerprint(argv []string, cwd string, env map[string]string, st
 // VerifyExecOwnership checks whether (sandboxId, execId) exists and belongs to callerID
 // (pure SQLite read, zero side effects) so 404 SANDBOX_NOT_FOUND precedes param validation.
 func (s *Service) VerifyExecOwnership(ctx context.Context, callerID, sandboxID, execID string) error {
-	_, _, err := s.store.GetSandboxExecByID(ctx, callerID, sandboxID, execID)
-	return err
+	return s.store.SandboxExecExistsForCaller(ctx, callerID, sandboxID, execID)
 }
 
 // SubmitExec validates, idempotently admits, and synchronously submits an Exec to

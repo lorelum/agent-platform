@@ -29,6 +29,7 @@ type sandboxCallerIDKey struct{}
 
 func (s *Server) sandboxRoutes() {
 	s.sandboxCallerRoutes()
+	s.sandboxAssetRoutes()
 	s.mux.Handle("/v1/sandbox/capabilities", s.requireSandboxAuth(methodHandler(http.MethodGet, s.handleSandboxCapabilities)))
 	s.mux.Handle("/v1/sandbox/templates", s.requireSandboxAuth(methodHandler(http.MethodGet, s.handleListSandboxTemplates)))
 	s.mux.Handle("/v1/sandbox/templates/{name}", s.requireSandboxAuth(methodHandler(http.MethodGet, s.handleGetSandboxTemplate)))
@@ -130,8 +131,12 @@ func (s *Server) handleSandboxCapabilities(w http.ResponseWriter, r *http.Reques
 	writeJSON(w, http.StatusOK, view)
 }
 
-func (s *Server) handleListSandboxTemplates(w http.ResponseWriter, _ *http.Request) {
-	items := s.sandboxes.ListTemplates()
+func (s *Server) handleListSandboxTemplates(w http.ResponseWriter, r *http.Request) {
+	items, err := s.sandboxes.ListTemplates(r.Context())
+	if err != nil {
+		writeSandboxError(w, err)
+		return
+	}
 	if items == nil {
 		items = []sandbox.TemplateSpec{}
 	}
@@ -139,7 +144,7 @@ func (s *Server) handleListSandboxTemplates(w http.ResponseWriter, _ *http.Reque
 }
 
 func (s *Server) handleGetSandboxTemplate(w http.ResponseWriter, r *http.Request) {
-	tmpl, err := s.sandboxes.GetTemplate(r.PathValue("name"))
+	tmpl, err := s.sandboxes.GetTemplate(r.Context(), r.PathValue("name"))
 	if err != nil {
 		writeSandboxError(w, err)
 		return
@@ -1274,6 +1279,8 @@ func writeSandboxError(w http.ResponseWriter, err error) {
 		writeAPIError(w, http.StatusGatewayTimeout, "SANDBOX_OPERATION_UNKNOWN", "sandbox operation timed out with unknown outcome; query by key")
 	case errors.Is(err, sandbox.ErrOperationUnknown):
 		writeAPIError(w, http.StatusServiceUnavailable, "SANDBOX_OPERATION_UNKNOWN", "sandbox operation outcome is unknown; query by key")
+	case errors.Is(err, sandbox.ErrDaemonNotReady):
+		writeAPIError(w, http.StatusServiceUnavailable, "SANDBOX_UNAVAILABLE", "sandbox daemon image is not configured")
 	case errors.Is(err, sandbox.ErrUnavailable):
 		writeAPIError(w, http.StatusServiceUnavailable, "SANDBOX_UNAVAILABLE", "sandbox service is not available")
 	default:
